@@ -557,7 +557,8 @@ function convertAdventure(input) {
 			const m = /^"packs[\\/]+(data\d+)\.bfhp"$/i.exec(arg);
 			if (m && movies && movies.has(m[1].toLowerCase())) {
 				report.add('Movies', `${where}: PlayMovie(${arg}) -> movies\\${movies.get(m[1].toLowerCase())}`);
-				return `"movies\\\\${movies.get(m[1].toLowerCase())}"`;
+				// Through Translate(), as Imperivm II's adventures play theirs: each language's table can point it to its own movie.
+				return `Translate("movies\\\\${movies.get(m[1].toLowerCase())}")`;
 			}
 			report.add('Movies', `${where}: PlayMovie(${arg}) commented out`);
 			return null;
@@ -769,8 +770,10 @@ function convertAdventure(input) {
 		}
 	}
 
-	// Texts and voices. Spanish comes from local.pak; English and Italian are the English text of the adventure.
+	// Texts and voices. Spanish comes from local.pak, Italian from the Italian edition's local.pak (input.italianLocal);
+	// English, and Italian without that edition, are the English text of the adventure.
 	const es = localFiles(local, advName, 'Spanish');
+	const itl = input.italianLocal ? localFiles(input.italianLocal, advName, 'Italian') : null;
 	const nameToId = new Map([...mapNames].map(([id, n]) => [lower(n), id]));
 	const soundPath = (p) => {
 		const m = /^([^/]+)\/conversations\/(.+)$/i.exec(p.replace(/\\/g, '/'));
@@ -797,11 +800,24 @@ function convertAdventure(input) {
 		if (c.duplicate) report.count('Translation tables', `${lang}: repeated texts dropped (the game keeps one per text)`, c.duplicate);
 		out.set(`Local/${lang}/${dest}`, Buffer.from(c.src, 'utf8'));
 	};
-	for (const [p, buf] of es) {
-		let dest = targets[p];
+	const destOf = (p) => {
 		let m;
-		if (!dest && (m = /^MAPS\/([^/]+)\/NOTES\.XML$/.exec(p))) dest = `Maps/${m[1]}/notes.xml`;
-		if (!dest && (m = /^MAPS\/([^/]+)\/CONVERSATIONS\/(.+)$/.exec(p))) dest = `Maps/${m[1]}/conversations/${lower(m[2])}`;
+		if (targets[p]) return targets[p];
+		if ((m = /^MAPS\/([^/]+)\/NOTES\.XML$/.exec(p))) return `Maps/${m[1]}/notes.xml`;
+		if ((m = /^MAPS\/([^/]+)\/CONVERSATIONS\/(.+)$/.exec(p))) return `Maps/${m[1]}/conversations/${lower(m[2])}`;
+		return null;
+	};
+	let itVoices = 0;
+	if (itl) {
+		for (const [p, buf] of itl) {
+			const dest = destOf(p);
+			if (!dest || !/\.wav$/i.test(dest)) continue;
+			out.set(`Local/Italian/${dest}`, buf);
+			itVoices++;
+		}
+	}
+	for (const [p, buf] of es) {
+		const dest = destOf(p);
 		if (!dest) {
 			report.add('Dropped', `local.pak Spanish/${p}: not used by Great Battles of Rome (translator's working file)`);
 			continue;
@@ -820,7 +836,8 @@ function convertAdventure(input) {
 		}
 		const spanish = (t, r) => (r && r !== '(translate)' ? r : t);
 		let es1 = retranslate(src, spanish, soundPath);
-		let it1 = retranslate(src, (t) => t, () => null);
+		const itSrc = itl && itl.has(p) ? adventureEntry(itl.get(p).toString('utf8')) : null;
+		let it1 = itSrc ? retranslate(itSrc, spanish, soundPath) : retranslate(src, (t) => t, () => null);
 		if (dest === 'adventure.loc.xml') {
 			const d = /<translationtableentry\b[^>]*\sid="adventure description"[^>]*\/>/.exec(es1);
 			const translated = d && /\sresult="([^"]*)"/.exec(d[0]);
@@ -832,15 +849,21 @@ function convertAdventure(input) {
 				report.add('Translation tables', 'Spanish name and description of the adventure: the description is Imperivm I\'s own (local.pak)');
 			}
 			es1 = setResult(es1, 'adventure name', name);
-			it1 = setResult(setResult(it1, 'adventure description', M.ADVENTURE_TEXTS.Italian.description), 'adventure name', M.ADVENTURE_TEXTS.Italian.name);
-			report.add('Translation tables', 'Italian name and description of the adventure written by the converter (Imperivm I has no Italian texts)');
+			if (itSrc) {
+				it1 = setResult(it1, 'adventure name', M.ADVENTURE_TEXTS.Italian.name);
+				report.add('Translation tables', 'Italian description of the adventure from the Italian edition; its name written by the converter');
+			} else {
+				it1 = setResult(setResult(it1, 'adventure description', M.ADVENTURE_TEXTS.Italian.description), 'adventure name', M.ADVENTURE_TEXTS.Italian.name);
+				report.add('Translation tables', 'Italian name and description of the adventure written by the converter (no Italian edition given)');
+			}
 		}
+		if (itl && !itSrc) report.add('Translation tables', `Italian/${p}: not in the Italian edition, English text`);
 		put('Spanish', dest, es1);
 		put('English', dest, retranslate(src, (t) => t, soundPath));
 		put('Italian', dest, it1);
 	}
-	report.add('Texts and voices', `Spanish texts from local.pak; English and Italian use the English text of the adventure`);
-	report.add('Texts and voices', `${voices} Spanish voices under Local/Spanish and Local/English (Imperivm I has no English voices); Italian has text only`);
+	report.add('Texts and voices', `Spanish texts from local.pak; English uses the English text of the adventure${itl ? ', Italian the Italian edition\'s' : ' and so does Italian'}`);
+	report.add('Texts and voices', `${voices} Spanish voices under Local/Spanish and Local/English (Imperivm I has no English voices); ${itl ? `${itVoices} Italian voices under Local/Italian` : 'Italian has text only'}`);
 	for (const lang of LANGS) {
 		if (![...out.keys()].some((k) => lower(k) === lower(`Local/${lang}/itemsCustom.loc.xml`))) out.set(`Local/${lang}/itemsCustom.loc.xml`, bytes('<translationtable/>' + EOL));
 	}

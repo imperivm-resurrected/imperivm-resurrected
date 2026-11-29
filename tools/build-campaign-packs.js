@@ -47,13 +47,13 @@ const NEEDS = {
 // game, version and ids must match src/mods/campaignpacks.cpp.
 const PACKS = [
 	{
-		game: 1, key: 'imperivm1', version: '1.0', file: 'imperivm1-la-guerra-de-las-galias',
+		game: 1, key: 'imperivm1', version: '1.1', file: 'imperivm1-la-guerra-de-las-galias',
 		name: 'Imperivm I: La guerra de las Galias',
 		mods: {
 			'imperivm1-campaign': {
-				spanish: 'La campaña de Imperivm I, La guerra de las Galias, con sus mapas, misiones, conversaciones y voces originales.',
-				english: 'The campaign of Imperivm I, The Gallic War, with its original maps, missions, conversations and voices.',
-				italian: 'La campagna di Imperivm I, La guerra gallica, con le mappe, le missioni, i dialoghi e le voci originali.',
+				spanish: 'La campaña de Imperivm I, La guerra de las Galias, con sus mapas, misiones, conversaciones, voces y vídeos originales.',
+				english: 'The campaign of Imperivm I, The Gallic War, with its original maps, missions, conversations, voices and movies.',
+				italian: 'La campagna di Imperivm I, La guerra gallica, con le mappe, le missioni, i dialoghi, le voci e i video originali.',
 				needs: 'imperivm1-campaign-data'
 			},
 			'imperivm1-campaign-data': {
@@ -64,7 +64,7 @@ const PACKS = [
 		}
 	},
 	{
-		game: 2, key: 'imperivm2', version: '0.2.0', file: 'imperivm2-las-campanas',
+		game: 2, key: 'imperivm2', version: '0.3.0', file: 'imperivm2-las-campanas',
 		name: 'Imperivm II: the campaigns',
 		mods: {
 			'imperivm2-data': {
@@ -73,15 +73,15 @@ const PACKS = [
 				italian: 'Le unità, gli eroi e gli edifici di Imperivm II con il loro comportamento originale, e i suoi video, solo per le sue campagne.'
 			},
 			'imperivm2-hannibals-campaigns': {
-				spanish: 'Las campañas de Aníbal, de Imperivm II, con sus mapas, misiones y conversaciones originales.',
-				english: 'Hannibal\'s Campaigns, from Imperivm II, with their original maps, missions and conversations.',
-				italian: 'Le campagne di Annibale, da Imperivm II, con le mappe, le missioni e i dialoghi originali.',
+				spanish: 'Las campañas de Aníbal, de Imperivm II, con sus mapas, misiones, conversaciones y voces originales.',
+				english: 'Hannibal\'s Campaigns, from Imperivm II, with their original maps, missions, conversations and voices.',
+				italian: 'Le campagne di Annibale, da Imperivm II, con le mappe, le missioni, i dialoghi e le voci originali.',
 				needs: 'imperivm2-data'
 			},
 			'imperivm2-the-punic-wars': {
-				spanish: 'Las guerras púnicas, de Imperivm II, con sus mapas, misiones y conversaciones originales.',
-				english: 'The Punic Wars, from Imperivm II, with their original maps, missions and conversations.',
-				italian: 'Le guerre puniche, da Imperivm II, con le mappe, le missioni e i dialoghi originali.',
+				spanish: 'Las guerras púnicas, de Imperivm II, con sus mapas, misiones, conversaciones y voces originales.',
+				english: 'The Punic Wars, from Imperivm II, with their original maps, missions, conversations and voices.',
+				italian: 'Le guerre puniche, da Imperivm II, con le mappe, le missioni, i dialoghi e le voci originali.',
 				needs: 'imperivm2-data'
 			},
 			'imperivm2-numantia': {

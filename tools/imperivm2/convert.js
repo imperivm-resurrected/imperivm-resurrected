@@ -4,10 +4,14 @@
 // each adventure is a mod of its own that requires the data mod.
 //
 //   node tools/imperivm2/convert.js --i2 "<Imperivm II folder>" --gbr "<Great Battles of Rome folder>" --out <folder>
-//        [--adventure "<file>.BFHP"]...
+//        [--adventure "<file>.BFHP"]... [--english "<Nemesis of the Roman Empire folder>"] [--italian "<Le Guerre Puniche folder>"]
 //
 //   --adventure   one of Imperivm II's adventures (Hannibal's Campaigns.BFHP, The Punic Wars.BFHP, Numantia.BFHP,
 //                 Tutorial.BFHP); without it, all but the tutorial, which teaches Imperivm II's interface, not the HD's
+//   --english     the English edition: its movies play in English. It has no voices for the conversations, so English
+//                 has the original English text with the Spanish voices
+//   --italian     the Italian edition (installed, or the files of its CABs): the Italian texts and voices of the
+//                 adventures it has, and its movies; an adventure it lacks (Numantia) gets the English text
 //
 // Writes <out>\imperivm2-data\ (the classes, scripts, commands, AI and movies the adventures use), one
 // <out>\imperivm2-<adventure>\ per adventure and <out>\report.txt. The output is a conversion of your own copy of the
@@ -31,7 +35,14 @@ const TITLES = {
 	'numantia.bfhp': 'Numancia',
 	'tutorial.bfhp': 'Tutorial',
 };
+const TITLES_IT = {
+	"hannibal's campaigns.bfhp": 'Le campagne di Annibale',
+	'the punic wars.bfhp': 'Le guerre puniche',
+	'numantia.bfhp': 'Numanzia',
+	'tutorial.bfhp': 'Tutorial',
+};
 const TUTORIAL = 'tutorial.bfhp';
+const VERSION = '0.3.0';
 // Imperivm II's races under Great Battles of Rome's names.
 const RACES = { rome: 'RepublicanRome', roman: 'RepublicanRome', iberian: 'Iberia' };
 // Classes that keep Great Battles of Rome's version: Imperivm II's Stonehenge casts its rituals with natives Great Battles
@@ -57,6 +68,8 @@ function parseArgs(argv) {
 		else if (a === '--gbr') opts.gbr = value();
 		else if (a === '--out') opts.out = value();
 		else if (a === '--adventure') opts.adventures.push(value());
+		else if (a === '--english') opts.english = value();
+		else if (a === '--italian') opts.italian = value();
 		else throw new Error(`unknown option ${a}`);
 	}
 	if (!opts.i2 || !opts.gbr || !opts.out) throw new Error('--i2, --gbr and --out are required');
@@ -104,6 +117,13 @@ function adventureScript(src, ctx, where) {
 			return all;
 		}
 		ctx.files.set(`movies/imperivm2-${lower(movie)}`, fs.readFileSync(file));
+		// The scripts play every movie through Translate(): each language's adventure.loc.xml points it to its edition's file.
+		for (const [lang, ed] of Object.entries(ctx.editions)) {
+			const other = ed.movies && ed.movies.get(lower(movie));
+			if (!other) continue;
+			ctx.files.set(`movies/imperivm2-${ed.code}-${lower(movie)}`, fs.readFileSync(other));
+			ed.used.add(lower(movie));
+		}
 		return `${q}movies\\\\imperivm2-${lower(movie)}${q}`;
 	});
 	return s.replace(/(["'])(data[\\/][^"'\r\n]+\.vs)\1/gi, (all, q, name) => {
@@ -152,10 +172,96 @@ function convertAdventure(file, buf, ctx) {
 		}
 		out.set(e.path, data);
 	}
-	const written = writeHpfs(out, pkg.pageSize, pkg.entries.filter((e) => e.directory).map((e) => e.path));
+	return { out, pageSize: pkg.pageSize, dirs: pkg.entries.filter((e) => e.directory).map((e) => e.path) };
+}
+
+// A Spanish translation table with the original English text as the translation; the voices stay.
+const englishTable = (xml) => xml.replace(/<translationtableentry\b[^>]*\/>/g, (tag) => {
+	const t = attr(tag, 'text');
+	if (t === undefined) return tag;
+	return /\sresult\s*=/.test(tag) ? replaceAttr(tag, 'result', () => t) : tag.replace(/\/>$/, ` result="${t}"/>`);
+});
+
+// The other languages of an adventure, which Imperivm II only has in Spanish: English with the original English text and
+// the Spanish voices (the English edition has none), Italian from the Italian edition, and each edition's movies.
+function addLanguages(file, conv, ctx) {
+	const { out } = conv;
+	const spanish = [...out.keys()].filter((k) => /^local\/spanish\//i.test(k));
+	const derive = (lang) => {
+		for (const k of spanish) {
+			const dest = `Local/${lang}/${k.slice('local/spanish/'.length)}`;
+			out.set(dest, /\.xml$/i.test(k) ? bytes(englishTable(text(out.get(k)))) : out.get(k));
+		}
+	};
+	derive('English');
+	const italian = ctx.italianAdventures && ctx.italianAdventures.get(lower(file));
+	if (italian) {
+		let n = 0;
+		for (const e of readHpfs(fs.readFileSync(italian)).entries) {
+			if (e.directory || !/^local\/italian\//i.test(e.path)) continue;
+			out.set(`Local/Italian/${e.path.slice('local/italian/'.length)}`, Buffer.from(e.data));
+			n++;
+		}
+		ctx.report.add('Languages', `${file}: ${n} Italian texts and voices from the Italian edition`);
+	} else {
+		derive('Italian');
+		ctx.report.add('Languages', `${file}: Italian with the English text (not in the Italian edition)`);
+	}
+	ctx.report.add('Languages', `${file}: English with the original English text and the Spanish voices`);
+	for (const [lang, ed] of Object.entries(ctx.editions)) {
+		if (!ed.used.size) continue;
+		const key = [...out.keys()].find((k) => lower(k) === lower(`Local/${lang}/adventure.loc.xml`));
+		if (!key) {
+			ctx.report.add('Movies', `${file}: no Local/${lang}/adventure.loc.xml for the ${lang} movies`);
+			continue;
+		}
+		const rows = [...ed.used].sort().map((m) => `<translationtableentry text="movies\\imperivm2-${m}" result="movies\\imperivm2-${ed.code}-${m}"/>`).join('');
+		const xml = text(out.get(key));
+		out.set(key, bytes(/<translationtable\s*\/>/.test(xml) ? xml.replace(/<translationtable\s*\/>/, `<translationtable>${rows}</translationtable>`) : xml.replace(/<\/translationtable>/, `${rows}</translationtable>`)));
+	}
+	for (const lang of ['Spanish', 'English', 'Italian']) fixVoices(file, out, lang, ctx.report);
+	const written = writeHpfs(out, conv.pageSize, conv.dirs);
 	const check = readHpfs(written).entries.filter((e) => !e.directory);
 	if (check.length !== out.size || check.some((e) => !out.get(e.path) || !out.get(e.path).equals(Buffer.from(e.data)))) throw new Error(`${file}: the package does not read back`);
 	return written;
+}
+
+// A few phrases of the original editions name a voice the package keeps elsewhere: the Italian Hannibal's Campaigns has
+// map 11's voices outside conversations\, the Spanish Punic Wars recorded cnv0_phrase0 again as cnv0_phrase0bis. The voice
+// is copied where the table looks for it, from the same map's folder.
+function fixVoices(file, out, lang, report) {
+	const pre = `local/${lower(lang)}/maps/`;
+	const keys = new Map([...out.keys()].map((k) => [lower(k), k]));
+	for (const k of [...keys.values()].filter((k) => lower(k).startsWith(`local/${lower(lang)}/`) && /\.xml$/i.test(k))) {
+		for (const m of text(out.get(k)).matchAll(/\ssound="([^"]+)"/g)) {
+			const want = lower(m[1].replace(/\\/g, '/'));
+			if (keys.has(pre + want)) continue;
+			const map = want.split('/')[0];
+			const stem = path.posix.basename(want, '.wav');
+			const hit = [...keys.keys()].filter((c) => c.startsWith(`${pre}${map}/`) && c.endsWith('.wav')).find((c) => path.posix.basename(c, '.wav') === stem) ||
+				[...keys.keys()].filter((c) => c.startsWith(`${pre}${map}/`) && c.endsWith('.wav')).find((c) => path.posix.basename(c, '.wav').startsWith(stem));
+			if (!hit) {
+				report.add('Languages', `${file}: ${lang} ${m[1]} has no voice`);
+				continue;
+			}
+			const dest = `Local/${lang}/Maps/${m[1].replace(/\\/g, '/')}`;
+			out.set(dest, out.get(keys.get(hit)));
+			keys.set(lower(dest), dest);
+			report.add('Languages', `${file}: ${lang} ${m[1]} plays ${keys.get(hit).slice(pre.length)}`);
+		}
+	}
+}
+
+// Folder `dir` or its `sub` folder, whichever has files matching `re` (installed editions keep them in Movies\ and
+// Adventures\, the files of the CABs are all in one folder).
+function editionFiles(dir, sub, re) {
+	const hit = fs.readdirSync(dir).find((f) => lower(f) === lower(sub));
+	for (const d of [hit && path.join(dir, hit), dir]) {
+		if (!d || !fs.statSync(d).isDirectory()) continue;
+		const files = fs.readdirSync(d).filter((f) => re.test(f));
+		if (files.length) return new Map(files.map((f) => [lower(f), path.join(d, f)]));
+	}
+	return new Map();
 }
 
 function main() {
@@ -187,22 +293,38 @@ function main() {
 		movies,
 		files: new Map(),
 		pending: new Map(),
+		editions: {},
+		italianAdventures: opts.italian ? editionFiles(opts.italian, 'Adventures', /\.bfhp$/i) : null,
 	};
+	if (opts.english) ctx.editions.English = { code: 'en', movies: editionFiles(opts.english, 'Movies', /\.avi$/i), used: new Set() };
+	if (opts.italian) ctx.editions.Italian = { code: 'it', movies: editionFiles(opts.italian, 'Movies', /\.avi$/i), used: new Set() };
 
 	const outputs = [];
+	const converted = [];
 	for (const file of wanted) {
 		console.log(`converting ${file}...`);
-		const id = modId(file);
-		const title = 'Imperivm II - ' + file.replace(/\.bfhp$/i, '');
-		const pkg = convertAdventure(file, fs.readFileSync(path.join(advDir, file)), ctx);
-		const card = { id, version: '0.2.0', redistributable: false, category: 'Adventures', tags: ['Language: Spanish'], requires: [DATA_ID], name: { spanish: `Imperivm II - ${TITLES[lower(file)] || title}`, english: title } };
-		outputs.push([`${id}/mod.json`, Buffer.from(JSON.stringify(card, null, 2) + '\n')], [`${id}/adventures/${title}.bfhp`, pkg]);
+		converted.push([file, convertAdventure(file, fs.readFileSync(path.join(advDir, file)), ctx)]);
 	}
 	// The data scripts the adventures run (Run("data/...")), with the scripts they run in turn.
 	while (ctx.pending.size) {
 		const [k, to] = ctx.pending.entries().next().value;
 		ctx.pending.delete(k);
 		ctx.files.set(to, bytes(adventureScript(text(src.read(k)), ctx, k)));
+	}
+	for (const [file, conv] of converted) {
+		const id = modId(file);
+		const title = 'Imperivm II - ' + file.replace(/\.bfhp$/i, '');
+		const pkg = addLanguages(file, conv, ctx);
+		const card = {
+			id,
+			version: VERSION,
+			redistributable: false,
+			category: 'Adventures',
+			tags: ['Language: Spanish', 'Language: English', 'Language: Italian'],
+			requires: [DATA_ID],
+			name: { spanish: `Imperivm II - ${TITLES[lower(file)] || title}`, english: title, italian: `Imperivm II - ${TITLES_IT[lower(file)] || title}` },
+		};
+		outputs.push([`${id}/mod.json`, Buffer.from(JSON.stringify(card, null, 2) + '\n')], [`${id}/adventures/${title}.bfhp`, pkg]);
 	}
 	const data = i1ClassFiles(plan, gbr, src, literals, report, AI_PROFILE);
 	for (const [k, v] of ctx.files) if (!data.has(k)) data.set(k, v);
@@ -221,7 +343,7 @@ function main() {
 	}
 	for (const [k, where] of unknown) report.add('Script functions Great Battles of Rome lacks', `${k}: ${[...where].slice(0, 4).join(', ')}${where.size > 4 ? ` +${where.size - 4}` : ''}`);
 
-	const dataCard = { id: DATA_ID, version: '0.2.0', redistributable: false, category: 'Gameplay & Balance', name: { spanish: 'Imperivm II: clases de las campañas', english: 'Imperivm II: campaign classes' } };
+	const dataCard = { id: DATA_ID, version: VERSION, redistributable: false, category: 'Gameplay & Balance', name: { spanish: 'Imperivm II: clases de las campañas', english: 'Imperivm II: campaign classes' } };
 	outputs.push([`${DATA_ID}/mod.json`, Buffer.from(JSON.stringify(dataCard, null, 2) + '\n')], ...[...data].map(([k, v]) => [`${DATA_ID}/${k}`, v]));
 	for (const [name] of outputs) if (fs.existsSync(path.join(opts.out, name.split('/')[0], 'mod.json'))) throw new Error(`${path.join(opts.out, name.split('/')[0])} already exists: use a new output folder`);
 	for (const [name, buf] of outputs) {

@@ -20,6 +20,9 @@
 //   --keep-class  keeps an Imperivm I class instead of substituting it, for a mod that provides it
 //   --movies      also converts the two movies of Imperivm I (Packs\data*.bfhp, MPEG-1) into the data mod's movies\ and plays
 //                 them from movies\ (the game looks for them in the active mods); without it, the calls are commented out
+//   --english     with --movies, the English edition (Celtic Kings: Rage of War): English players see its movies
+//   --italian     the Italian edition (La guerra gallica; installed, or the files of its CABs): the Italian texts and voices
+//                 of the campaign, and with --movies its movies
 //   --unpacked    also writes the files of the adventure, unpacked, to <out>\unpacked\
 //   --audit       writes audit.txt next to report.txt: what the conversion keeps of each XML attribute, the diplomacy, the script API
 //                 and the classes, against Great Battles of Rome's own adventures and gbr.exe (lib/audit.js); its errors
@@ -30,6 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readHpfs, writeHpfs } = require('./lib/hpfs');
+const { openPak } = require('./lib/pak');
 const { loadGbr, loadI1, i1Source, findFile } = require('./lib/catalog');
 const M = require('./lib/mapping');
 const { convertAdventure, Report } = require('./lib/adventure');
@@ -56,6 +60,8 @@ function parseArgs(argv) {
 		else if (a === '--keep-class') opts.keep.add(value());
 		else if (a === '--dry-run') opts.dryRun = true;
 		else if (a === '--movies') opts.movies = true;
+		else if (a === '--english') opts.english = value();
+		else if (a === '--italian') opts.italian = value();
 		else if (a === '--unpacked') opts.unpacked = true;
 		else if (a === '--audit') opts.audit = true;
 		else throw new Error(`unknown option ${a}`);
@@ -66,11 +72,12 @@ function parseArgs(argv) {
 	return opts;
 }
 
-// Imperivm I's movies are MPEG-1 streams named Packs\data<N>.bfhp. Returns Map "data200" -> output file name.
-function findMovies(i1Dir) {
+// Imperivm I's movies are named Packs\data<N>.bfhp: MPEG-1 streams in FX's editions, AVI in Haemimont's (Celtic Kings).
+// Returns Map "data200" -> {file, name}, `name` the output file name with `prefix`.
+function findMovies(i1Dir, prefix = 'imperivm1_') {
 	const movies = new Map();
-	const packs = path.join(i1Dir, 'Packs');
-	if (!fs.existsSync(packs)) return movies;
+	const sub = fs.readdirSync(i1Dir).find((f) => f.toLowerCase() === 'packs');
+	const packs = sub ? path.join(i1Dir, sub) : i1Dir;
 	for (const f of fs.readdirSync(packs)) {
 		const m = /^(data\d+)\.bfhp$/i.exec(f);
 		if (!m) continue;
@@ -78,8 +85,13 @@ function findMovies(i1Dir) {
 		const fd = fs.openSync(path.join(packs, f), 'r');
 		fs.readSync(fd, head, 0, 4, 0);
 		fs.closeSync(fd);
-		if (head.readUInt32BE(0) === 0x000001ba) movies.set(m[1].toLowerCase(), { file: path.join(packs, f), name: `imperivm1_${m[1].toLowerCase()}.mpg` });
+		const ext = head.readUInt32BE(0) === 0x000001ba ? 'mpg' : head.toString('latin1') === 'RIFF' ? 'avi' : null;
+		if (ext) movies.set(m[1].toLowerCase(), { file: path.join(packs, f), name: `${prefix}${m[1].toLowerCase()}.${ext}` });
 	}
+	// The campaign opens with data100, which FX's edition does not have: its opening movie is data003 (in Haemimont's,
+	// data003 is their 11 s logo and data100 the 85 s opening).
+	const fx = movies.get('data003');
+	if (!movies.has('data100') && fx && fx.name.endsWith('.mpg')) movies.set('data100', { file: fx.file, name: `${prefix}data100.mpg` });
 	return movies;
 }
 
@@ -168,6 +180,7 @@ function main() {
 		name: opts.name,
 		keep: opts.keep,
 		movies: movies && new Map([...movies].map(([k, v]) => [k, v.name])),
+		italianLocal: opts.italian ? openPak(findFile(opts.italian, 'local.pak')) : null,
 		report,
 		i1Classes: plan,
 	});
@@ -176,6 +189,19 @@ function main() {
 		for (const [k, v] of movies) {
 			if (!report.lines('Movies').some((l) => l.includes(v.name))) movies.delete(k);
 		}
+	}
+	// English and Italian players see their edition's movies: the adventure plays each one through Translate().
+	const editions = [];
+	if (movies && opts.english) editions.push(['English', findMovies(opts.english, 'imperivm1-en_')]);
+	if (movies && opts.italian) editions.push(['Italian', findMovies(opts.italian, 'imperivm1-it_')]);
+	for (const [lang, own] of editions) {
+		for (const k of [...own.keys()]) if (!movies.has(k)) own.delete(k);
+		const key = [...result.files.keys()].find((k) => k.toLowerCase() === `local/${lang.toLowerCase()}/adventure.loc.xml`);
+		if (!key) throw new Error(`the adventure has no Local/${lang}/adventure.loc.xml for the ${lang} movies`);
+		const rows = [...own].map(([k, v]) => `<translationtableentry text="movies\\${movies.get(k).name}" result="movies\\${v.name}"/>`).join('');
+		const xml = result.files.get(key).toString('utf8');
+		result.files.set(key, Buffer.from(/<translationtable\s*\/>/.test(xml) ? xml.replace(/<translationtable\s*\/>/, `<translationtable>${rows}</translationtable>`) : xml.replace(/<\/translationtable>/, `${rows}</translationtable>`), 'utf8'));
+		for (const [k, v] of own) report.add('Movies', `${lang}: ${movies.get(k).name} -> ${v.name}`);
 	}
 
 	console.log('checking...');
@@ -245,7 +271,7 @@ function main() {
 		}
 		if (movies && movies.size) {
 			fs.mkdirSync(path.join(dataDir, 'movies'), { recursive: true });
-			for (const v of movies.values()) fs.copyFileSync(v.file, path.join(dataDir, 'movies', v.name));
+			for (const v of [...movies.values(), ...editions.flatMap(([, own]) => [...own.values()])]) fs.copyFileSync(v.file, path.join(dataDir, 'movies', v.name));
 		}
 		if (opts.unpacked) {
 			for (const d of result.dirs) fs.mkdirSync(path.join(opts.out, 'unpacked', ...d.split('/')), { recursive: true });
