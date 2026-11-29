@@ -602,8 +602,9 @@ std::string GbListSection(bool sound, std::vector<GbMod> &out, bool &net)
 	for (const GbMod &m : out) seen.insert(m.id);
 	for (int page = 1; page <= 40; page++) {
 		Json j;
+		// Without a sort, GameBanana's index leaves out the newest mods until it ranks them; the list is sorted here anyway.
 		const std::string url = std::string(GbApiBase()) + (sound ? "/Sound" : "/Mod") + "/Index?_nPerpage=50&_nPage=" + std::to_string(page) +
-			"&_aFilters%5BGeneric_Game%5D=" + GbGame();
+			"&_sSort=Generic_Newest&_aFilters%5BGeneric_Game%5D=" + GbGame();
 		bool usedNet = false;
 		const std::string err = HttpGetJsonCached(url, kListTtl, j, net, &usedNet);
 		if (usedNet) net = true;
