@@ -256,6 +256,10 @@ void DoAction(int action, int arg)
 			SteamSendChat(g_s.chatInput);
 			g_s.chatInput.clear();
 		}
+		else if (!g_s.chatInput.empty() && g_s.lan && GameRoomActive()) {
+			GameRoomSendChat(g_s.player, g_s.chatInput);
+			g_s.chatInput.clear();
+		}
 		break;
 	case kInvite:
 		if (RoomHasNoSeat(g_s)) {

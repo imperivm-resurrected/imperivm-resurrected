@@ -178,6 +178,15 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		if (g_s.view == kViewList && !g_s.game.active) FollowSelectedRoom();
 		g_s.room = SteamCurrentRoom();
 		if (g_s.room.id) g_s.lan = false;
+		else if (g_s.lan && GameRoomActive()) {
+			for (const GameRoomChatLine &l : GameRoomChat(g_s.room.chatSerial)) {
+				OnlineChatLine c;
+				c.who = l.who;
+				c.text = l.text;
+				c.minute = l.minute;
+				g_s.room.chat.push_back(c);
+			}
+		}
 		SyncTick();
 		if (LeagueModsPrepReady()) {
 			// The game restarts for the league's mods only when that cuts nothing off: no room, search, match or tournament game on.

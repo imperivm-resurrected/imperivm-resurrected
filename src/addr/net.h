@@ -39,6 +39,7 @@ inline constexpr uintptr_t kReplaySettings = 0x0058d340;
 inline constexpr uintptr_t kReplayCtor = 0x0058d450;
 inline constexpr uintptr_t kReplayDtor = 0x0058d470;
 inline constexpr uintptr_t kReplaySerialize = 0x0058d8c0;
+inline constexpr uintptr_t kShellSendChat = 0x0064c460;
 inline constexpr uintptr_t kSendPlayerInfo = 0x0064c8c0;
 inline constexpr uintptr_t kBroadcastGameDesc = 0x0064c990;
 inline constexpr uintptr_t kAddFoundGame = 0x0064d090;

@@ -41,6 +41,8 @@
 #include "core/uiport.h"
 #include "core/winpath.h"
 
+void GameRoomChatClear();
+
 namespace {
 const unsigned kMsgClick = 0x12345604;
 
@@ -1036,6 +1038,7 @@ void __fastcall HookOnShow(void *dlg)
 		g_countdown.clock.Reset();
 	}
 	g_dlg = dlg;
+	GameRoomChatClear();
 	g_optionsLogged = false;
 	g_optionsSeenFor = nullptr;
 	g_optionsRestoredFor = nullptr;
@@ -1604,9 +1607,109 @@ void __fastcall HookRefreshOptions(void *room)
 
 }
 
+namespace {
+// A local network room has no Steam lobby: its chat is the game's own, which CNGameShell sends to the other players and the
+// network callback shows with PostChatAsSlot (CNGameShellUiCallback, event 5), in a chat the mod's interface hides.
+typedef void *(__fastcall *ShellSendChat_t)(void *shell, void *edx, const char *text, int to, int length);
+typedef void(__fastcall *PostChatAsSlot_t)(void *dlg, void *edx, int slot, const char *text);
+PostChatAsSlot_t g_origPostChat = nullptr;
+std::mutex g_chatLock;
+std::vector<GameRoomChatLine> g_chatLines;
+uint32_t g_chatSerial = 0;
+std::deque<std::pair<std::string, DWORD>> g_chatSent;
+const size_t kChatMax = 200;
+
+int LocalMinute()
+{
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	return t.wHour * 60 + t.wMinute;
+}
+
+void AddChatLine(const std::string &who, const std::string &text)
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	g_chatLines.push_back({who, text, LocalMinute()});
+	g_chatSerial++;
+	if (g_chatLines.size() > 300) g_chatLines.erase(g_chatLines.begin());
+}
+
+// The name of the slot's player, as PostChatAsSlot reads it: the shell's player record of the slot's id (0x21 bytes each).
+const char *ChatSlotName(void *dlg, int slot)
+{
+	__try {
+		char *shell = *reinterpret_cast<char **>(static_cast<char *>(dlg) + 0x8228);
+		if (!shell || slot < 0 || slot > 7) return nullptr;
+		const int id = *(static_cast<char *>(dlg) + 0xa0 + slot);
+		char *record = *reinterpret_cast<char **>(shell + 8) + id * 0x21;
+		if (!*reinterpret_cast<int *>(record + 4)) return nullptr;
+		return *reinterpret_cast<const char **>(record);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return nullptr;
+	}
+}
+
+void __fastcall HookPostChat(void *dlg, void *edx, int slot, const char *text)
+{
+	g_origPostChat(dlg, edx, slot, text);
+	if (dlg != g_dlg || !text || !*text) return;
+	const char *name = ChatSlotName(dlg, slot);
+	const std::string line(text, strnlen(text, kChatMax));
+	{
+		std::lock_guard<std::mutex> lock(g_chatLock);
+		const DWORD now = GetTickCount();
+		while (!g_chatSent.empty() && now - g_chatSent.front().second > 5000) g_chatSent.pop_front();
+		for (auto it = g_chatSent.begin(); it != g_chatSent.end(); ++it) {
+			if (it->first != line) continue;
+			g_chatSent.erase(it);
+			return;
+		}
+	}
+	AddChatLine(name ? name : "?", line);
+}
+}
+
+void GameRoomSendChat(const std::string &who, const std::string &text)
+{
+	if (text.empty()) return;
+	const std::string line = text.substr(0, kChatMax);
+	AddChatLine(who, line);
+	{
+		std::lock_guard<std::mutex> lock(g_chatLock);
+		g_chatSent.push_back({line, GetTickCount()});
+	}
+	Queue([line] {
+		if (!g_dlg) return;
+		void *shell = *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
+		if (!shell) {
+			LogW("room", "chat: no network game to send it through");
+			return;
+		}
+		// To all players (0xffff); the length 0xffff makes the game count it.
+		reinterpret_cast<ShellSendChat_t>(addr::kShellSendChat)(shell, nullptr, line.c_str(), 0xffff, 0xffff);
+	});
+}
+
+void GameRoomChatClear()
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	g_chatLines.clear();
+	g_chatSent.clear();
+	g_chatSerial++;
+}
+
+std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial)
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	serial = g_chatSerial;
+	return g_chatLines;
+}
+
 void GameRoomInstall(bool knownExe)
 {
 	if (!knownExe) return;
+	if (!HookFunction(addr::kPostChatAsSlot, &HookPostChat, &g_origPostChat)) LogW("room", "chat: local network rooms cannot show the chat");
 	const bool ok = HookFunction(addr::kMpGameOnShow, &HookOnShow, &g_origOnShow) &&
 		HookFunction(addr::kMpGameDtor, &HookDtor, &g_origDtor) &&
 		HookFunction(addr::kPickerOnShow, &HookPickerOnShow, &g_origPickerOnShow) &&

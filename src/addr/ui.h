@@ -62,6 +62,7 @@ inline constexpr uintptr_t kGetLocalSlot = 0x006d97d0;
 inline constexpr uintptr_t kIsHostOrOffline = 0x006d98b0;
 inline constexpr uintptr_t kPublishGameOptions = 0x006d9ba0;
 inline constexpr uintptr_t kGetSlotInfo = 0x006d9f20;
+inline constexpr uintptr_t kPostChatAsSlot = 0x006da070;
 inline constexpr uintptr_t kUpdatePlayerCounts = 0x006da190;
 inline constexpr uintptr_t kFindFreeColor = 0x006da450;
 inline constexpr uintptr_t kUpdateSlotRow = 0x006da4e0;

@@ -173,6 +173,14 @@ void GameRoomSwapSlots(int a, int b);
 // room list, the players, the spectator room and the Steam/Discord presence show; in a local network game, the name the
 // host announces to the LAN browsers (63 bytes at most).
 void GameRoomRename(const std::string &name);
+// The chat of a local network room, which has no Steam lobby: it goes through the game's own room (CNGameShell).
+struct GameRoomChatLine {
+	std::string who, text;
+	int minute = 0;
+};
+void GameRoomSendChat(const std::string &who, const std::string &text);
+// The lines of the open room; `serial` grows with each new one.
+std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial);
 void GameRoomUseOnlineName(const std::string &name);
 void GameRoomRestoreProfileName();
 bool GameRoomOnlineNameActive();
