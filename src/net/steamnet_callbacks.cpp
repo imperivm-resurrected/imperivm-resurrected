@@ -11,6 +11,7 @@
 #include "core/league.h"
 #include "core/log.h"
 #include "mods/mods.h"
+#include "hooks/displaymode.h"
 #include "hooks/dmshim.h"
 #include "net/modlist.h"
 #include "net/nettune.h"
@@ -370,6 +371,9 @@ void OnCallback(int id, const void *data)
 	case SteamServersDisconnected_t::k_iCallback:
 		LogW("steam", "this computer lost the connection to the Steam servers (result %d)",
 			static_cast<int>(static_cast<const SteamServersDisconnected_t *>(data)->m_eResult));
+		break;
+	case GameOverlayActivated_t::k_iCallback:
+		DisplaySetSteamOverlay(static_cast<const GameOverlayActivated_t *>(data)->m_bActive != 0);
 		break;
 	case SteamServersConnected_t::k_iCallback:
 		LogI("steam", "this computer is connected to the Steam servers");

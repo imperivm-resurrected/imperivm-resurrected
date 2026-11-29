@@ -5,6 +5,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -43,6 +44,8 @@ GetClientRect_t g_origGetClientRect = nullptr;
 GetCursorPos_t g_origGetCursorPos = nullptr;
 ClipCursor_t g_origClipCursor = nullptr;
 bool g_gameClips = false;
+// Steam's overlay is open over the game: the cursor is its, free of any clip, until it closes.
+std::atomic<bool> g_steamOverlay{false};
 bool (*g_windowCursorActive)() = nullptr;
 bool g_windowCursorClipped = false;
 RECT g_windowCursorArea = {};
@@ -565,9 +568,25 @@ int __fastcall HookCurrentModeIndex(void *os, void *edx)
 	return static_cast<int>(g_modes.size()) * (g_realHas16 ? 1 : 2) + 1;
 }
 
+// The hooks are on user32 for the whole process, and Steam's overlay calls them too: the sizes and the cursor of the game's picture
+// put its page in a corner and its clicks out of place, and the game's clip kept the cursor from it. It is answered as Windows does.
+bool FromSteamOverlay(void *ret)
+{
+	static std::atomic<HMODULE> overlay{nullptr};
+	HMODULE known = overlay.load();
+	if (!known) {
+		known = GetModuleHandleW(L"gameoverlayrenderer.dll");
+		if (!known) return false;
+		overlay.store(known);
+	}
+	HMODULE from = nullptr;
+	return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(ret), &from) &&
+		from == known;
+}
+
 int WINAPI HookGetSystemMetrics(int index)
 {
-	if (g_faking) {
+	if (g_faking && !FromSteamOverlay(_ReturnAddress())) {
 		if (index == SM_CXSCREEN) return g_logW;
 		if (index == SM_CYSCREEN) return g_logH;
 	}
@@ -597,7 +616,7 @@ BOOL WINAPI HookMoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL repaint)
 
 BOOL WINAPI HookGetClientRect(HWND hwnd, LPRECT rc)
 {
-	if (rc && hwnd == g_gameWnd && Scaling()) {
+	if (rc && hwnd == g_gameWnd && Scaling() && !FromSteamOverlay(_ReturnAddress())) {
 		rc->left = rc->top = 0;
 		rc->right = g_logW;
 		rc->bottom = g_logH;
@@ -609,7 +628,7 @@ BOOL WINAPI HookGetClientRect(HWND hwnd, LPRECT rc)
 BOOL WINAPI HookGetCursorPos(LPPOINT pt)
 {
 	BOOL ok = g_origGetCursorPos(pt);
-	if (ok && Scaling()) {
+	if (ok && Scaling() && !FromSteamOverlay(_ReturnAddress())) {
 		POINT origin = {0, 0};
 		ClientToScreen(g_gameWnd, &origin);
 		int x = pt->x - origin.x, y = pt->y - origin.y;
@@ -649,7 +668,7 @@ void TrapCursor(const RECT *asked, bool active)
 		DisplayRefreshWindowCursor();
 		return;
 	}
-	if (!g_gameWnd || !GetConfig().trapMouse || (!active && GetForegroundWindow() != g_gameWnd) || IsIconic(g_gameWnd)) {
+	if (!g_gameWnd || !GetConfig().trapMouse || g_steamOverlay || (!active && GetForegroundWindow() != g_gameWnd) || IsIconic(g_gameWnd)) {
 		g_origClipCursor(nullptr);
 		return;
 	}
@@ -671,6 +690,7 @@ void TrapCursor(const RECT *asked, bool active)
 
 BOOL WINAPI HookClipCursor(const RECT *rc)
 {
+	if (FromSteamOverlay(_ReturnAddress())) return g_origClipCursor(rc);
 	g_gameClips = rc != nullptr;
 	if (Windowed()) {
 		DisplayRefreshWindowCursor();
@@ -916,7 +936,7 @@ void DisplaySetWindowCursorCheck(bool (*active)())
 
 void DisplayRefreshWindowCursor()
 {
-	if (!Windowed() || !g_gameWnd || !GetConfig().trapMouse || g_dragging || g_holdResize || IsIconic(g_gameWnd) ||
+	if (!Windowed() || !g_gameWnd || !GetConfig().trapMouse || g_steamOverlay || g_dragging || g_holdResize || IsIconic(g_gameWnd) ||
 		GetForegroundWindow() != g_gameWnd || !g_windowCursorActive || !g_windowCursorActive()) {
 		ReleaseWindowCursor();
 		return;
@@ -939,6 +959,18 @@ void DisplayRefreshWindowCursor()
 LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	return CallWindowProcA(g_gameWndProc, hwnd, msg, wp, lp);
+}
+
+void DisplaySetSteamOverlay(bool open)
+{
+	if (g_steamOverlay.exchange(open) == open) return;
+	LogI("display", "Steam's overlay %s", open ? "open: the cursor is let go" : "closed");
+	if (open) {
+		ReleaseWindowCursor();
+		g_origClipCursor(nullptr);
+	}
+	else if (Windowed()) DisplayRefreshWindowCursor();
+	else if (g_gameClips) TrapCursor(nullptr, false);
 }
 
 bool DisplayIsWindowed()

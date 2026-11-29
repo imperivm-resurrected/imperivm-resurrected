@@ -33,6 +33,8 @@ void DisplaySetWindowHandler(DisplayWindowHandler handler);
 LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 bool DisplayIsWindowed();
+// Steam's overlay opened or closed over the game: while it is open the game does not hold the cursor.
+void DisplaySetSteamOverlay(bool open);
 
 std::vector<std::string> DisplayMonitorLabels();
 
