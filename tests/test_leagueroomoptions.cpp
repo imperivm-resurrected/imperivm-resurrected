@@ -110,8 +110,11 @@ void TheRankedSeasonsSettingsAreTheRequest()
 	s.cheats = 0;
 	s.timers = 0;
 	s.diplomacy = "locked";
+	s.gameType = "[cm] competitive conquest";
 	const LeagueRoomOptions o = LeagueRoomOptionsFor(LeagueRoomRequestOf(s));
 	CHECK(o.preset == LeagueRoomPreset::Classic);
+	// The season names the game type: the room takes it from the content.
+	CHECK_EQ(o.gameTypeKey, std::string("[cm] competitive conquest"));
 	CHECK(!o.fog);
 	CHECK(o.explored);
 	CHECK(o.hideCivs);
@@ -122,6 +125,7 @@ void TheRankedSeasonsSettingsAreTheRequest()
 	// A season that says nothing: the competitive room.
 	const LeagueRoomOptions none = LeagueRoomOptionsFor(LeagueRoomRequestOf(LeagueRoomSettings()));
 	CHECK(none.preset == LeagueRoomPreset::Competitive);
+	CHECK(none.gameTypeKey.empty());
 	CHECK(!none.hideCivs);
 	CHECK(none.timers);
 }

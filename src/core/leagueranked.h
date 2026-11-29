@@ -22,6 +22,8 @@ struct LeagueRoomSettings {
 	// The respawn timers of the big map: 0 forbidden, 1 allowed, -1 not said (allowed).
 	int timers = -1;
 	std::string diplomacy;
+	// The game type by its key in the game's texts ("[cm] competitive conquest", a mode of the season's content); empty: elimination.
+	std::string gameType;
 	// Seconds of delay for spectators; 0 without them, -1 when not said.
 	int specDelay = -1;
 	int pauseCount = -1, pauseSeconds = -1;

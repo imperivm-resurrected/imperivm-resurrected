@@ -41,7 +41,6 @@ struct LeagueRoomOptions {
 	int gameType = 0;
 	// The game type wanted by its key in game.loc.xml (shown in each player's language); gameType when the room's content lacks it.
 	std::string gameTypeKey;
-	static constexpr const char *kRankedGameType = "[cm] competitive conquest";
 	// 0x1003, the first item; elimination has none.
 	int limit = 0;
 	// 0x10a7 off when true; 0x1007 off when true; 0x1008.

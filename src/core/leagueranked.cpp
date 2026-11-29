@@ -193,6 +193,7 @@ LeagueRoomSettings LeagueParseRoomSettings(const Json *v)
 	s.cheats = v->GetFlag("cheats");
 	s.timers = v->GetFlag("timers");
 	s.diplomacy = Lower(v->GetString("diplomacy"));
+	s.gameType = v->GetString("gameType");
 	if (const Json *d = v->Get("specDelay"); d && d->type == Json::Number) s.specDelay = std::max(0, static_cast<int>(d->num));
 	else if (const Json *off = v->Get("spectators"); off && off->type == Json::Bool && !off->b) s.specDelay = 0;
 	if (const Json *p = v->Get("pauses"); p && p->type == Json::Object) {

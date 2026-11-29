@@ -31,7 +31,7 @@ void Season()
 		"theme":"beta","startsAt":1000,"endsAt":86401000,"beta":true,"active":true,"queues":["1v1"],"contentKey":null,
 		"maps":[{"name":"mediterranean","type":"random","size":"small"},{"name":"continent","type":"random","size":"small"}],
 		"settings":{"preset":"competitive","hideCivs":true,"specDelay":120,"fog":true,"explored":false,"diplomacy":"locked","cheats":false,
-		"pauses":{"count":3,"totalSec":180}},"tiers":[{"id":"recruit","name":"Recruit","from":0}],"newMaps":["Coastal","Island"]})"),
+		"gameType":"[cm] competitive conquest","pauses":{"count":3,"totalSec":180}},"tiers":[{"id":"recruit","name":"Recruit","from":0}],"newMaps":["Coastal","Island"]})"),
 		s));
 	CHECK_EQ(s.number, 0);
 	CHECK(s.newMaps.size() == 2 && s.newMaps[1] == "Island");
@@ -52,6 +52,7 @@ void Season()
 	CHECK_EQ(s.settings.cheats, 0);
 	CHECK_EQ(s.settings.specDelay, 120);
 	CHECK_EQ(s.settings.diplomacy, std::string("locked"));
+	CHECK_EQ(s.settings.gameType, std::string("[cm] competitive conquest"));
 	CHECK_EQ(s.settings.pauseCount, 3);
 	CHECK_EQ(s.settings.pauseSeconds, 180);
 	// What the server leaves out stays unknown.

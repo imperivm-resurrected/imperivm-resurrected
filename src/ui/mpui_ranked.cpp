@@ -194,10 +194,8 @@ bool ApplySettings(const LeagueMatchTicket &t)
 {
 	GameRoomSnapshot g = GameRoomGet();
 	if (!g.active || !g.host || !g.online || g.busy) return false;
-	// Ranked is played in the Community Mod's competitive conquest; elimination where the season's content lacks it. Cups keep theirs.
-	LeagueRoomOptions want = LeagueRoomOptionsFor(LeagueRoomRequestOf(t.settings));
-	want.gameTypeKey = LeagueRoomOptions::kRankedGameType;
-	bool held = LeagueRoomApply(want, g, g_s.room.id, "ranked");
+	// The game type is the season's (gameType in its settings): elimination when it names none, or one the room's content lacks.
+	bool held = LeagueRoomApply(LeagueRoomOptionsFor(LeagueRoomRequestOf(t.settings)), g, g_s.room.id, "ranked");
 	// The type first: the sizes the game offers depend on it.
 	if (!t.map.name.empty()) held = SetMapItem(g, kOptMapType, t.map.name) && held;
 	if (!t.map.size.empty()) held = SetMapItem(g, kOptMapSize, t.map.size) && held;

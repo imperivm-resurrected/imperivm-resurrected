@@ -129,7 +129,7 @@ std::vector<Step> Needed(const LeagueRoomOptions &want, const GameRoomSnapshot &
 	};
 	{
 		const GameRoomOption *o = FindOption(g, kOptGameType);
-		const int byKey = o && !want.gameTypeKey.empty() ? LeagueRoomItemFor(o->items, o->itemDisabled, KeyWords(want.gameTypeKey)) : -1;
+		const int byKey = o && !want.gameTypeKey.empty() ? LeagueRoomItemFor(o->items, o->itemDisabled, KeyWords(LangGameTextKeyOfWords(want.gameTypeKey))) : -1;
 		combo(kOptGameType, byKey >= 0 ? byKey : want.gameType);
 	}
 	if (!out.empty()) return out;

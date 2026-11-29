@@ -31,6 +31,7 @@ LeagueRoomRequest LeagueRoomRequestOf(const LeagueRoomSettings &s)
 	r.cheats = s.cheats;
 	r.timers = s.timers;
 	r.diplomacy = s.diplomacy;
+	r.gameTypeKey = s.gameType;
 	return r;
 }
 
