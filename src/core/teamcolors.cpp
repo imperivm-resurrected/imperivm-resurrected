@@ -97,3 +97,22 @@ std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamCo
 	}
 	return out;
 }
+
+std::array<uint32_t, kTeamColorSlots> TeamShadesFor(const int (&team)[kTeamColorSlots], const bool (&used)[kTeamColorSlots])
+{
+	static const uint32_t kShades[4][4] = {
+		{0xe02020, 0x7a0a0a, 0xff8a8a, 0xb04848},
+		{0x2060f0, 0x0a2470, 0x8ab4ff, 0x4878b8},
+		{0x20b040, 0x0a5a18, 0x90ee90, 0x3c7848},
+		{0xf0d020, 0x8a7000, 0xfff0a0, 0xc0a848},
+	};
+	std::array<uint32_t, kTeamColorSlots> out;
+	out.fill(0);
+	int count[4] = {};
+	for (int i = 0; i < kTeamColorSlots; i++) {
+		if (!used[i] || team[i] < 1 || team[i] > 4) continue;
+		const int t = team[i] - 1;
+		out[i] = kShades[t][count[t]++ % 4];
+	}
+	return out;
+}

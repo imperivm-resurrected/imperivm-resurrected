@@ -414,9 +414,21 @@ void CustomColorsStep(State &st, const GameRoomSnapshot &g)
 			if (rgb && CloserSlot(st, g, slot, rgb) >= 0) continue;
 			st.customColors[slot] = rgb;
 		}
-		// A slot left empty, or under the team colours, has the game's colour again.
-		for (int i = 0; i < 8; i++) {
-			if (!g.slots[i].used || TeamColorsOn(st, g)) st.customColors[i] = 0;
+		// A slot left empty has the game's colour again; under the team colours each player shows a shade of their team's colour.
+		if (TeamColorsOn(st, g)) {
+			int team[kTeamColorSlots] = {};
+			bool used[kTeamColorSlots] = {};
+			for (int i = 0; i < kTeamColorSlots; i++) {
+				used[i] = g.slots[i].used && (g.slots[i].type == 1 || g.slots[i].type == 3);
+				team[i] = g.slots[i].team >= 1 && g.slots[i].team <= 4 ? g.slots[i].team : 0;
+			}
+			const std::array<uint32_t, kTeamColorSlots> shades = TeamShadesFor(team, used);
+			for (int i = 0; i < kTeamColorSlots; i++) st.customColors[i] = shades[i];
+		}
+		else {
+			for (int i = 0; i < 8; i++) {
+				if (!g.slots[i].used) st.customColors[i] = 0;
+			}
 		}
 		if (g.online && st.room.id) {
 			std::string text;

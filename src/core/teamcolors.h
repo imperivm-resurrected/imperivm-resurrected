@@ -13,3 +13,7 @@ constexpr int kTeamColorPalette = 12, kTeamColorSlots = 8;
 // or 0, `used[i]` whether slot i has a player. The palette index of each used slot, all different; -1 for the others.
 std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamColorPalette], const int (&team)[kTeamColorSlots],
 	const bool (&used)[kTeamColorSlots]);
+// The colour each player shows under "Team colours" (0xRRGGBB, the room's own colours over the palette's): shades of their team's colour,
+// in the order of the slots (the brightest first, then a dark one, a light one and one in between), so that a team reads as one colour and
+// each of its players is still told apart. 0 for a slot without a team or a player: it keeps the palette's.
+std::array<uint32_t, kTeamColorSlots> TeamShadesFor(const int (&team)[kTeamColorSlots], const bool (&used)[kTeamColorSlots]);

@@ -92,8 +92,50 @@ void CommunityModPalette()
 
 }
 
+// Weighted as the room weighs two colours a player picks (game/roomcolors.cpp): shades of one team must not be too close for it.
+bool FarEnough(uint32_t a, uint32_t b)
+{
+	const int dr = static_cast<int>((a >> 16) & 0xff) - static_cast<int>((b >> 16) & 0xff);
+	const int dg = static_cast<int>((a >> 8) & 0xff) - static_cast<int>((b >> 8) & 0xff);
+	const int db = static_cast<int>(a & 0xff) - static_cast<int>(b & 0xff);
+	return 2 * dr * dr + 4 * dg * dg + 3 * db * db >= 3 * 60 * 60;
+}
+
+void ShadesOfEachTeam()
+{
+	const int team[kTeamColorSlots] = {1, 1, 1, 1, 2, 2, 0, 3};
+	const bool used[kTeamColorSlots] = {true, true, true, true, true, true, true, false};
+	const auto out = TeamShadesFor(team, used);
+	// Without a team or a player: the palette's colour.
+	CHECK_EQ(out[6], 0u);
+	CHECK_EQ(out[7], 0u);
+	// The four of team 1 are reds, all of them told apart; team 2 is blue.
+	for (int i = 0; i < 4; i++) {
+		CHECK(((out[i] >> 16) & 0xff) > (out[i] & 0xff));
+		for (int j = i + 1; j < 4; j++) CHECK(FarEnough(out[i], out[j]));
+	}
+	CHECK((out[4] & 0xff) > ((out[4] >> 16) & 0xff));
+	CHECK(FarEnough(out[4], out[5]));
+	// Every shade of every team against every other.
+	int all[kTeamColorSlots] = {1, 1, 1, 1, 2, 2, 2, 2};
+	const bool full[kTeamColorSlots] = {true, true, true, true, true, true, true, true};
+	for (int a = 1; a <= 4; a++) {
+		for (int b = 1; b <= 4; b++) {
+			for (int i = 0; i < 4; i++) all[i] = a;
+			for (int i = 4; i < 8; i++) all[i] = b;
+			const auto s = TeamShadesFor(all, full);
+			for (int i = 0; i < kTeamColorSlots; i++) {
+				for (int j = i + 1; j < kTeamColorSlots; j++) {
+					if (a != b || (i < 4) == (j < 4)) CHECK(s[i] == s[j] || FarEnough(s[i], s[j]));
+				}
+			}
+		}
+	}
+}
+
 int main()
 {
+	ShadesOfEachTeam();
 	FourAgainstFour();
 	FourTeams();
 	WithoutTeamsAndEmptySlots();
