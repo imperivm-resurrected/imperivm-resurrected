@@ -22,12 +22,12 @@ namespace {
 
 // Laid out in pixels of a 1920x1080 screen and scaled with its height.
 constexpr int kLeft = 80, kLogoTop = 64, kIsoW = 212, kLogoGap = 32, kLogoW = 620, kTaglineGap = 16, kTaglineH = 18;
-// The list under the logo, with a group's rows open under its row: the eight rows and the five of Single-player end some 60 px over the
-// bottom, clear of the Discord icon in the corner.
-constexpr int kListTop = 320, kRowH = 60, kListFont = 50, kChevronGap = 14, kChevronW = 24;
-constexpr int kSubIndent = 44, kSubGuide = 14, kSubRowH = 42, kSubFont = 30, kSubEnd = 10;
-// A group opens pushing down the rows under it while its own fade in one after another, and closes the same way back.
-constexpr int kOpenMs = 240, kStaggerMs = 35, kCloseMs = 160;
+// The list fills the height under the logo: eight rows end some 150 px over the bottom, clear of the corner's icons.
+constexpr int kListTop = 372, kRowH = 70, kListFont = 58, kChevronGap = 16, kChevronW = 26;
+// A group's rows open beside the list, behind a thin line, the first level with the group's row and clear of the rows they stand by.
+constexpr int kLineGap = 48, kSubGap = 30, kSubRowH = 42, kSubFont = 30;
+// They slide in from the left one after another, and close fading out.
+constexpr int kOpenMs = 220, kStaggerMs = 35, kCloseMs = 140, kSlide = 24;
 const char kChevron[] = "\xE2\x80\xBA";
 
 struct ScaledPicture {
@@ -141,9 +141,9 @@ void EnsureMenuFonts(float s)
 }
 
 struct Layout {
-	// How wide every row is, a group's rows included, and the region the menu paints.
-	int rowW = 0, regionW = 0;
-	std::vector<int> labelW;
+	// Each row's label and how far it reaches with its chevron; the widest row of the groups; the region the menu paints.
+	std::vector<int> labelW, rowW;
+	int subW = 0, regionW = 0;
 };
 
 float Clamp01(float t)
@@ -200,36 +200,34 @@ Layout Measure(const View &v, float s)
 	int widest = 0;
 	for (const Item &item : v.main) {
 		l.labelW.push_back(m.CapsWidth(item.label));
-		widest = std::max(widest, l.labelW.back() + kChevronGap + kChevronW);
+		l.rowW.push_back(l.labelW.back() + kChevronGap + kChevronW);
+		widest = std::max(widest, l.rowW.back());
 	}
 	SelectObject(g_measure, g_f.sub);
 	for (const std::vector<Item> *rows : {&v.subSingle, &v.subMulti}) {
-		for (const Item &item : *rows) widest = std::max(widest, kSubIndent + m.CapsWidth(item.label) + kChevronGap + kChevronW);
+		for (const Item &item : *rows) l.subW = std::max(l.subW, m.CapsWidth(item.label) + kChevronGap + kChevronW);
 	}
-	l.rowW = widest + 24;
-	l.regionW = std::max(kLeft + l.rowW + 24, kLeft + kIsoW + kLogoGap + kLogoW + 24);
+	l.regionW = std::max(kLeft + widest + kLineGap + kSubGap + l.subW + kSlide + 24, kLeft + kIsoW + kLogoGap + kLogoW + 24);
 	return l;
 }
 
-const std::vector<Item> &RowsOf(const View &v, int group)
-{
-	return group == kGroupMulti ? v.subMulti : v.subSingle;
-}
+// Where a group's rows stand: the first level with the group's row, and their line clear of every row of the list beside them.
+struct Flyout {
+	int top = 0, line = 0;
+};
 
-int RowsHeight(const std::vector<Item> &rows)
+Flyout Place(const View &v, const Layout &l, int row, int count)
 {
-	return rows.empty() ? 0 : static_cast<int>(rows.size()) * kSubRowH + kSubEnd;
-}
-
-// How much of a group's rows show, from 0 to 1: the open one's, and the one that closed as another opened.
-float OpenShare(const View &v, int group, unsigned now)
-{
-	if (group == v.openGroup) {
-		const float since = v.subChangedAt ? static_cast<float>(now - v.subChangedAt) : 1e9f;
-		return v.subOpen ? EaseOut(Clamp01(since / kOpenMs)) : 1.0f - EaseOut(Clamp01(since / kCloseMs));
+	Flyout f;
+	f.top = kListTop + row * kRowH + (kRowH - kSubRowH) / 2;
+	const int bottom = f.top + count * kSubRowH;
+	int reach = 0;
+	for (int i = 0; i < static_cast<int>(v.main.size()); i++) {
+		const int y = kListTop + i * kRowH;
+		if (y < bottom && y + kRowH > f.top) reach = std::max(reach, l.rowW[i]);
 	}
-	if (group == v.prevGroup && v.prevClosedAt) return 1.0f - EaseOut(Clamp01(static_cast<float>(now - v.prevClosedAt) / kCloseMs));
-	return 0.0f;
+	f.line = kLeft + reach + kLineGap;
+	return f;
 }
 
 int HotIndex(const Painter &p, const View &v, int keyboardIndex, int x, int top, int w, int rowH, int count)
@@ -253,61 +251,22 @@ void PaintLogo(Painter &p, const View &v)
 	p.TextCaps(logoX, logoY + logoH + kTaglineGap, kLogoW, kTaglineH, v.tagline, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 4);
 }
 
-// A group's rows under its row, from `top`, with `share` of their height shown: indented behind a thin line, the one under the pointer
-// (or the keys) white with the red chevron. Opening, they fade in one after another; closing, all together.
-void PaintGroupRows(Painter &p, const View &v, const Layout &l, int group, int top, float share, unsigned now)
-{
-	const std::vector<Item> &rows = RowsOf(v, group);
-	const int count = static_cast<int>(rows.size()), shownH = static_cast<int>(RowsHeight(rows) * share + 0.5f);
-	if (shownH <= 0) return;
-	const bool current = group == v.openGroup && v.subOpen;
-	const float since = current && v.subChangedAt ? static_cast<float>(now - v.subChangedAt) : 1e9f;
-	auto alpha = [&](int i) { return current ? EaseOut(Clamp01((since - i * kStaggerMs) / kOpenMs)) : share; };
-	const int hot = current ? HotIndex(p, v, v.focusSub, kLeft, top, l.rowW, kSubRowH, count) : -1;
-	const int x = kLeft + kSubIndent, textW = l.rowW - kSubIndent;
-	p.Clip(kLeft, top, l.rowW, shownH);
-	Faded(p, kLeft + kSubGuide, top, 1, count * kSubRowH, alpha(0), [&] { p.Fill(kLeft + kSubGuide, top + 6, 1, count * kSubRowH - 12, pal::lineStrong); });
-	for (int i = 0; i < count; i++) {
-		const Item &item = rows[i];
-		const int y = top + i * kSubRowH;
-		const bool lit = item.enabled && i == hot;
-		Faded(p, x, y, textW, kSubRowH, alpha(i), [&] {
-			SelectObject(p.dc, g_f.sub);
-			p.TextCaps(x, y, textW - kChevronGap - kChevronW, kSubRowH, item.label, !item.enabled ? pal::disabled : lit ? pal::text : pal::textDim);
-			if (lit) p.Text(x + p.CapsWidth(item.label) + kChevronGap, y, kChevronW + 8, kSubRowH, kChevron, pal::redText);
-		});
-		if (item.enabled && current && v.interactive && y + kSubRowH <= top + shownH) p.AddHit(kLeft, y, l.rowW, kSubRowH, kActSub, i);
-	}
-	p.Unclip();
-}
-
-void PaintList(Painter &p, const View &v, const Layout &l, unsigned now)
+void PaintList(Painter &p, const View &v, const Layout &l)
 {
 	const int count = static_cast<int>(v.main.size());
-	// Each row sits under the rows of the groups open above it.
-	std::vector<int> rowY(count);
-	std::vector<float> share(count, 0.0f);
-	for (int i = 0, y = kListTop; i < count; i++) {
-		rowY[i] = y;
-		y += kRowH;
-		if (IsGroup(v.main[i].id)) {
-			share[i] = OpenShare(v, v.main[i].id, now);
-			y += static_cast<int>(RowsHeight(RowsOf(v, v.main[i].id)) * share[i] + 0.5f);
-		}
-	}
 	int hot = -1;
 	if (v.interactive && v.keyboard) hot = v.subOpen && v.focusSub >= 0 ? -1 : v.focusMain;
 	else if (v.interactive) {
 		for (int i = 0; i < count; i++) {
-			if (p.Hover(kLeft, rowY[i], l.rowW, kRowH, v.mouseX, v.mouseY)) hot = i;
+			if (p.Hover(kLeft, kListTop + i * kRowH, l.rowW[i] + 16, kRowH, v.mouseX, v.mouseY)) hot = i;
 		}
 	}
 	for (int i = 0; i < count; i++) {
 		const Item &item = v.main[i];
-		const int y = rowY[i];
+		const int y = kListTop + i * kRowH;
 		const bool open = IsGroup(item.id) && item.id == v.openGroup && v.subOpen, lit = item.enabled && (open || i == hot);
 		SelectObject(p.dc, g_f.list);
-		p.TextCaps(kLeft, y, l.rowW, kRowH, item.label, !item.enabled ? pal::disabled : lit ? pal::text : pal::textDim);
+		p.TextCaps(kLeft, y, l.rowW[i], kRowH, item.label, !item.enabled ? pal::disabled : lit ? pal::text : pal::textDim);
 		const int after = kLeft + l.labelW[i] + kChevronGap;
 		if (open) p.Text(after, y, kChevronW + 8, kRowH, kChevron, pal::redText);
 		if (item.badge > 0) {
@@ -316,8 +275,43 @@ void PaintList(Painter &p, const View &v, const Layout &l, unsigned now)
 			p.Font(4);
 			p.Text(after + dot + 7, y, 48, kRowH, std::to_string(item.badge), pal::redText);
 		}
-		if (item.enabled && v.interactive) p.AddHit(kLeft, y, l.rowW, kRowH, kActMain, i);
-		if (share[i] > 0.0f) PaintGroupRows(p, v, l, item.id, y + kRowH, share[i], now);
+		if (item.enabled && v.interactive) p.AddHit(kLeft, y, l.rowW[i] + 16, kRowH, kActMain, i);
+	}
+}
+
+// The open group's rows beside the list, behind a thin line that grows down with them: the one under the pointer (or the keys) white with
+// the red chevron. `since`: milliseconds since the group opened or closed.
+void PaintSubmenu(Painter &p, const View &v, const Layout &l, unsigned since)
+{
+	int row = -1;
+	for (size_t i = 0; i < v.main.size(); i++) {
+		if (v.main[i].id == v.openGroup) row = static_cast<int>(i);
+	}
+	const int count = static_cast<int>(v.sub.size());
+	if (row < 0 || !count) return;
+	const Flyout f = Place(v, l, row, count);
+	const int x0 = f.line + kSubGap, h = count * kSubRowH;
+	const float closing = 1.0f - Clamp01(static_cast<float>(since) / kCloseMs);
+	auto shown = [&](int i) { return v.subOpen ? EaseOut(Clamp01((static_cast<float>(since) - i * kStaggerMs) / kOpenMs)) : closing; };
+	auto slide = [&](float t) { return v.subOpen ? static_cast<int>((1.0f - t) * kSlide + 0.5f) : 0; };
+	const float grow = v.subOpen ? EaseOut(Clamp01(static_cast<float>(since) / (kOpenMs + (count - 1) * kStaggerMs))) : 1.0f;
+	const int lineH = static_cast<int>((h - 12) * grow + 0.5f);
+	Faded(p, f.line, f.top + 6, 1, h - 12, v.subOpen ? 1.0f : closing, [&] { p.Fill(f.line, f.top + 6, 1, lineH, pal::lineStrong); });
+	// The pointer finds a row from the line on, across the gap too.
+	const int hitW = x0 - f.line + l.subW;
+	const int hot = HotIndex(p, v, v.focusSub, f.line, f.top, hitW, kSubRowH, count);
+	for (int i = 0; i < count; i++) {
+		const Item &item = v.sub[i];
+		const int y = f.top + i * kSubRowH;
+		const bool lit = item.enabled && v.subOpen && i == hot;
+		const float t = shown(i);
+		const int x = x0 - slide(t);
+		Faded(p, x0 - kSlide, y, l.subW + kSlide, kSubRowH, t, [&] {
+			SelectObject(p.dc, g_f.sub);
+			p.TextCaps(x, y, l.subW - kChevronGap - kChevronW, kSubRowH, item.label, !item.enabled ? pal::disabled : lit ? pal::text : pal::textDim);
+			if (lit) p.Text(x + p.CapsWidth(item.label) + kChevronGap, y, kChevronW + 8, kSubRowH, kChevron, pal::redText);
+		});
+		if (item.enabled && v.interactive && v.subOpen) p.AddHit(f.line, y, hitW, kSubRowH, kActSub, i);
 	}
 }
 
@@ -340,6 +334,8 @@ void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 	if (g_artState.load() <= 0 || w <= 0 || h <= 0 || v.main.empty()) return;
 	const float s = std::max(0.5f, std::min(h / 1080.0f, w / 1440.0f));
 	EnsureMenuFonts(s);
+	const unsigned since = v.subChangedAt ? MenuClockMs() - v.subChangedAt : 0x40000000u;
+	const float subShown = v.subOpen ? 1.0f : 1.0f - Clamp01(static_cast<float>(since) / kCloseMs);
 	const Layout l = Measure(v, s);
 	const int regionW = std::min(w, static_cast<int>(l.regionW * s + 0.5f));
 	if (regionW <= 0 || !g_canvas.Ensure(regionW, h)) return;
@@ -349,7 +345,8 @@ void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 	p.raw = true;
 	p.noHover = !v.interactive;
 	PaintLogo(p, v);
-	PaintList(p, v, l, MenuClockMs());
+	PaintList(p, v, l);
+	if (!v.sub.empty() && subShown > 0.0f) PaintSubmenu(p, v, l, since);
 	GdiFlush();
 	for (int y = 0; y < h; y++) {
 		const uint32_t *from = g_canvas.bits + static_cast<size_t>(y) * regionW;

@@ -21,8 +21,8 @@ inline unsigned MenuClockMs()
 	return static_cast<unsigned>(now.QuadPart * 1000 / freq.QuadPart);
 }
 
-// How long a group's rows take to open, the last one after the others.
-constexpr unsigned kMenuAnimMs = 480;
+// How long the submenu's rows take to slide in, the last one after the others.
+constexpr unsigned kMenuAnimMs = 400;
 
 // The groups that open a submenu, as the id of their row; and the rows of the multiplayer group, which open its screen on a section.
 constexpr int kGroupSingle = 0, kGroupMulti = -1;
@@ -42,15 +42,12 @@ struct Item {
 struct View {
 	std::vector<Item> main, sub;
 	std::string tagline;
-	// The group whose rows `sub` are, and both groups' rows.
+	// The group whose submenu `sub` is, and both groups' rows.
 	int openGroup = kGroupSingle;
 	std::vector<Item> subSingle, subMulti;
 	bool subOpen = false;
-	// When the group last opened or closed (MenuClockMs), for its animation; 0: no animation.
+	// When the submenu last opened or closed (GetTickCount), for its animation; 0: no animation.
 	unsigned subChangedAt = 0;
-	// The group that was open, or still closing, when another opened: its rows close while the other's open. prevClosedAt 0: none.
-	int prevGroup = kGroupSingle;
-	unsigned prevClosedAt = 0;
 	// Keyboard focus, in the main list or (with the submenu open) in the submenu.
 	int focusMain = -1, focusSub = -1;
 	bool keyboard = false;
