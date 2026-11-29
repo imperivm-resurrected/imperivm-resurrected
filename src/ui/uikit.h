@@ -11,11 +11,13 @@
 #include <cstdio>
 #include <emmintrin.h>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "core/log.h"
 #include "i18n/tr.h"
 #include "ui/ornaments.h"
 
@@ -434,6 +436,20 @@ struct Painter {
 	// How small a text may get to fit its box before it is cut.
 	static constexpr float kMinShrink = 0.72f;
 	static float FitRatio(LONG need, LONG avail) { return need > avail && need > 0 ? std::max(kMinShrink, static_cast<float>(avail) / need * 0.98f) : 1.0f; }
+	// A text still cut with "..." in its smallest letter, once per text: the place that needs a wider or taller box.
+	static void ReportCut(const std::wstring &ws, LONG need, LONG avail)
+	{
+		static std::mutex mx;
+		static std::set<std::wstring> seen;
+		{
+			std::lock_guard<std::mutex> lock(mx);
+			if (seen.size() >= 500 || !seen.insert(ws).second) return;
+		}
+		char text[512];
+		const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), static_cast<int>(std::min<size_t>(ws.size(), 160)), text, sizeof(text) - 1, nullptr, nullptr);
+		text[n > 0 ? n : 0] = 0;
+		LogW("ui", "text cut: \"%s\" needs %ld px and has %ld", text, static_cast<long>(need), static_cast<long>(avail));
+	}
 
 	void Text(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE)
 	{
@@ -456,6 +472,7 @@ struct Painter {
 					const UINT wrap = (fmt & ~(DT_SINGLELINE | DT_VCENTER | DT_BOTTOM)) | DT_WORDBREAK | DT_NOPREFIX;
 					RECT calc = r;
 					DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, wrap | DT_CALCRECT);
+					if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
 					const LONG th = std::min(calc.bottom - calc.top, boxH);
 					RECT at = r;
 					if (fmt & DT_VCENTER) at.top += (boxH - th) / 2;
@@ -467,6 +484,7 @@ struct Painter {
 				ShrunkFont shrunk(dc, FitRatio(sz.cx, avail));
 				GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
 				if (sz.cx > avail && wrapped()) return;
+				if (sz.cx > avail) ReportCut(ws, sz.cx, avail);
 				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, fmt | DT_NOPREFIX | DT_END_ELLIPSIS);
 				return;
 			}
@@ -489,6 +507,7 @@ struct Painter {
 		if (shrunk.font) GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
 		// DrawText's own ellipsis leaves out the letter spacing, so a spaced label was cut mid-letter: trim it here instead.
 		if (sz.cx > avail && (fmt & DT_SINGLELINE) && ws.size() > 1) {
+			ReportCut(ws, sz.cx, avail);
 			const std::wstring dots = L"\x2026";
 			std::wstring cut = ws;
 			while (cut.size() > 1) {
@@ -532,6 +551,7 @@ struct Painter {
 			calc = r;
 			DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
 		}
+		if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return static_cast<int>((std::min(calc.bottom, r.bottom) - r.top) / s);
 	}
