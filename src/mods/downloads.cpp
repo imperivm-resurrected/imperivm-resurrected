@@ -543,6 +543,13 @@ std::string GbFileVersion(const Json &file, const std::string &modVersion, size_
 void GbFillDetails(GbMod &r, const Json &p, bool sound)
 {
 	GbFillSummary(r, p, sound);
+	// The author is who the credits name, not who uploaded it, which may be someone sharing another's work.
+	const std::vector<std::string> credited = GbCreditedAuthors(p);
+	if (!credited.empty()) {
+		r.author.clear();
+		for (const std::string &name : credited) r.author += (r.author.empty() ? "" : ", ") + name;
+		r.entry.authors = credited;
+	}
 	r.summary = p.GetString("_sDescription");
 	r.descriptionHtml = p.GetString("_sText");
 	r.description = StripHtml(r.descriptionHtml);
