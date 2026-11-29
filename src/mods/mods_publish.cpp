@@ -42,9 +42,35 @@ std::string LargeAddressScript(const std::string &exe, int largeAddress)
 		"[IO.File]::WriteAllBytes($p,$b)";
 }
 
+// Wine and Proton have no PowerShell: powershell.exe is missing or a stub that runs nothing.
+bool RunningUnderWine()
+{
+	return GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
+}
+
+// Starts the game again as a child with the same environment (under Proton, Steam's), which waits in DllMain for this
+// process to end (IMPERIVM_RESTART_WAIT). Returns 0, or the error of CreateProcess.
+DWORD StartGameAfterExit(const std::string &exe, const std::string &args)
+{
+	SetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", std::to_string(GetCurrentProcessId()).c_str());
+	std::string cmd = "\"" + exe + "\"" + (args.empty() ? "" : " " + args);
+	std::vector<char> line(cmd.begin(), cmd.end());
+	line.push_back(0);
+	STARTUPINFOA si = {sizeof(si)};
+	PROCESS_INFORMATION pi = {};
+	const BOOL ok = CreateProcessA(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, GameDir().c_str(), &si, &pi);
+	const DWORD error = ok ? 0 : GetLastError();
+	SetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", nullptr);
+	if (!ok) return error;
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return 0;
+}
+
 // Returns 0, or the error of CreateProcess.
 DWORD RunHiddenAfterExit(const std::string &script)
 {
+	if (RunningUnderWine()) return ERROR_NOT_SUPPORTED;
 	const std::string cmd = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \"Wait-Process -Id " +
 		std::to_string(GetCurrentProcessId()) + " -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; " + script + "\"";
 	STARTUPINFOA si = {sizeof(si)};
@@ -67,6 +93,9 @@ void ModsPatchExeAtExit(int largeAddress)
 	if (RunHiddenAfterExit(LargeAddressScript(exe, largeAddress)) == 0) {
 		LogI("boot", "memory: when the game closes, the 4 GB patch is %s", largeAddress ? "applied" : "removed");
 	}
+	else if (RunningUnderWine()) {
+		LogI("boot", "memory: under Wine the 4 GB patch is not written to gbr.exe (Proton gives 32-bit games 4 GB already)");
+	}
 }
 
 void ModsRestartGame(int largeAddress, const std::string &args)
@@ -86,12 +115,15 @@ void ModsRestartGame(int largeAddress, const std::string &args)
 		patch = LargeAddressScript(exe, largeAddress) + "; ";
 		LogI("content", "on restart, the 4 GB patch is %s in gbr.exe", largeAddress ? "applied" : "removed");
 	}
-	const DWORD error = RunHiddenAfterExit(patch + start);
+	DWORD error = RunHiddenAfterExit(patch + start);
 	if (error == 0) {
 		LogI("content", "restarting the game (%s)", steamApp[0] ? "via Steam" : "directly");
 	}
 	else {
-		LogW("content", "could not prepare the restart (error %lu); the game must be opened by hand", error);
+		if (largeAddress >= 0) LogW("content", "the 4 GB patch is not changed in gbr.exe: PowerShell cannot run (error %lu)", error);
+		error = StartGameAfterExit(exe, args);
+		if (error == 0) LogI("content", "restarting the game (a new process that waits for this one%s)", RunningUnderWine() ? ", under Wine" : "");
+		else LogW("content", "could not prepare the restart (error %lu); the game must be opened by hand", error);
 	}
 	AudioSetBackgroundMute(false);
 	LogShutdown();

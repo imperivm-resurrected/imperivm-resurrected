@@ -169,6 +169,21 @@ bool IsGameProcess()
 	return name && _wcsicmp(name + 1, L"gbr.exe") == 0;
 }
 
+// A restart without PowerShell (ModsRestartGame under Wine) starts this process while the old one is still closing:
+// wait for it, so that the log, the saves and Steam see one game at a time.
+DWORD WaitForRestartedGame()
+{
+	char pid[16] = {};
+	if (!GetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", pid, sizeof(pid))) return 0;
+	SetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", nullptr);
+	HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, strtoul(pid, nullptr, 10));
+	if (!old) return 0;
+	const DWORD start = GetTickCount();
+	WaitForSingleObject(old, 15000);
+	CloseHandle(old);
+	return GetTickCount() - start;
+}
+
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
@@ -176,8 +191,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(inst);
 		bool game = IsGameProcess();
+		const DWORD restartWait = game ? WaitForRestartedGame() : 0;
 		if (game) {
 			LogInit();
+			if (restartWait) LogI("boot", "restart: waited %lu ms for the previous game to close", restartWait);
 		}
 		if (!LoadRealWinmm()) {
 			return FALSE;
