@@ -897,7 +897,7 @@ void PaintRewardSlot(Painter &p, int x, int y, int w, const std::string &name, c
 	p.raw = false;
 	RawText(p, x + 4, y + 66, w - 8, 20, name, won ? pal::text : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.Font(3);
-	RawText(p, x + 4, y + 86, w - 8, 18, what, won ? pal::caption : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	RawText(p, x + 4, y + 85, w - 8, 30, what, won ? pal::caption : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 // What the season would leave if it closed today: the games, the ranks lit up to the one of the rewards, the vexillum, the frame and the

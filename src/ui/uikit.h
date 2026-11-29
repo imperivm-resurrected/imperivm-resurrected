@@ -407,27 +407,67 @@ struct Painter {
 		DeleteObject(bmp);
 		DeleteDC(mem);
 	}
+	// The selected font at `ratio` of its height while it is in scope (1 or more leaves it as it is): for a text that does not fit its box,
+	// which a smaller letter shows whole instead of cut with "...".
+	struct ShrunkFont {
+		HDC dc;
+		HFONT font = nullptr;
+		HGDIOBJ old = nullptr;
+		ShrunkFont(HDC d, float ratio) : dc(d)
+		{
+			LOGFONTW lf = {};
+			if (ratio >= 1.0f || !GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(lf), &lf) || !lf.lfHeight) return;
+			const LONG h = static_cast<LONG>(std::abs(lf.lfHeight) * ratio);
+			lf.lfHeight = lf.lfHeight < 0 ? -std::max<LONG>(h, 1) : std::max<LONG>(h, 1);
+			lf.lfWidth = 0;
+			if ((font = CreateFontIndirectW(&lf)) != nullptr) old = SelectObject(dc, font);
+		}
+		~ShrunkFont()
+		{
+			if (!font) return;
+			SelectObject(dc, old);
+			DeleteObject(font);
+		}
+		ShrunkFont(const ShrunkFont &) = delete;
+		ShrunkFont &operator=(const ShrunkFont &) = delete;
+	};
+	// How small a text may get to fit its box before it is cut.
+	static constexpr float kMinShrink = 0.72f;
+	static float FitRatio(LONG need, LONG avail) { return need > avail && need > 0 ? std::max(kMinShrink, static_cast<float>(avail) / need * 0.98f) : 1.0f; }
+
 	void Text(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE)
 	{
 		RECT r = R(x, y, w, h);
 		SetTextColor(dc, c);
 		std::wstring ws = W(raw ? t : Tr(t));
-		// A line too long for its box, in a box with room for more: on the lines it needs, placed as the single line would have been,
-		// instead of cut with "...".
+		// A line too long for its box: on the lines it needs if the box has room for more, placed as the single line would have been;
+		// otherwise in a smaller letter. Only what does not fit either way is cut with "...".
 		if ((fmt & DT_SINGLELINE) && !ws.empty()) {
 			SIZE sz = {};
 			TEXTMETRICW tm = {};
 			GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
 			GetTextMetricsW(dc, &tm);
-			if (sz.cx > r.right - r.left && tm.tmHeight > 0 && r.bottom - r.top >= 2 * tm.tmHeight) {
-				const UINT wrap = (fmt & ~(DT_SINGLELINE | DT_VCENTER | DT_BOTTOM)) | DT_WORDBREAK | DT_NOPREFIX;
-				RECT calc = r;
-				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, wrap | DT_CALCRECT);
-				const LONG th = std::min(calc.bottom - calc.top, r.bottom - r.top);
-				RECT at = r;
-				if (fmt & DT_VCENTER) at.top += (r.bottom - r.top - th) / 2;
-				else if (fmt & DT_BOTTOM) at.top = r.bottom - th;
-				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &at, wrap | DT_END_ELLIPSIS);
+			const LONG avail = r.right - r.left, boxH = r.bottom - r.top;
+			if (sz.cx > avail) {
+				const auto wrapped = [&]() {
+					TEXTMETRICW now = {};
+					GetTextMetricsW(dc, &now);
+					if (now.tmHeight <= 0 || boxH < 2 * now.tmHeight) return false;
+					const UINT wrap = (fmt & ~(DT_SINGLELINE | DT_VCENTER | DT_BOTTOM)) | DT_WORDBREAK | DT_NOPREFIX;
+					RECT calc = r;
+					DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, wrap | DT_CALCRECT);
+					const LONG th = std::min(calc.bottom - calc.top, boxH);
+					RECT at = r;
+					if (fmt & DT_VCENTER) at.top += (boxH - th) / 2;
+					else if (fmt & DT_BOTTOM) at.top = r.bottom - th;
+					DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &at, wrap | DT_END_ELLIPSIS);
+					return true;
+				};
+				if (wrapped()) return;
+				ShrunkFont shrunk(dc, FitRatio(sz.cx, avail));
+				GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+				if (sz.cx > avail && wrapped()) return;
+				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, fmt | DT_NOPREFIX | DT_END_ELLIPSIS);
 				return;
 			}
 		}
@@ -444,6 +484,9 @@ struct Painter {
 		SIZE sz = {};
 		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
 		const int avail = r.right - r.left;
+		// Too long for its box: a smaller letter first, then cut.
+		ShrunkFont shrunk(dc, (fmt & DT_SINGLELINE) ? FitRatio(sz.cx, avail) : 1.0f);
+		if (shrunk.font) GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
 		// DrawText's own ellipsis leaves out the letter spacing, so a spaced label was cut mid-letter: trim it here instead.
 		if (sz.cx > avail && (fmt & DT_SINGLELINE) && ws.size() > 1) {
 			const std::wstring dots = L"\x2026";
@@ -481,6 +524,14 @@ struct Painter {
 		std::wstring ws = W(raw ? t : Tr(t));
 		RECT calc = r;
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+		// Taller than its box: a smaller letter (its lines shrink with its width, so by the square root) before cutting the last line.
+		const LONG need = calc.bottom - calc.top, boxH = r.bottom - r.top;
+		const float ratio = need > boxH && need > 0 ? std::max(kMinShrink, std::sqrt(static_cast<float>(boxH) / need) * 0.97f) : 1.0f;
+		ShrunkFont shrunk(dc, ratio);
+		if (shrunk.font) {
+			calc = r;
+			DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+		}
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return static_cast<int>((std::min(calc.bottom, r.bottom) - r.top) / s);
 	}
