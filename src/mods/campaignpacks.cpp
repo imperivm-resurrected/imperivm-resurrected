@@ -21,8 +21,8 @@ namespace {
 const std::vector<CampaignPack> &Packs()
 {
 	static const std::vector<CampaignPack> packs = {
-		{1, "Imperivm I: La guerra de las Galias", "1.1", 743343, 1909401, "6d91b4689b92476d694f577880463bce", 341820804, {"imperivm1-campaign", "imperivm1-campaign-data"}},
-		{2, "Imperivm II: the campaigns", "0.3.0", 743344, 1909418, "a2bb8946f3d43e988d2f785d8a5ca844", 461218611,
+		{1, "Imperivm I: La guerra de las Galias", "1.2", 743343, 1909477, "47e58fa6b30f7e8b0765b34ff04c2264", 249928511, {"imperivm1-campaign", "imperivm1-campaign-data"}},
+		{2, "Imperivm II: the campaigns", "0.4.0", 743344, 1909483, "758fb6c83364e4a61639fc06ce95e1f1", 373051429,
 			{"imperivm2-data", "imperivm2-hannibals-campaigns", "imperivm2-the-punic-wars", "imperivm2-numantia"}},
 	};
 	return packs;
