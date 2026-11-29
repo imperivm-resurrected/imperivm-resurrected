@@ -12,6 +12,7 @@
 #include "mods/features.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <mutex>
 #include <cstdint>
@@ -485,11 +486,14 @@ std::vector<std::string> LangPatchFiles()
 namespace {
 std::string RawAttr(const std::string &tag, const char *name)
 {
-	const std::string key = std::string(" ") + name + "=\"";
-	const size_t at = tag.find(key);
-	if (at == std::string::npos) return "";
-	const size_t from = at + key.size(), to = tag.find('"', from);
-	return to == std::string::npos ? "" : tag.substr(from, to - from);
+	// After any blank: game.loc.xml puts result="..." on the next line, after a tab, and a space alone lost nearly every translation.
+	const std::string key = std::string(name) + "=\"";
+	for (size_t at = tag.find(key); at != std::string::npos; at = tag.find(key, at + 1)) {
+		if (at == 0 || !isspace(static_cast<unsigned char>(tag[at - 1]))) continue;
+		const size_t from = at + key.size(), to = tag.find('"', from);
+		return to == std::string::npos ? "" : tag.substr(from, to - from);
+	}
+	return "";
 }
 
 std::multimap<std::string, std::string> FullKeysByText(const std::string &base)
