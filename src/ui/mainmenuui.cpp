@@ -266,7 +266,6 @@ void Sync(void *dlg, bool onShow)
 	v.subMulti = std::move(multi);
 	if (v.openGroup == kGroupMulti && v.subMulti.empty()) v.openGroup = kGroupSingle;
 	v.sub = v.openGroup == kGroupMulti ? v.subMulti : v.subSingle;
-	v.groupCaption = Tr(v.openGroup == kGroupMulti ? "Multiplayer" : "Single-player");
 	v.tagline = Tr("History never ends.");
 	if (v.sub.empty()) v.subOpen = false;
 	if (v.focusMain >= static_cast<int>(v.main.size())) v.focusMain = -1;
@@ -283,10 +282,10 @@ void Sync(void *dlg, bool onShow)
 		if (wanted != 1) {
 			v.openGroup = wanted;
 			v.sub = wanted == kGroupMulti ? v.subMulti : v.subSingle;
-			v.groupCaption = Tr(wanted == kGroupMulti ? "Multiplayer" : "Single-player");
 			if (!v.sub.empty()) {
 				v.subOpen = true;
 				v.subChangedAt = MenuClockMs();
+				v.prevClosedAt = 0;
 				v.focusMain = GroupIndex(v);
 				v.focusSub = -1;
 			}
@@ -310,10 +309,16 @@ void Click(int id)
 
 void OpenGroup(View &v, int group, bool focusFirst)
 {
-	if (!v.subOpen || v.openGroup != group) v.subChangedAt = MenuClockMs();
+	const unsigned now = MenuClockMs();
+	if (v.openGroup != group) {
+		// The group open before, or still closing, closes while this one opens.
+		const bool closing = !v.subOpen && v.subChangedAt && now - v.subChangedAt < kMenuAnimMs;
+		v.prevGroup = v.openGroup;
+		v.prevClosedAt = v.subOpen ? now : closing ? v.subChangedAt : 0;
+	}
+	if (!v.subOpen || v.openGroup != group) v.subChangedAt = now;
 	v.openGroup = group;
 	v.sub = group == kGroupMulti ? v.subMulti : v.subSingle;
-	v.groupCaption = Tr(group == kGroupMulti ? "Multiplayer" : "Single-player");
 	v.subOpen = true;
 	v.focusMain = GroupIndex(v);
 	v.focusSub = focusFirst ? FirstEnabled(v.sub, 0, 1) : -1;
@@ -345,17 +350,33 @@ int Activate(View &v)
 	return item.id;
 }
 
+// Up and down follow the list as it shows: from an open group's row into its rows, and from its last row on to the row after it.
 void MoveFocus(View &v, int step)
 {
 	v.keyboard = true;
-	const bool inSub = v.subOpen && v.focusSub >= 0;
-	const std::vector<Item> &items = inSub ? v.sub : v.main;
-	int &focus = inSub ? v.focusSub : v.focusMain;
-	const int count = static_cast<int>(items.size());
+	const int group = v.subOpen ? GroupIndex(v) : -1;
+	if (group >= 0 && v.focusSub >= 0) {
+		const int next = FirstEnabled(v.sub, v.focusSub + step, step);
+		if (next >= 0) {
+			v.focusSub = next;
+			return;
+		}
+		v.focusSub = -1;
+		v.focusMain = group;
+		if (step < 0) return;
+	}
+	else if (group >= 0 && step > 0 && v.focusMain == group) {
+		v.focusSub = FirstEnabled(v.sub, 0, 1);
+		if (v.focusSub >= 0) return;
+	}
+	const int count = static_cast<int>(v.main.size());
 	if (!count) return;
-	int next = focus < 0 ? FirstEnabled(items, step > 0 ? 0 : count - 1, step) : FirstEnabled(items, focus + step, step);
-	if (next < 0) next = FirstEnabled(items, step > 0 ? 0 : count - 1, step);
-	if (next >= 0) focus = next;
+	int next = v.focusMain < 0 ? FirstEnabled(v.main, step > 0 ? 0 : count - 1, step) : FirstEnabled(v.main, v.focusMain + step, step);
+	if (next < 0) next = FirstEnabled(v.main, step > 0 ? 0 : count - 1, step);
+	if (next < 0) return;
+	// Up from the row after an open group: its last row.
+	if (step < 0 && next == group && v.focusMain > group) v.focusSub = FirstEnabled(v.sub, static_cast<int>(v.sub.size()) - 1, -1);
+	v.focusMain = next;
 }
 
 bool HandleKey(UINT msg, WPARAM wp, int &clickId)
