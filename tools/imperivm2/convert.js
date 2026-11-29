@@ -175,7 +175,8 @@ function convertAdventure(file, buf, ctx) {
 	return { out, pageSize: pkg.pageSize, dirs: pkg.entries.filter((e) => e.directory).map((e) => e.path) };
 }
 
-// A Spanish translation table with the original English text as the translation; the voices stay.
+// A Spanish translation table with the original English text as the translation. Its voices stay, and the mod's DLL plays
+// the Spanish file of each one (vfs.cpp): they are not copied.
 const englishTable = (xml) => xml.replace(/<translationtableentry\b[^>]*\/>/g, (tag) => {
 	const t = attr(tag, 'text');
 	if (t === undefined) return tag;
@@ -190,7 +191,7 @@ function addLanguages(file, conv, ctx) {
 	const derive = (lang) => {
 		for (const k of spanish) {
 			const dest = `Local/${lang}/${k.slice('local/spanish/'.length)}`;
-			out.set(dest, /\.xml$/i.test(k) ? bytes(englishTable(text(out.get(k)))) : out.get(k));
+			if (/\.xml$/i.test(k)) out.set(dest, bytes(englishTable(text(out.get(k)))));
 		}
 	};
 	derive('English');
@@ -219,7 +220,7 @@ function addLanguages(file, conv, ctx) {
 		const xml = text(out.get(key));
 		out.set(key, bytes(/<translationtable\s*\/>/.test(xml) ? xml.replace(/<translationtable\s*\/>/, `<translationtable>${rows}</translationtable>`) : xml.replace(/<\/translationtable>/, `${rows}</translationtable>`)));
 	}
-	for (const lang of ['Spanish', 'English', 'Italian']) fixVoices(file, out, lang, ctx.report);
+	for (const lang of ['Spanish', 'Italian']) fixVoices(file, out, lang, ctx.report);
 	const written = writeHpfs(out, conv.pageSize, conv.dirs);
 	const check = readHpfs(written).entries.filter((e) => !e.directory);
 	if (check.length !== out.size || check.some((e) => !out.get(e.path) || !out.get(e.path).equals(Buffer.from(e.data)))) throw new Error(`${file}: the package does not read back`);

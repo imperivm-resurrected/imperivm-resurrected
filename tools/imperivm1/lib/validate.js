@@ -181,8 +181,9 @@ function validateAdventure(files, ctx) {
 			for (const e of X.walk(ldoc[1].root)) {
 				const sound = e.attrs.get('sound');
 				if (!sound) continue;
+				// A language without the voice plays the Spanish one (the mod's DLL, vfs.cpp).
 				if (has(`Local/${lang}/Maps/${sound}`)) stats.voices++;
-				else errors.push(`${loc}: voice ${sound} is missing`);
+				else if (!has(`Local/Spanish/Maps/${sound}`)) errors.push(`${loc}: voice ${sound} is missing`);
 			}
 		}
 	}

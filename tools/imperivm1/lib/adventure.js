@@ -823,7 +823,8 @@ function convertAdventure(input) {
 			continue;
 		}
 		if (/\.wav$/i.test(dest)) {
-			for (const lang of ['Spanish', 'English']) out.set(`Local/${lang}/${dest}`, buf);
+			// English plays these through the mod's DLL, which opens the Spanish voice of a phrase English lacks (vfs.cpp).
+			out.set(`Local/Spanish/${dest}`, buf);
 			voices++;
 			continue;
 		}
@@ -863,7 +864,7 @@ function convertAdventure(input) {
 		put('Italian', dest, it1);
 	}
 	report.add('Texts and voices', `Spanish texts from local.pak; English uses the English text of the adventure${itl ? ', Italian the Italian edition\'s' : ' and so does Italian'}`);
-	report.add('Texts and voices', `${voices} Spanish voices under Local/Spanish and Local/English (Imperivm I has no English voices); ${itl ? `${itVoices} Italian voices under Local/Italian` : 'Italian has text only'}`);
+	report.add('Texts and voices', `${voices} Spanish voices under Local/Spanish, which English plays too (Imperivm I has no English voices); ${itl ? `${itVoices} Italian voices under Local/Italian` : 'Italian has text only'}`);
 	for (const lang of LANGS) {
 		if (![...out.keys()].some((k) => lower(k) === lower(`Local/${lang}/itemsCustom.loc.xml`))) out.set(`Local/${lang}/itemsCustom.loc.xml`, bytes('<translationtable/>' + EOL));
 	}

@@ -619,6 +619,53 @@ void *OpenMenuIni(void *original, const std::string &rel, const char *path, unsi
 
 void *__cdecl OpenImpl(const char *path, unsigned mode, void *err);
 
+// An adventure's texts and voices are read through LocalGameData/ and LocalMapData/, which CLanguageSettings::MountLocalFolders
+// (0067bad0) mounts on the adventure's Local/<language>/ folder and its maps/<map>/. A language that has the texts but not the
+// voices (English in the Imperivm I and II campaigns, which only FX dubbed) plays the Spanish voice of the same phrase.
+typedef int(__cdecl *MountTrans_t)(const char *alias, const char *target);
+MountTrans_t g_origMountTrans = nullptr;
+std::mutex g_localLock;
+std::string g_localGame, g_localMap;
+
+int __cdecl HookMountTrans(const char *alias, const char *target)
+{
+	if (alias && target) {
+		const std::string a = Normalize(alias);
+		if (a == "localgamedata/" || a == "localmapdata/") {
+			std::lock_guard<std::mutex> lock(g_localLock);
+			(a == "localgamedata/" ? g_localGame : g_localMap) = target;
+		}
+	}
+	return g_origMountTrans(alias, target);
+}
+
+void *OpenSpanishVoice(const std::string &rel, unsigned mode, void *err)
+{
+	std::string target;
+	size_t skip = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_localLock);
+		if (rel.compare(0, 13, "localmapdata/") == 0) {
+			target = g_localMap;
+			skip = 13;
+		}
+		else if (rel.compare(0, 14, "localgamedata/") == 0) {
+			target = g_localGame;
+			skip = 14;
+		}
+	}
+	if (target.empty()) return nullptr;
+	std::string low = Normalize(target.c_str());
+	const size_t at = low.find("local/");
+	if (at == std::string::npos) return nullptr;
+	const size_t lang = at + 6, end = low.find('/', lang);
+	if (end == std::string::npos || low.compare(lang, end - lang, "spanish") == 0) return nullptr;
+	const std::string spanish = target.substr(0, lang) + "Spanish" + target.substr(end) + rel.substr(skip);
+	void *f = g_origOpen(spanish.c_str(), mode, err);
+	if (f) LogD("vfs", "%s: the Spanish voice (%s)", rel.c_str(), spanish.c_str());
+	return f;
+}
+
 void *OpenSizedTemplate(const char *path, int w, int h, unsigned mode, void *err)
 {
 	std::string base = path;
@@ -836,6 +883,9 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (GetConfig().logFiles) {
 		LogD("vfs", "opens %s (mode %x)%s", rel.c_str(), mode, f ? "" : " -> does not exist");
 	}
+	if (!f && reading && rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".wav") == 0 && rel.compare(0, 5, "local") == 0) {
+		f = OpenSpanishVoice(rel, mode, err);
+	}
 	if (!f && reading && rel.size() > 4 &&
 		(rel.compare(rel.size() - 4, 4, ".ogg") == 0 || rel.compare(rel.size() - 4, 4, ".wav") == 0)) {
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -940,6 +990,11 @@ void InstallVfsHooks(bool knownExe)
 	}
 	else {
 		LogE("vfs", "could not hook VfsOpenCompressedAware");
+	}
+	if (HookCreate(reinterpret_cast<void *>(addr::kMountTransVolume), reinterpret_cast<void *>(&HookMountTrans),
+			reinterpret_cast<void **>(&g_origMountTrans)) != MH_OK ||
+		HookEnable(reinterpret_cast<void *>(addr::kMountTransVolume)) != MH_OK) {
+		LogW("vfs", "could not hook MountTransVolume: an adventure's language without voices stays silent");
 	}
 	InstallHiddenHooks();
 }
