@@ -22,8 +22,8 @@ namespace {
 
 // Laid out in pixels of a 1920x1080 screen and scaled with its height.
 constexpr int kLeft = 80, kLogoTop = 64, kIsoW = 212, kLogoGap = 32, kLogoW = 620, kTaglineGap = 16, kTaglineH = 18;
-// The list fills the height under the logo: eight rows end some 150 px over the bottom, clear of the corner's icons.
-constexpr int kListTop = 372, kRowH = 70, kListFont = 58, kChevronGap = 16, kChevronW = 26;
+// The list stands halfway between the logo and the corner's icons: some 75 px clear of each with eight rows.
+constexpr int kListTop = 322, kRowH = 70, kListFont = 58, kChevronGap = 16, kChevronW = 26;
 // A group's rows open beside the list, behind a thin line, the first level with the group's row and clear of the rows they stand by.
 constexpr int kLineGap = 48, kSubGap = 30, kSubRowH = 42, kSubFont = 30;
 // They slide in from the left one after another, and close fading out.
