@@ -13,8 +13,11 @@ namespace colorwheel {
 
 namespace {
 const double kPi = 3.14159265358979;
-// A colour picked as black would leave nothing to see: the wheel keeps a brightness of at least this.
-const double kMinValue = 0.35;
+// 0 means "no colour of its own" to the room (customColors, "pcolors"): black is the nearest colour that is not that.
+uint32_t NotNone(uint32_t rgb)
+{
+	return rgb ? rgb : 0x010101;
+}
 
 // The wheel at full brightness, with `around` in its corners: the painter copies pictures without alpha.
 const std::vector<uint32_t> &WheelPicture(int side, COLORREF around)
@@ -108,13 +111,13 @@ uint32_t Pick(bool strip, const RECT &hit, int mx, int my, uint32_t current)
 	const int w = (std::max)(1L, hit.right - hit.left), ht = (std::max)(1L, hit.bottom - hit.top);
 	if (strip) {
 		v = 1.0 - (std::max)(0.0, (std::min)(1.0, static_cast<double>(my - hit.top) / ht));
-		return FromHsv(h, s, (std::max)(v, kMinValue));
+		return NotNone(FromHsv(h, s, v));
 	}
 	const double c = w / 2.0, dx = mx - hit.left - c, dy = my - hit.top - ht / 2.0;
 	s = (std::min)(1.0, std::sqrt(dx * dx + dy * dy) / c);
 	h = std::atan2(dy, dx) / (2 * kPi) + 0.5;
 	if (h >= 1) h -= 1;
-	return FromHsv(h, s, (std::max)(v, kMinValue));
+	return NotNone(FromHsv(h, s, v));
 }
 
 }

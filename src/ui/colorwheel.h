@@ -21,7 +21,7 @@ constexpr int kWidth = kWheel + kGap + kStrip;
 // `wheelAction` and `stripAction` with `arg`.
 void Paint(ui::Painter &p, int x, int y, uint32_t color, COLORREF around, int wheelAction, int stripAction, int arg);
 // The colour a click or a drag at (mx, my) picks in the strip (the brightness) or the wheel (hue and saturation, with the brightness of
-// `current`, kept from black), whose hit is `hit`.
+// `current`), whose hit is `hit`. Any colour, black too.
 uint32_t Pick(bool strip, const RECT &hit, int mx, int my, uint32_t current);
 
 }
