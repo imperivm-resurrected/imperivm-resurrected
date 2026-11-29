@@ -31,3 +31,6 @@ bool LangMergeLoc(const std::string &base, const std::vector<std::string> &patch
 void LangRememberGameTexts(const std::string &loc);
 std::string LangGameTextKey(const std::string &shown, const char *context);
 std::string LangGameTextShown(const std::string &key);
+// The key of a text without context whose words are these, whatever their case ("ELIMINATION" gives "Elimination"); the words when
+// no entry has them.
+std::string LangGameTextKeyOfWords(const std::string &words);

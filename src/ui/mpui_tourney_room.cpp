@@ -4,7 +4,9 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -147,6 +149,14 @@ bool ApplyTourneyRoom(const TourneyNext &next, RoomLock &k)
 	GameRoomSnapshot &g = g_s.game;
 	// Every option but the map: the cup's preset and switches, and the league's defaults for the rest (core/leagueroomoptions.h).
 	bool done = LeagueRoomApply(LeagueRoomOptionsFor(LeagueRoomRequestOf(next.settings)), g, g_s.room.id, "cup");
+	// The team colours are the Steam room's, not the game's options: the host publishes them (mpui_tick), held to the cup's as the rest.
+	if (g.host) {
+		const bool teamColors = TourneyRulesOf(next.settings).teamColors && std::any_of(std::begin(g.slots), std::end(g.slots), [](const GameRoomSlot &s) { return s.team > 0; });
+		if (g_s.teamColors != teamColors) {
+			g_s.teamColors = teamColors;
+			LogI("league", "cup room: team colours %s", teamColors ? "on" : "off");
+		}
+	}
 	const TourneyMap map = TourneyGameMap(next);
 	if (map.Scenario()) done = (k.mapAllowed || PickScenario(g, map, k)) && done;
 	else if (map.Known() && !k.mapAllowed) {

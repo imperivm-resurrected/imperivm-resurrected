@@ -14,6 +14,7 @@ void NothingSaidIsTheCompetitiveRoomInSpring()
 	CHECK_EQ(o.goldKey, std::string("5000@gold"));
 	CHECK_EQ(o.populationKey, std::string("Normal@population"));
 	CHECK_EQ(o.gameType, 0);
+	CHECK(o.gameTypeKey.empty());
 	CHECK_EQ(o.limit, 0);
 	CHECK(!o.bonuses);
 	CHECK(o.fog);
@@ -148,6 +149,24 @@ void TheCupsSettingsAreTheRequest()
 	CHECK(!d.hideCivs);
 	CHECK(d.timers);
 	CHECK(d.lockDiplomacy);
+	CHECK(d.gameTypeKey.empty());
+
+	// A cup's own game type, gold, population and switches go over its preset.
+	TourneySettings own;
+	own.preset = "competitive";
+	own.gameType = "[cm] competitive conquest";
+	own.gold = "default";
+	own.population = "low";
+	own.bonuses = 1;
+	own.freeAttach = 1;
+	own.sharedControl = 0;
+	own.climate = 1;
+	const LeagueRoomOptions mine = LeagueRoomOptionsFor(LeagueRoomRequestOf(own));
+	CHECK_EQ(mine.gameTypeKey, std::string("[cm] competitive conquest"));
+	CHECK_EQ(mine.goldKey, std::string("Default@gold"));
+	CHECK_EQ(mine.populationKey, std::string("Low@population"));
+	CHECK(mine.bonuses && mine.freeAttach && !mine.sharedControl);
+	CHECK_EQ(mine.climate, 1);
 }
 
 void TheLogLineNamesEveryOption()

@@ -414,6 +414,15 @@ TourneySettings TourneySettingsFromJson(const Json *v)
 	if (diplomacy == "locked" || diplomacy == "free") s.diplomacy = diplomacy;
 	if (const Json *delay = v->Get("specDelay"); delay && delay->type == Json::Number) s.specDelay = std::max(0, static_cast<int>(delay->num));
 	if (const Json *speed = v->Get("speed"); speed && speed->type == Json::Number && TourneySpeedValid(static_cast<int>(speed->num))) s.speed = static_cast<int>(speed->num);
+	if (TourneyGameTypeValid(Text(*v, "gameType"))) s.gameType = Text(*v, "gameType");
+	if (TourneyGoldValid(Text(*v, "gold"))) s.gold = Text(*v, "gold");
+	if (TourneyPopulationValid(Text(*v, "population"))) s.population = Text(*v, "population");
+	s.bonuses = v->GetFlag("bonuses");
+	s.freeAttach = v->GetFlag("freeAttach");
+	s.sharedControl = v->GetFlag("sharedControl");
+	s.teamColors = v->GetFlag("teamColors");
+	const std::string climate = Lower(Text(*v, "climate"));
+	s.climate = climate == "spring" ? 0 : climate == "autumn" ? 1 : climate == "winter" ? 2 : -1;
 	return s;
 }
 
@@ -430,7 +439,56 @@ Json TourneySettingsJson(const TourneySettings &s)
 	if (s.timers >= 0) j.Set("timers", Json::MakeBool(s.timers != 0));
 	// 0 is the normal speed, said so that a cup changed back to it does not keep the one it had.
 	j.Set("speed", Json::MakeNumber(r.speed > 0 ? r.speed : 0));
+	// What the cup does not say goes as null, so that the server drops what it had (a change of preset).
+	const auto textOrNull = [](const std::string &t) { return t.empty() ? Json() : Json::MakeString(t); };
+	const auto flagOrNull = [](int v) { return v < 0 ? Json() : Json::MakeBool(v != 0); };
+	j.Set("gameType", textOrNull(s.gameType));
+	j.Set("gold", textOrNull(s.gold));
+	j.Set("population", textOrNull(s.population));
+	j.Set("bonuses", flagOrNull(s.bonuses));
+	j.Set("freeAttach", flagOrNull(s.freeAttach));
+	j.Set("sharedControl", flagOrNull(s.sharedControl));
+	j.Set("teamColors", flagOrNull(s.teamColors));
+	j.Set("climate", s.climate == 1 ? Json::MakeString("autumn") : s.climate == 2 ? Json::MakeString("winter") : s.climate == 0 ? Json::MakeString("spring") : Json());
 	return j;
+}
+
+bool TourneyGoldValid(const std::string &gold)
+{
+	for (const char *g : kTourneyGoldChoices) {
+		if (gold == g) return true;
+	}
+	return false;
+}
+
+bool TourneyPopulationValid(const std::string &population)
+{
+	for (const char *p : kTourneyPopulationChoices) {
+		if (population == p) return true;
+	}
+	return false;
+}
+
+std::string TourneyGoldKey(const std::string &gold)
+{
+	return (gold == "default" || gold.empty() ? std::string("Default") : gold) + "@gold";
+}
+
+std::string TourneyPopulationKey(const std::string &population)
+{
+	std::string word = population.empty() ? "normal" : population;
+	word[0] = static_cast<char>(word[0] - 'a' + 'A');
+	return word + "@population";
+}
+
+bool TourneyGameTypeValid(const std::string &key)
+{
+	if (key.empty() || key.size() > 60) return false;
+	for (unsigned char c : key) {
+		if (c >= 0x80 || isalnum(c) || c == ' ' || c == '[' || c == ']' || c == '(' || c == ')' || c == '.' || c == '\'' || c == '_' || c == '-') continue;
+		return false;
+	}
+	return true;
 }
 
 TourneyRoomRules TourneyPresetRules(TourneyPreset p)
@@ -440,6 +498,11 @@ TourneyRoomRules TourneyPresetRules(TourneyPreset p)
 	r.fog = p != TourneyPreset::Various;
 	r.explored = p == TourneyPreset::Various;
 	r.lockedDiplomacy = p == TourneyPreset::Competitive;
+	// The gold, population, bonuses and shared control of the normal room's presets (core/leagueroomoptions.cpp).
+	r.gold = p == TourneyPreset::Classic ? "default" : p == TourneyPreset::Various ? "10000" : "5000";
+	r.population = p == TourneyPreset::Various ? "high" : "normal";
+	r.bonuses = p != TourneyPreset::Competitive;
+	r.sharedControl = p != TourneyPreset::Classic;
 	return r;
 }
 
@@ -452,6 +515,14 @@ TourneyRoomRules TourneyRulesOf(const TourneySettings &s)
 	if (!s.diplomacy.empty()) r.lockedDiplomacy = s.diplomacy == "locked";
 	if (s.timers >= 0) r.timers = s.timers != 0;
 	r.speed = TourneySpeedValid(s.speed) ? s.speed : -1;
+	r.gameType = s.gameType;
+	if (TourneyGoldValid(s.gold)) r.gold = s.gold;
+	if (TourneyPopulationValid(s.population)) r.population = s.population;
+	if (s.bonuses >= 0) r.bonuses = s.bonuses != 0;
+	if (s.freeAttach >= 0) r.freeAttach = s.freeAttach != 0;
+	if (s.sharedControl >= 0) r.sharedControl = s.sharedControl != 0;
+	if (s.teamColors >= 0) r.teamColors = s.teamColors != 0;
+	if (s.climate >= 0 && s.climate <= 2) r.climate = s.climate;
 	return r;
 }
 
@@ -492,6 +563,13 @@ TourneySettings TourneyExplicitSettings(const TourneySettings &s)
 	out.timers = r.timers ? 1 : 0;
 	out.speed = r.speed;
 	out.specDelay = TourneySpecDelay(s);
+	out.gold = r.gold;
+	out.population = r.population;
+	out.bonuses = r.bonuses ? 1 : 0;
+	out.freeAttach = r.freeAttach ? 1 : 0;
+	out.sharedControl = r.sharedControl ? 1 : 0;
+	out.teamColors = r.teamColors ? 1 : 0;
+	out.climate = r.climate;
 	return out;
 }
 

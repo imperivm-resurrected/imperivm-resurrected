@@ -45,6 +45,13 @@ LeagueRoomRequest LeagueRoomRequestOf(const TourneySettings &s)
 	r.timers = s.timers;
 	r.diplomacy = s.diplomacy;
 	r.speed = s.speed;
+	r.gameTypeKey = s.gameType;
+	if (TourneyGoldValid(s.gold)) r.goldKey = TourneyGoldKey(s.gold);
+	if (TourneyPopulationValid(s.population)) r.populationKey = TourneyPopulationKey(s.population);
+	r.bonuses = s.bonuses;
+	r.freeAttach = s.freeAttach;
+	r.sharedControl = s.sharedControl;
+	r.climate = s.climate;
 	return r;
 }
 
@@ -115,6 +122,12 @@ LeagueRoomOptions LeagueRoomOptionsFor(const LeagueRoomRequest &r)
 	o.timers = r.timers != 0;
 	o.climate = r.climate >= 0 && r.climate <= 2 ? r.climate : 0;
 	o.gameSpeed = r.speed >= 70 && r.speed <= 300 ? r.speed * 10 : -1;
+	o.gameTypeKey = r.gameTypeKey;
+	if (!r.goldKey.empty()) o.goldKey = r.goldKey;
+	if (!r.populationKey.empty()) o.populationKey = r.populationKey;
+	if (r.bonuses >= 0) o.bonuses = r.bonuses != 0;
+	if (r.freeAttach >= 0) o.freeAttach = r.freeAttach != 0;
+	if (r.sharedControl >= 0) o.sharedControl = r.sharedControl != 0;
 	return o;
 }
 
@@ -122,7 +135,8 @@ std::string LeagueRoomOptionsText(const LeagueRoomOptions &o)
 {
 	std::string s = std::string("preset ") + LeagueRoomPresetId(o.preset);
 	s += ", gold " + o.goldKey + ", population " + o.populationKey;
-	s += ", game type item " + std::to_string(o.gameType) + ", limit item " + std::to_string(o.limit);
+	s += ", game type " + (o.gameTypeKey.empty() ? "item " + std::to_string(o.gameType) : "\"" + o.gameTypeKey + "\" (else item " + std::to_string(o.gameType) + ")") +
+		", limit item " + std::to_string(o.limit);
 	s += std::string(", bonuses ") + YesNo(o.bonuses) + ", fog " + YesNo(o.fog) + ", explored " + YesNo(o.explored);
 	s += std::string(", shared support ") + YesNo(o.sharedSupport) + ", shared control " + YesNo(o.sharedControl);
 	s += std::string(", diplomacy ") + (o.lockDiplomacy ? "locked" : "free") + ", hidden civilizations " + YesNo(o.hideCivs);

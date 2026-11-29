@@ -127,7 +127,11 @@ std::vector<Step> Needed(const LeagueRoomOptions &want, const GameRoomSnapshot &
 		if (!o || !o->checkbox || fixedByMode(id)) return;
 		need({id, true, 0, value}, o->value != value);
 	};
-	combo(kOptGameType, want.gameType);
+	{
+		const GameRoomOption *o = FindOption(g, kOptGameType);
+		const int byKey = o && !want.gameTypeKey.empty() ? LeagueRoomItemFor(o->items, o->itemDisabled, KeyWords(want.gameTypeKey)) : -1;
+		combo(kOptGameType, byKey >= 0 ? byKey : want.gameType);
+	}
 	if (!out.empty()) return out;
 	combo(kOptLimit, want.limit);
 	keyed(kOptGold, want.goldKey);

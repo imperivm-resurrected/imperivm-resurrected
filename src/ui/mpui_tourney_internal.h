@@ -52,12 +52,15 @@ enum Sub {
 	kSubFillBots,
 	// A cup paired by hand: a player of its first round taken to be dropped onto another (by the entry).
 	kSubSeed,
+	// The form's game options: opened (1) or closed (0).
+	kSubCupOptions,
 };
 
 // What kSubCupSet changes in the form: the high bits of its value; the low 16 are the choice.
 enum CupSetting {
 	kCupPlaces = 1, kCupMinimum, kCupBestOf, kCupFinal, kCupSeeding, kCupCheckin, kCupPrivate, kCupPlay, kCupPreset, kCupHideCivs, kCupFog,
 	kCupExplored, kCupDiplomacy, kCupSpectators, kCupDay, kCupMinute, kCupNoshow, kCupFormat, kCupSwissRounds, kCupPace, kCupRoundDays, kCupMode, kCupTeamDraw, kCupTimeStep, kCupTimers, kCupSpeed,
+	kCupGameType, kCupGold, kCupPopulation, kCupBonuses, kCupFreeAttach, kCupSharedControl, kCupClimate, kCupTeamColors,
 };
 
 // The menus of the form (kDropTourney), by the index they open with.
@@ -218,6 +221,8 @@ struct Ui {
 	int64_t cupEditId = 0;
 	std::string cupEditSlug;
 	bool cupLocked = false, cupEditOfficial = false;
+	// The dialog of the cup's game options over the form.
+	bool cupOptions = false;
 	// The form's scroll, and where its three sections start in it.
 	int formScroll = 0;
 	int sectionTop[3] = {};
@@ -273,6 +278,7 @@ void PaintChampionScreen(Painter &p, const State &st, const Ui &u);
 void PaintDisputeDialog(Painter &p, const State &st, const Ui &u);
 void PaintCreateScreen(Painter &p, const State &st, const Ui &u, PaintOut &out);
 void PaintJoinDialog(Painter &p, const State &st, const Ui &u);
+void PaintCupOptions(Painter &p, const State &st, const Ui &u);
 void PaintCodeDialog(Painter &p, const State &st, const Ui &u);
 void PaintWalkoverDialog(Painter &p, const State &st, const Ui &u);
 // What the screens' headers show of the tab: copied for them instead of the whole Ui.

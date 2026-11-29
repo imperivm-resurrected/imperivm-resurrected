@@ -662,6 +662,28 @@ void Settings()
 	classic.fog = 0;
 	const TourneySettings full = TourneyExplicitSettings(classic);
 	CHECK(full.fog == 0 && full.explored == 0 && full.diplomacy == "free" && full.specDelay == 120);
+	CHECK(full.gold == "default" && full.population == "normal" && full.bonuses == 1 && full.sharedControl == 0 && full.climate == 0);
+
+	// The game type and the options of the room's own panel travel and come back; what is not said goes as null.
+	j = Parse(R"({"preset":"competitive","gameType":"[cm] competitive conquest","gold":"10000","population":"high","bonuses":true,"freeAttach":true,"sharedControl":false,"teamColors":true,"climate":"winter"})");
+	s = TourneySettingsFromJson(&j);
+	CHECK_EQ(s.gameType, std::string("[cm] competitive conquest"));
+	r = TourneyRulesOf(s);
+	CHECK(r.gold == "10000" && r.population == "high" && r.bonuses && r.freeAttach && !r.sharedControl && r.teamColors && r.climate == 2);
+	CHECK(Json::Parse(TourneySettingsJson(s).Dump(), back));
+	CHECK_EQ(back.GetString("gameType"), std::string("[cm] competitive conquest"));
+	CHECK_EQ(back.GetString("gold"), std::string("10000"));
+	CHECK_EQ(back.GetString("climate"), std::string("winter"));
+	CHECK(Json::Parse(TourneySettingsJson(none).Dump(), back));
+	CHECK(back.Get("gameType") && back.Get("gameType")->type == Json::Null);
+	CHECK(back.Get("gold") && back.Get("gold")->type == Json::Null);
+	j = Parse(R"({"gameType":"<x>","gold":"7000","population":"huge","climate":"summer"})");
+	s = TourneySettingsFromJson(&j);
+	CHECK(s.gameType.empty() && s.gold.empty() && s.population.empty() && s.climate == -1);
+	CHECK_EQ(TourneyGoldKey("default"), std::string("Default@gold"));
+	CHECK_EQ(TourneyGoldKey("5000"), std::string("5000@gold"));
+	CHECK_EQ(TourneyPopulationKey("high"), std::string("High@population"));
+	CHECK(TourneyGameTypeValid("[cm] competitive conquest") && TourneyGameTypeValid("Time limit (score)") && !TourneyGameTypeValid("a/b"));
 }
 
 void Requirements()

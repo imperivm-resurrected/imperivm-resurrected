@@ -15,8 +15,10 @@
 #include "core/leaguemaps.h"
 #include "core/tournament.h"
 #include "game/cupmaps.h"
+#include "game/gametypes.h"
 #include "game/mappreview.h"
 #include "i18n/tr.h"
+#include "mods/lang.h"
 #include "mods/mods.h"
 #include "net/leagueclient.h"
 #include "net/leagueclient_tourney.h"
@@ -475,6 +477,38 @@ int FormatRight(Form &c, int x, int y, int w)
 
 // --- 2 Rules and maps -----------------------------------------------------------------------------------------------------------
 
+bool IsElimination(const std::string &key)
+{
+	return key.empty() || _stricmp(key.c_str(), "Elimination") == 0;
+}
+
+// The types a cup can choose: the content's, without those that need a score or time limit (the cup has no limit to give them) and
+// those whose key the server would refuse.
+std::vector<GameTypeChoice> CupGameTypes()
+{
+	std::vector<GameTypeChoice> out;
+	for (const GameTypeChoice &t : GameTypesOfContent()) {
+		if (!t.needsLimit && !IsElimination(t.key) && TourneyGameTypeValid(t.key)) out.push_back(t);
+	}
+	GameTypeChoice e;
+	e.key = "Elimination";
+	e.shown = GameTypeShown(e.key);
+	out.insert(out.begin(), e);
+	return out;
+}
+
+std::string GoldShown(const std::string &gold)
+{
+	return gold == "default" ? LangGameTextShown("Default@gold") : gold;
+}
+
+std::string PopulationShown(const std::string &population)
+{
+	return LangGameTextShown(TourneyPopulationKey(population));
+}
+
+const char *const kClimateNames[] = {"Spring", "Autumn", "Winter"};
+
 int RulesLeft(Form &c, int x, int y, int w)
 {
 	const TourneyCupForm &f = c.f;
@@ -498,33 +532,12 @@ int RulesLeft(Form &c, int x, int y, int w)
 		p.TextWrapped(x + 16, at + 42, w - 32, textH + 4, text, pal::caption);
 	}
 	at += boxH + c.k.rowGap;
-	const TourneyRoomRules r = TourneyRulesOf(f.settings);
-	at += Label(c, x, at, w, Tr("Game settings"));
-	Segments(c, x, at, w, c.k.fieldH,
-		{{Tr("Competitive game"), CupArg(kCupPreset, 0), r.preset == TourneyPreset::Competitive}, {Tr("Classic game"), CupArg(kCupPreset, 1), r.preset == TourneyPreset::Classic},
-			{Tr("Varied game"), CupArg(kCupPreset, 2), r.preset == TourneyPreset::Various}});
-	at += c.k.fieldH + 8;
-	at += Hint(c, x, at, w, PresetSummary(r.preset) + ". " + Tr("The switches below change it.")) + 14;
-	at += Switch(c, x, at, w, r.hideCivs, Tr("Hide the civilizations until the game starts"), kCupHideCivs) + 4;
-	at += Switch(c, x, at, w, !r.fog, Tr("No fog of war"), kCupFog) + 4;
-	at += Switch(c, x, at, w, r.explored, Tr("Map explored from the start"), kCupExplored) + 4;
-	at += Switch(c, x, at, w, r.lockedDiplomacy, Tr("Diplomacy locked"), kCupDiplomacy) + 4;
-	at += Switch(c, x, at, w, r.timers, Tr("Respawn timers"), kCupTimers);
-	at += c.k.rowGap;
-	at += Label(c, x, at, w, Tr("Game speed"));
-	Segments(c, x, at, w, c.k.fieldH,
-		{{Tr("Normal"), CupArg(kCupSpeed, 0), r.speed < 0}, {"170 %", CupArg(kCupSpeed, 170), r.speed == 170}, {"200 %", CupArg(kCupSpeed, 200), r.speed == 200},
-			{"250 %", CupArg(kCupSpeed, 250), r.speed == 250}, {"300 %", CupArg(kCupSpeed, 300), r.speed == 300}});
-	at += c.k.fieldH + 8;
-	at += Hint(c, x, at, w, Tr("Every game of the cup is played at it; nobody can change it during the game."));
+	// The game's options in a dialog of their own (PaintCupOptions).
+	at += Label(c, x, at, w, Tr("Game options"));
+	if (!c.measure) c.p.Button(x, at, w, c.k.fieldH, Tr("Change"), kTourney, ArgOf(kSubCupOptions, 1), c.mx, c.my, true, false);
+	at += c.k.fieldH;
 	at += Problem(c, x, at, w, {TourneyCupProblem::Settings});
-	return at - y;
-}
-
-int RulesRight(Form &c, int x, int y, int w)
-{
-	const TourneyCupForm &f = c.f;
-	int at = y;
+	at += c.k.rowGap;
 	const int delay = TourneySpecDelay(f.settings);
 	at += Label(c, x, at, w, Tr("Spectators"));
 	Segments(c, x, at, w, c.k.fieldH,
@@ -533,7 +546,13 @@ int RulesRight(Form &c, int x, int y, int w)
 	at += c.k.fieldH + 8;
 	at += Hint(c, x, at, w, delay ? TrFmt("Anyone can watch the games %s s behind, so nobody can tell the players what they see.", {std::to_string(delay)})
 								 : Tr("Nobody can watch the games."));
-	at += c.k.rowGap;
+	return at - y;
+}
+
+int RulesRight(Form &c, int x, int y, int w)
+{
+	const TourneyCupForm &f = c.f;
+	int at = y;
 	at += Label(c, x, at, w, Tr("Rounds"));
 	Segments(c, x, at, w, c.k.fieldH, {{SeriesText(1), CupArg(kCupBestOf, 1), f.bestOf == 1}, {SeriesText(3), CupArg(kCupBestOf, 3), f.bestOf == 3}});
 	at += c.k.fieldH + c.k.rowGap;
@@ -1345,13 +1364,16 @@ void ApplyCupSetting(TourneyCupForm &f, int setting, int choice, int64_t nowMs)
 	case kCupPrivate: f.isPrivate = choice != 0; break;
 	case kCupPlay: f.play = choice != 0; break;
 	case kCupPreset: {
-		// A preset brings its own fog, map and diplomacy back; the civilizations and the spectators stay as they were.
+		// A preset brings its own fog, map, diplomacy, gold and population back; the game type, the season, the civilizations and the
+		// spectators stay as they were.
 		const TourneyPreset preset = choice == 1 ? TourneyPreset::Classic : choice == 2 ? TourneyPreset::Various : TourneyPreset::Competitive;
 		TourneySettings fresh;
 		fresh.preset = TourneyPresetId(preset);
 		fresh.hideCivs = s.hideCivs;
 		fresh.timers = s.timers;
 		fresh.speed = s.speed;
+		fresh.gameType = s.gameType;
+		fresh.climate = s.climate;
 		fresh.specDelay = TourneySpecDelay(s);
 		s = TourneyExplicitSettings(fresh);
 		break;
@@ -1362,6 +1384,24 @@ void ApplyCupSetting(TourneyCupForm &f, int setting, int choice, int64_t nowMs)
 	case kCupDiplomacy: s.diplomacy = choice ? "locked" : "free"; break;
 	case kCupTimers: s.timers = choice ? 1 : 0; break;
 	case kCupSpeed: s.speed = TourneySpeedValid(choice) ? choice : -1; break;
+	case kCupGameType: {
+		const std::vector<GameTypeChoice> types = CupGameTypes();
+		if (choice >= 0 && choice < static_cast<int>(types.size())) s.gameType = IsElimination(types[choice].key) ? std::string() : types[choice].key;
+		break;
+	}
+	case kCupGold:
+		if (choice >= 0 && choice < 5) s.gold = kTourneyGoldChoices[choice];
+		break;
+	case kCupPopulation:
+		if (choice >= 0 && choice < 3) s.population = kTourneyPopulationChoices[choice];
+		break;
+	case kCupBonuses: s.bonuses = choice ? 1 : 0; break;
+	case kCupFreeAttach: s.freeAttach = choice ? 1 : 0; break;
+	case kCupSharedControl: s.sharedControl = choice ? 1 : 0; break;
+	case kCupTeamColors: s.teamColors = choice ? 1 : 0; break;
+	case kCupClimate:
+		if (choice >= 0 && choice <= 2) s.climate = choice;
+		break;
 	case kCupSpectators:
 		if (TourneySpecDelayValid(choice)) s.specDelay = choice;
 		break;
@@ -1532,7 +1572,7 @@ std::string RulesText(const TourneySettings &s)
 	const TourneyRoomRules r = TourneyRulesOf(s);
 	const char *preset = r.preset == TourneyPreset::Classic ? "Classic game" : r.preset == TourneyPreset::Various ? "Varied game" : "Competitive game";
 	const int delay = TourneySpecDelay(s);
-	return Tr(preset) + " \xC2\xB7 " + Tr(r.hideCivs ? "civilizations hidden" : "civilizations visible") + " \xC2\xB7 " + Tr(r.fog ? "fog" : "no fog") + " \xC2\xB7 " +
+	return (IsElimination(r.gameType) ? std::string() : GameTypeShown(r.gameType) + " \xC2\xB7 ") + Tr(preset) + " \xC2\xB7 " + Tr(r.hideCivs ? "civilizations hidden" : "civilizations visible") + " \xC2\xB7 " + Tr(r.fog ? "fog" : "no fog") + " \xC2\xB7 " +
 		Tr(r.explored ? "map explored" : "map unexplored") + " \xC2\xB7 " + Tr(r.lockedDiplomacy ? "diplomacy locked" : "free diplomacy") + " \xC2\xB7 " +
 		Tr(r.timers ? "respawn timers" : "no respawn timers") + " \xC2\xB7 " +
 		(r.speed > 0 ? TrFmt("game speed %s", {std::to_string(r.speed) + " %"}) + " \xC2\xB7 " : std::string()) +
@@ -1632,6 +1672,84 @@ void PaintCreateScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	out.formArea.max = maxScroll;
 	PaintSummary(p, st, u, problems, selfUnmet, m + paneW + gap, top, sideW, bottom - top, now, out);
 	p.raw = false;
+}
+
+// The cup's game options: the preset, the game type the content offers, gold, population, speed and season, and the room's switches. Over
+// the form, as the room's own options are; the map is not here (the cup's maps choose it), nor the spectators (the form's).
+void PaintCupOptions(Painter &p, const State &st, const Ui &u)
+{
+	const int w = std::min(1040, st.viewW - 40), h = std::min(720, st.viewH - 40);
+	const Dialog d = DialogBegin(p, st.viewW, st.viewH, w, h, Tr("Game options"), pal::redText);
+	UseScreenFonts(p);
+	const auto mineView = LeagueTourneyMine();
+	const std::vector<TourneyCupProblem> none;
+	Form c{p, st, u, u.cup, none, *mineView, LookFor(false)};
+	c.mx = st.mouseX;
+	c.my = st.mouseY;
+	c.locked = u.cupEditId != 0 && u.cupLocked;
+	c.vx = d.x;
+	c.vy = d.y;
+	c.vw = d.w;
+	c.vh = d.h;
+	p.raw = true;
+	const TourneyRoomRules r = TourneyRulesOf(u.cup.settings);
+	const int pad = d.pad, gap = 32, colW = (w - 2 * pad - gap) / 2, lx = d.x + pad, rx = lx + colW + gap;
+	int ly = d.y + 72, ry = ly;
+	const auto row = [&](int x, int &y, const std::string &label, const std::vector<Seg> &segs) {
+		y += Label(c, x, y, colW, label);
+		Segments(c, x, y, colW, c.k.fieldH, segs);
+		y += c.k.fieldH + 14;
+	};
+	row(lx, ly, Tr("Preset"), {{Tr("Competitive"), CupArg(kCupPreset, 0), r.preset == TourneyPreset::Competitive},
+								  {Tr("Classic"), CupArg(kCupPreset, 1), r.preset == TourneyPreset::Classic},
+								  {Tr("Various"), CupArg(kCupPreset, 2), r.preset == TourneyPreset::Various}});
+	{
+		std::vector<Seg> segs;
+		const std::vector<GameTypeChoice> types = CupGameTypes();
+		bool found = false;
+		for (size_t i = 0; i < types.size(); i++) {
+			const bool on = IsElimination(types[i].key) ? IsElimination(r.gameType) : _stricmp(types[i].key.c_str(), r.gameType.c_str()) == 0;
+			found = found || on;
+			segs.push_back({types[i].shown, CupArg(kCupGameType, static_cast<int>(i)), on});
+		}
+		// A type the cup has that this game's content does not offer: shown chosen, so the organizer sees it.
+		if (!found) segs.push_back({GameTypeShown(r.gameType), 0, true, false});
+		row(lx, ly, Tr("Game type"), segs);
+	}
+	{
+		std::vector<Seg> segs;
+		for (int i = 0; i < 5; i++) segs.push_back({GoldShown(kTourneyGoldChoices[i]), CupArg(kCupGold, i), r.gold == kTourneyGoldChoices[i]});
+		row(lx, ly, Tr("Starting gold"), segs);
+	}
+	{
+		std::vector<Seg> segs;
+		for (int i = 0; i < 3; i++) segs.push_back({PopulationShown(kTourneyPopulationChoices[i]), CupArg(kCupPopulation, i), r.population == kTourneyPopulationChoices[i]});
+		row(lx, ly, Tr("Population"), segs);
+	}
+	row(rx, ry, Tr("Game speed"), {{Tr("Normal"), CupArg(kCupSpeed, 0), r.speed < 0}, {"170 %", CupArg(kCupSpeed, 170), r.speed == 170},
+									  {"200 %", CupArg(kCupSpeed, 200), r.speed == 200}, {"250 %", CupArg(kCupSpeed, 250), r.speed == 250},
+									  {"300 %", CupArg(kCupSpeed, 300), r.speed == 300}});
+	{
+		std::vector<Seg> segs;
+		for (int i = 0; i < 3; i++) segs.push_back({Tr(kClimateNames[i]), CupArg(kCupClimate, i), r.climate == i});
+		row(rx, ry, Tr("Season"), segs);
+	}
+	struct Rule {
+		std::string label;
+		bool on;
+		int setting;
+	};
+	std::vector<Rule> rules = {{Tr("No fog of war"), !r.fog, kCupFog}, {Tr("Explored map"), r.explored, kCupExplored}, {Tr("Bonuses"), r.bonuses, kCupBonuses},
+		{Tr("Hide civilizations"), r.hideCivs, kCupHideCivs}, {Tr("Lock diplomacy"), r.lockedDiplomacy, kCupDiplomacy},
+		{Tr("Respawn timers"), r.timers, kCupTimers}, {Tr("Free unit attachment"), r.freeAttach, kCupFreeAttach}};
+	if (u.cup.mode == TourneyMode::Teams) {
+		rules.push_back({Tr("Shared control"), r.sharedControl, kCupSharedControl});
+		rules.push_back({Tr("Team colors"), r.teamColors, kCupTeamColors});
+	}
+	for (const Rule &rule : rules) ry += Switch(c, rx, ry, colW, rule.on, rule.label, rule.setting) + 2;
+	p.raw = false;
+	UseSharedFonts(p);
+	DialogButtons(p, d, {{Tr("Close"), kTourney, ArgOf(kSubCupOptions, 0), true}}, st.mouseX, st.mouseY);
 }
 
 void PaintJoinDialog(Painter &p, const State &st, const Ui &u)

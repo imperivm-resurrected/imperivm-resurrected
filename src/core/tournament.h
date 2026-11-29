@@ -119,6 +119,16 @@ struct TourneySettings {
 	int specDelay = -1;
 	// The speed of every game, in percent of real time as the options show it (TourneySpeedValid); -1 the game's normal speed.
 	int speed = -1;
+	// The game type by its key in the game's texts ("[cm] competitive conquest"); empty: elimination.
+	std::string gameType;
+	// The starting gold ("default", "2500", "5000", "10000", "50000") and the population ("low", "normal", "high"); empty: the preset's.
+	std::string gold, population;
+	// 1 on, 0 off, -1: the preset's.
+	int bonuses = -1, freeAttach = -1, sharedControl = -1;
+	// Every player in the colour of their team (a cup of teams): 1 on, 0 off, -1 off.
+	int teamColors = -1;
+	// The time of year of the random maps: 0 spring, 1 autumn, 2 winter; -1 spring. A scenario keeps its own.
+	int climate = -1;
 };
 TourneySettings TourneySettingsFromJson(const Json *v);
 Json TourneySettingsJson(const TourneySettings &s);
@@ -130,7 +140,22 @@ struct TourneyRoomRules {
 	bool timers = true;
 	// TourneySettings::speed, -1 when it is not one a cup can choose.
 	int speed = -1;
+	// Empty: elimination.
+	std::string gameType;
+	std::string gold = "5000", population = "normal";
+	bool bonuses = false, freeAttach = false, sharedControl = true, teamColors = false;
+	int climate = 0;
 };
+// The choices a cup has for its gold and its population, as the game's rooms list them.
+inline constexpr const char *kTourneyGoldChoices[5] = {"default", "2500", "5000", "10000", "50000"};
+inline constexpr const char *kTourneyPopulationChoices[3] = {"low", "normal", "high"};
+bool TourneyGoldValid(const std::string &gold);
+bool TourneyPopulationValid(const std::string &population);
+// The room's key of a cup's gold or population ("5000@gold", "Default@gold", "High@population").
+std::string TourneyGoldKey(const std::string &gold);
+std::string TourneyPopulationKey(const std::string &population);
+// A game type key the server takes: a short name with letters, digits, spaces and [ ] ( ) . ' _ -.
+bool TourneyGameTypeValid(const std::string &key);
 // A preset's own fog, map and diplomacy: competitive with fog, unexplored and locked; classic the same but free; various without fog,
 // explored and free.
 TourneyRoomRules TourneyPresetRules(TourneyPreset p);

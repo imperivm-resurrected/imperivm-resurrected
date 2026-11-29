@@ -1380,7 +1380,8 @@ void PaintTournaments(Painter &p, const State &st)
 	LeagueTourneyWatching();
 	PaintOut out;
 	const bool chooser = u.screen == kScreenCreate && u.chooserRound >= 0;
-	const bool dialog = u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || chooser || u.teamCup;
+	const bool options = u.screen == kScreenCreate && u.cupOptions;
+	const bool dialog = u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || chooser || u.teamCup || options;
 	if (dialog) p.noHover = true;
 	switch (u.screen) {
 	case kScreenPage: PaintPageScreen(p, st, u, out); break;
@@ -1399,6 +1400,7 @@ void PaintTournaments(Painter &p, const State &st)
 		else if (u.walkoverMatch) PaintWalkoverDialog(p, st, u);
 		else if (!u.shownCode.empty()) PaintCodeDialog(p, st, u);
 		else if (chooser) PaintMapChooser(p, st, u, out);
+		else if (options) PaintCupOptions(p, st, u);
 		else PaintJoinDialog(p, st, u);
 		UseScreenFonts(p);
 	}
@@ -1688,6 +1690,7 @@ void TourneyAction(int arg)
 			u.cupLocked = false;
 			u.formScroll = 0;
 			u.chooserRound = -1;
+			u.cupOptions = false;
 			CupScenariosRescan();
 		}
 		u.screen = kScreenCreate;
@@ -1710,6 +1713,7 @@ void TourneyAction(int arg)
 		u.cupErrorSlug.clear();
 		u.formScroll = 0;
 		u.chooserRound = -1;
+		u.cupOptions = false;
 		u.screen = kScreenCreate;
 		CupScenariosRescan();
 		break;
@@ -1905,6 +1909,7 @@ void TourneyAction(int arg)
 		FocusField(kCupCodeField);
 		break;
 	case kSubJoinSend: TourneyFieldEnter(kCupCodeField); break;
+	case kSubCupOptions: u.cupOptions = value != 0 && u.screen == kScreenCreate; break;
 	case kSubJoinCancel:
 		u.joinOpen = false;
 		u.joinError.clear();
@@ -2013,6 +2018,10 @@ bool TourneyBack()
 		u.chooserPool = false;
 		return true;
 	}
+	if (u.screen == kScreenCreate && u.cupOptions) {
+		u.cupOptions = false;
+		return true;
+	}
 	if (u.screen == kScreenCreate && u.cupEditId) {
 		u.cupEditId = 0;
 		OpenPage(u.cupEditSlug, 0);
@@ -2036,7 +2045,7 @@ bool CoveredByScreen()
 bool TourneyDialogOver(const Ui &u)
 {
 	return u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.teamCup || u.colorOpen ||
-		(u.screen == kScreenCreate && u.chooserRound >= 0);
+		(u.screen == kScreenCreate && (u.chooserRound >= 0 || u.cupOptions));
 }
 }
 
@@ -2053,7 +2062,7 @@ bool TourneyWheel(int delta, bool shift, bool ctrl)
 		return true;
 	}
 	// A dialog over the screen takes the wheel, so nothing scrolls under it.
-	if (u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen) return true;
+	if (u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen || (u.screen == kScreenCreate && u.cupOptions)) return true;
 	// Ctrl and the wheel over the bracket zoom it about the pointer.
 	if (ctrl && u.screen == kScreenPage && u.bracketArea.valid && PtInRect(&u.bracketArea.r, at) && u.pan.contentW > 0) {
 		const float scale = std::max(0.1f, g_s.uiScale);

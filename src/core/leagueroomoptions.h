@@ -26,6 +26,9 @@ struct LeagueRoomRequest {
 	int climate = -1;
 	// The game speed in percent of real time (70 to 300); -1 the game's normal speed.
 	int speed = -1;
+	// The game type, gold and population by their keys in the game's texts; empty: the preset's.
+	std::string gameTypeKey, goldKey, populationKey;
+	int bonuses = -1, freeAttach = -1, sharedControl = -1;
 };
 LeagueRoomRequest LeagueRoomRequestOf(const LeagueRoomSettings &s);
 LeagueRoomRequest LeagueRoomRequestOf(const TourneySettings &s);
@@ -36,6 +39,9 @@ struct LeagueRoomOptions {
 	std::string goldKey, populationKey;
 	// 0x1002, as the room lists it: its first mode, elimination (the content's Alternative under that name, when it has one).
 	int gameType = 0;
+	// The game type wanted by its key in game.loc.xml (shown in each player's language); gameType when the room's content lacks it.
+	std::string gameTypeKey;
+	static constexpr const char *kRankedGameType = "[cm] competitive conquest";
 	// 0x1003, the first item; elimination has none.
 	int limit = 0;
 	// 0x10a7 off when true; 0x1007 off when true; 0x1008.

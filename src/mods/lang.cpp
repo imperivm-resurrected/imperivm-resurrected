@@ -680,6 +680,15 @@ std::string LangGameTextKey(const std::string &shown, const char *context)
 	return want.empty() ? shown : shown + "@" + want;
 }
 
+std::string LangGameTextKeyOfWords(const std::string &words)
+{
+	std::lock_guard<std::mutex> lock(g_gameTextsLock);
+	for (const auto &entry : g_gameTextByKey) {
+		if (entry.first.find('@') == std::string::npos && _stricmp(entry.first.c_str(), words.c_str()) == 0) return entry.first;
+	}
+	return words;
+}
+
 std::string LangGameTextShown(const std::string &key)
 {
 	const size_t at = key.find('@');
