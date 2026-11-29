@@ -251,11 +251,14 @@ void PaintRich(Painter &p, const State &st, int x, int y, int w, int h, const st
 		return;
 	}
 	const int barW = 6, tw = w - barW - 8;
+	// A mod's description is already in its own languages: through Tr a sentence with "and" in it took the pattern "%s and %s".
+	const bool wasRaw = p.raw;
+	p.raw = true;
 	RichMeasure measure;
 	measure.width = tw;
 	measure.baseFont = baseFont;
 	measure.scale = p.s;
-	measure.raw = p.raw;
+	measure.raw = true;
 	measure.fonts[0] = p.fonts[1];
 	measure.fonts[1] = p.fonts[2];
 	measure.fonts[2] = p.fonts[baseFont];
@@ -305,6 +308,7 @@ void PaintRich(Painter &p, const State &st, int x, int y, int w, int h, const st
 		p.TextWrapped(x + ps.indent, by, tw - ps.indent, ps.h + 2, b.text, col);
 		if (!b.link.empty() && bottom > top) p.AddHit(x + ps.indent, top, tw - ps.indent, bottom - top, kRichLink, static_cast<int>(i));
 	}
+	p.raw = wasRaw;
 	p.Unclip();
 	{
 		ListGeom geom;
@@ -331,18 +335,28 @@ void PaintIoDetail(Painter &p, const State &st, const GbMod &m, int index)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const PanelLayout l = PanelLayoutFor(st);
-	const int x = l.x, y = l.top, w = l.inner, h = l.cardBottom - l.top, pad = 24;
+	// The page takes all of Browse content's room, its pages' row included, and its picture is the size of a card's or more.
+	const int x = l.x, y = l.top, w = l.inner, h = l.h - l.margin - l.top, pad = 24;
 	PaintGlassCard(p, x, y, w, h);
-	const int iw = 320, ih = 180;
-	PaintIoImage(p, x + pad, y + pad, iw, ih, m.logoUrl);
-	p.Frame(x + pad, y + pad, iw, ih, pal::lineStrong);
-	const int dx = x + pad + iw + 32, dw = x + w - pad - dx;
+	int iw = std::max(360, std::min(720, w * 9 / 25)), ih = iw * 9 / 16;
+	if (ih > h * 9 / 20) {
+		ih = h * 9 / 20;
+		iw = ih * 16 / 9;
+	}
+	const int ix = x + pad, iy = y + pad;
+	p.Fill(ix, iy, iw, ih, pal::bg);
+	const RECT big = !m.shots.empty() ? PaintIoImageFit(p, ix, iy, iw, ih, m.shots[0].big, true) : RECT{0, 0, 0, 0};
+	if (big.right <= big.left) PaintIoImage(p, ix, iy, iw, ih, m.logoUrl);
+	const bool heroHov = !m.shots.empty() && p.Hover(ix, iy, iw, ih, mx, my);
+	p.Frame(ix, iy, iw, ih, heroHov ? pal::edgeHot : pal::lineStrong);
+	if (!m.shots.empty()) p.AddHit(ix, iy, iw, ih, kIoShotOpen, 0);
+	const int dx = ix + iw + 32, dw = x + w - pad - dx;
 	int ty = y + pad - 4;
 	p.Font(2);
-	p.Text(dx, ty, dw, 40, m.name, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	TextAsIs(p, dx, ty, dw, 40, m.name, pal::redText);
 	ty += 44;
 	p.Font(0);
-	p.Text(dx, ty, dw, 26, Tr("Author: ") + (m.author.empty() ? Tr("unknown") : m.author), pal::text);
+	TextAsIs(p, dx, ty, dw, 26, Tr("Author: ") + (m.author.empty() ? Tr("unknown") : m.author), pal::text);
 	ty += 30;
 	p.Font(3);
 	p.Text(dx, ty, dw, 22, (m.entry.version.empty() ? Tr("No version") : Tr("Version ") + m.entry.version) +
@@ -360,21 +374,24 @@ void PaintIoDetail(Painter &p, const State &st, const GbMod &m, int index)
 		p.Text(dx, ty, dw, 22, "Needs other content: it is installed with it", pal::redText);
 		ty += 22;
 	}
-	int descY = std::max(y + pad + ih, ty) + 16;
-	p.Fill(x + pad, descY - 8, w - 2 * pad, 1, pal::hairline);
+	// The other pictures in a row at the foot of the picture's side, beside it.
 	if (m.shots.size() > 1) {
-		const int tw = 176, th = 99, tgap = 12;
-		const int perRow = std::max(1, (w - 2 * pad + tgap) / (tw + tgap));
-		for (size_t i = 0; i < m.shots.size() && static_cast<int>(i) < perRow; i++) {
-			const int sx = x + pad + static_cast<int>(i) * (tw + tgap);
-			const bool hov = p.Hover(sx, descY, tw, th, mx, my);
-			PaintIoImage(p, sx, descY, tw, th, m.shots[i].thumb);
-			p.Frame(sx, descY, tw, th, hov ? pal::edgeHot : pal::lineStrong);
-			p.AddHit(sx, descY, tw, th, kIoShotOpen, static_cast<int>(i));
+		const int tgap = 12;
+		int th = std::min(135, iy + ih - ty - 16);
+		const int tw = th * 16 / 9;
+		if (th >= 60) {
+			const int perRow = std::max(1, (dw + tgap) / (tw + tgap)), sy = iy + ih - th;
+			for (size_t i = 1; i < m.shots.size() && static_cast<int>(i) <= perRow; i++) {
+				const int sx = dx + static_cast<int>(i - 1) * (tw + tgap);
+				const bool hov = p.Hover(sx, sy, tw, th, mx, my);
+				PaintIoImage(p, sx, sy, tw, th, m.shots[i].thumb);
+				p.Frame(sx, sy, tw, th, hov ? pal::edgeHot : pal::lineStrong);
+				p.AddHit(sx, sy, tw, th, kIoShotOpen, static_cast<int>(i));
+			}
 		}
-		descY += th + 16;
-		p.Fill(x + pad, descY - 8, w - 2 * pad, 1, pal::hairline);
 	}
+	const int descY = std::max(iy + ih, ty) + 24;
+	p.Fill(x + pad, descY - 12, w - 2 * pad, 1, pal::hairline);
 	const int bh = kBarH, by = y + h - pad - bh;
 	std::string notes, noteVersion;
 	if (m.id) GbChangelog(m.id, "", notes, noteVersion);
@@ -382,12 +399,12 @@ void PaintIoDetail(Painter &p, const State &st, const GbMod &m, int index)
 		Tr("What's new in version ") + noteVersion, notes, 0);
 	const int state = IoInstalledState(st, m);
 	const std::string label = !m.hasFile ? "No file" : state == 1 ? "Already installed" : state == 2 ? Tr("Update to ") + m.entry.version : "Install";
-	const int backW = 180, pageW = 260, installW = 260, versionsW = 240, gap = 12;
-	const int backX = x + w - pad - backW, pageX = backX - gap - pageW, installX = pageX - gap - installW, versionsX = installX - gap - versionsW;
+	// Back is the header's, at the top right: it goes back to the list.
+	const int pageW = 260, installW = 260, versionsW = 240, gap = 12;
+	const int pageX = x + w - pad - pageW, installX = pageX - gap - installW, versionsX = installX - gap - versionsW;
 	p.Button(installX, by, installW, bh, label, kIoInstall, index, mx, my, m.hasFile && state != 1 && !st.dl.active, true);
 	Combo(p, st, versionsX, by, versionsW, bh, "Other versions", kDropVersions);
 	p.Button(pageX, by, pageW, bh, "View on GameBanana", kIoPage, index, mx, my, !m.page.empty());
-	p.Button(backX, by, backW, bh, "Back", kIoBack, 0, mx, my);
 }
 
 void PaintShotViewer(Painter &p, const State &st)
@@ -402,7 +419,7 @@ void PaintShotViewer(Painter &p, const State &st)
 		p.AddHit(0, 0, vw, vh, kIoShotClose, 0);
 		p.Fill(0, 0, vw, vh, pal::bg);
 		p.Font(2);
-		p.Text(margin, margin - 4, vw - 2 * margin - 300, 44, m.name, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, margin, margin - 4, vw - 2 * margin - 300, 44, m.name, pal::redText);
 		p.Button(vw - margin - 140, margin, 140, kBarH, "Close", kIoShotClose, 0, mx, my);
 		if (n > 1) {
 			const int cw = 96, cx = vw - margin - 140 - 12 - cw;
@@ -622,9 +639,9 @@ void PaintExplore(Painter &p, const State &st)
 			p.Text(badgeX, badgeY, badgeW, kIoTagH, badge, state == 1 ? pal::ok : pal::redText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		p.Font(1);
-		p.Text(x + 14, imgY + imgH + 11, cw - 28, 26, UpperText(m.name), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, x + 14, imgY + imgH + 11, cw - 28, 26, UpperText(m.name), pal::text);
 		p.Font(3);
-		p.Text(x + 14, imgY + imgH + 41, cw - 28, 20, Tr("By") + " " + m.author, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, x + 14, imgY + imgH + 41, cw - 28, 20, Tr("By") + " " + m.author, pal::textDim);
 		p.Text(x + 14, imgY + imgH + 63, cw - 28, 20, Thousands(m.downloads) + " " + Tr(m.downloads == 1 ? "download" : "downloads"), pal::textDim,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 		p.AddHit(x, y, cw, ch, kIoOpen, static_cast<int>(i));
@@ -1234,7 +1251,7 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 	const ClashSummary cs = ClashSummaryOf(st, m->folder);
 	int y = top;
 	p.Font(2);
-	p.Text(dx, y, dw, 40, m->name, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	TextAsIs(p, dx, y, dw, 40, m->name, pal::redText);
 	y = PaintCardTabs(p, st, dx, y + 42, dw, {{"Details", 0}, {"Conflicts", cs.pairs + (cs.values ? 1 : 0)}, {"Files", static_cast<int>(m->fileCount)}}) + 14;
 	if (st.cardTab == kCardConflicts) {
 		PaintCardConflicts(p, st, *m, active, is, dx, y, dw, bottom);
@@ -1255,14 +1272,13 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 		p.Frame(dx, y, iw, ih, pal::lineStrong);
 		const int tx2 = dx + iw + 14, tw = dw - iw - 14;
 		p.Text(tx2, y + 4, tw, lineH, m->version.empty() ? std::string("No version") : Tr("Version ") + m->version, pal::text);
-		p.Text(tx2, y + 4 + lineH + 4, tw, lineH, by.empty() ? std::string() : (by.find(',') == std::string::npos ? Tr("Author: ") : Tr("Authors: ")) + by, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, tx2, y + 4 + lineH + 4, tw, lineH, by.empty() ? std::string() : (by.find(',') == std::string::npos ? Tr("Author: ") : Tr("Authors: ")) + by, pal::text);
 		p.Text(tx2, y + 4 + 2 * (lineH + 4), tw, lineH, HumanBytes(m->totalBytes), pal::textDim);
 		y += ih + 10;
 	}
 	else {
-		p.Text(dx, y, dw, lineH, (m->version.empty() ? std::string("No version") : Tr("Version ") + m->version) +
-			(by.empty() ? "" : std::string("  ·  ") + (by.find(',') == std::string::npos ? Tr("Author: ") : Tr("Authors: ")) + by) + "  ·  " + HumanBytes(m->totalBytes), pal::text,
-			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, dx, y, dw, lineH, (m->version.empty() ? Tr("No version") : Tr("Version ") + m->version) +
+			(by.empty() ? "" : std::string("  ·  ") + (by.find(',') == std::string::npos ? Tr("Author: ") : Tr("Authors: ")) + by) + "  ·  " + HumanBytes(m->totalBytes), pal::text);
 		y += lineH;
 	}
 	p.Text(dx, y, dw, lineH, m->gameplay ? "Gameplay: everyone must have it online" : m->kind == kModContent ? "Maps and campaigns: only needed by whoever plays them" : "Cosmetic: does not affect games",
@@ -1338,7 +1354,9 @@ void PaintPanelHeader(Painter &p, const State &st, const PanelLayout &l)
 	const int mx = st.mouseX, my = st.mouseY;
 	const std::vector<TabSpec> tabs = {{Tr("Installed") + " (" + std::to_string(st.mods.size()) + ")", kTabInstalled, 0, st.tab == kTabListInstalled, true},
 		{"Browse content", kTabExplore, 0, st.tab == kTabListExplore, true}};
-	const int backLeft = PaintHeaderActions(p, l, {{"Back", kClose, true, true}}, mx, my);
+	// One Back: on a page of Browse content it goes back to the list, like Esc; elsewhere it closes the screen.
+	const bool onPage = st.tab == kTabListExplore && st.ioDetail >= 0;
+	const int backLeft = PaintHeaderActions(p, l, {{"Back", onPage ? kIoBack : kClose, true, true}}, mx, my);
 	const HFONT tabFont = p.fonts[2];
 	// What PaintScreenTitle needs at the least: its shortest title, and the tabs closed up.
 	constexpr int kTabsLargest = 30, kTabsSmallest = 22, kTitleLeast = 160, kTabPad = 24, kTabGap = 28;
@@ -1583,7 +1601,7 @@ void PaintInstalled(Painter &p, const State &st)
 			}
 		}
 		p.Font(3);
-		p.Text(nameX, y + 29, nameW, 20, sub, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, nameX, y + 29, nameW, 20, sub, pal::caption);
 		if (m) {
 			const int cat = ModMainCategory(*m);
 			const int group = CatalogCategoryGroup(cat);
