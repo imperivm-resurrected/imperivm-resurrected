@@ -1594,7 +1594,6 @@ void PaintMatchDetail(Painter &p, const State &st)
 	const LeagueRankedView &v = st.ranked.view;
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
 	const int m = l.margin, top = l.top, inner = l.w - 2 * m;
-	Ghost(p, m, top, 190, 44, "Back to list", kRkDetailClose, true, mx, my);
 	const bool ready = v.detailLoaded && v.detailId == st.ranked.detailMatch;
 	const LeagueMatchDetail &d = v.detail;
 	if (ready) {
@@ -1603,7 +1602,7 @@ void PaintMatchDetail(Painter &p, const State &st)
 		if (d.durationMs) head += "  \xC2\xB7  " + TrFmt("%s min", {std::to_string(d.durationMs / 60000)});
 		if (d.playedAt) head += "  \xC2\xB7  " + DateText(LocalTime(d.playedAt), true);
 		p.Font(0);
-		RawText(p, m + 190 + 24, top, inner - 214, 44, head, pal::text);
+		RawText(p, m, top, inner, 44, head, pal::text);
 	}
 	const int y0 = top + 72, h = l.h - m - y0;
 	PaintGlassCard(p, m, y0, inner, h);

@@ -725,10 +725,9 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const TourneyMineView &mine = *mineView;
 	const TourneyNext &n = mine.mine.next;
 	if (!n.present) {
-		PaintGlassCard(p, m, l.top, inner, 200);
+		PaintGlassCard(p, m, l.top, inner, 110);
 		p.Font(0);
 		p.Text(m + 32, l.top + 40, inner - 64, 30, mine.loaded ? "You have no match to play now." : "Reading your tournaments...", pal::textDim);
-		p.Button(m + 32, l.top + 100, 320, 48, "Back to the tournaments", kBack, 0, mx, my);
 		return;
 	}
 	const auto pageView = LeagueTourneyPage(n.slug, 30000);

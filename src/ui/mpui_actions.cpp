@@ -102,6 +102,10 @@ void DoAction(int action, int arg)
 			RankedAction(kRkDuoInviteClose);
 			break;
 		}
+		if (g_s.view == kViewRanked && g_s.ranked.detailMatch) {
+			RankedAction(kRkDetailClose);
+			break;
+		}
 		if (g_s.recoverAsk) {
 			DoAction(kRecoverNo, 0);
 			break;
