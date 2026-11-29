@@ -1001,17 +1001,31 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 	const std::string notice = RoomNotice(st, noticeColor);
 	const int noticeH = notice.empty() ? 0 : 40;
 	const int top = y + 34, bottom = y + h - (noticeH ? noticeH + 6 : 0);
+	// What a line shows: the option's choice, a yes or no of its box (the other way round for "No fog"), or the game speed.
+	enum Kind { kChoice, kYes, kNo, kSpeed };
 	struct Line {
 		const char *label;
 		int id;
 		const char *published;
+		Kind kind;
 	};
-	// In pairs, row by row: map and size, mode and limit, gold and population.
-	static const Line kLines[] = {{"Map", 0, nullptr}, {"Size", 0x01000008, "Map size"}, {"Mode", 0x1002, "Game type"}, {"Limit", 0x1003, "Limit"},
-		{"Starting gold", 0x1005, "Starting gold"}, {"Population", 0x1004, "Population"}};
+	// Row by row: map, size and mode; limit, gold and population; fog, explored map and speed (in pairs when there is no room for three).
+	static const Line kLines[] = {{"Map", 0, nullptr, kChoice}, {"Size", 0x01000008, "Map size", kChoice}, {"Mode", 0x1002, "Game type", kChoice},
+		{"Limit", 0x1003, "Limit", kChoice}, {"Starting gold", 0x1005, "Starting gold", kChoice}, {"Population", 0x1004, "Population", kChoice},
+		{"Fog of war", 0x1007, "No fog", kNo}, {"Explored map", 0x1008, "Map pre-explored", kYes}, {"Speed", 0, nullptr, kSpeed}};
+	auto valueOf = [&](const Line &l) -> std::string {
+		if (l.kind == kSpeed) {
+			const GameRoomSnapshot &g = st.game;
+			return std::to_string(SpeedPercent(g.gameSpeed >= kRoomSpeedMin ? g.gameSpeed : g.normalSpeed)) + " %";
+		}
+		if (!l.published) return RoomMapLabel(st);
+		const std::string v = RoomOptionText(st, l.id, l.published);
+		if (l.kind == kChoice || (v != "yes" && v != "no")) return v;
+		return (v == "yes") == (l.kind == kYes) ? "Yes" : "No";
+	};
 	const int lineCount = static_cast<int>(sizeof(kLines) / sizeof(kLines[0])), colGap = 20, cellMaxH = 52, cellMinH = 46;
-	// Three across only when a notice leaves no height for the three rows of pairs.
-	auto columnsFor = [&](int width) { return width >= 420 && 3 * cellMinH - 2 > bottom - top ? 3 : 2; };
+	// Three across when the rows of pairs don't fit.
+	auto columnsFor = [&](int width) { return width >= 420 && (lineCount + 1) / 2 * cellMinH - 2 > bottom - top ? 3 : 2; };
 	auto linesFit = [&](int width) {
 		const int columns = columnsFor(width), rows = (lineCount + columns - 1) / columns;
 		return rows * cellMinH - 2 <= bottom - top;
@@ -1030,7 +1044,7 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 	for (const Line &l : kLines) {
 		const int lx = gx + (shown % columns) * (colW + colGap), ly = top + (shown / columns) * cellH;
 		if (ly + cellH - 2 > bottom) break;
-		const std::string v = l.published ? RoomOptionText(st, l.id, l.published) : RoomMapLabel(st);
+		const std::string v = valueOf(l);
 		p.Font(4);
 		p.TextCaps(lx, ly, colW, 18, l.label, pal::caption, line, 2);
 		p.Font(0);

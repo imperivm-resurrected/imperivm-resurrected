@@ -153,10 +153,10 @@ constexpr int kBigToggleW = 44, kBigToggleH = 22;
 
 inline void PaintBigToggle(Painter &p, int x, int y, bool on, bool enabled, bool hot)
 {
-	p.Fill(x, y, kBigToggleW, kBigToggleH, !enabled ? pal::field : on ? pal::red : pal::field);
-	p.Frame(x, y, kBigToggleW, kBigToggleH, !enabled ? pal::hairline : on ? (hot ? pal::redText : pal::red) : hot ? pal::edgeHot : pal::edge);
+	p.Fill(x, y, kBigToggleW, kBigToggleH, !enabled ? (on ? pal::redLocked : pal::field) : on ? pal::red : pal::field);
+	p.Frame(x, y, kBigToggleW, kBigToggleH, !enabled ? (on ? pal::redLocked : pal::hairline) : on ? (hot ? pal::redText : pal::red) : hot ? pal::edgeHot : pal::edge);
 	const int knobW = 16, kx = on ? x + kBigToggleW - knobW - 3 : x + 3;
-	p.Fill(kx, y + 3, knobW, kBigToggleH - 6, !enabled ? pal::disabled : on ? pal::onRed : pal::caption);
+	p.Fill(kx, y + 3, knobW, kBigToggleH - 6, !enabled ? (on ? pal::caption : pal::disabled) : on ? pal::onRed : pal::caption);
 }
 
 inline void PaintSlider(Painter &p, int x, int y, int w, int h, float fraction, bool enabled, bool hot)

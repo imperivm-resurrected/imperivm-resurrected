@@ -110,6 +110,8 @@ constexpr COLORREF text = RGB(0xf1, 0xee, 0xe8), body = RGB(0xd9, 0xd6, 0xcf), t
 				   disabled = RGB(0x6f, 0x6b, 0x66), onRed = RGB(0xff, 0xff, 0xff), onLight = RGB(0x12, 0x11, 0x10);
 // red fills things; redText is the red that reads on dark backgrounds, the brand red fails contrast for small text.
 constexpr COLORREF red = RGB(0xc4, 0x16, 0x1c), redPressed = RGB(0x9c, 0x10, 0x16), redText = RGB(0xe3, 0x47, 0x4c);
+// A switch that is on but can't be changed (a guest of a room, a locked option): its red, darker.
+constexpr COLORREF redLocked = RGB(0x6e, 0x16, 0x1a);
 constexpr COLORREF ok = RGB(0x8c, 0xc8, 0x78), bad = redText, warn = RGB(0xe6, 0xbe, 0x5a);
 // The secondary buttons, tabs and segments: a dark block with no border, lighter under the mouse and when chosen.
 constexpr COLORREF well = RGB(0x22, 0x1e, 0x1b), wellHover = RGB(0x2e, 0x29, 0x25), wellOn = RGB(0x3a, 0x33, 0x2e);
@@ -666,10 +668,10 @@ struct Painter {
 	static const int kToggleW = 26, kToggleH = 13;
 	void Toggle(int x, int y, bool on, bool enabled, bool hover)
 	{
-		Fill(x, y, kToggleW, kToggleH, !enabled ? pal::field : on ? (hover ? pal::redPressed : pal::red) : pal::field);
-		Frame(x, y, kToggleW, kToggleH, !enabled ? pal::hairline : on ? (hover ? pal::redPressed : pal::red) : hover ? pal::edgeHot : pal::edge);
+		Fill(x, y, kToggleW, kToggleH, !enabled ? (on ? pal::redLocked : pal::field) : on ? (hover ? pal::redPressed : pal::red) : pal::field);
+		Frame(x, y, kToggleW, kToggleH, !enabled ? (on ? pal::redLocked : pal::hairline) : on ? (hover ? pal::redPressed : pal::red) : hover ? pal::edgeHot : pal::edge);
 		const int kx = on ? x + kToggleW - kToggleH + 2 : x + 2, knob = kToggleH - 4;
-		Fill(kx, y + 2, knob, knob, !enabled ? pal::disabled : on ? pal::onRed : pal::caption);
+		Fill(kx, y + 2, knob, knob, !enabled ? (on ? pal::caption : pal::disabled) : on ? pal::onRed : pal::caption);
 	}
 	// How wide a Button must be for its label to show whole in `font`, and never narrower than `minW`.
 	int ButtonWidth(const std::string &label, int minW, int font = 4)

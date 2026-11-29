@@ -3790,5 +3790,6 @@ extern const TrRow kTrRows[] = {
 	{"You finished with %s, %s.", "Terminaste con %s, %s.", "Hai finito con %s, %s."},
 	{"Activate and play", "Activar y jugar", "Attiva e gioca"},
 	{"The game restarts once to load it.", "El juego se reinicia una vez para cargarla.", "Il gioco si riavvia una volta per caricarla."},
+	{"Fog of war", "Niebla de guerra", "Nebbia di guerra"},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);

@@ -3782,5 +3782,6 @@
 {"en":"Head-to-head, then games won minus lost, then the points of the opponents beaten, then seed","es":"Enfrentamiento directo, luego partidas ganadas menos perdidas, luego los puntos de los rivales ganados, luego el cabeza de serie","it":"Scontro diretto, poi partite vinte meno perse, poi i punti degli avversari battuti, poi la testa di serie"},
 {"en":"You finished with %s, %s.","es":"Terminaste con %s, %s.","it":"Hai finito con %s, %s."},
 {"en":"Activate and play","es":"Activar y jugar","it":"Attiva e gioca"},
-{"en":"The game restarts once to load it.","es":"El juego se reinicia una vez para cargarla.","it":"Il gioco si riavvia una volta per caricarla."}
+{"en":"The game restarts once to load it.","es":"El juego se reinicia una vez para cargarla.","it":"Il gioco si riavvia una volta per caricarla."},
+{"en":"Fog of war","es":"Niebla de guerra","it":"Nebbia di guerra"}
 ]
