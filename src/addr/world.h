@@ -160,13 +160,19 @@ inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
 inline constexpr uintptr_t kLoadRleFile = 0x0060ca20;
 inline constexpr uintptr_t kCreateEntityImage = 0x0060cb20;
 inline constexpr uintptr_t kZoomMapHide = 0x0060e5a0;
+// CVXZoomMapOutlineIcon::OnDraw (__thiscall, drawing context, area painted): a settlement's outline in its owner's colour, centred on its position.
+inline constexpr uintptr_t kZoomOutlineIconDraw = 0x00610ed0;
 // CVXZoomMap::DrawLinkArrows: the dotted line, with its arrow, between a settlement and the one it supplies (the map lists them).
 inline constexpr uintptr_t kZoomMapDrawLinks = 0x006124f0;
 inline constexpr uintptr_t kZoomMapOnDraw = 0x00612fc0;
 inline constexpr uintptr_t kZoomFogOverlay = 0x006154a0;
+// MiniMapEntityCache (144 bytes): its ctor (__thiscall cache, zoom 8/16/32) and GetEntityBitmap (__thiscall cache, entity): the entity's
+// picture on the big map's, minimap/zoom%d/entities/<name>.bmp, 32 bits with the alpha in the high byte, kept locked in the cache.
+inline constexpr uintptr_t kMiniMapCacheCtor = 0x00616b00;
 inline constexpr uintptr_t kRebuild = 0x00616c40;
 // CPaletteShaderCache::Clear (__fastcall, the cache in kPaletteShaderCache): forgets the palettes made from the players' shades.
 inline constexpr uintptr_t kPaletteShaderCacheClear = 0x0061ae00;
+inline constexpr uintptr_t kMiniMapEntityBitmap = 0x0061db20;
 inline constexpr uintptr_t kScreenToMap = 0x006243b0;
 // CVXVisibleMgr::RectToTileMask (__thiscall: rect, 128-bit column mask out, first and last row out; 0 off the view) and
 // CVXVisibleMgr::GetDirtyRects (__thiscall: rects out, how many at most; returns how many): the redraw grid's cells, 16 px.
@@ -213,6 +219,8 @@ inline constexpr uintptr_t kAiVtable = 0x007ac76c;
 inline constexpr uintptr_t kSquadVtable = 0x007b13c8;
 inline constexpr uintptr_t kSettlementVtable = 0x007cea80;
 inline constexpr uintptr_t kShipVtable = 0x007cf598;
+// CVXZoomMapOutlineIcon's vtable, which its ctor (00611cf0) sets at +0.
+inline constexpr uintptr_t kZoomOutlineIconVtable = 0x007d6a50;
 inline constexpr uintptr_t kFeedbackClassName = 0x00821178;
 inline constexpr uintptr_t kMapObjClassName = 0x008212b8;
 inline constexpr uintptr_t kScriptObjClassName = 0x00821350;
@@ -223,6 +231,8 @@ inline constexpr uintptr_t kScrollRefresh = 0x00824694;
 inline constexpr uintptr_t kScrollEdge = 0x00824698;
 inline constexpr uintptr_t kScrollInitialWait = 0x0082469c;
 inline constexpr uintptr_t kScrollStepAlign = 0x008246a0;
+// g_pszClassNameCVXTeleport, the name a map object is cast to a teleport (a cave) with.
+inline constexpr uintptr_t kTeleportClassName = 0x00824be0;
 inline constexpr uintptr_t kGameSpecialNames = 0x00824bf0;
 inline constexpr uintptr_t kUnitClassName = 0x00824d10;
 inline constexpr uintptr_t kVisibleObjClassName = 0x008250f8;

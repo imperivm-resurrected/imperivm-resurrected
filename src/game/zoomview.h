@@ -27,6 +27,8 @@ void ZoomViewDrawTimers(uint32_t *buf, int w, int h, const std::vector<ZoomMapTi
 struct ZoomRoute {
 	float ax = 0, ay = 0, bx = 0, by = 0;
 	uint32_t rgb = 0;
+	// Both ways (two connected caves): a head at each end, and dots that do not flow.
+	bool twoWay = false;
 };
 // The routes of the picture of the big map drawn last; on the game thread, as the timers.
 std::vector<ZoomRoute> ZoomViewRoutes();
@@ -42,6 +44,9 @@ bool ZoomViewScreenPoint(int x, int y, int *point);
 bool ZoomViewPointOnScreen(int px, int py, int *x, int *y);
 bool ZoomViewOpen();
 bool ZoomViewContains(int x, int y);
+// The shape of a class's picture on the big map at the screen's size (w x h, its alpha from 0 to 1), centred on where the game blends it:
+// the place's projected position. False when it is not known yet. On the game thread, while the big map draws.
+bool ZoomViewSilhouette(void *cls, std::vector<float> &inside, int &w, int &h);
 // The big map's picture on screen: left, top, right, bottom (exclusive).
 bool ZoomViewBitmap(int *rect);
 // The box selection is on and held with this key.

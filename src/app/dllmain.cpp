@@ -25,6 +25,7 @@
 #include "game/adventureresult.h"
 #include "game/i1engine.h"
 #include "game/campaigncmds.h"
+#include "game/zoomoutlines.h"
 #include "mods/modvars.h"
 #include "game/specials.h"
 #include "core/log.h"
@@ -268,6 +269,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallNoteIcons(knownExe);
 		InstallObjectives(knownExe);
 		InstallZoomView(knownExe);
+		InstallZoomOutlines(knownExe);
 		InstallRespawnSites(knownExe);
 		InstallViewGrid(knownExe);
 		InstallHealthBars(knownExe);
