@@ -47,7 +47,7 @@ const NEEDS = {
 // game, version and ids must match src/mods/campaignpacks.cpp.
 const PACKS = [
 	{
-		game: 1, key: 'imperivm1', version: '1.2', file: 'imperivm1-la-guerra-de-las-galias',
+		game: 1, key: 'imperivm1', version: '1.3', file: 'imperivm1-la-guerra-de-las-galias',
 		name: 'Imperivm I: La guerra de las Galias',
 		mods: {
 			'imperivm1-campaign': {
@@ -64,7 +64,7 @@ const PACKS = [
 		}
 	},
 	{
-		game: 2, key: 'imperivm2', version: '0.4.0', file: 'imperivm2-las-campanas',
+		game: 2, key: 'imperivm2', version: '0.5.0', file: 'imperivm2-las-campanas',
 		name: 'Imperivm II: the campaigns',
 		mods: {
 			'imperivm2-data': {
