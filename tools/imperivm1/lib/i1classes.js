@@ -454,17 +454,20 @@ function portCommands(i1Commands, owners, gbr, classLiterals, rightClick = new S
 		const c = [...gbr.classes.values()].find((x) => lower(x.id) === lower(id));
 		return c && c.icon;
 	};
-	// A picture of the game's command that Great Battles of Rome lacks (attribute `a`: button, under gameres/cmdbar/, or
-	// queueicon): its own command's of the same name, the one of the command that trains the same class, the trained
-	// class's own icon for a queue, or the one of a command with the same rollover text.
+	// The picture of a command (attribute `a`: button, under gameres/cmdbar/, or queueicon): Great Battles of Rome's command of the
+	// same name has the game's art for it (a file of the same name can be another picture there: Imperivm II's God's Gift queues
+	// with mist.bmp, the Cloud of Plague's in Great Battles of Rome). Else its own, when Great Battles of Rome has it; else the one
+	// of the command that trains the same class, the trained class's own icon for a queue, or the one of a command with the same
+	// rollover text.
 	const pictureFor = (a, value, name, attrs) => {
 		const exists = (v) => !!v && gbr.hasGameres(a === 'button' ? `gameres/cmdbar/${v}` : v);
+		const same = gbrCmds.get(lower(name)) && attrValue(gbrCmds.get(lower(name)), a);
+		if (exists(same)) return same;
 		if (exists(value)) return value;
 		const trained = attrValue(` ${attrs}`, 'sclass');
 		const gbrTrained = trained && gbrClassOf(trained);
 		const rollover = attrValue(` ${attrs}`, 'rollover');
 		const candidates = [
-			gbrCmds.get(lower(name)) && attrValue(gbrCmds.get(lower(name)), a),
 			gbrTrained && byTrained.get(lower(gbrTrained)) && attrValue(byTrained.get(lower(gbrTrained)), a),
 			a === 'queueicon' && gbrTrained && iconOfClass(gbrTrained),
 			rollover && byRollover.get(lower(rollover)) && attrValue(byRollover.get(lower(rollover)), a),
