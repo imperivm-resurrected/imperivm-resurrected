@@ -349,8 +349,7 @@ void PaintPopulation(Painter &p, const LeagueRankedView &v, const LeagueBan &ban
 	const LeagueQueueStats s = LeagueStatsOf(v.stats, v.queue);
 	if (s.searching == 0) return;
 	const std::string line = (s.searching == 1 ? Tr("1 searching") : TrFmt("%s searching", {std::to_string(s.searching)})) + "  \xC2\xB7  " +
-		(s.playing == 1 ? Tr("1 game being played") : TrFmt("%s games being played", {std::to_string(s.playing)})) + "  \xC2\xB7  " +
-		(s.gamesToday == 1 ? Tr("1 game today") : TrFmt("%s games today", {std::to_string(s.gamesToday)}));
+		(s.playing == 1 ? Tr("1 game being played") : TrFmt("%s games being played", {std::to_string(s.playing)}));
 	RawText(p, x, y, w, 22, line, pal::ok, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
@@ -593,9 +592,9 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 	Caps(p, ix, y + 20, iw / 3, 20, "Your rank", pal::redText);
 	QueueSegments(p, st, x + w - 24, y + 14, 32);
 	const bool placing = !rk.present || rk.placementLeft > 0;
-	// Where the parts go: the mockup's places on a 1080 screen, closer together on a shorter one, so the button keeps its room.
-	// In 2v2 the duo needs room over the button: the emblem is the small one, as on a short screen.
-	const bool tight = cardH < 640 || team;
+	// Where the parts go: the mockup's places on a 1080 screen, closer together on a shorter one, so the button keeps its room. The
+	// same in 2v2, whose duo has its own card on the right.
+	const bool tight = cardH < 640;
 	const int emblem = tight ? 104 : 160, emblemY = y + (tight ? 50 : 54), nameY = emblemY + emblem + 2, nameH = tight ? 52 : 62;
 	const int lineY = nameY + nameH, barY = lineY + 40, labelsY = barY + 16, tileH = tight ? 60 : 72;
 	int tilesY = labelsY + (tight ? 32 : 40);
@@ -1121,7 +1120,8 @@ std::string BoardSeasonText(const State &st)
 	if (season < 0) return Tr("Season being played");
 	const LeagueSeasonInfo *s = LeagueSeasonById(sv.seasons, season);
 	const bool closed = s ? s->closed : st.ranked.boardSeason >= 0;
-	return TrFmt("Season %s", {LeagueRoman(season)}) + "  \xC2\xB7  " + Tr(closed ? "closed" : "in progress");
+	// The season being played goes by its number alone; a closed one says so.
+	return TrFmt("Season %s", {LeagueRoman(season)}) + (closed ? "  \xC2\xB7  " + Tr("closed") : std::string());
 }
 
 // The card of the player picked in the table: their frame, title and rank, their figures, the civilizations they play most and their last
@@ -1166,6 +1166,8 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	if (laurel) DrawPatron(p, tx, nameY + (34 - laurel) / 2, laurel, nameX, nameY, nameW, 34, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	else p.Text(nameX, nameY, nameW, 34, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	DrawBadgeAfterName(p, nameX, nameY, nameW, 34, name, badge, mx, my);
+	// The name opens the player's Steam profile, as the button under the card does.
+	if (id) p.AddHit(nameX, nameY, std::min(nameW, p.TextWidth(name)), 34, kRankedAct, kRkSteam);
 	p.raw = false;
 	if (laurel) PatronHotspot(p, tx, nameY + (34 - laurel) / 2, laurel, patron, mx, my, kPatronLink);
 	const std::string title = ready ? LeagueTitleLabel(c.title) : std::string();
