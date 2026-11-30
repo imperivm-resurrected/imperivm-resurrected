@@ -25,7 +25,19 @@ int LeagueMapItemFor(const std::vector<std::string> &keys, const std::vector<std
 const char *LeagueMapName(const std::string &id);
 // The random map types in the order of the room's list, and the sizes each lets two players in on, as the server's list
 // (src/maps.ts): small only on "continent", "island" and "randommap".
+// The active content's own types come after the game's (LeagueMapSetContentSource), each with the sizes its template opens.
 std::vector<std::string> LeagueMapTypes();
 std::vector<std::string> LeagueMapSizesOf(const std::string &type);
+
+// A random map type the active content adds to the game's: a mod's data/RandomMap template, by its id, with the sizes its limits
+// let two players and four players in on.
+struct LeagueContentMapType {
+	std::string id;
+	std::vector<std::string> sizes, sizes4;
+};
+// Who reads them (game/randommaps.cpp), asked once: the content changes only with a restart.
+void LeagueMapSetContentSource(std::vector<LeagueContentMapType> (*source)());
+// The sizes a type of the content lets four players in on; false for a type it does not add.
+bool LeagueMapContentSizes4(const std::string &type, std::vector<std::string> &out);
 // A type and a size the league accepts for a tournament round.
 bool LeagueMapValid(const std::string &type, const std::string &size);

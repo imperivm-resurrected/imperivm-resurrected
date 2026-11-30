@@ -453,9 +453,19 @@ std::string LeagueRankLabel(LeagueTier tier, int division)
 std::string LeagueMapText(const std::string &id)
 {
 	if (const char *name = LeagueMapName(id)) return Tr(name);
-	std::string out = id;
-	std::replace(out.begin(), out.end(), '_', ' ');
-	if (!out.empty()) out[0] = static_cast<char>(toupper(static_cast<unsigned char>(out[0])));
+	// A mod's type, by its words: "m03_continent_arena" is "Continent Arena".
+	size_t from = 0;
+	if (id.size() > 2 && id[0] == 'm' && isdigit(static_cast<unsigned char>(id[1]))) {
+		const size_t bar = id.find('_');
+		if (bar != std::string::npos && std::all_of(id.begin() + 1, id.begin() + bar, [](char ch) { return isdigit(static_cast<unsigned char>(ch)) != 0; })) from = bar + 1;
+	}
+	std::string out;
+	bool start = true;
+	for (size_t i = from; i < id.size(); i++) {
+		const char ch = id[i] == '_' ? ' ' : id[i];
+		out += start && ch != ' ' ? static_cast<char>(toupper(static_cast<unsigned char>(ch))) : ch;
+		start = ch == ' ';
+	}
 	return out;
 }
 

@@ -3,8 +3,10 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "core/leaguemaps.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <mutex>
 #include <utility>
 
 namespace {
@@ -29,9 +31,6 @@ const MapId kMaps[] = {
 	{"small", "Small", {"small", "peque", "picc"}, {}},
 	{"medium", "Normal", {"medium", "normal", "median"}, {}},
 	{"large", "Large", {"large", "huge", "grand", "enorm"}, {"muy", "very", "molto"}},
-	// The Community Mod's own types a season or a cup may name: known by their names, not offered with the game's.
-	{"m02_continent_tournament", "Continent Tournament", {"continent tournament", "continente torneo"}, {}},
-	{"m03_continent_arena", "Continent Arena", {"continent arena", "continente arena"}, {}},
 };
 
 const char *const kSizes[] = {"small", "medium", "large"};
@@ -39,6 +38,22 @@ const char *const kSizes[] = {"small", "medium", "large"};
 // The types whose template lets two players in on a small map.
 const char *const kSmallTypes[] = {"continent", "island", "randommap"};
 const size_t kTypeCount = 9;
+
+std::vector<LeagueContentMapType> (*g_contentSource)() = nullptr;
+std::mutex g_contentLock;
+bool g_contentRead = false;
+std::vector<LeagueContentMapType> g_content;
+
+// The content's types, read once from the source; none until it is set.
+std::vector<LeagueContentMapType> ContentTypes()
+{
+	std::lock_guard<std::mutex> lock(g_contentLock);
+	if (!g_contentRead && g_contentSource) {
+		g_content = g_contentSource();
+		g_contentRead = true;
+	}
+	return g_content;
+}
 
 const MapId *Find(const std::string &id)
 {
@@ -169,7 +184,27 @@ std::vector<std::string> LeagueMapTypes()
 {
 	std::vector<std::string> out;
 	for (size_t i = 0; i < kTypeCount; i++) out.push_back(kMaps[i].id);
+	for (const LeagueContentMapType &t : ContentTypes()) {
+		if (std::find(out.begin(), out.end(), t.id) == out.end() && !t.sizes.empty()) out.push_back(t.id);
+	}
 	return out;
+}
+
+void LeagueMapSetContentSource(std::vector<LeagueContentMapType> (*source)())
+{
+	std::lock_guard<std::mutex> lock(g_contentLock);
+	g_contentSource = source;
+	g_contentRead = false;
+}
+
+bool LeagueMapContentSizes4(const std::string &type, std::vector<std::string> &out)
+{
+	for (const LeagueContentMapType &t : ContentTypes()) {
+		if (t.id != type) continue;
+		out = t.sizes4;
+		return true;
+	}
+	return false;
 }
 
 std::vector<std::string> LeagueMapSizesOf(const std::string &type)
@@ -177,7 +212,12 @@ std::vector<std::string> LeagueMapSizesOf(const std::string &type)
 	std::vector<std::string> out;
 	bool known = false;
 	for (size_t i = 0; i < kTypeCount; i++) known = known || type == kMaps[i].id;
-	if (!known) return out;
+	if (!known) {
+		for (const LeagueContentMapType &t : ContentTypes()) {
+			if (t.id == type) return t.sizes;
+		}
+		return out;
+	}
 	bool small = false;
 	for (const char *t : kSmallTypes) small = small || type == t;
 	for (const char *s : kSizes) {

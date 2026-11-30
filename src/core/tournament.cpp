@@ -1662,6 +1662,8 @@ std::vector<std::string> TourneySizesFor(const std::vector<TourneyMapType> &type
 	const std::vector<std::string> sizes = LeagueMapSizesOf(type);
 	if (mode != TourneyMode::Teams) return sizes;
 	std::vector<std::string> out;
+	// A type of the active content: the sizes its own template opens to four.
+	if (LeagueMapContentSizes4(type, out)) return out;
 	for (const TourneyMapType &t : types) {
 		if (t.id != type || !t.hasSizes4) continue;
 		// In the order of the room's list, as the 1 vs 1 sizes.

@@ -12,6 +12,7 @@
 #include "game/chat.h"
 #include "game/controls.h"
 #include "game/allycolors.h"
+#include "game/randommaps.h"
 #include "game/diplomacy.h"
 #include "core/crashlog.h"
 #include "hooks/displaymode.h"
@@ -279,6 +280,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		StartDiscordPresence();
 		InstallOptionsHooks(knownExe);
 		OptionsSetSpeedFixedQuery(&LeagueMatchDropRules);
+		LeagueMapSetContentSource(&RandomMapTypesOfContent);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);
 		InstallProfileHooks(knownExe);
