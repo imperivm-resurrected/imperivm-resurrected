@@ -5,6 +5,7 @@
 #include <windows.h>
 
 
+#include <cstring>
 #include <mutex>
 #include <vector>
 #include <algorithm>
@@ -183,8 +184,40 @@ std::string ManifestPath()
 	return BackupDir() + "\\files.txt";
 }
 
-// The manifest is written last: without it nothing is restored but winmm.dll. "=" a file copied into the backup, "+" one the update adds.
-bool BackupFiles(const std::string &version, const std::vector<std::string> &files, std::string &failed)
+// Whether two files hold the same bytes: one the update brings that is already installed as it is needs no copy.
+bool SameContent(const std::string &a, const std::string &b)
+{
+	const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+	HANDLE ha = CreateFileA(a.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (ha == INVALID_HANDLE_VALUE) return false;
+	HANDLE hb = CreateFileA(b.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hb == INVALID_HANDLE_VALUE) {
+		CloseHandle(ha);
+		return false;
+	}
+	LARGE_INTEGER sa = {}, sb = {};
+	bool same = GetFileSizeEx(ha, &sa) && GetFileSizeEx(hb, &sb) && sa.QuadPart == sb.QuadPart;
+	static char ba[65536], bb[65536];
+	while (same) {
+		DWORD ga = 0, gb = 0;
+		if (!ReadFile(ha, ba, sizeof(ba), &ga, nullptr) || !ReadFile(hb, bb, sizeof(bb), &gb, nullptr) || ga != gb) same = false;
+		else if (!ga) break;
+		else same = memcmp(ba, bb, ga) == 0;
+	}
+	CloseHandle(ha);
+	CloseHandle(hb);
+	return same;
+}
+
+bool IsFont(const std::string &f)
+{
+	const size_t dot = f.find_last_of('.');
+	return dot != std::string::npos && (_stricmp(f.c_str() + dot, ".ttf") == 0 || _stricmp(f.c_str() + dot, ".otf") == 0);
+}
+
+// The manifest is written last: without it nothing is restored but winmm.dll. "=" a file copied into the backup, "+" one the update adds;
+// one the update brings as it is installed is neither.
+bool BackupFiles(const std::string &version, const std::string &work, const std::vector<std::string> &files, std::string &failed)
 {
 	const std::string game = GameDir(), dir = BackupDir();
 	DeleteTree(dir);
@@ -197,6 +230,7 @@ bool BackupFiles(const std::string &version, const std::vector<std::string> &fil
 			manifest += "+" + f + "\n";
 			continue;
 		}
+		if (SameContent(work + "\\" + f, src)) continue;
 		const std::string dst = dir + "\\" + f;
 		MakeDirs(dst.substr(0, dst.find_last_of('\\')));
 		if (!CopyFileA(src.c_str(), dst.c_str(), FALSE)) {
@@ -338,7 +372,7 @@ void DownloadAndInstall()
 		return Fail(TrFmt("could not prepare the new winmm.dll (error %s)", {std::to_string(e)}));
 	}
 	std::string notSaved;
-	if (!BackupFiles(version, files, notSaved)) {
+	if (!BackupFiles(version, work, files, notSaved)) {
 		const DWORD e = GetLastError();
 		DeleteFileA(staged.c_str());
 		DeleteTree(BackupDir());
@@ -355,6 +389,8 @@ void DownloadAndInstall()
 	for (const std::string &f : files) {
 		if (_stricmp(f.c_str(), "winmm.dll") == 0) continue;
 		const std::string dest = game + "\\" + f;
+		// Already as the update has it: nothing to copy (a font the game has loaded could not be overwritten anyway).
+		if (SameContent(work + "\\" + f, dest)) continue;
 		MakeDirs(dest.substr(0, dest.find_last_of('\\')));
 		const bool loaded = _stricmp(f.c_str(), "steam_api.dll") == 0 && GetFileAttributesA(dest.c_str()) != INVALID_FILE_ATTRIBUTES;
 		const std::string aside = dest + ".previous";
@@ -363,8 +399,13 @@ void DownloadAndInstall()
 			DeleteFileA(aside.c_str());
 			MoveFileExA(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING);
 		}
-		if (!CopyFileA((work + "\\" + f).c_str(), dest.c_str(), FALSE)) {
-			const DWORD e = GetLastError();
+		// A font the game has loaded is held by Windows until the game lets it go: let go of it for the copy, and load the new one.
+		const bool font = IsFont(f) && RemoveFontResourceExA(dest.c_str(), FR_PRIVATE, nullptr);
+		const bool done = CopyFileA((work + "\\" + f).c_str(), dest.c_str(), FALSE) != 0;
+		const DWORD copyError = GetLastError();
+		if (font) AddFontResourceExA(dest.c_str(), FR_PRIVATE, nullptr);
+		if (!done) {
+			const DWORD e = copyError;
 			if (loaded) MoveFileExA(aside.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING);
 			undo();
 			return Fail(TrFmt("could not copy %s (error %s)", {f, std::to_string(e)}));
