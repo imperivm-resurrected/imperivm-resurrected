@@ -23,6 +23,7 @@ const { loadGbr, loadI2, findFile, readFunctions } = require('../imperivm1/lib/c
 const { readHpfs, writeHpfs } = require('../imperivm1/lib/hpfs');
 const { planI1Classes, specialityClasses, i1ClassFiles, portScript, readConstants } = require('../imperivm1/lib/i1classes');
 const { Report } = require('../imperivm1/lib/adventure');
+const { validateAdventure } = require('../imperivm1/lib/validate');
 const S = require('../imperivm1/lib/script');
 const M = require('../imperivm1/lib/mapping');
 const { gameEscape, gameUnescape } = require('../imperivm1/lib/xml');
@@ -108,6 +109,9 @@ function classLiterals(gbr, src, plan, substitutes) {
 function adventureScript(src, ctx, where) {
 	for (const line of S.druidTargeting(src).unsupported) ctx.report.add('Scripts', `${where}:${line}: FindUnit2HTL with arguments it cannot convert`);
 	let s = S.expandReduceGroup(src).src;
+	// Stonehenge is Great Battles of Rome's (KEEP_GBR), which has no IsSpellCasted: a ritual of its runs while its
+	// "StonehengeStart" is 1 (data/subai/stonehenge_*_dispatch.vs). Numantia's Starve sequence did not compile without it.
+	s = s.replace(/((?:[A-Za-z_]\w*)(?:\.\w+(?:\s*\(\s*\))?)*)\.IsSpellCasted\s*\(\s*\)/g, (all, receiver) => `(EnvReadInt(${receiver}, "StonehengeStart") == 1)`);
 	s = portScript(s, ctx.literals, ctx.constants, {}, 'Imperivm II', ctx.specialities).src;
 	s = S.aiProfile(s, AI_PROFILE).src;
 	s = s.replace(/(["'])movies[\\/]+([^"'\\/]+\.avi)\1/gi, (all, q, movie) => {
@@ -344,6 +348,27 @@ function main() {
 	}
 	for (const [k, where] of unknown) report.add('Script functions Great Battles of Rome lacks', `${k}: ${[...where].slice(0, 4).join(', ')}${where.size > 4 ? ` +${where.size - 4}` : ''}`);
 
+	// Imperivm I's offline checks of each adventure with the data mod (lib/validate.js): its maps' classes, its sequences'
+	// script functions, its commands, items, grids and voices. An error, or a function the game lacks, writes nothing but the
+	// report: a script that does not compile stops its whole sequence in the game.
+	const modFiles = [...data].map(([k, v]) => [`mod/${k}`, v]);
+	let errors = 0;
+	for (const [file, conv] of converted) {
+		const custom = [];
+		for (const [p, buf] of conv.out) if (/itemscustom\.xml$/i.test(p)) for (const m of text(buf).matchAll(/<item\b[^>]*\sid\s*=\s*"([^"]*)"/g)) custom.push(m[1]);
+		const check = validateAdventure(new Map([...conv.out, ...modFiles]), { gbr, i1Classes: src.classes, customItems: custom });
+		for (const e of check.errors) report.add('Check errors', `${file}: ${e}`);
+		for (const w of check.warnings) report.add('Check warnings', `${file}: ${w}`);
+		errors += check.errors.length;
+	}
+	if (errors || unknown.size) {
+		fs.mkdirSync(opts.out, { recursive: true });
+		fs.writeFileSync(path.join(opts.out, 'report.txt'), report.toText());
+		console.error(`${errors} errors, ${unknown.size} script functions Great Battles of Rome lacks: nothing written but report.txt`);
+		process.exitCode = 1;
+		return;
+	}
+
 	const dataCard = { id: DATA_ID, version: VERSION, redistributable: false, category: 'Gameplay & Balance', name: { spanish: 'Imperivm II: clases de las campañas', english: 'Imperivm II: campaign classes' } };
 	outputs.push([`${DATA_ID}/mod.json`, Buffer.from(JSON.stringify(dataCard, null, 2) + '\n')], ...[...data].map(([k, v]) => [`${DATA_ID}/${k}`, v]));
 	for (const [name] of outputs) if (fs.existsSync(path.join(opts.out, name.split('/')[0], 'mod.json'))) throw new Error(`${path.join(opts.out, name.split('/')[0])} already exists: use a new output folder`);
@@ -354,7 +379,6 @@ function main() {
 	}
 	fs.writeFileSync(path.join(opts.out, 'report.txt'), report.toText());
 	console.log(`${wanted.length} adventures, ${plan.defs.length} classes, ${scripts.length} scripts; ${unknown.size} script functions Great Battles of Rome lacks (report.txt)`);
-	if (unknown.size) process.exitCode = 1;
 }
 
 try {
