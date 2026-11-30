@@ -936,6 +936,14 @@ ControlKey ControlsModKey(int id)
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
 }
 
+std::string ControlsCommandFile(size_t index)
+{
+	for (const FileRange &r : g_fileRanges) {
+		if (index >= r.from && index < r.to) return r.file;
+	}
+	return std::string();
+}
+
 void InstallControls(bool knownExe)
 {
 	LoadControls();

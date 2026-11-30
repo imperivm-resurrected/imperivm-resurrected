@@ -9,6 +9,8 @@
 // of Rome's classes cannot hold. Imperivm II fights with Imperivm I's min/max attack and defences, with its own
 // specialities, order and constants; its garrisons, healing in buildings and towers are already Great Battles of Rome's.
 void InstallI1Engine(bool knownExe);
+// The campaign whose classes the game being played has: 1 Imperivm I, 2 Imperivm II, 0 none.
+int I1EngineGame();
 
 // What the attacker was before the game's damage ran (that run clears a curse): taken just before it.
 struct I1AttackState {

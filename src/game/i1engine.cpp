@@ -741,6 +741,11 @@ void NoteKill(void *attacker, void *defender, int dd, const Rules &rules)
 
 }
 
+int I1EngineGame()
+{
+	return g_tableGame;
+}
+
 void InstallI1Engine(bool knownExe)
 {
 	if (!knownExe) return;

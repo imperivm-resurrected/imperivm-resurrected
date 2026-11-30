@@ -10,6 +10,9 @@
 struct HKL__;
 
 void InstallControls(bool knownExe);
+// The commands file the registry's command at `index` came from, in upper case without its folder nor extension ("UNIT"); empty when
+// it is not known.
+std::string ControlsCommandFile(size_t index);
 
 enum ModKey {
 	kModKeyPanel = 0,

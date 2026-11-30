@@ -24,6 +24,7 @@
 #include "game/scriptevents.h"
 #include "game/adventureresult.h"
 #include "game/i1engine.h"
+#include "game/campaigncmds.h"
 #include "mods/modvars.h"
 #include "game/specials.h"
 #include "core/log.h"
@@ -231,6 +232,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallScriptEvents(knownExe);
 		InstallAdventureResult(knownExe);
 		InstallI1Engine(knownExe);
+		InstallCampaignCommands(knownExe);
 			InstallModVars(knownExe);
 			InstallSpecials(knownExe);
 		InstallCivs(knownExe);
