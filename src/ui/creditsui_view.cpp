@@ -78,7 +78,7 @@ int PixelWidth(Painter &p, const std::wstring &w, int font, int spacing)
 	p.Font(font);
 	SetTextCharacterExtra(p.dc, p.S(spacing));
 	SIZE sz = {};
-	GetTextExtentPoint32W(p.dc, w.c_str(), static_cast<int>(w.size()), &sz);
+	sz = ui::TextExtent(p.dc, w);
 	SetTextCharacterExtra(p.dc, 0);
 	// The spacing also follows the last letter.
 	return static_cast<int>(sz.cx) - (w.empty() ? 0 : p.S(spacing));
@@ -380,7 +380,7 @@ void DrawCells(Painter &p, const Row &r, int left, int width, int top)
 		RECT rc = {left + static_cast<int>(i) * cell + p.S(4), top, left + (static_cast<int>(i) + 1) * cell - p.S(4), top + p.S(r.h)};
 		p.Font(r.font);
 		SIZE sz = {};
-		GetTextExtentPoint32W(p.dc, text.c_str(), static_cast<int>(text.size()), &sz);
+		sz = ui::TextExtent(p.dc, text);
 		// The few names too long for their column get a smaller letter before they are cut.
 		if (sz.cx > rc.right - rc.left) SelectObject(p.dc, BrandFont(BrandFace::Body, 13, p.s));
 		SetTextColor(p.dc, i < r.tiers.size() ? PatronColorsOf(r.tiers[i]).name : r.color);
@@ -443,7 +443,7 @@ void PaintRail(Painter &p, const Layout &L, const RollFrame &f, int current, con
 			while (!end.empty()) {
 				SIZE sz = {};
 				const std::wstring with = end + L"…";
-				GetTextExtentPoint32W(p.dc, with.c_str(), static_cast<int>(with.size()), &sz);
+				sz = ui::TextExtent(p.dc, with);
 				if (sz.cx <= p.S(textW)) break;
 				end.pop_back();
 			}

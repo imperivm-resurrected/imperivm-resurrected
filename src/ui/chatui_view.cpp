@@ -132,7 +132,7 @@ int WidthOf(HDC dc, HFONT font, const std::wstring &t, float s)
 {
 	SelectObject(dc, font);
 	SIZE sz = {};
-	GetTextExtentPoint32W(dc, t.c_str(), static_cast<int>(t.size()), &sz);
+	sz = ui::TextExtent(dc, t);
 	return static_cast<int>(sz.cx / s + 0.99f);
 }
 
@@ -632,7 +632,7 @@ void PaintMarkName(uint32_t *buf, int w, int h, int x, int y, const std::string 
 	if (!g_nameBlack.dc && !g_nameBlack.Ensure(128, 32)) return;
 	SelectObject(g_nameBlack.dc, g_f.name);
 	SIZE size = {};
-	GetTextExtentPoint32W(g_nameBlack.dc, t.c_str(), static_cast<int>(t.size()), &size);
+	size = ui::TextExtent(g_nameBlack.dc, t);
 	// A pixel of outline all round.
 	const int cw = size.cx + 4, ch = size.cy + 4;
 	const int nw = std::max(cw, g_nameBlack.w), nh = std::max(ch, g_nameBlack.h);

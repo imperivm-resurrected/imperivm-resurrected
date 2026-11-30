@@ -88,7 +88,7 @@ int PixelWidth(Painter &p, const std::wstring &w, int spacing)
 {
 	SetTextCharacterExtra(p.dc, p.S(spacing));
 	SIZE sz = {};
-	GetTextExtentPoint32W(p.dc, w.c_str(), static_cast<int>(w.size()), &sz);
+	sz = ui::TextExtent(p.dc, w);
 	SetTextCharacterExtra(p.dc, 0);
 	return static_cast<int>(sz.cx) - (w.empty() ? 0 : p.S(spacing));
 }

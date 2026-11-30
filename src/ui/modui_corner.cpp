@@ -176,7 +176,7 @@ bool DrawVersionLabel(const std::wstring &ws, float s)
 	HDC measure = CreateCompatibleDC(nullptr);
 	HGDIOBJ old = SelectObject(measure, g_fonts[3]);
 	SIZE sz = {};
-	GetTextExtentPoint32W(measure, ws.c_str(), static_cast<int>(ws.size()), &sz);
+	sz = ui::TextExtent(measure, ws);
 	SelectObject(measure, old);
 	DeleteDC(measure);
 	const int pad = kVersionPad, cw = sz.cx + pad * 2, ch = sz.cy + pad * 2;

@@ -73,7 +73,7 @@ RECT DrawKeysCard(Canvas &canvas, uint32_t *buf, int w, int h, const Card &c, fl
 	HDC measure = CreateCompatibleDC(nullptr);
 	SelectObject(measure, g_fonts[3]);
 	SIZE text = {};
-	GetTextExtentPoint32W(measure, ws.c_str(), static_cast<int>(ws.size()), &text);
+	text = ui::TextExtent(measure, ws);
 	Painter mp = CardPainter(measure, s);
 	const int keysW = static_cast<int>(KeysWidth(mp, c.keys) * s + 0.5f);
 	DeleteDC(measure);

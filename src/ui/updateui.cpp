@@ -164,7 +164,7 @@ NotesLayout LayoutNotes(Painter &p, const std::vector<NoteBlock> &blocks, int wi
 	auto widthOf = [&](const std::wstring &s, int style) {
 		p.Font(NoteFont(style));
 		SIZE sz = {};
-		GetTextExtentPoint32W(p.dc, s.c_str(), static_cast<int>(s.size()), &sz);
+		sz = ui::TextExtent(p.dc, s);
 		return static_cast<int>(sz.cx / p.s + 0.99f);
 	};
 	const int space = widthOf(L" ", kNoteText);

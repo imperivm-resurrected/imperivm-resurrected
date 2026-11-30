@@ -678,7 +678,7 @@ void PaintMapTag(Painter &p, const Layout &L, const View &v, int hovered)
 	std::wstring name = W(t.name);
 	if (!name.empty()) CharUpperBuffW(&name[0], static_cast<DWORD>(name.size()));
 	SIZE nameSz = {};
-	GetTextExtentPoint32W(p.dc, name.c_str(), static_cast<int>(name.size()), &nameSz);
+	nameSz = ui::TextExtent(p.dc, name);
 	p.Font(3);
 	const int lineW = p.TextWidth(s.line);
 	const int medal = t.laurel > 0 ? kMedalSmall + 10 : 0;

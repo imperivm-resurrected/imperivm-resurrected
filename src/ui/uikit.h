@@ -221,6 +221,21 @@ struct Surface {
 	}
 };
 
+// The size of a line as DrawTextW draws it. GetTextExtentPoint32W gives each letter the width of the selected font, but a letter the
+// font lacks (the Greek, Cyrillic or symbols of a player's name) is drawn from another font, wider: what was placed after the text by
+// that measure, a badge after a name, went over its last letters.
+inline SIZE TextExtent(HDC dc, const wchar_t *s, int n)
+{
+	SIZE sz = {};
+	GetTextExtentPoint32W(dc, s, n, &sz);
+	if (n <= 0) return sz;
+	RECT r = {0, 0, 0, 0};
+	DrawTextW(dc, s, n, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+	sz.cx = std::max(sz.cx, r.right - r.left);
+	return sz;
+}
+inline SIZE TextExtent(HDC dc, const std::wstring &s) { return TextExtent(dc, s.c_str(), static_cast<int>(s.size())); }
+
 struct Painter {
 	HDC dc;
 	float s;
@@ -463,7 +478,7 @@ struct Painter {
 		if ((fmt & DT_SINGLELINE) && !ws.empty()) {
 			SIZE sz = {};
 			TEXTMETRICW tm = {};
-			GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+			sz = TextExtent(dc, ws);
 			GetTextMetricsW(dc, &tm);
 			const LONG avail = r.right - r.left, boxH = r.bottom - r.top;
 			if (sz.cx > avail) {
@@ -484,7 +499,7 @@ struct Painter {
 				};
 				if (wrapped()) return;
 				ShrunkFont shrunk(dc, FitRatio(sz.cx, avail));
-				GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+				sz = TextExtent(dc, ws);
 				if (sz.cx > avail && wrapped()) return;
 				if (sz.cx > avail) ReportCut(ws, sz.cx, avail);
 				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, fmt | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -502,11 +517,11 @@ struct Painter {
 		const int old = SetTextCharacterExtra(dc, S(spacing));
 		RECT r = R(x, y, w, h);
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		const int avail = r.right - r.left;
 		// Too long for its box: a smaller letter first, then cut.
 		ShrunkFont shrunk(dc, (fmt & DT_SINGLELINE) ? FitRatio(sz.cx, avail) : 1.0f);
-		if (shrunk.font) GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		if (shrunk.font) sz = TextExtent(dc, ws);
 		// DrawText's own ellipsis leaves out the letter spacing, so a spaced label was cut mid-letter: trim it here instead.
 		if (sz.cx > avail && (fmt & DT_SINGLELINE) && ws.size() > 1) {
 			ReportCut(ws, sz.cx, avail);
@@ -516,7 +531,7 @@ struct Painter {
 				cut.pop_back();
 				while (!cut.empty() && cut.back() == L' ') cut.pop_back();
 				const std::wstring tryText = cut + dots;
-				GetTextExtentPoint32W(dc, tryText.c_str(), static_cast<int>(tryText.size()), &sz);
+				sz = TextExtent(dc, tryText);
 				if (sz.cx <= avail) break;
 			}
 			ws = cut + dots;
@@ -534,7 +549,7 @@ struct Painter {
 		if (!ws.empty()) CharUpperBuffW(&ws[0], static_cast<DWORD>(ws.size()));
 		const int old = SetTextCharacterExtra(dc, S(spacing));
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		SetTextCharacterExtra(dc, old);
 		return static_cast<int>(sz.cx / s + 0.99f);
 	}
@@ -568,14 +583,14 @@ struct Painter {
 	{
 		const std::wstring ws = W(raw ? t : Tr(t));
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		return static_cast<int>(sz.cx / s + 0.99f);
 	}
 	float TextWidthExact(const std::string &t)
 	{
 		const std::wstring ws = W(raw ? t : Tr(t));
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		return static_cast<float>(sz.cx) / s;
 	}
 	std::vector<std::wstring> WrapLines(const std::string &t, int firstIndent, int width)
@@ -585,7 +600,7 @@ struct Painter {
 		std::wstring cur;
 		auto fits = [&](const std::wstring &text, int limit) {
 			SIZE sz = {};
-			GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &sz);
+			sz = TextExtent(dc, text);
 			return sz.cx <= S(limit);
 		};
 		auto limit = [&]() { return lines.empty() ? width - firstIndent : width; };
