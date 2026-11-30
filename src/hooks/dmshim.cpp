@@ -157,7 +157,16 @@ HRESULT __stdcall SegGetLength(FakeSegment *self, LONG *mt) { *mt = static_cast<
 HRESULT __stdcall SegSetRepeats(FakeSegment *self, DWORD n) { self->repeats = n; return S_OK; }
 HRESULT __stdcall SegGetStartPoint(FakeSegment *, LONG *mt) { *mt = 0; return S_OK; }
 HRESULT __stdcall SegDownload(FakeSegment *, IUnknown *) { return S_OK; }
-HRESULT __stdcall SegUnload(FakeSegment *, IUnknown *) { return S_OK; }
+// DirectMusic falls silent once a segment's waves are unloaded. The game's StopChannel stops only a channel's first segment and unloads
+// the others, which kept the ambient sounds of a match playing to their end in the main menu.
+HRESULT __stdcall SegUnload(FakeSegment *self, IUnknown *)
+{
+	std::lock_guard<std::recursive_mutex> lock(g_mx);
+	for (FakeState *s : g_active) {
+		if (s->seg == self) StopVoice(s->voice);
+	}
+	return S_OK;
+}
 
 void **g_vtState = nullptr;
 
