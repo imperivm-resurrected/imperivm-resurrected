@@ -19,7 +19,9 @@
 #include "core/leaguemaps.h"
 #include "core/leagueseasons.h"
 #include "i18n/tr.h"
+#include "mods/mods.h"
 #include "net/leagueclient.h"
+#include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/fullscreen.h"
@@ -453,7 +455,18 @@ std::string LeagueRankLabel(LeagueTier tier, int division)
 std::string LeagueMapText(const std::string &id)
 {
 	if (const char *name = LeagueMapName(id)) return Tr(name);
-	// A mod's type, by its words: "m03_continent_arena" is "Continent Arena".
+	// A mod's type: its name in the player's language, as the league has it (any player sees it) or else as this computer's mod has it.
+	const std::string &lang = ModsLanguage();
+	const auto pick = [&lang](const std::string &en, const std::string &es, const std::string &it) {
+		const std::string &own = lang == "spanish" ? es : lang == "italian" ? it : en;
+		return own.empty() ? en : own;
+	};
+	for (const TourneyMapType &t : LeagueTourneyMapTypes()) {
+		if (t.id == id && !t.nameEn.empty()) return pick(t.nameEn, t.nameEs, t.nameIt);
+	}
+	LeagueContentMapType mine;
+	if (LeagueMapContentType(id, mine) && !mine.nameEn.empty()) return pick(mine.nameEn, mine.nameEs, mine.nameIt);
+	// Else by its words: "m03_continent_arena" is "Continent Arena".
 	size_t from = 0;
 	if (id.size() > 2 && id[0] == 'm' && isdigit(static_cast<unsigned char>(id[1]))) {
 		const size_t bar = id.find('_');

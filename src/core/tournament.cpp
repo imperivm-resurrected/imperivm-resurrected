@@ -1652,6 +1652,12 @@ bool TourneyParseMapTypes(const Json &j, std::vector<TourneyMapType> &out)
 		const Json *four = t.Get("sizes4");
 		x.hasSizes4 = four && four->type == Json::Array;
 		x.sizes4 = Strings(four);
+		if (const Json *name = t.Get("name"); name && name->type == Json::Object) {
+			x.nameEn = Text(*name, "en");
+			x.nameEs = Text(*name, "es");
+			x.nameIt = Text(*name, "it");
+		}
+		x.mod = Id64(t.Get("mod"));
 		if (!x.id.empty()) out.push_back(x);
 	}
 	return true;

@@ -2,7 +2,9 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // The maps of the league (imperivm-league, src/maps.ts) by the ids the game itself goes by. A random map type is its template file,
@@ -34,10 +36,20 @@ std::vector<std::string> LeagueMapSizesOf(const std::string &type);
 struct LeagueContentMapType {
 	std::string id;
 	std::vector<std::string> sizes, sizes4;
+	// The mod it comes with: its GameBanana id and the file installed (0 when not from GameBanana).
+	uint64_t gbId = 0, gbFile = 0;
+	// Its name as its template gives it, and the mod's Spanish and Italian for it (empty without).
+	std::string nameEn, nameEs, nameIt;
+	// The folder of its shape's bitmap, and what each of its colours (0xRRGGBB) means ("sea", "land", "mountain"...).
+	std::string bitmapDir;
+	std::vector<std::pair<uint32_t, std::string>> codes;
 };
 // Who reads them (game/randommaps.cpp), asked once: the content changes only with a restart.
 void LeagueMapSetContentSource(std::vector<LeagueContentMapType> (*source)());
 // The sizes a type of the content lets four players in on; false for a type it does not add.
 bool LeagueMapContentSizes4(const std::string &type, std::vector<std::string> &out);
+// Every type the content adds, and one of them by its id (false for one it does not add).
+std::vector<LeagueContentMapType> LeagueMapContentTypes();
+bool LeagueMapContentType(const std::string &type, LeagueContentMapType &out);
 // A type and a size the league accepts for a tournament round.
 bool LeagueMapValid(const std::string &type, const std::string &size);

@@ -669,6 +669,9 @@ struct TourneyMapType {
 	std::string id;
 	std::vector<std::string> sizes, sizes4;
 	bool hasSizes4 = false;
+	// Its name in each language, and the GameBanana id of the mod it comes with (0: one of the game's).
+	std::string nameEn, nameEs, nameIt;
+	uint64_t mod = 0;
 };
 bool TourneyParseMapTypes(const Json &j, std::vector<TourneyMapType> &out);
 // The sizes a random map type is played on: one against one, the league's list (core/leaguemaps.h); two against two, the league's sizes4

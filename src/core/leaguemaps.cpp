@@ -197,6 +197,21 @@ void LeagueMapSetContentSource(std::vector<LeagueContentMapType> (*source)())
 	g_contentRead = false;
 }
 
+std::vector<LeagueContentMapType> LeagueMapContentTypes()
+{
+	return ContentTypes();
+}
+
+bool LeagueMapContentType(const std::string &type, LeagueContentMapType &out)
+{
+	for (const LeagueContentMapType &t : ContentTypes()) {
+		if (t.id != type) continue;
+		out = t;
+		return true;
+	}
+	return false;
+}
+
 bool LeagueMapContentSizes4(const std::string &type, std::vector<std::string> &out)
 {
 	for (const LeagueContentMapType &t : ContentTypes()) {

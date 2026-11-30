@@ -8,7 +8,11 @@
 #include <string>
 #include <vector>
 
+#include "core/leaguemaps.h"
 #include "ui/leaguemapthumb.h"
+
+#include <windows.h>
+#include <fstream>
 
 namespace {
 
@@ -89,8 +93,58 @@ void Kinds()
 
 }
 
+// A mod's map from its own shape: a 2 by 2 bitmap, sea on its left column and land on its right, the land top right a starting place.
+std::string g_shapeDir;
+
+std::vector<LeagueContentMapType> TestContent()
+{
+	LeagueContentMapType t;
+	t.id = "m99_halves";
+	t.sizes = {"medium"};
+	t.nameEn = "Halves";
+	t.bitmapDir = g_shapeDir;
+	t.codes = {{0x000000, "sea"}, {0xffffff, "land"}, {0xff0000, "player-stronghold"}};
+	return {t};
+}
+
+void ModShapes()
+{
+	char tmp[MAX_PATH];
+	GetTempPathA(MAX_PATH, tmp);
+	g_shapeDir = std::string(tmp) + "imperivm-thumb-test\\";
+	CreateDirectoryA(g_shapeDir.c_str(), nullptr);
+	// 24 bits, bottom row first, each row padded to 4 bytes: bottom (sea, land), top (sea, stronghold).
+	std::vector<unsigned char> bmp(70, 0);
+	const auto put32 = [&bmp](size_t at, uint32_t v) {
+		for (int i = 0; i < 4; i++) bmp[at + i] = static_cast<unsigned char>(v >> (8 * i));
+	};
+	bmp[0] = 'B';
+	bmp[1] = 'M';
+	put32(2, 70);
+	put32(10, 54);
+	put32(14, 40);
+	put32(18, 2);
+	put32(22, 2);
+	bmp[26] = 1;
+	bmp[28] = 24;
+	put32(34, 16);
+	bmp[57] = bmp[58] = bmp[59] = 0xff;
+	bmp[67] = 0xff;
+	std::ofstream(g_shapeDir + "010.BMP", std::ios::binary).write(reinterpret_cast<const char *>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+	LeagueMapSetContentSource(&TestContent);
+	CHECK(LeagueMapTypes().back() == "m99_halves");
+	const std::vector<uint32_t> px = LeagueMapThumbPixels("m99_halves", 4);
+	CHECK_EQ(static_cast<int>(px.size()), 16);
+	// Left: the game's water; bottom right: its ground; top right: the red of a starting place.
+	const uint32_t water = px[2 * 4 + 0] & 0xffffff, ground = px[3 * 4 + 3] & 0xffffff, start = px[0 * 4 + 3] & 0xffffff;
+	CHECK(water != ground && ground != start && water != start);
+	CHECK((start >> 16) > (start & 0xff));
+	LeagueMapSetContentSource(nullptr);
+}
+
 int main()
 {
+	ModShapes();
 	Sizes();
 	Starts();
 	Kinds();

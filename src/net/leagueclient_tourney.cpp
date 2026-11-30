@@ -18,11 +18,13 @@
 #include "net/leagueclient_tourney.h"
 #include "core/guard.h"
 #include "core/json.h"
+#include "core/leaguemaps.h"
 #include "core/log.h"
 #include "core/sha256.h"
 #include "core/tournament.h"
 #include "game/cupmaps.h"
 #include "mods/modsleague.h"
+#include "net/leagueclient.h"
 #include "net/leagueclient_internal.h"
 #include "net/steamnet.h"
 
@@ -281,6 +283,40 @@ void FetchMine()
 	if (again) StartMine();
 }
 
+// The random map types of the active mods, told once a session to the league with the mod and the file they come with: it takes them
+// only for a mod a season or a cup is played with (409 otherwise), and keeps the first telling of each.
+void ReportContentMaps()
+{
+	std::map<std::pair<uint64_t, uint64_t>, Json> byMod;
+	for (const LeagueContentMapType &t : LeagueMapContentTypes()) {
+		if (!t.gbId || !t.gbFile || t.nameEn.empty()) continue;
+		Json &list = byMod[{t.gbId, t.gbFile}];
+		if (list.type != Json::Array) list = Json::MakeArray();
+		Json type = Json::MakeObject(), sizes = Json::MakeArray(), sizes4 = Json::MakeArray(), name = Json::MakeObject();
+		for (const std::string &z : t.sizes) sizes.arr.push_back(Json::MakeString(z));
+		for (const std::string &z : t.sizes4) sizes4.arr.push_back(Json::MakeString(z));
+		name.Set("en", Json::MakeString(t.nameEn));
+		if (!t.nameEs.empty()) name.Set("es", Json::MakeString(t.nameEs));
+		if (!t.nameIt.empty()) name.Set("it", Json::MakeString(t.nameIt));
+		type.Set("id", Json::MakeString(t.id));
+		type.Set("sizes", sizes);
+		type.Set("sizes4", sizes4);
+		type.Set("name", name);
+		list.arr.push_back(type);
+	}
+	for (const auto &mod : byMod) {
+		Json body = Json::MakeObject();
+		body.Set("gbId", Json::MakeNumber(static_cast<double>(mod.first.first)));
+		body.Set("fileId", Json::MakeNumber(static_cast<double>(mod.first.second)));
+		body.Set("types", mod.second);
+		const HttpReply r = Http("POST", "/v1/league/maps/mod", body.Dump(), true);
+		if (r.Ok()) LogI("league", "a mod's %d random map types told to the league", static_cast<int>(mod.second.arr.size()));
+		else if (r.status != 409) LogW("league", "could not tell a mod's random map types to the league (%s)", r.Describe().c_str());
+	}
+}
+
+bool g_mapsReported = false;
+
 void FetchMapTypes()
 {
 	const HttpReply r = Http("GET", "/v1/league/maps", "", false);
@@ -299,6 +335,9 @@ void FetchMapTypes()
 	}
 	g_mapTypes.loaded = true;
 	g_mapTypes.types = std::move(types);
+	if (g_mapsReported || !LeagueLinked()) return;
+	g_mapsReported = true;
+	SafeThread(ReportContentMaps).detach();
 }
 
 void FetchDisputes(int64_t tournament)
