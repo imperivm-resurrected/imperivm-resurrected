@@ -684,7 +684,9 @@ void RefreshCatalogsNow()
 bool IsMarker(const std::string &name)
 {
 	static const char *kMarkers[] = {"mod.json", "packs", "local", "patches", "data", "scenarios", "adventures",
-		"conquests", "conquestmaps", "ui", "units", "sounds", "currentlang", "music", "movies"};
+		"conquests", "conquestmaps", "ui", "units", "sounds", "currentlang", "music", "movies",
+		// The game's art folders: a pack with only one of them (MAPOBJECTS/ZOOM16/...) is still a mod root, not a wrapper to step into.
+		"buildings", "mapobjects", "minimap", "outlines", "terrain", "visuals", "randommap", "fonts", "additionalart", "loc"};
 	const std::string n = Lower(name);
 	for (const char *m : kMarkers) {
 		if (n == m) return true;
