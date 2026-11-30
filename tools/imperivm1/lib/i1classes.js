@@ -137,8 +137,11 @@ function buildFullText(def, gbrText, i1Texts, parent, behaviors, methods, dir = 
 	t = t.replace(/[ \t]*<defaultcmd\b[^>]*>[\s\S]*?<\/defaultcmd>[ \t]*(\r?\n)?/g, '');
 	const props = flatProps(i1Texts);
 	const kept = [];
-	for (const [k, v] of props) {
-		if (NOT_COPIED.has(k) || KEEP_GBR.has(k)) continue;
+	// A hero keeps its own name: the arenas hire it by class, and it stands for the game's hero of the same picture.
+	const hero = /\bcpp_class\s*=\s*"CVXHero"/i.test(t);
+	for (const [k, given] of props) {
+		if (NOT_COPIED.has(k) || (KEEP_GBR.has(k) && !(hero && k === 'display_name'))) continue;
+		const v = given;
 		const name = PROP_RENAMES[k] || k;
 		const before = new RegExp(`<properties\\b[^>]*?\\s${name}\\s*=\\s*"([^"]*)"`, 'i').exec(t);
 		if (before && before[1] === v) continue;
@@ -196,10 +199,15 @@ function autoI1Classes(gbr, src, manual, rules) {
 	const taken = new Set(manual.map((d) => lower(d.i1)));
 	const ids = new Set(manual.map((d) => lower(d.id)));
 	const parents = new Set([...src.classes.values()].map((c) => c.parent && lower(c.parent)).filter(Boolean));
+	const own = (c) => gIndex.get(lower(c.id)) || (rules.substitutes[c.id] && gIndex.get(lower(rules.substitutes[c.id])));
+	// A class Great Battles of Rome lacks that has the picture of one it has under some id: the arenas' other heroes (RHero20 is
+	// drawn as RHero08, another Roman of the same name list) are drawn as that one.
+	const byEntity = new Map();
+	for (const c of new Set(src.classes.values())) if (c.entity && own(c) && !byEntity.has(lower(c.entity))) byEntity.set(lower(c.entity), own(c));
 	const out = [];
 	for (const c of new Set(src.classes.values())) {
 		if (!GAME_CPP.has(c.cpp) || taken.has(lower(c.id)) || parents.has(lower(c.id)) || rules.keepGbr[c.id]) continue;
-		const target = gIndex.get(lower(c.id)) || (rules.substitutes[c.id] && gIndex.get(lower(rules.substitutes[c.id])));
+		const target = own(c) || (c.entity && byEntity.get(lower(c.entity)));
 		if (!target || ids.has(lower(src.prefix + c.id))) continue;
 		out.push({ id: src.prefix + c.id, gbr: target.id, i1: c.id, auto: true });
 	}
@@ -270,6 +278,47 @@ function specialityClasses(plan) {
 	return out;
 }
 
+// An arena hires a hero at random among the classes that derive from its command's param (method hirehero, param "RomanHero":
+// GetRandomHeroClass, gbr.exe PickRandomHeroClass 00531060). Great Battles of Rome's own heroes derive from the classes of those
+// names too, and it has no RomanHero: the arena of the campaign hired the game's heroes, or none. Each base of the game's arenas
+// gets a class of the campaign (I2RomanHero): a copy of the class of Great Battles of Rome its heroes hang from, without a picture,
+// and they hang from it instead. The scripts and commands that name the base get it (byI1).
+function heroFamilies(defs, gbr, src, report, section, i1Index, gIndex) {
+	const bases = new Set();
+	for (const m of live(src.commands).matchAll(/<cmd\b([^>]*)>/g)) {
+		if (lower(attrValue(m[1], 'method') || '') !== 'hirehero') continue;
+		const p = attrValue(m[1], 'param');
+		if (p) bases.add(p.trim());
+	}
+	for (const base of [...bases].sort()) {
+		const own = i1Index.get(lower(base));
+		const id = src.prefix + base;
+		if (!own || defs.some((d) => lower(d.id) === lower(id))) continue;
+		const heroes = defs.filter((d) => !d.fromI1 && ancestry(i1Index, d.i1).slice(1).some((c) => lower(c.id) === lower(base)));
+		const parents = [...new Set(heroes.map((d) => d.info.parent))];
+		if (parents.length !== 1) {
+			report.add(section, `${id}: not made, the heroes of ${base} hang from ${parents.join(', ') || 'nothing'}`);
+			continue;
+		}
+		const from = gIndex.get(lower(parents[0]));
+		let text = live(gbr.readData(from.file).toString('latin1'));
+		text = text.replace(/<class\b[^>]*>/, (head) =>
+			setHeaderAttr(setHeaderAttr(setHeaderAttr(head, 'id', id), 'parent', from.parent || ''), 'entity', '').replace(/\s+altid\s*=\s*"[^"]*"/, ''),
+		);
+		const info = parseClass(text, `data/classes/${id}.sc.xml`);
+		const gbrNames = new Set([lower(id), ...(from.parent ? ancestry(gIndex, from.parent).flatMap((c) => [c.id, c.altid].filter(Boolean).map(lower)) : [])]);
+		for (const d of heroes) {
+			d.built.text = d.built.text.replace(/<class\b[^>]*>/, (head) => setHeaderAttr(head, 'parent', id));
+			d.info = parseClass(d.built.text, d.info.file);
+			d.gbrNames = gbrNames;
+			gbr.classes.set(d.info.id, d.info);
+		}
+		defs.push({ id, gbr: from.id, i1: own.id, fromI1: true, family: true, scripts: [], built: { text, kept: [], droppedMethods: [], droppedBehaviors: [], stats: {} }, info, sigs: new Set(), i1Names: new Set() });
+		gbr.classes.set(id, info);
+		report.add(section, `${id}: ${src.label}'s ${base} for its arenas, a copy of ${from.id} without a picture; ${heroes.map((d) => d.id).join(', ')} hang from it`);
+	}
+}
+
 // The classes to add, before the conversion: {defs, classes: [parseClass info], byGbr: Map lower(gbr id) -> new id,
 // byI1: Map lower(id in the game) -> new id for the classes made from the game's file}. gbr is Great Battles of Rome's
 // catalog and src the game (lib/catalog.js); the new classes are also added to gbr.classes. rules: {manual: defs given by
@@ -324,6 +373,7 @@ function planI1Classes(gbr, src, report, rules) {
 				`${built.kept.length ? `; ${built.kept.join(', ')}` : ''}`,
 		);
 	}
+	heroFamilies(defs, gbr, src, report, section, i1Index, gIndex);
 	return {
 		defs,
 		classes: defs.map((d) => d.info),
