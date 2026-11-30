@@ -168,7 +168,7 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 	if (t->official) {
 		DrawLeaguePhalera(p, tx, ly, 22, LeagueMetal::Gold);
 		p.Font(0);
-		p.Text(tx + 32, ly - 1, tw - 32, 24, "Gold, silver and bronze phalerae for the podium, next to the name for ever", pal::textDim,
+		p.Text(tx + 32, ly - 1, tw - 32, 24, "Gold, silver and bronze phalerae for the podium: wear yours next to your name", pal::textDim,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 

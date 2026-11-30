@@ -966,7 +966,7 @@ void PaintChampionName(Painter &p, const ScreenLayout &l, const TourneyDetail &d
 			p.Fill(tx, ty, std::min(tw, 640), 48, pal::raised);
 			p.Fill(tx, ty, 3, 48, pal::red);
 			p.Font(0);
-			p.Text(tx + 18, ty, std::min(tw, 640) - 26, 48, "The phalerae are already in the players' showcase and next to their names in the game.", pal::body,
+			p.Text(tx + 18, ty, std::min(tw, 640) - 26, 48, "The phalerae are already in the players' showcase; each one can wear theirs next to their name.", pal::body,
 				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
 	}
