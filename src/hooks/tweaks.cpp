@@ -2,7 +2,6 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
-#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -619,18 +618,6 @@ void SetPausedNow(char *game, int paused, bool quiet = true)
 	}
 }
 
-void LogPauseRequest(const char *what, char *game, bool only, void *ret)
-{
-	static int logged = 0;
-	if (logged >= 40) return;
-	logged++;
-	typedef int(__cdecl * IsMultiHumans_t)();
-	LogD("game", "diagnostics: %s requested from 0x%08x (paused now: %d, only online human: %d, several humans: %d, +0x22c: %d) -> %s", what,
-		static_cast<unsigned>(reinterpret_cast<uintptr_t>(ret)), game ? *reinterpret_cast<int *>(game + 0x1240) : -1, only ? 1 : 0,
-		reinterpret_cast<IsMultiHumans_t>(addr::kMultiHumans)(), game ? *reinterpret_cast<int *>(game + 0x22c) : -1,
-		only ? "the DLL applies it immediately" : "follows the game (sent over the network)");
-}
-
 std::atomic<bool (*)()> g_pauseGate{nullptr};
 
 // A request of this computer that would pause a game with other players, which the league keeps here.
@@ -643,7 +630,6 @@ bool PauseRefused(char *game)
 void __fastcall HookRequestPause(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Pause", static_cast<char *>(game), only, _ReturnAddress());
 	if (only) return SetPausedNow(static_cast<char *>(game), 1);
 	if (PauseRefused(static_cast<char *>(game))) return;
 	g_origRequestPause(game, edx, param);
@@ -652,7 +638,6 @@ void __fastcall HookRequestPause(void *game, void *edx, int param)
 void __fastcall HookRequestUnpause(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Resume", static_cast<char *>(game), only, _ReturnAddress());
 	if (only && g_pauseHeld) return;
 	if (only) return SetPausedNow(static_cast<char *>(game), 0);
 	g_origRequestUnpause(game, edx, param);
@@ -661,7 +646,6 @@ void __fastcall HookRequestUnpause(void *game, void *edx, int param)
 void __fastcall HookRequestToggle(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Alternar", static_cast<char *>(game), only, _ReturnAddress());
 	if (only) {
 		const bool paused = GamePaused(static_cast<char *>(game));
 		if (paused && g_pauseHeld) return;

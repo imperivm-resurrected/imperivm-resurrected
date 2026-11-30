@@ -111,7 +111,6 @@ const IniRename kIniRenames[] = {
 	{"Mapa", "NieblaVisible", "Map", "FogVisible"},
 	{"Mapa", "ActualizarMs", "Map", "RefreshMs"},
 	{"Trucos", "PanelY", "Cheats", "PanelY"},
-	{"Espectador", "Autoprueba", "Spectator", "SelfTest"},
 	{"Espectador", "BarraX", "Spectator", "BarX"},
 	{"Espectador", "BarraY", "Spectator", "BarY"},
 	{"Online", "PartidaEnCurso", "Online", "GameInProgress"},
