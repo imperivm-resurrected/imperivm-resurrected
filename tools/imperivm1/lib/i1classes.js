@@ -141,7 +141,7 @@ function buildFullText(def, gbrText, i1Texts, parent, behaviors, methods, dir = 
 	const hero = /\bcpp_class\s*=\s*"CVXHero"/i.test(t);
 	for (const [k, given] of props) {
 		if (NOT_COPIED.has(k) || (KEEP_GBR.has(k) && !(hero && k === 'display_name'))) continue;
-		const v = given;
+		const v = k === 'race' && M.CLASS_RACES[given] ? M.CLASS_RACES[given] : given;
 		const name = PROP_RENAMES[k] || k;
 		const before = new RegExp(`<properties\\b[^>]*?\\s${name}\\s*=\\s*"([^"]*)"`, 'i').exec(t);
 		if (before && before[1] === v) continue;

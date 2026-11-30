@@ -43,6 +43,11 @@ const CLASS_SUBSTITUTES = {
 	TeleportRocks_5: 'Rock Medium 05',
 };
 
+// A class's race that Great Battles of Rome does not read (its class parser, gbr.exe 0059f540, takes RepublicanRome or Roman,
+// Carthage or Carthaginian...): Imperivm II's Romans are "Rome", which left them without a race ("Invalid race in class
+// definition"), and a siege of theirs found no catapult of their race and crashed (GetCatapultTypeByRace 004e3b30).
+const CLASS_RACES = { Rome: 'RepublicanRome' };
+
 // Races of the players (playerN.xml). Imperivm I's Romans are Caesar's legions.
 const RACES = {
 	Roman: 'RepublicanRome',
@@ -271,6 +276,7 @@ module.exports = {
 	STAMINA,
 	PLAYER_CONTROL,
 	CLASS_SUBSTITUTES,
+	CLASS_RACES,
 	RACES,
 	FUNCTION_RENAMES,
 	RESEARCH_RENAMES,
