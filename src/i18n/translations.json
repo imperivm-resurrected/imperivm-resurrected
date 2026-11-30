@@ -3783,5 +3783,10 @@
 {"en":"You finished with %s, %s.","es":"Terminaste con %s, %s.","it":"Hai finito con %s, %s."},
 {"en":"Activate and play","es":"Activar y jugar","it":"Attiva e gioca"},
 {"en":"The game restarts once to load it.","es":"El juego se reinicia una vez para cargarla.","it":"Il gioco si riavvia una volta per caricarla."},
-{"en":"Fog of war","es":"Niebla de guerra","it":"Nebbia di guerra"}
+{"en":"Fog of war","es":"Niebla de guerra","it":"Nebbia di guerra"},
+{"en":"Groups + knockout","es":"Grupos + eliminatoria","it":"Gironi + eliminazione diretta"},
+{"en":"Group %s","es":"Grupo %s","it":"Girone %s"},
+{"en":"Two groups; the first two of each play the semifinals.","es":"Dos grupos; los dos primeros de cada uno juegan las semifinales.","it":"Due gironi; i primi due di ciascuno giocano le semifinali."},
+{"en":"Continent Tournament","es":"Continente Torneo","it":"Continente Torneo"},
+{"en":"Continent Arena","es":"Continente Arena","it":"Continente Arena"}
 ]

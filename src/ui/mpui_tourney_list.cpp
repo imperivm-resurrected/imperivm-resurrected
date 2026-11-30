@@ -284,7 +284,7 @@ int PaintSubTabs(Painter &p, const Ui &u, const TourneyListsView &lists, int x, 
 bool Shown(const TourneySummary &t, const Ui &u, const TourneyMineView &mine)
 {
 	if ((u.listKind == 1 && !t.official) || (u.listKind == 2 && t.official)) return false;
-	const int format = TourneyIsRoundRobin(t) ? 4 : TourneyIsSwiss(t) ? 3 : TourneyIsDouble(t) ? 2 : 1;
+	const int format = TourneyIsGroups(t) ? 5 : TourneyIsRoundRobin(t) ? 4 : TourneyIsSwiss(t) ? 3 : TourneyIsDouble(t) ? 2 : 1;
 	if (u.listFormat && u.listFormat != format) return false;
 	if (!u.listPlayable || u.filter != 0) return true;
 	const bool open = t.status == TourneyStatus::Signup || t.status == TourneyStatus::Checkin;
@@ -443,7 +443,7 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 		p.Font(0);
 		p.raw = true;
 		// The format's name alone: the column is narrow at 1280 x 720, and the mode is after the cup's name.
-		p.Text(cx[1], ry + 12, colW[1], 24, Tr(TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination"), pal::body,
+		p.Text(cx[1], ry + 12, colW[1], 24, Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination"), pal::body,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.Text(cx[2], ry + 14, colW[2], 22, TrFmt(t.Teams() ? "%s of %s teams" : "%s of %s players", {std::to_string(t.entries), std::to_string(t.maxEntries)}), pal::body,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

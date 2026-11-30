@@ -901,7 +901,7 @@ std::string StageText(TourneyStage stage, int round)
 
 std::string FormatText(const TourneySummary &t)
 {
-	return Tr(TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
+	return Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
 		Tr(t.Teams() ? "2 vs 2" : "1 vs 1") +
 		(t.teamDraw ? " \xC2\xB7 " + Tr("drawn teams") : std::string());
 }

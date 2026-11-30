@@ -87,6 +87,9 @@ std::string FormatLine(const TourneyCupForm &f)
 	if (f.format == TourneyFormat::RoundRobin) {
 		return TrFmt("Round robin, %s rounds", {std::to_string(TourneyRobinRounds(f.maxEntries))}) + " \xC2\xB7 " + TrFmt("Bo%s", {std::to_string(f.bestOf)});
 	}
+	if (f.format == TourneyFormat::Groups) {
+		return Tr("Groups + knockout") + " \xC2\xB7 " + TrFmt("Bo%s, final Bo%s", {std::to_string(f.bestOf), std::to_string(f.finalBestOf)});
+	}
 	return Tr(f.format == TourneyFormat::Double ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
 		TrFmt("Bo%s, final Bo%s", {std::to_string(f.bestOf), std::to_string(f.finalBestOf)});
 }
@@ -263,6 +266,7 @@ void FormatIcon(Painter &p, int x, int y, TourneyFormat format, COLORREF ink, CO
 		join(24, 6, 22, 30, line);
 		slot(30, 12, 10, accent);
 		break;
+	case TourneyFormat::Groups:
 	case TourneyFormat::RoundRobin:
 		// The table of everyone against everyone: a square for each pair, the diagonal empty, the first row's in colour.
 		for (int row = 0; row < 4; ++row) {
@@ -419,7 +423,7 @@ int FormatLeft(Form &c, int x, int y, int w)
 	Segments(c, x, at, w, c.k.fieldH,
 		{{"4", CupArg(kCupPlaces, 4), f.maxEntries == 4}, {"8", CupArg(kCupPlaces, 8), f.maxEntries == 8},
 			{"16", CupArg(kCupPlaces, 16), f.maxEntries == 16, f.format != TourneyFormat::RoundRobin},
-			{"32", CupArg(kCupPlaces, 32), f.maxEntries == 32, f.format != TourneyFormat::RoundRobin}});
+			{"32", CupArg(kCupPlaces, 32), f.maxEntries == 32, f.format != TourneyFormat::RoundRobin && f.format != TourneyFormat::Groups}});
 	at += c.k.fieldH + 8;
 	at += Hint(c, x, at, w,
 		TrFmt(teams && f.teamDraw ? "Twice as many players sign up. It starts with the teams drawn among those who have checked in, if there are at least %s; else it is cancelled on its own."
@@ -443,7 +447,8 @@ int FormatRight(Form &c, int x, int y, int w)
 	static const Def kDefs[] = {{TourneyFormat::Single, "Single elimination", "Whoever loses is out. The shortest and the easiest to follow."},
 		{TourneyFormat::Double, "Double elimination", "You are out after losing twice."},
 		{TourneyFormat::Swiss, "Swiss", "Nobody is out: rivals with your points."},
-		{TourneyFormat::RoundRobin, "Round robin", "Everyone plays everyone once, up to 8."}};
+		{TourneyFormat::RoundRobin, "Round robin", "Everyone plays everyone once, up to 8."},
+		{TourneyFormat::Groups, "Groups + knockout", "Two groups; the first two of each play the semifinals."}};
 	for (const Def &d : kDefs) {
 		TourneyCupForm as = f;
 		as.format = d.format;
@@ -1316,6 +1321,7 @@ void ApplyCupSetting(TourneyCupForm &f, int setting, int choice, int64_t nowMs)
 	case kCupPlaces:
 		if (choice != 4 && choice != 8 && choice != 16 && choice != 32) break;
 		if (f.format == TourneyFormat::RoundRobin && choice > kTourneyRobinMaxEntries) break;
+		if (f.format == TourneyFormat::Groups && choice > 2 * kTourneyRobinMaxEntries) break;
 		// The minimum follows the places: it is not asked.
 		f.minEntries = TourneyCupDefaultMinimum(choice);
 		f.maxEntries = choice;
@@ -1323,8 +1329,13 @@ void ApplyCupSetting(TourneyCupForm &f, int setting, int choice, int64_t nowMs)
 		break;
 	case kCupMinimum: f.minEntries = std::max(2, std::min(f.maxEntries, f.minEntries + (choice ? 1 : -1))); break;
 	case kCupFormat:
-		if (choice < static_cast<int>(TourneyFormat::Single) || choice > static_cast<int>(TourneyFormat::RoundRobin)) break;
+		if (choice < static_cast<int>(TourneyFormat::Single) || choice > static_cast<int>(TourneyFormat::Groups)) break;
 		f.format = static_cast<TourneyFormat>(choice);
+		// Groups of up to 8: two of them take 16.
+		if (f.format == TourneyFormat::Groups && f.maxEntries > 2 * kTourneyRobinMaxEntries) {
+			f.maxEntries = 2 * kTourneyRobinMaxEntries;
+			f.minEntries = TourneyCupDefaultMinimum(f.maxEntries);
+		}
 		// A round robin of more would never end: its places come down to the most it takes.
 		if (f.format == TourneyFormat::RoundRobin && f.maxEntries > kTourneyRobinMaxEntries) {
 			f.maxEntries = kTourneyRobinMaxEntries;

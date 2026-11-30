@@ -3791,5 +3791,10 @@ extern const TrRow kTrRows[] = {
 	{"Activate and play", "Activar y jugar", "Attiva e gioca"},
 	{"The game restarts once to load it.", "El juego se reinicia una vez para cargarla.", "Il gioco si riavvia una volta per caricarla."},
 	{"Fog of war", "Niebla de guerra", "Nebbia di guerra"},
+	{"Groups + knockout", "Grupos + eliminatoria", "Gironi + eliminazione diretta"},
+	{"Group %s", "Grupo %s", "Girone %s"},
+	{"Two groups; the first two of each play the semifinals.", "Dos grupos; los dos primeros de cada uno juegan las semifinales.", "Due gironi; i primi due di ciascuno giocano le semifinali."},
+	{"Continent Tournament", "Continente Torneo", "Continente Torneo"},
+	{"Continent Arena", "Continente Arena", "Continente Arena"},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);

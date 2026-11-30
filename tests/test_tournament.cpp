@@ -1451,10 +1451,45 @@ void FirstRound()
 	CHECK_EQ(TourneyCupJson(f).GetString("seeding"), std::string("rating"));
 }
 
+void GroupsAndKnockout()
+{
+	// Two groups of two, their first round and their tables, and the knockout's final drawn after them.
+	TourneyDetail d;
+	CHECK(TourneyParseDetail(Parse(R"({"id":9,"slug":"oro","status":"running","format":"groups","groups":2,"seriesFixed":true,"rounds":1,"groupRounds":1,
+		"entries":[{"entryId":1,"steamId":"76561198000000001","name":"A1","status":"playing","seed":1},{"entryId":2,"steamId":"76561198000000002","name":"B1","status":"playing","seed":2},
+		{"entryId":3,"steamId":"76561198000000003","name":"B2","status":"out","seed":3},{"entryId":4,"steamId":"76561198000000004","name":"A2","status":"out","seed":4}],
+		"standings":[{"entryId":2,"group":1,"points":3,"place":1},{"entryId":4,"group":0,"points":0,"place":2},{"entryId":1,"group":0,"points":3,"place":1},
+		{"entryId":3,"group":1,"points":0,"place":2}],
+		"matches":[{"id":1,"bracket":"swiss","round":1,"position":0,"a":{"entryId":1},"b":{"entryId":4},"winner":1,"status":"done"},
+		{"id":2,"bracket":"swiss","round":1,"position":1,"a":{"entryId":2},"b":{"entryId":3},"winner":2,"status":"done"},
+		{"id":3,"bracket":"winners","round":1,"position":0,"stage":"final","bestOf":3,"a":{"entryId":1},"b":{"entryId":2},"status":"ready"}]})"),
+		d));
+	CHECK(TourneyIsGroups(d));
+	CHECK(!TourneyIsSwiss(d));
+	CHECK_EQ(static_cast<int>(TourneyFormatOf(d)), static_cast<int>(TourneyFormat::Groups));
+	CHECK_EQ(std::string(TourneyFormatId(TourneyFormat::Groups)), std::string("groups"));
+	CHECK_EQ(d.groups, 2);
+	CHECK(d.seriesFixed);
+	// The rounds are the knockout's, whatever the group stage's matches count.
+	CHECK_EQ(d.rounds, 1);
+	CHECK_EQ(d.groupRounds, 1);
+	CHECK(d.matches[0].bracket == TourneyBracket::Swiss && d.matches[2].bracket == TourneyBracket::Winners);
+	// Group by group, each by its places.
+	CHECK_EQ(static_cast<int>(d.standings.size()), 4);
+	CHECK(d.standings[0].group == 0 && d.standings[0].entryId == 1);
+	CHECK(d.standings[1].group == 0 && d.standings[1].entryId == 4);
+	CHECK(d.standings[2].group == 1 && d.standings[2].entryId == 2);
+	CHECK(d.standings[3].group == 1 && d.standings[3].entryId == 3);
+	// Edited from the game, the cup keeps its format and its groups.
+	TourneyCupForm f = TourneyCupFormOf(d);
+	CHECK(f.format == TourneyFormat::Groups && f.groups == 2 && f.seriesFixed);
+}
+
 int main()
 {
 	Statuses();
 	List();
+	GroupsAndKnockout();
 	Detail();
 	Champion();
 	Mine();

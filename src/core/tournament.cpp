@@ -611,6 +611,7 @@ TourneyFormat TourneyFormatFromId(const std::string &id)
 	if (s == "double") return TourneyFormat::Double;
 	if (s == "swiss") return TourneyFormat::Swiss;
 	if (s == "roundrobin") return TourneyFormat::RoundRobin;
+	if (s == "groups") return TourneyFormat::Groups;
 	return TourneyFormat::Single;
 }
 
@@ -620,6 +621,7 @@ const char *TourneyFormatId(TourneyFormat f)
 	case TourneyFormat::Double: return "double";
 	case TourneyFormat::Swiss: return "swiss";
 	case TourneyFormat::RoundRobin: return "roundrobin";
+	case TourneyFormat::Groups: return "groups";
 	default: return "single";
 	}
 }
@@ -692,6 +694,8 @@ bool TourneyParseSummary(const Json &j, TourneySummary &out)
 	out.pace = TourneyPaceFromId(Text(j, "pace"));
 	out.roundDays = std::max(0, j.GetInt("roundDays"));
 	out.seriesPool = MapsFromJson(j.Get("seriesPool"));
+	out.groups = std::max(0, j.GetInt("groups"));
+	out.seriesFixed = j.GetBool("seriesFixed");
 	out.currentRound = std::max(0, j.GetInt("currentRound"));
 	out.roundEndsAt = Int64(j, "roundEndsAt");
 	out.mode = TourneyModeFromId(Text(j, "mode"));
@@ -710,6 +714,10 @@ int TourneyRoundCount(const TourneySummary &t)
 	switch (TourneyFormatOf(t)) {
 	case TourneyFormat::Swiss: return TourneySwissRounds(t.swissRounds, players);
 	case TourneyFormat::RoundRobin: return TourneyRobinRounds(players);
+	case TourneyFormat::Groups: {
+		const int groups = std::max(2, t.groups);
+		return TourneyRobinRounds((players + groups - 1) / groups) + TourneyRoundsFor(2 * groups);
+	}
 	case TourneyFormat::Double: return 0;
 	default: return players > 1 ? TourneyRoundsFor(players) : 0;
 	}
@@ -828,6 +836,7 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 	out = TourneyDetail();
 	if (!TourneyParseSummary(j, out)) return false;
 	out.rounds = j.GetInt("rounds");
+	out.groupRounds = std::max(0, j.GetInt("groupRounds"));
 	out.testBots = j.GetBool("testBots");
 	TourneyParseFirstRound(j.Get("firstRound"), out.firstRound);
 	const int sentRounds = out.rounds;
@@ -888,7 +897,7 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 			out.matches.push_back(x);
 		}
 	}
-	const bool swiss = TourneyIsSwiss(out), twice = TourneyIsDouble(out);
+	const bool swiss = TourneyIsSwiss(out), twice = TourneyIsDouble(out), groups = TourneyIsGroups(out);
 	int winners = 0;
 	for (TourneyMatch &m : out.matches) {
 		// A Swiss tournament has nothing but rounds, whatever its matches say.
@@ -898,6 +907,8 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 	}
 	// A double elimination's rounds are its winners' bracket's; the other parts count their own.
 	if (twice && winners) out.rounds = winners;
+	// After groups, the rounds are the knockout's: the group stage's are apart.
+	if (groups) out.rounds = sentRounds ? sentRounds : winners;
 	if (twice) out.losersRounds = std::max(out.losersRounds, TourneyLosersRounds(out.rounds));
 	if (swiss && !sentRounds) out.rounds = std::max(out.rounds, out.swissRounds ? out.swissRounds : TourneySwissRounds(0, out.entries));
 	for (TourneyMatch &m : out.matches) {
@@ -928,11 +939,13 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 			x.gameDiff = whole(s, "gameDiff");
 			x.beaten = whole(s, "beaten");
 			x.rests = whole(s, "rests");
+			if (const Json *g = s.Get("group"); g && g->type == Json::Number) x.group = static_cast<int>(g->num);
 			x.place = std::max(0, whole(s, "place"));
 			if (x.entryId || !x.name.empty()) out.standings.push_back(x);
 		}
 		std::stable_sort(out.standings.begin(), out.standings.end(), [](const TourneyStanding &a, const TourneyStanding &b) {
 			if ((a.place > 0) != (b.place > 0)) return a.place > 0;
+			if (a.group != b.group) return a.group < b.group;
 			if (a.place != b.place) return a.place < b.place;
 			return a.points > b.points;
 		});
@@ -1049,6 +1062,11 @@ bool TourneyIsSwiss(const TourneySummary &t)
 bool TourneyIsRoundRobin(const TourneySummary &t)
 {
 	return Lower(t.format) == "roundrobin";
+}
+
+bool TourneyIsGroups(const TourneySummary &t)
+{
+	return Lower(t.format) == "groups";
 }
 
 bool TourneyCupPairsByHand(const TourneyCupForm &f)
@@ -1880,7 +1898,8 @@ std::vector<TourneyCupProblem> TourneyCheckCup(const TourneyCupForm &f, int64_t 
 	if (TourneyTextLength(TourneyTrim(f.description)) > kTourneyCupDescriptionMax) out.push_back(TourneyCupProblem::DescriptionLong);
 	const bool places = f.maxEntries == 4 || f.maxEntries == 8 || f.maxEntries == 16 || f.maxEntries == 32;
 	// A double elimination of 32 would last far more than an evening: up to 16 places, as the league has it.
-	if (!places || (f.maxEntries > 16 && f.format == TourneyFormat::Double) || (f.maxEntries > kTourneyRobinMaxEntries && f.format == TourneyFormat::RoundRobin)) {
+	if (!places || (f.maxEntries > 16 && f.format == TourneyFormat::Double) || (f.maxEntries > kTourneyRobinMaxEntries && f.format == TourneyFormat::RoundRobin) ||
+		(f.format == TourneyFormat::Groups && f.maxEntries > std::max(2, f.groups) * kTourneyRobinMaxEntries)) {
 		out.push_back(TourneyCupProblem::Places);
 	}
 	else if (f.minEntries < 2 || f.minEntries > f.maxEntries) out.push_back(TourneyCupProblem::Minimum);
@@ -1905,11 +1924,12 @@ std::vector<TourneyCupProblem> TourneyCheckCup(const TourneyCupForm &f, int64_t 
 	}
 	if (TourneyCupHasSeries(f) && !f.seriesPool.empty()) {
 		const int n = static_cast<int>(f.seriesPool.size());
-		if (n < kTourneyPoolMin || n > kTourneyPoolMax) out.push_back(TourneyCupProblem::PoolCount);
+		// A pool in order may be shorter and repeat a map; one to pick from, not.
+		if (n < (f.seriesFixed ? 1 : kTourneyPoolMin) || n > kTourneyPoolMax) out.push_back(TourneyCupProblem::PoolCount);
 		bool bad = false;
 		for (size_t i = 0; i < f.seriesPool.size(); i++) {
 			bad = !usable(f.seriesPool[i]) || bad;
-			for (size_t k = 0; k < i; k++) bad = bad || TourneySameMap(f.seriesPool[i], f.seriesPool[k]);
+			for (size_t k = 0; k < i && !f.seriesFixed; k++) bad = bad || TourneySameMap(f.seriesPool[i], f.seriesPool[k]);
 		}
 		if (bad) out.push_back(TourneyCupProblem::PoolMap);
 	}
@@ -1950,6 +1970,7 @@ Json TourneyCupJson(const TourneyCupForm &f, bool edit)
 	body.Set("mode", Json::MakeString(TourneyModeId(f.mode)));
 	body.Set("teamDraw", Json::MakeBool(f.mode == TourneyMode::Teams && f.teamDraw));
 	body.Set("format", Json::MakeString(TourneyFormatId(f.format)));
+	if (f.format == TourneyFormat::Groups) body.Set("groups", Json::MakeNumber(std::max(2, f.groups)));
 	// The Swiss's rounds, null for the automatic count and outside a Swiss; the days of a round, null when it is played live.
 	const bool chosen = f.format == TourneyFormat::Swiss && f.swissRounds >= kTourneySwissRoundsMin && f.swissRounds <= kTourneySwissRoundsMax;
 	body.Set("swissRounds", chosen ? Json::MakeNumber(f.swissRounds) : Json());
@@ -2027,6 +2048,8 @@ TourneyCupForm TourneyCupFormOf(const TourneyDetail &d)
 	// What the list's view has too, read as the summary's.
 	const TourneySummary &summary = d;
 	f.format = TourneyFormatOf(summary);
+	f.groups = summary.groups >= 2 ? summary.groups : 2;
+	f.seriesFixed = summary.seriesFixed;
 	f.swissRounds = summary.swissRounds >= kTourneySwissRoundsMin && summary.swissRounds <= kTourneySwissRoundsMax ? summary.swissRounds : 0;
 	f.pace = summary.pace;
 	f.roundDays = TourneyRoundDaysValid(summary.roundDays) ? summary.roundDays : 2;
@@ -2080,6 +2103,15 @@ TourneyEstimate TourneyEstimateFor(TourneyFormat format, int places, int bestOf,
 	if (places < 2) return e;
 	bestOf = std::max(1, bestOf);
 	finalBestOf = std::max(1, finalBestOf);
+	if (format == TourneyFormat::Groups) {
+		// Two groups: their round robins at once, then the semifinals and the final.
+		const int group = (places + 1) / 2, groupRounds = TourneyRobinRounds(group);
+		e.rounds = groupRounds + 2;
+		e.series = 2 * (group * (group - 1) / 2) + 3;
+		e.maxGames = (e.series - 3) * bestOf + 3 * finalBestOf;
+		e.minutes = gameMinutes * (bestOf * groupRounds + 2 * finalBestOf) + 10 * (e.rounds - 1);
+		return e;
+	}
 	if (format == TourneyFormat::RoundRobin) {
 		e.rounds = TourneyRobinRounds(places);
 		e.series = places * (places - 1) / 2;
@@ -2133,6 +2165,10 @@ int TourneyCupMapRounds(const TourneyCupForm &f)
 {
 	if (f.format == TourneyFormat::Swiss) return TourneySwissRounds(f.swissRounds, f.maxEntries);
 	if (f.format == TourneyFormat::RoundRobin) return TourneyRobinRounds(f.maxEntries);
+	if (f.format == TourneyFormat::Groups) {
+		const int groups = std::max(2, f.groups);
+		return TourneyRobinRounds((f.maxEntries + groups - 1) / groups) + TourneyRoundsFor(2 * groups);
+	}
 	return TourneyRoundsFor(f.maxEntries);
 }
 

@@ -191,9 +191,10 @@ enum class TourneyUnmet { None, Games, Tier };
 TourneyUnmet TourneyCheckRequirements(const TourneyRequirements &r, int gamesPlayed, LeagueTier tier);
 
 // How a tournament is played: single or double elimination, or Swiss rounds against rivals with the same points.
-// A round robin (a "liguilla") is played as a Swiss, by rounds with a table, where everyone meets everyone once.
-enum class TourneyFormat { Single, Double, Swiss, RoundRobin };
-// "single", "double", "swiss" or "roundrobin"; unknown ids are single elimination, as the league's first tournaments.
+// A round robin (a "liguilla") is played as a Swiss, by rounds with a table, where everyone meets everyone once. Groups + knockout: a
+// round robin in groups by seed, whose first two of each go on to a single elimination.
+enum class TourneyFormat { Single, Double, Swiss, RoundRobin, Groups };
+// "single", "double", "swiss", "roundrobin" or "groups"; unknown ids are single elimination, as the league's first tournaments.
 TourneyFormat TourneyFormatFromId(const std::string &id);
 const char *TourneyFormatId(TourneyFormat f);
 // Live, in one evening; or by rounds, each with a deadline some days away.
@@ -244,6 +245,9 @@ struct TourneySummary {
 	int roundDays = 0;
 	// The maps the loser of a game of a series chooses the next one from (3 to 5); none when every game repeats the round's map.
 	std::vector<TourneyMap> seriesPool;
+	// Groups + knockout: how many groups (0 without); and the series played on the pool's maps in its order instead of a pick.
+	int groups = 0;
+	bool seriesFixed = false;
 	// With the by-rounds pace: the round being played (0 before the first) and when its deadline ends.
 	int currentRound = 0;
 	int64_t roundEndsAt = 0;
@@ -354,6 +358,8 @@ struct TourneyStanding {
 	// A round robin's: 3 points a win, its ties by the games won minus lost (gameDiff) and the points of the opponents beaten, and
 	// its rests, which score nothing.
 	int gameDiff = 0, beaten = 0, rests = 0;
+	// Groups + knockout: the group (0 the first), -1 without; `place` is then the place within it.
+	int group = -1;
 	// A team's players, from the standing or else from its entry.
 	std::vector<TourneyMember> members;
 };
@@ -370,8 +376,11 @@ std::vector<int> TourneySeedOrder(int size);
 
 // GET /v1/tournaments/:slug.
 struct TourneyDetail : TourneySummary {
-	// The rounds of the bracket: of the winners' bracket in a double elimination, every round planned in a Swiss tournament.
+	// The rounds of the bracket: of the winners' bracket in a double elimination, every round planned in a Swiss tournament, the
+	// knockout's after groups.
 	int rounds = 0;
+	// Groups + knockout: the group stage's rounds.
+	int groupRounds = 0;
 	// A double elimination's losers' bracket: twice the winners' rounds less two.
 	int losersRounds = 0;
 	// The Swiss rounds, the pace, its days a round, the round open now and its deadline are the summary's.
@@ -406,6 +415,8 @@ bool TourneyIsDouble(const TourneySummary &t);
 // A Swiss or a round robin: rounds and a table instead of a bracket.
 bool TourneyIsSwiss(const TourneySummary &t);
 bool TourneyIsRoundRobin(const TourneySummary &t);
+// Groups + knockout: tables of groups, then a bracket.
+bool TourneyIsGroups(const TourneySummary &t);
 // The rounds have a deadline of some days each instead of being played in one evening.
 bool TourneyByRounds(const TourneyDetail &d);
 // The rounds a Swiss tournament plays: as it was made, or as many as its players need, and never fewer than the ones paired.
@@ -732,6 +743,9 @@ struct TourneyCupForm {
 	TourneySettings settings = TourneyCupDefaultSettings();
 	TourneyRequirements requirements;
 	TourneyFormat format = TourneyFormat::Single;
+	// Groups + knockout: its groups, and its series in the pool's order (set in the league's panel; kept as they are).
+	int groups = 2;
+	bool seriesFixed = false;
 	// The Swiss rounds, 3 to 6; 0 for the automatic count.
 	int swissRounds = 0;
 	TourneyPace pace = TourneyPace::Live;

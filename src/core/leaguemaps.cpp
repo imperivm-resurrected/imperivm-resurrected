@@ -29,6 +29,9 @@ const MapId kMaps[] = {
 	{"small", "Small", {"small", "peque", "picc"}, {}},
 	{"medium", "Normal", {"medium", "normal", "median"}, {}},
 	{"large", "Large", {"large", "huge", "grand", "enorm"}, {"muy", "very", "molto"}},
+	// The Community Mod's own types a season or a cup may name: known by their names, not offered with the game's.
+	{"m02_continent_tournament", "Continent Tournament", {"continent tournament", "continente torneo"}, {}},
+	{"m03_continent_arena", "Continent Arena", {"continent arena", "continente arena"}, {}},
 };
 
 const char *const kSizes[] = {"small", "medium", "large"};
