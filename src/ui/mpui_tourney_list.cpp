@@ -182,7 +182,7 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 	p.Font(0);
 	p.Text(rx + countW + 6, ry, rightW - countW - 6, 40, TrFmt(t->Teams() && !t->DrawPending() ? "of %s teams signed up" : "of %s signed up", {std::to_string(t->DrawPending() ? t->maxEntries * 2 : t->maxEntries)}), pal::caption,
 		DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
-	const int left = std::max(0, t->maxEntries - t->entries);
+	const int left = std::max(0, (t->DrawPending() ? t->maxEntries * 2 : t->maxEntries) - t->entries);
 	p.Font(3);
 	if (t->status == TourneyStatus::Signup || t->status == TourneyStatus::Checkin) {
 		p.Text(rx, ry, rightW, 40, left ? TrFmt("%s places", {std::to_string(left)}) : Tr("Waiting list"), pal::caption, DT_RIGHT | DT_BOTTOM | DT_SINGLELINE);
@@ -445,11 +445,13 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 		// The format's name alone: the column is narrow at 1280 x 720, and the mode is after the cup's name.
 		p.Text(cx[1], ry + 12, colW[1], 24, Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination"), pal::body,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Text(cx[2], ry + 14, colW[2], 22, TrFmt(t.Teams() ? "%s of %s teams" : "%s of %s players", {std::to_string(t.entries), std::to_string(t.maxEntries)}), pal::body,
+		// Before the draw of its teams, a cup of drawn teams counts its players, two to a place.
+		const int places = t.DrawPending() ? t.maxEntries * 2 : t.maxEntries;
+		p.Text(cx[2], ry + 14, colW[2], 22, TrFmt(t.Teams() && !t.DrawPending() ? "%s of %s teams" : "%s of %s players", {std::to_string(t.entries), std::to_string(places)}), pal::body,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		const int barW = std::min(110, colW[2]);
 		p.Fill(cx[2], ry + 42, barW, 4, pal::button);
-		if (t.maxEntries > 0) p.Fill(cx[2], ry + 42, barW * std::min(t.entries, t.maxEntries) / t.maxEntries, 4, pal::textDim);
+		if (places > 0) p.Fill(cx[2], ry + 42, barW * std::min(t.entries, places) / places, 4, pal::textDim);
 		p.Text(cx[3], ry, colW[3], rowH, ContentText(t), pal::body, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		const int total = TourneyRoundCount(t);
 		const bool round = !RoundText(t).empty();
