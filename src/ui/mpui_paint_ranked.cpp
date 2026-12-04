@@ -1126,6 +1126,17 @@ std::string BoardSeasonText(const State &st)
 
 // The card of the player picked in the table: their frame, title and rank, their figures, the civilizations they play most and their last
 // ten games, from their card on the league; their row says what it can while the card is read.
+// A recent game's chip: the first letter of the word for a win or a loss in the player's language (V and D in Spanish), W and L in
+// English. Not a translation of the letters themselves, which would also turn the keys and the Roman numerals shown elsewhere.
+std::string ResultLetter(bool won)
+{
+	const char *english = won ? "Victory" : "Defeat";
+	const std::string word = Tr(english);
+	if (word == english || word.empty()) return won ? "W" : "L";
+	const unsigned char c = static_cast<unsigned char>(word[0]);
+	return c < 0x80 ? std::string(1, static_cast<char>(toupper(c))) : word.substr(0, c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2);
+}
+
 void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText, int x, int y, int w, int h)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -1323,7 +1334,7 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 		const bool won = r == LeagueGameResult::Win, lost = r == LeagueGameResult::Loss;
 		p.Fill(cx, cy, chipW, chipH, won ? kWinBack : lost ? kLossBack : pal::hairline);
 		p.Font(4);
-		if (won || lost) p.TextCaps(cx, cy, chipW, chipH, won ? "W" : "L", won ? pal::ok : pal::bad, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		if (won || lost) p.TextCaps(cx, cy, chipW, chipH, ResultLetter(won), won ? pal::ok : pal::bad, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 		else RawText(p, cx, cy, chipW, chipH, "\xE2\x80\x93", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
 	if (c.recent.empty()) {

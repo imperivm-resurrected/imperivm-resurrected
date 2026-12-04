@@ -1720,7 +1720,8 @@ void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 		if (bw < 8 || bh < 8) continue;
 		// Low on the button, so the icon's middle stays clear.
 		const int th = std::clamp(static_cast<int>(bh * 0.31f + 0.5f), 13, 24);
-		const std::string label = Tr(k.label);
+		// A key's letter is never translated: only the names of keys are ("Spc", "Enter").
+		const std::string label = k.label.size() > 1 ? Tr(k.label) : k.label;
 		if (plates.size() > 256) plates.clear();
 		Plate &plate = plates[std::make_tuple(k.label, th, bw)];
 		if (plate.pixels.empty() || plate.text != label) {

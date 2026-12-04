@@ -1657,8 +1657,6 @@ extern const TrRow kTrRows[] = {
 	{"Favourite unit", "Unidad favorita", "Unità preferita"},
 	{"Best unit", "Mejor unidad", "Unità migliore"},
 	{"Defeat", "Derrota", "Sconfitta"},
-	{"W", "V", "V"},
-	{"L", "D", "S"},
 	{"No games recorded yet.", "Aún no hay partidas registradas.", "Ancora nessuna partita registrata."},
 	{"Finish a skirmish or a multiplayer game and it will show here.", "Termina una escaramuza o una partida multijugador y aparecerá aquí.", "Finisci una schermaglia o una partita multigiocatore e la vedrai qui."},
 	{"%s games", "%s partidas", "%s partite"},
