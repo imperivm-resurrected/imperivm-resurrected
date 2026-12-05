@@ -100,7 +100,7 @@ std::string OwnKey()
 
 bool IsBanned(uint64 lobby, uint64 id)
 {
-	return id && Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos;
+	return lobby && id && (Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos || VoteRemoved(lobby, id));
 }
 
 bool StaleLobby(uint64 id)

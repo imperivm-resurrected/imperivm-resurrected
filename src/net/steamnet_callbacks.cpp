@@ -355,6 +355,7 @@ void OnCallback(int id, const void *data)
 	case SteamNetworkingMessagesSessionRequest_t::k_iCallback: {
 		auto *r = static_cast<const SteamNetworkingMessagesSessionRequest_t *>(data);
 		const uint64 who = r->m_identityRemote.GetSteamID64();
+		if (VoteRemoved(g_lobby, who)) break;
 		bool member = false;
 		if (g_lobby) {
 			const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);

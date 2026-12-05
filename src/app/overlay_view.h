@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/perfstats.h"
+#include "net/matchvote.h"
 #include "ui/uikit.h"
 
 // What the performance panel shows, gathered by app/overlay.cpp, and how it is painted: the painting needs nothing of the game.
@@ -20,10 +21,13 @@ namespace overlay {
 enum class Screen { kMatch, kMenu, kPaused, kLoading, kStalled };
 
 struct PeerLine {
+	uint64_t id = 0;
 	std::wstring name;
 	COLORREF color = 0;
 	bool connected = false, relay = false;
 	int ping = -1;
+	int maxDelayMs = -1;
+	unsigned over250 = 0;
 	// -1 when Steam has no figure.
 	float lossPct = -1;
 	float inKBs = 0, outKBs = 0;
@@ -62,6 +66,9 @@ struct View {
 	// In a match: the game's clock against the real one, command turns a second, and CVXGame::Update's time per call.
 	float simSpeed = -1, turnsPerSec = -1, updateMs = -1, updateMaxMs = -1;
 	std::vector<PeerLine> peers;
+	bool showTurnDelays = false;
+	MatchVoteView vote;
+	std::wstring voteName, voteProgress;
 	int turnAvgMs = -1, turnMaxMs = 0, turnSizeMs = -1, turnWaitMs = 0, turnLateMs = -1, resends = 0;
 	int lagMs = -1, delaySec = 0;
 	Spark cpuSpark, memSpark;
@@ -74,13 +81,15 @@ struct View {
 };
 
 enum HitKind { kHitNone, kHitGear, kHitMode, kHitSection, kHitData, kHitGraph, kHitWindow, kHitCorner, kHitScale, kHitOpacity, kHitRefresh,
-	kHitCapture, kHitMenu };
+	kHitCapture, kHitMenu, kHitProposeVote, kHitVoteYes, kHitVoteNo };
 struct Hit {
 	RECT r;
 	int kind;
 	int arg;
+	uint64_t lobby = 0, match = 0, subject = 0;
 };
 
+constexpr int kNetworkPanelWidth = 588;
 constexpr int kWindows[3] = {10, 30, 60};
 constexpr int kScales[4] = {75, 100, 125, 150};
 constexpr int kOpacities[4] = {60, 75, 90, 100};
