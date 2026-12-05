@@ -19,6 +19,7 @@
 #include "mods/rletail.h"
 #include "mods/hidefiles.h"
 #include "mods/rulesets.h"
+#include "mods/themes.h"
 
 #include "mods/mods_internal.h"
 
@@ -231,6 +232,44 @@ void ReadManifest(ModInfo &m)
 			}
 		}
 	}
+	if (const Json *ts = j.Get("themes")) {
+		std::vector<ThemeDecl> decls;
+		std::vector<ModTheme> declared;
+		for (const Json &v : ts->arr) {
+			if (v.type != Json::Object) continue;
+			ModTheme t;
+			t.id = v.GetString("id");
+			t.name = LocalizedText(v, "name", t.id);
+			t.description = LocalizedText(v, "description", "");
+			declared.push_back(t);
+			decls.push_back({t.id, v.GetString("path")});
+		}
+		for (const ThemeIssue &issue : ThemeResolve(decls)) {
+			const std::string id = issue.id, other = issue.other;
+			switch (issue.problem) {
+			case ThemeProblem::kBadId:
+				m.themeProblems.push_back(TrFmt("Theme \"%s\" ignored: its id must be lowercase letters, numbers, - and _ (up to 24)", {id}));
+				break;
+			case ThemeProblem::kDuplicate:
+				m.themeProblems.push_back(TrFmt("Theme \"%s\" ignored: its id is used twice", {id}));
+				break;
+			case ThemeProblem::kBadPath:
+				m.themeProblems.push_back(TrFmt("Theme \"%s\" ignored: its path must be a folder inside themes/", {id}));
+				break;
+			case ThemeProblem::kOverlap:
+				m.themeProblems.push_back(TrFmt("Theme \"%s\" ignored: its folder overlaps the one of \"%s\"", {id, other}));
+				break;
+			}
+		}
+		for (const ThemeDecl &d : decls) {
+			for (const ModTheme &t : declared) {
+				if (t.id != d.id) continue;
+				m.themes.push_back(t);
+				m.themes.back().path = d.path;
+				break;
+			}
+		}
+	}
 	if (const Json *s = j.Get("sources")) {
 		m.sourceUrl = s->GetString("url", s->GetString("page"));
 		m.gbId = GbKeyFromJson(*s);
@@ -343,6 +382,11 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 			m.forbidden.push_back(f.rel);
 			continue;
 		}
+		// Themes are for the DLL's painters: not loose files of the game, not gameplay, not in the hash that rooms compare.
+		if (owner < 0 && IsThemePath(rel)) {
+			f.theme = true;
+			continue;
+		}
 		const bool inPacks = StartsWith(rel, "packs/") && rel.find('/', 6) == std::string::npos;
 		const bool inLocal = StartsWith(rel, "local/") && rel.find('/', 6) == std::string::npos;
 		if (inLocal && EndsWith(rel, ".pak")) {
@@ -450,6 +494,11 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 		if (l.folderMissing) m.rulesetProblems.push_back(TrFmt("Ruleset \"%s\" ignored: its folder %s does not exist", {l.id, l.path}));
 	}
 	m.layers.erase(std::remove_if(m.layers.begin(), m.layers.end(), [](const ModLayer &l) { return l.folderMissing; }), m.layers.end());
+	m.themes.erase(std::remove_if(m.themes.begin(), m.themes.end(), [&](const ModTheme &t) {
+		if (IsDir(base + "\\" + t.path)) return false;
+		m.themeProblems.push_back(TrFmt("Theme \"%s\" ignored: its folder %s does not exist", {t.id, t.path}));
+		return true;
+	}), m.themes.end());
 	// The files of the rulesets count too: a package whose only gameplay is in rulesets/<id>/ is a rules package. m.gameplay stays the
 	// root's: it says that the root has gameplay files to hash, and each ruleset is hashed apart.
 	bool rulesetGameplay = false;
@@ -458,7 +507,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	if (m.declaredKind > m.kind) {
 		m.kind = m.declaredKind;
 		if (m.kind == kModRules) {
-			for (ScanFile &f : files) f.gameplay = f.gameplay || f.layer.empty();
+			for (ScanFile &f : files) f.gameplay = f.gameplay || (f.layer.empty() && !f.theme);
 			m.gameplay = true;
 		}
 		else {

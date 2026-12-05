@@ -109,6 +109,8 @@ struct ScanFile {
 	// The ruleset this file belongs to ("" for the package root) and how many characters of rel are the folder of that ruleset.
 	std::string layer;
 	size_t layerStrip = 0;
+	// Inside themes/ of the package root: a file for the DLL's painters, not for the game (mods/themes.h).
+	bool theme = false;
 };
 
 extern std::map<std::string, std::vector<ScanFile>> g_scanFiles;

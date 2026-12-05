@@ -69,6 +69,16 @@ struct ModLayer {
 	std::string gameplayHash;
 };
 
+// A theme the package declares in mod.json "themes" (mods/themes.h): a folder with colours, typefaces and pictures for the DLL's own screens. The
+// player picks one in Options (ui/theme.h); it never reaches the game's files, the lobby or the gameplay hash.
+struct ModTheme {
+	std::string id;
+	std::string name;
+	std::string description;
+	// Inside the package, with '/', no trailing one: themes/<id> unless mod.json says another folder under themes/.
+	std::string path;
+};
+
 struct ModInfo {
 	std::string folder;
 	std::string id;
@@ -124,6 +134,8 @@ struct ModInfo {
 	std::string gameplayHash;
 	std::vector<ModLayer> layers;
 	std::vector<std::string> rulesetProblems;
+	std::vector<ModTheme> themes;
+	std::vector<std::string> themeProblems;
 };
 
 // Whether the root of the package has something that is mounted only under the package's own ruleset: files that replace the game's, or patches that change
