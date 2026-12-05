@@ -179,6 +179,11 @@ struct ModChoice {
 	std::string over;
 };
 
+struct ModFileChoice {
+	std::string path;
+	std::string use;
+};
+
 // The Rules entry a profile keeps: layer `id` of the package in folder `pack`, or, with an empty `id`, that package without a layer
 // (its civilizations are the default ones of a room). Empty() says that no layer is mounted, so {pack, ""} mounts the same files as
 // the game's own rules: use ModsSameRuleset for "same files" and ModsSameChoice for "same entry".
@@ -214,7 +219,22 @@ struct ModProfile {
 	std::string name;
 	std::vector<std::string> mods;
 	std::vector<ModChoice> choices;
+	std::vector<ModFileChoice> files;
 	ModRuleset ruleset;
+};
+
+struct ModsSharedMod {
+	std::string id, name, version;
+	uint64_t gbId = 0;
+	std::string folder;
+	bool installed = false;
+};
+
+struct ModsSharedProfile {
+	std::string name;
+	std::vector<ModsSharedMod> mods;
+	std::vector<ModChoice> choices;
+	std::vector<ModFileChoice> files;
 };
 
 // The id of the ruleset a profile mounts from a package; empty when it mounts none of its rulesets (the package's root alone).
@@ -252,7 +272,7 @@ bool ModsSaveProfile(const ModProfile &p);
 bool ModsDeleteProfile(const std::string &name);
 std::string ModsActiveProfileName();
 void ModsSetActiveProfileName(const std::string &name);
-const ModProfile &ModsMountedProfile();
+ModProfile ModsMountedProfile();
 bool ModsScenarioProvider(const std::string &scenarioPath, std::string &id, std::string &version, std::string &name);
 
 struct ModsMapPack {
@@ -267,10 +287,19 @@ bool ModsMountedHasExact(const std::string &id, const std::string &version);
 bool ModsRestartNeeded();
 bool ModsLoadsWithoutRestart(const std::string &folder);
 bool ModsApplyWithoutRestart();
+// The content profile whose gameplay content has this key (the start of its gameplay hash, as rooms and the league compare it): the
+// active one first, then the Original, My content and the rest by name. Empty when none has it.
+std::string ModsProfileWithGameplayKey(const std::string &key);
+// Whether making that profile the active one is applied at once by ModsApplyWithoutRestart, without restarting the game.
+bool ModsSwitchesWithoutRestart(const std::string &profile);
 bool ModsRenameProfile(const std::string &from, const std::string &to);
 std::string ModsProfileLabel(const std::string &name);
 bool ModsIsReservedProfileName(const std::string &name);
 std::vector<std::string> ModsProfilesUsing(const std::string &folder);
+std::string ModsProfileCode(const ModProfile &p);
+bool ModsParseProfileCode(const std::string &code, ModsSharedProfile &out, std::string &error);
+std::string ModsImportProfile(const ModsSharedProfile &sp);
+bool ModsAddToProfile(const std::string &profile, const std::string &folder);
 std::string ModsUninstall(const std::string &folder);
 void ModsNoteReceivedMap(const std::string &fullPath);
 bool ModsUninstallPending(const std::string &folder);
@@ -414,6 +443,14 @@ bool ModsAllowedFile(const std::string &relPath);
 std::string ModsFolderPath();
 
 std::vector<std::string> ModsLoadOrder(const std::vector<std::string> &folders);
+struct ModOrderEntry {
+	std::string folder;
+	int position = 0;
+	int kind = 0;
+	int reason = 0;
+	std::vector<std::string> related;
+};
+std::vector<ModOrderEntry> ModsLoadOrderExplained(const ModProfile &p);
 bool ModsSameSet(std::vector<std::string> a, std::vector<std::string> b);
 struct ModOverlap {
 	std::string folder;
@@ -435,6 +472,10 @@ struct ModOverlapFile {
 	std::string used;
 	std::string usedName;
 	bool chosen = false;
+	std::vector<std::string> folders;
+	std::vector<bool> loose;
+	bool choosable = false;
+	bool fileChosen = false;
 };
 struct ModOverlapValue {
 	std::string file;
@@ -445,6 +486,8 @@ struct ModOverlapValue {
 struct ModIssues {
 	std::vector<std::string> problems;
 	std::vector<std::string> notices;
+	// What the root of the package does to the game's files and patches (see mods/rootrules.h); apart from notices, whose first entry is the note on shared values.
+	std::vector<std::string> rootNotes;
 	// Information, never a problem: the package's rulesets, and which rulesets of other packages are alternatives to them.
 	std::vector<std::string> rulesets;
 	int overwrites = 0;
@@ -457,6 +500,8 @@ std::map<std::string, ModIssues> ModsIssuesForAll(const ModProfile &p);
 std::vector<std::string> ModsProblemsFrom(const ModProfile &p, const std::map<std::string, ModIssues> &issues);
 void ModsReadPatchedFiles();
 void ModsChooseFiles(ModProfile &p, const std::string &useFolder, const std::string &overFolder);
+void ModsChooseFile(ModProfile &p, const std::string &path, const std::string &useFolder);
+void ModsClearChoices(ModProfile &p, const std::string &folder);
 const std::string *ModsChosenFile(const std::string &rel);
 // The file of a mounted pack (or of its ruleset) that answers a name with a translated volume in front ("gameres/icons/x.bmp"; see
 // mods/volumes.h), as the VFS name that opens it ("mods/<pack>/.../gameres/icons/x.bmp"), or nullptr. rel is lowercase.

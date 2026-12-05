@@ -8,17 +8,19 @@
 #include <algorithm>
 #include <memory>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "mods/mods.h"
+#include "game/gamelayout.h"
 #include "game/specials.h"
+#include "game/gamehook.h"
 #include "i18n/tr.h"
 #include "mods/features.h"
 #include "addr/engine.h"
 #include "addr/script.h"
 #include "addr/world.h"
+#include "core/winpath.h"
+#include "core/strutil.h"
 
 namespace {
 const int kClassMaskLow = 0x2bc, kClassMaskHigh = 0x2c0;
@@ -32,20 +34,9 @@ std::mutex g_lock;
 std::vector<const ModSpecial *> g_specials;
 std::map<std::string, std::vector<std::string>> g_errors;
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
-std::string Lower(std::string s)
-{
-	for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return s;
-}
+using strutil::Lower;
 
 void AddError(const std::string &folder, const std::string &message)
 {
@@ -185,24 +176,10 @@ std::vector<ModSpecial> SpecialsList()
 	return out;
 }
 
-const ModSpecial *SpecialByBit(int bit)
-{
-	std::lock_guard<std::mutex> lock(g_lock);
-	for (const ModSpecial *s : g_specials) {
-		if (s->bit == bit) return s;
-	}
-	return nullptr;
-}
-
 std::string SpecialDisplayName(const ModSpecial &s)
 {
 	const std::string t = Pick(s.names);
 	return t.empty() ? s.id : t;
-}
-
-std::string SpecialDescription(const ModSpecial &s)
-{
-	return Pick(s.descriptions);
 }
 
 std::vector<std::string> SpecialsErrorsFor(const std::string &folder)
@@ -250,7 +227,7 @@ void SpecialsOnClassElement(void *cls, const unsigned *element)
 			static int logged = 0;
 			if (logged++ < 30) {
 				char *c = static_cast<char *>(cls);
-				const char *className = *reinterpret_cast<unsigned *>(c + 0x1c) < 0x10 ? c + 8 : *reinterpret_cast<const char **>(c + 8);
+				const char *className = layout::StringChars(c + 4);
 				std::string names;
 				for (const std::string &n : own) names += (names.empty() ? "" : ", ") + n;
 				LogD("specials", "class %s carries [%s]; high part of the mask %08x -> %08x", className, names.c_str(), before, *high);
@@ -307,8 +284,7 @@ void *__cdecl HookBuildStats(void *out, void *cls)
 void InstallSpecials(bool knownExe)
 {
 	if (!knownExe) return;
-	if (HookCreate(reinterpret_cast<void *>(addr::kBuildStatsText), reinterpret_cast<void *>(&HookBuildStats), reinterpret_cast<void **>(&g_origBuildStats)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kBuildStatsText)) != MH_OK) {
+	if (!HookFunction(addr::kBuildStatsText, &HookBuildStats, &g_origBuildStats)) {
 		LogE("specials", "could not hook BuildObjTypeStatsText (they will not appear in the class sheet)");
 		return;
 	}

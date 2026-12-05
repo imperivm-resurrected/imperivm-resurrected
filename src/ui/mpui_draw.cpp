@@ -8,13 +8,19 @@
 #include "MinHook.h"
 #include "core/log.h"
 #include "ui/modui.h"
+#include "net/lanbeacon.h"
 #include "mods/civsets.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
+#include "net/leagueclient_tourney.h"
 #include "addr/state.h"
 
 #include "game/mappreview.h"
+#include "ui/leaguemastery.h"
+#include "ui/leaguemodsprep.h"
+#include "ui/leagueui.h"
 #include "ui/mpui_internal.h"
+#include "ui/mpui_tourney.h"
 #include "ui/patronui.h"
 
 using namespace mpui_impl;
@@ -147,9 +153,10 @@ void MpUiObserveFrame(const uint32_t *buf, int w, int h)
 
 bool OverlayActive(const State &st)
 {
-	if (st.game.active) return st.dropOpen || (st.game.picker && !SaveMapPicking(st));
+	if (st.changingHost) return true;
+	if (st.game.active) return st.dropOpen || st.setupDialog || (st.game.picker && !SaveMapPicking(st));
 	return st.dropOpen || st.searching || st.connecting || st.passPrompt || st.syncConfirm || st.syncPhase || st.recoverAsk ||
-		(st.recoverWaitHost && !st.room.id) || RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
+		RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
 		(st.room.id && !st.gameClosedAt);
 }
 
@@ -167,8 +174,32 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		g_s.status = SteamOnlineStatus();
 		g_s.loading = SteamLobbiesLoading();
 		g_s.lobbies = SteamLobbies();
+		// The rooms of the game's own local network, beside Steam's, while the list is on screen.
+		if ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) {
+			AddLanRooms(g_s.lobbies);
+			FollowSelectedRoom();
+		}
+		else LanBeaconStop();
 		g_s.room = SteamCurrentRoom();
+		if (g_s.room.id) g_s.lan = false;
+		else if (g_s.lan && GameRoomActive()) {
+			for (const GameRoomChatLine &l : GameRoomChat(g_s.room.chatSerial)) {
+				OnlineChatLine c;
+				c.who = l.who;
+				c.text = l.text;
+				c.minute = l.minute;
+				g_s.room.chat.push_back(c);
+			}
+		}
 		SyncTick();
+		if (LeagueModsPrepReady()) {
+			// The game restarts for the league's mods only when that cuts nothing off: no room, search, match or tournament game on.
+			const auto tourney = LeagueTourneyMine();
+			const TourneyNext &next = tourney->mine.next;
+			const bool tourneyOn = next.present && (next.status == TourneyMatchStatus::Ready || next.status == TourneyMatchStatus::Live);
+			LeagueModsPrepTick(!g_s.room.id && !g_s.connecting && !g_s.game.active && g_s.syncPhase == 0 && g_s.ranked.view.phase == LeagueRankedPhase::Idle &&
+				!tourneyOn);
+		}
 		g_s.map = SteamMapStatus();
 		if (g_s.map.state == 1) {
 			static DWORD lastUnready = 0;
@@ -177,7 +208,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 				for (const GameRoomSlot &s : snap.slots) {
 					if (s.used && s.local && s.ready) {
 						lastUnready = GetTickCount();
-						GameRoomToggleReady();
+						GameRoomToggleReady("scenario changed");
 						LogI("room", "the host changed the scenario; you are not ready until you have it");
 						break;
 					}
@@ -197,24 +228,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			g_s.civSetsSeen = g_s.room.info.civSets;
 			CivRoomSetsSet(CivSetsSplit(g_s.room.info.civSets));
 		}
-		else if (!g_s.skirmishCivs && !g_s.room.id && !g_s.connecting && !g_s.autoHost && !g_flow.hostPending && !g_flow.inJoin && !g_autoJoin.active && !RejoinBusy()) {
+		else if (!g_s.skirmishCivs && !g_s.lan && !g_s.room.id && !g_s.connecting && !g_s.autoHost && !g_flow.hostPending && !g_flow.inJoin && !g_autoJoin.active && !RejoinBusy()) {
 			CivRoomSetsSet({});
-		}
-		if (g_s.recoverWaitHost && !g_s.room.id) {
-			bool joined = false;
-			for (const OnlineLobby &l : g_s.lobbies) {
-				if (l.owner == g_s.recoverWaitHost && !l.saveName.empty() && !l.playing) {
-					g_s.recoverWaitHost = 0;
-					LogI("lobby", "the game of %s is ready to continue; joining", l.host.c_str());
-					TryJoin(l, "");
-					joined = true;
-					break;
-				}
-			}
-			if (!joined && GetTickCount() - g_s.recoverRefresh > 4000) {
-				g_s.recoverRefresh = GetTickCount();
-				SteamRefreshLobbies();
-			}
 		}
 		if (g_s.joinCheck.id) {
 			const State::JoinCheck check = g_s.joinCheck;
@@ -235,9 +250,9 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			}
 		}
 		if (g_s.ownKey.empty()) g_s.ownKey = SteamOwnGameplayKey();
-		if (g_s.view == kViewList && g_s.ready && !g_s.room.id && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
+		if (((g_s.view == kViewList && !g_s.room.id) || BrowsingRooms(g_s)) && g_s.ready && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
 			const std::vector<int> vis = Visible(g_s);
-			if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
+			if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size()) && !g_s.lobbies[vis[g_s.selected]].lan) {
 				g_s.selectedPoll = GetTickCount();
 				SteamRequestLobbyData(g_s.lobbies[vis[g_s.selected]].id);
 			}
@@ -268,7 +283,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			g_s.autoHost = false;
 			DoAction(kHostGame, 0);
 		}
-		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !RejoinBusy()) {
+		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !g_s.changingHost && g_s.room.transfer.key.empty() && !RejoinBusy()) {
 			if (!g_s.autoEntered && !g_s.connecting && !g_s.game.active && !g_s.syncPhase && !g_s.syncConfirm) {
 				g_s.autoEntered = true;
 				LogI("lobby", "the host created the game; joining alone");
@@ -305,7 +320,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		if (g_s.dropOpen && g_s.dropKind == kDropSlot && (g_flow.arrivingIds[g_s.dropIndex & 7] || g_s.game.slots[g_s.dropIndex & 7].joining)) {
 			g_s.dropOpen = false;
 		}
-		if (!g_s.game.picker) {
+		if (!g_s.game.picker && g_s.pickOpened) {
 			g_s.pickSel = -1;
 			g_s.pick.scroll = 0;
 			g_s.pickOpened = false;
@@ -315,57 +330,34 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			g_s.pickNote.clear();
 			if (g_s.focus == kPickSearchField) g_s.focus = kNoField;
 		}
-		else if (!g_s.pickOpened) {
+		else if (g_s.game.picker && !g_s.pickOpened) {
 			g_s.pickOpened = true;
+			CupScenariosRescan();
 			MapPreviewReset();
-			MapPreviewWanted(g_s.game.pickerPaths, 0);
 		}
 		const std::string name = SteamOnlinePlayerName();
 		g_s.player = name.empty() ? "Player" : name;
-		if (g_s.ready && !g_s.room.id && GetTickCount() - g_s.lastRefresh > 15000) {
+		if (g_s.ready && (!g_s.room.id || BrowsingRooms(g_s)) && GetTickCount() - g_s.lastRefresh > 15000) {
 			g_s.lastRefresh = GetTickCount();
 			SteamRefreshLobbies();
 		}
 		const std::string notice = SteamTakeNotice();
 		if (!notice.empty()) ModUiToast(notice);
-		if (g_s.searching && !g_s.found && GetTickCount() - g_s.searchStart > 7000) {
-			g_s.found = true;
-			g_s.foundAt = GetTickCount();
-		}
-		if (g_s.searching && g_s.found && GetTickCount() - g_s.foundAt > 10000) {
-			g_s.found = false;
-			g_s.searchStart = GetTickCount();
-		}
+		RankedFrame();
 		st = g_s;
 	}
-	const float s = std::max(0.6f, std::min(1.6f, std::min((w - 16) / static_cast<float>(kW), (h - 16) / static_cast<float>(kH))));
-	bool menuOnTop = false;
+	// Every screen of the menu, the lobby as much as the room, covers the whole screen over the engraved map.
+	const ScreenView view = ScreenViewFor(w, h);
+	st.viewW = view.w;
+	st.viewH = view.h;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		g_s.uiScale = s;
-		menuOnTop = MainMenuOnTop();
-	}
-	// The closed room stays in the frame until the game paints again, and the lobby under this list keeps the cover on from then on:
-	// a frame saved in between would be the backdrop of every room that follows.
-	const bool roomInFrame = st.gameWasActive || st.gameClosedAt;
-	const bool cover = st.game.active || st.connecting || roomInFrame || SpectatorCovering() || GetTickCount() - g_flow.lastLobbyUpdate < 1000;
-	const size_t n = static_cast<size_t>(w) * h;
-	static bool triedCache = false;
-	if (cover && g_bg.size() != n && !triedCache) {
-		triedCache = true;
-		LoadPersistedBackground(w, h);
-	}
-	if (cover && g_bgW == w && g_bgH == h && g_bg.size() == n) {
-		std::copy(g_bg.begin(), g_bg.end(), buf);
-	}
-	else {
-		for (size_t i = 0; i < n; i++) {
-			buf[i] = cover ? 0xff100c08u : 0xff000000u | ((buf[i] >> 1) & 0x7f7f7f);
-		}
-		if (!cover && menuOnTop) SaveBackground(buf, w, h, true);
+		g_s.uiScale = view.s;
+		g_s.viewW = st.viewW;
+		g_s.viewH = st.viewH;
 	}
 	PanelRender r(g_canvas, buf, w, h);
-	if (!r.Begin(kW, kH, 16, false, s)) return;
+	if (!BeginFullScreen(r, view)) return;
 	r.Focus(st.tabAction, st.tabArg);
 	if (st.mouseDown || GetTickCount() - st.pressTime < 150) {
 		r.p.pressAction = st.pressAction;
@@ -375,17 +367,34 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	// another view would catch them where it used to be.
 	g_detail.geomOut = ListGeom();
 	g_chat.geomOut = ListGeom();
+	g_lobbyScrollOut = -1;
+	// A player's badge opens their row on the ranked screens, and their profile on the others and in a room.
+	if (!st.game.active) {
+		if (st.view == kViewRanked && !st.room.id) LeagueBadgeClicksBegin(kRankedAct, kRkBadge, kRkBadgeEnd - kRkBadge);
+		else LeagueBadgeClicksBegin(kRankedAct, kRkBadgeProfile, kRkProfileArgEnd - kRkBadgeProfile, "Click: see their profile");
+	}
 	PaintScreen(r.p, st);
-	PaintPatronTip(r.p, kW, kH);
+	LeagueBadgeClicksEnd();
+	PaintPatronTip(r.p, st.viewW, st.viewH);
+	PaintLeagueBadgeTip(r.p, st.viewW, st.viewH);
+	PaintMasteryTip(r.p, st.viewW, st.viewH);
 	WakeGameThread();
-	r.End(250);
+	r.End(255);
+	// Asked before the lock: it takes it.
+	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.hits = std::move(r.hits);
+	g_s.paneAreas = OverlayActive(st) ? std::vector<PaneArea>() : std::move(r.panes);
+	if (g_s.lobbyReveal && g_lobbyScrollOut >= 0) {
+		g_s.scrolls.pos[kPaneLobbyRooms] = g_lobbyScrollOut;
+		g_s.lobbyReveal = false;
+	}
 	g_s.syncGeom = g_syncGeomOut;
 	g_s.createModsGeom = g_createModsGeomOut;
 	const bool overlay = OverlayActive(st);
-	g_s.pickGeom = g_pickGeomOut;
-	g_s.optGeom = overlay || !st.game.active ? ListGeom() : g_optGeomOut;
+	// A hidden cup room was not painted: its lists, where they were last drawn, would take the match page's clicks.
+	g_s.pickGeom = hiddenRoom ? ListGeom() : g_pickGeomOut;
+	g_s.optGeom = overlay || !st.game.active || hiddenRoom ? ListGeom() : g_optGeomOut;
 	g_s.detailGeom = overlay ? ListGeom() : g_detail.geomOut;
 	g_s.chatGeom = overlay ? ListGeom() : g_chat.geomOut;
 }

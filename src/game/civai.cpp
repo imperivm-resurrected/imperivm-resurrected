@@ -3,9 +3,9 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "game/civs.h"
+#include "game/gamelayout.h"
+#include "game/gamehook.h"
 #include "core/log.h"
 
 #include <map>
@@ -38,12 +38,10 @@ std::map<std::string, std::vector<std::string>, std::less<>> g_baseToClones;
 volatile bool g_haveClasses = false;
 volatile bool g_active = false;
 
+// CVXScriptClass: its id, a std::string at +4.
 std::string ClassId(const char *cls)
 {
-	const unsigned size = *reinterpret_cast<const unsigned *>(cls + 0x18);
-	const unsigned cap = *reinterpret_cast<const unsigned *>(cls + 0x1c);
-	const char *text = cap < 0x10 ? cls + 8 : *reinterpret_cast<const char *const *>(cls + 8);
-	return size && size < 256 ? std::string(text, size) : std::string();
+	return layout::StringValue(cls + 4, 256);
 }
 
 void *FindClass(const char *name)
@@ -77,7 +75,7 @@ char *ObjFromHandle(unsigned handle, int offset)
 
 bool IsAiPlayer(const char *player)
 {
-	return player && *reinterpret_cast<const int *>(player + 0x88) != 0;
+	return player && Field<int>(player, layout::kPlayerAi) != 0;
 }
 
 const Civ *AliasCivOfRace(int race)
@@ -104,9 +102,9 @@ const Civ *AliasCivOfSettlement(const char *set)
 const Civ *AliasCivOfPlayerId(int id)
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
-	if (!game || id < 1 || id > 16) return nullptr;
-	const char *player = game + 0x12cc + (id - 1) * 800;
-	return IsAiPlayer(player) ? AliasCivOfRace(*reinterpret_cast<const int *>(player + 0x7c)) : nullptr;
+	if (!game || id < 1 || id > layout::kPlayerCount) return nullptr;
+	const char *player = layout::PlayerAt(game, id - 1);
+	return IsAiPlayer(player) ? AliasCivOfRace(Field<int>(player, layout::kPlayerRace)) : nullptr;
 }
 
 int __cdecl HookObjRace(int *pSP)
@@ -267,7 +265,7 @@ void InstallCivAi(bool knownExe)
 		hooks.push_back({g_sites[i].addr, reinterpret_cast<void *>(kWrappers[i]), reinterpret_cast<void **>(&g_sites[i].orig), g_sites[i].what});
 	}
 	for (const Hook &h : hooks) {
-		if (HookCreate(reinterpret_cast<void *>(h.addr), h.detour, h.orig) != MH_OK || HookEnable(reinterpret_cast<void *>(h.addr)) != MH_OK) {
+		if (!HookFunction(h.addr, h.detour, h.orig)) {
 			LogE("civilizations", "AI: could not hook %s", h.what);
 		}
 	}

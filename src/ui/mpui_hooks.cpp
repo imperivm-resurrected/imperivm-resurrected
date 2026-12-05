@@ -9,6 +9,7 @@
 #include "hooks/hookcount.h"
 #include "core/log.h"
 #include "ui/conquestui.h"
+#include "ui/mainmenuui.h"
 #include "ui/modui.h"
 #include "mods/vfs.h"
 #include "ui/savesui.h"
@@ -84,6 +85,7 @@ unsigned __fastcall HookMainMenuOnMessage(void *dlg, void *edx, int *msg)
 			if (!g_s.classicPending) {
 				g_mainMenu = dlg;
 				OpenMpMenu(true);
+				ApplyOpenSection();
 				return 0;
 			}
 			g_s.classicPending = false;
@@ -171,9 +173,15 @@ int __cdecl HookJoinGameByIP(unsigned ip)
 typedef int(__fastcall *PumpMessages_t)(void *winos);
 PumpMessages_t g_origPumpMessages = nullptr;
 
+// The game's loop peeks at the messages and updates again at once, never waiting: in the menus it spun a whole core for nothing.
+// Outside a game it now waits for a message (input, a repaint, a timer) or a few milliseconds before each turn of the loop; a game
+// keeps the loop as it was, so the simulation and the lockstep are untouched.
+const DWORD kMenuWaitMs = 4;
+
 int __fastcall HookPumpMessages(void *winos)
 {
 	if (g_flow.inJoin && g_flow.joinAbort) return 0;
+	if (!g_flow.inJoin && *reinterpret_cast<void **>(addr::kGame) == nullptr) MsgWaitForMultipleObjects(0, nullptr, FALSE, kMenuWaitMs, QS_ALLINPUT);
 	return g_origPumpMessages(winos);
 }
 
@@ -200,7 +208,11 @@ void HideGameReleaseLabel(void *dlg)
 int __fastcall HookMainMenuOnShow(void *dlg)
 {
 	const int r = g_origMainMenuOnShow(dlg);
+	// Known from its first showing, not its first message: after a game the menu is shown with no click yet, and the cup page that
+	// follows a cup game opens over it (StepAfterGame) only once the mod knows it.
+	g_mainMenu = dlg;
 	HideGameReleaseLabel(dlg);
+	MainMenuUiShown(dlg);
 	return r;
 }
 
@@ -210,6 +222,7 @@ MainMenuDtor_t g_origMainMenuDtor = nullptr;
 void __fastcall HookMainMenuDtor(void *dlg)
 {
 	if (dlg == g_mainMenu) g_mainMenu = nullptr;
+	MainMenuUiDestroyed(dlg);
 	g_origMainMenuDtor(dlg);
 }
 

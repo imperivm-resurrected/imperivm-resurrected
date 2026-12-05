@@ -18,6 +18,7 @@ CheatsPanelState g_ch;
 namespace modui_impl {
 namespace {
 float g_chThumbH = 0;
+int g_chBarGrab = 0;
 const int kChSteps[7][8] = {{100, 250, 500, 1000, 2500, 5000, 10000, 25000}, {100, 250, 500, 1000, 2500, 5000, 10000, 25000},
 	{10, 25, 50, 100, 250, 500, 1000, 0}, {10, 25, 50, 100, 250, 500, 1000, 5000}, {100, 250, 500, 1000, 2500, 5000, 10000, 25000},
 	{5, 10, 12, 20, 30, 50, 100, 200}, {1, 5, 10, 20, 30, 50, 75, 100}};
@@ -27,16 +28,10 @@ int g_chVal[7] = {1000, 1000, 50, 100, 1000, 12, 1};
 }
 
 namespace modui_impl {
-}
-
-namespace modui_impl {
 namespace {
 std::string g_chEditText;
 bool g_chSpawn = false;
 }
-}
-
-namespace modui_impl {
 }
 
 namespace modui_impl {
@@ -48,26 +43,10 @@ const size_t kChSearchLimit = 20;
 }
 
 namespace modui_impl {
-}
-
-namespace modui_impl {
 namespace {
 bool g_chEatUp[256] = {};
 float g_chViewH = 0;
 }
-}
-
-namespace modui_impl {
-}
-
-namespace modui_impl {
-namespace {
-int g_chTopNow = 0;
-int g_chHeadNow = 0;
-}
-}
-
-namespace modui_impl {
 }
 
 namespace modui_impl {
@@ -165,12 +144,27 @@ void ChStopEdit(bool keep)
 }
 
 namespace modui_impl {
+// The panel is drawn straight on the frame, without a Painter, but its bar drags and pages as PaintScrollbar's.
+bool CheatsBarPress(POINT pt)
+{
+	if (g_ch.track.right <= g_ch.track.left || g_ch.maxScroll <= 0 || !PtInRect(&g_ch.track, pt)) return false;
+	const int trackLen = g_ch.track.bottom - g_ch.track.top, thumbLen = static_cast<int>(g_chThumbH);
+	const int thumbTop = g_ch.track.top + static_cast<int>((trackLen - thumbLen) * (g_ch.scroll / g_ch.maxScroll));
+	if (pt.y >= thumbTop && pt.y < thumbTop + thumbLen) {
+		g_ch.drag = true;
+		g_chBarGrab = pt.y - thumbTop;
+	}
+	else {
+		const ScrollSpan span = {static_cast<int>(g_ch.scroll + 0.5f), static_cast<int>(g_ch.maxScroll + 0.5f), static_cast<int>(g_chViewH)};
+		g_ch.scroll = static_cast<float>(ScrollPaged(span, pt.y < thumbTop ? -1 : 1));
+	}
+	return true;
+}
+
 void CheatsScrollToMouse(int mouseY)
 {
-	const float span = static_cast<float>(g_ch.track.bottom - g_ch.track.top) - g_chThumbH;
-	if (span <= 1 || g_ch.maxScroll <= 0) return;
-	const float rel = std::max(0.0f, std::min(span, static_cast<float>(mouseY - g_ch.track.top) - g_chThumbH / 2));
-	g_ch.scroll = rel / span * g_ch.maxScroll;
+	const int trackLen = g_ch.track.bottom - g_ch.track.top;
+	g_ch.scroll = static_cast<float>(ScrollAtThumb(static_cast<int>(g_ch.maxScroll + 0.5f), trackLen, static_cast<int>(g_chThumbH), mouseY - g_chBarGrab - g_ch.track.top));
 }
 }
 
@@ -439,9 +433,9 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 	}
 	EnsureFonts(s);
 	const DWORD now = GetTickCount();
-	const COLORREF panel = pal::dialog, frameOuter = kGold, frameInner = pal::line;
-	const COLORREF btn = pal::rowHover, btnHot = RGB(92, 72, 48), strong = RGB(122, 82, 30), strongHot = RGB(150, 104, 40);
-	const COLORREF btnFrame = pal::edgeStrong, label = RGB(240, 226, 180);
+	const COLORREF panel = pal::panel, frameOuter = pal::hairline, frameInner = pal::lineStrong;
+	const COLORREF btn = pal::button, btnHot = pal::buttonHover, strong = pal::red, strongHot = pal::redPressed;
+	const COLORREF btnFrame = pal::edgeHot, label = pal::body;
 	const float line = std::max(1.0f, s), rad = 2.0f * s;
 
 	struct Item {
@@ -511,7 +505,6 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 	RectF tab{open ? panelW : 0.0f, tabY, tabW, tabH};
 	const bool hTab = tab.Has(mx, my);
 	FillRound(buf, W, H, tab.x, tab.y, tab.w, tab.h, rad, hTab ? strongHot : strong, 1.0f);
-	StrokeRound(buf, W, H, tab.x, tab.y, tab.w, tab.h, rad, line, btnFrame, 1.0f);
 	{
 		const float cx = tab.x + tab.w / 2, cy = tab.y + tab.h / 2, wd = 9 * s;
 		if (open) FillTriangle(buf, W, H, cx + wd / 2, cy - wd, cx + wd / 2, cy + wd, cx - wd / 2, cy, label, 1.0f);
@@ -546,11 +539,10 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 		const int W = cacheW;
 		FillRound(buf, W, H, 0, top, panelW, panelH, rad, panel, 0.97f);
 		StrokeRound(buf, W, H, 0, top, panelW, panelH, rad, line, frameOuter, 1.0f);
-		StrokeRound(buf, W, H, 3 * s, top + 3 * s, panelW - 6 * s, panelH - 6 * s, rad, line, frameInner, 1.0f);
 		std::wstring title = ::W(Tr("Cheats"));
 		CharUpperBuffW(&title[0], static_cast<DWORD>(title.size()));
-		DrawLabel(buf, W, H, title, pad + 4 * s, top + 8 * s, panelW - 2 * pad, 28 * s, DT_LEFT, kGold, 1.0f);
-		FillRound(buf, W, H, pad, top + headH - 2 * s, panelW - 2 * pad, line, 0, frameInner, 1.0f);
+		DrawLabel(buf, W, H, title, pad + 2 * s, top + 4 * s, panelW - 2 * pad, 30 * s, DT_LEFT, pal::text, 1.0f, BrandFont(BrandFace::Display, 26, s));
+		FillRound(buf, W, H, pad, top + headH - 2 * s, panelW - 2 * pad, line, 0, frameOuter, 1.0f);
 
 		const bool bar = maxScroll > 0;
 		const float contentW = panelW - 2 * pad - (bar ? 12 * s : 0);
@@ -563,14 +555,13 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 		};
 		auto button = [&](const RectF &r, bool isStrong, bool hot) {
 			FillRound(buf, W, H, r.x, r.y, r.w, r.h, rad, isStrong ? (hot ? strongHot : strong) : (hot ? btnHot : btn), 1.0f);
-			StrokeRound(buf, W, H, r.x, r.y, r.w, r.h, rad, line, btnFrame, 1.0f);
 		};
 		const bool mouseIn = mx >= 0 && mx < panelW && my >= viewTop && my < viewTop + viewH;
 		auto add = [&](int verb, int amount, const RECT &rect, const RectF &row) {
 			if (count < kChMaxBtn) buttons[count++] = {verb, amount, rect, row.y - viewTop + scroll, row.h};
 		};
 		auto ring = [&](const RectF &r) {
-			StrokeRound(buf, W, H, r.x - 1.5f * s, r.y - 1.5f * s, r.w + 3 * s, r.h + 3 * s, rad, 2 * line, pal::focus, 1.0f);
+			StrokeRound(buf, W, H, r.x - 1.5f * s, r.y - 1.5f * s, r.w + 3 * s, r.h + 3 * s, rad, 2 * line, pal::text, 1.0f);
 		};
 		auto fieldText = [&](const RectF &box, const std::string &text, bool editing, bool center, int slot) {
 			EditState e = es;
@@ -610,7 +601,7 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 			g_clip.x1 = std::min(g_clip.x1, static_cast<int>(box.x + box.w - 4 * s));
 			if (editing && HasSel(e)) {
 				const float a = textX + edges[indexOf(SelLo(e))], b = textX + edges[indexOf(SelHi(e))];
-				FillRound(buf, W, H, a, box.y + 4 * s, b - a, box.h - 8 * s, 0, RGB(120, 92, 36), 1.0f);
+				FillRound(buf, W, H, a, box.y + 4 * s, b - a, box.h - 8 * s, 0, pal::red, 1.0f);
 			}
 			if (!text.empty()) DrawLabel(buf, W, H, ::W(text), textX, box.y, totalW + 16 * s, box.h, DT_LEFT, label, 1.0f);
 			if (editing && !HasSel(e) && (now / 500) % 2 == 0)
@@ -628,7 +619,7 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 			if (it.kind == 0) {
 				std::wstring t = ::W(Tr(it.text));
 				CharUpperBuffW(&t[0], static_cast<DWORD>(t.size()));
-				DrawLabel(buf, W, H, t, pad + 2 * s, y + 4 * s, contentW, 20 * s, DT_LEFT, kDim, 1.0f);
+				DrawLabel(buf, W, H, t, pad + 2 * s, y + 4 * s, contentW, 20 * s, DT_LEFT, pal::textDim, 1.0f);
 				FillRound(buf, W, H, pad, y + secH - 3 * s, contentW, line, 0, frameInner, 0.7f);
 				y += secH;
 				continue;
@@ -644,15 +635,15 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 			else if (it.kind == 3) {
 				const bool hot = mouseIn && row.Has(mx, my);
 				button(row, false, hot);
-				DrawLabel(buf, W, H, ::W(it.text), row.x + 8 * s, row.y, row.w - 16 * s, row.h, DT_LEFT | DT_END_ELLIPSIS, it.hero ? kGold : label, 1.0f);
+				DrawLabel(buf, W, H, ::W(it.text), row.x + 8 * s, row.y, row.w - 16 * s, row.h, DT_LEFT | DT_END_ELLIPSIS, it.hero ? pal::redText : label, 1.0f);
 				if (focus == it.verb) ring(row);
 				add(it.verb, 0, visible(row), row);
 			}
 			else if (it.kind == 4) {
 				const bool editing = searchEdit, hot = mouseIn && row.Has(mx, my);
-				FillRound(buf, W, H, row.x, row.y, row.w, row.h, rad, pal::well, 1.0f);
-				StrokeRound(buf, W, H, row.x, row.y, row.w, row.h, rad, line, editing ? kGold : hot ? btnFrame : frameInner, 1.0f);
-				if (search.empty() && !editing) DrawLabel(buf, W, H, ::W(Tr("Search...")), row.x + 8 * s, row.y, row.w - 16 * s, row.h, DT_LEFT, pal::disabledText, 1.0f);
+				FillRound(buf, W, H, row.x, row.y, row.w, row.h, rad, pal::bg, 1.0f);
+				StrokeRound(buf, W, H, row.x, row.y, row.w, row.h, rad, line, editing ? pal::redText : hot ? btnFrame : frameInner, 1.0f);
+				if (search.empty() && !editing) DrawLabel(buf, W, H, ::W(Tr("Search...")), row.x + 8 * s, row.y, row.w - 16 * s, row.h, DT_LEFT, pal::disabled, 1.0f);
 				fieldText(row, search, editing, false, 7);
 				add(it.verb, 0, visible(row), row);
 			}
@@ -669,12 +660,12 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 				const bool canDec = cur > 1, canInc = cur < kChMax[r];
 				const bool hDec = mouseIn && dec.Has(mx, my) && canDec, hInc = mouseIn && inc.Has(mx, my) && canInc;
 				const bool editing = editField == r, hVal = mouseIn && val.Has(mx, my);
-				FillRound(buf, W, H, val.x, val.y, val.w, val.h, rad, pal::well, 1.0f);
-				StrokeRound(buf, W, H, val.x, val.y, val.w, val.h, rad, line, editing ? kGold : hVal ? btnFrame : frameInner, 1.0f);
+				FillRound(buf, W, H, val.x, val.y, val.w, val.h, rad, pal::bg, 1.0f);
+				StrokeRound(buf, W, H, val.x, val.y, val.w, val.h, rad, line, editing ? pal::redText : hVal ? btnFrame : frameInner, 1.0f);
 				fieldText(val, editing ? editText : std::to_string(cur), editing, true, r);
 				button(dec, false, hDec);
 				button(inc, false, hInc);
-				const COLORREF dim = pal::disabledText;
+				const COLORREF dim = pal::disabled;
 				const float cyc = row.y + row.h / 2, wd = 9 * s;
 				FillTriangle(buf, W, H, dec.x + dec.w / 2 + wd / 3, cyc - wd / 2, dec.x + dec.w / 2 + wd / 3, cyc + wd / 2, dec.x + dec.w / 2 - wd / 2, cyc, canDec ? label : dim, 1.0f);
 				FillTriangle(buf, W, H, inc.x + inc.w / 2 - wd / 3, cyc - wd / 2, inc.x + inc.w / 2 - wd / 3, cyc + wd / 2, inc.x + inc.w / 2 + wd / 2, cyc, canInc ? label : dim, 1.0f);
@@ -697,8 +688,8 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 			thumbH = std::max(28 * s, viewH * viewH / contentH);
 			const float thumbY = viewTop + (viewH - thumbH) * (scroll / maxScroll);
 			const bool grab = g_ch.drag || (mx >= bx - 6 * s && mx < bx + bw + 6 * s && my >= viewTop && my < viewTop + viewH);
-			FillRound(buf, W, H, bx, viewTop, bw, viewH, 0, pal::well, 1.0f);
-			FillRound(buf, W, H, bx, thumbY, bw, thumbH, 0, grab ? pal::edgeHot : RGB(150, 118, 58), 1.0f);
+			FillRound(buf, W, H, bx, viewTop, bw, viewH, 0, pal::bg, 1.0f);
+			FillRound(buf, W, H, bx, thumbY, bw, thumbH, 0, grab ? pal::edgeHot : pal::red, 1.0f);
 			track = {static_cast<LONG>(bx - 6 * s), static_cast<LONG>(viewTop), static_cast<LONG>(bx + bw + 6 * s), static_cast<LONG>(viewTop + viewH)};
 		}
 		cCount = count;
@@ -714,7 +705,7 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 		track = cTrack;
 		thumbH = cThumb;
 	}
-	if (hTab) ModUiDrawHoverCard(buf, W, H, open ? "Hide cheats" : "Cheats", kGold, static_cast<int>(tab.x + tab.w + 8 * s), static_cast<int>(tab.y + tab.h / 2), KnownKeys({ControlsModKey(kModKeyCheats)}));
+	if (hTab) ModUiDrawHoverCard(buf, W, H, open ? "Hide cheats" : "Cheats", pal::redText, static_cast<int>(tab.x + tab.w + 8 * s), static_cast<int>(tab.y + tab.h / 2), KnownKeys({ControlsModKey(kModKeyCheats)}));
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_ch.tab = toRect(tab);
 	g_ch.panel = open ? RECT{0, static_cast<LONG>(top), static_cast<LONG>(panelW), static_cast<LONG>(top + panelH)} : RECT{};
@@ -723,8 +714,6 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 	g_ch.maxScroll = maxScroll;
 	g_ch.scroll = std::max(0.0f, std::min(g_ch.scroll, maxScroll));
 	g_ch.winH = H;
-	g_chTopNow = static_cast<int>(top);
-	g_chHeadNow = static_cast<int>(headH);
 	g_ch.btnCount = count;
 	for (int i = 0; i < count; i++) g_ch.btn[i] = buttons[i];
 	g_chViewH = viewH;
@@ -734,4 +723,12 @@ void DrawCheatsPanel(uint32_t *frame, int frameW, int H, float s)
 	}
 	g_ch.shown = true;
 }
+}
+
+bool ModUiCoversPoint(int x, int y)
+{
+	if (!CheatsPanelAvailable()) return false;
+	const POINT at = {x, y};
+	std::lock_guard<std::mutex> lock(g_lock);
+	return PtInRect(&g_ch.tab, at) || PtInRect(&g_ch.panel, at);
 }

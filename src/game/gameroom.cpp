@@ -7,27 +7,33 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <algorithm>
 #include <atomic>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "game/civs.h"
 #include "game/civroom.h"
 #include "core/crashlog.h"
 #include "game/gameroom.h"
+#include "game/diplomacyrules.h"
+#include "game/gamelayout.h"
 #include "game/gamemodes.h"
 #include "hooks/gamefiles.h"
 #include "mods/civsets.h"
 #include "mods/mods.h"
+#include "mods/lang.h"
 #include "mods/modoptions.h"
 #include "mods/modvars.h"
 #include "mods/vfs.h"
 #include "game/netlink.h"
 #include "game/roomprefs.h"
 #include "game/roomcountdown.h"
+#include "hooks/alerts.h"
 #include "game/roomname.h"
+#include "game/gamehook.h"
+#include "game/mappreview.h"
+#include "core/leaguemaps.h"
 #include "core/log.h"
 #include "core/names.h"
 #include "addr/engine.h"
@@ -36,6 +42,9 @@
 #include "addr/ui.h"
 #include "addr/world.h"
 #include "core/uiport.h"
+#include "core/winpath.h"
+
+void GameRoomChatClear();
 #include "i18n/tr.h"
 
 namespace {
@@ -55,6 +64,15 @@ typedef void(__fastcall *SelectExclusive_t)(void *list, void *edx, unsigned inde
 typedef int(__fastcall *PickerOnShow_t)(void *picker);
 
 ThisOnly_t g_origOnShow = nullptr;
+typedef int(__cdecl *ClickSound_t)(void *msg);
+ClickSound_t g_origClickSound = nullptr;
+std::atomic<bool> g_quietClicks{false};
+
+int __cdecl HookClickSound(void *msg)
+{
+	if (g_quietClicks.load()) return 1;
+	return g_origClickSound(msg);
+}
 ThisOnly_t g_origDtor = nullptr;
 
 void *g_dlg = nullptr;
@@ -65,12 +83,84 @@ typedef void(__fastcall *UpdateRow_t)(void *, void *, unsigned);
 unsigned g_siteFlags = 0;
 unsigned g_ruleFlags = 0;
 
+// A ranked or cup room (GameRoomKeepPlayerPrefs, GameRoomLockOptions): asked by the interface, done on the game thread.
+std::atomic<bool> g_keepAsked{false};
+bool g_prefsKept = false;
+bool g_lockOn = false;
+unsigned g_lockRules = 0, g_lockSites = 0;
+// The locked room's game speed: a pace, or -1 for the game's normal one.
+int g_lockSpeed = -1;
+// CPlayerProfile +0xc8: the last room's TVXMultiGameOptions (0xec bytes of ints and char arrays), which the next room starts from.
+// SaveLocalPlayerPrefs (006dabc0) overwrites it with the room's, and saves player.ini, when the game starts and when the player leaves.
+const size_t kProfileRoomOffset = 0xc8, kProfileRoomSize = 0xec;
+const size_t kOptGameSpeed = 0x5c;
+
+// GamePlay/NormalSpeed of the game's data: the pace of a match whose room leaves its speed at -1 (CVXGame::CreateWorldCore, 00526833).
+int NormalSpeed()
+{
+	typedef const char *(__fastcall *IniGetInt_t)(void *ini, void *edx, const char *section, const char *key, int *out);
+	void *ini = *reinterpret_cast<void **>(addr::kConstIni);
+	int pace = 0;
+	if (ini) {
+		__try {
+			if (reinterpret_cast<IniGetInt_t>(addr::kHashIniGetInt)(ini, nullptr, "GamePlay", "NormalSpeed", &pace) != nullptr) pace = 0;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			pace = 0;
+		}
+	}
+	return pace >= kRoomSpeedMin && pace <= kRoomSpeedMax ? pace : 1400;
+}
+char g_keptProfileRoom[kProfileRoomSize];
+void *g_keptProfileOf = nullptr;
+typedef void *(__fastcall *ProfileSave_t)(void *profile, void *edx, const char *path);
+
+void KeepProfileRoom()
+{
+	void *profile = *reinterpret_cast<void **>(addr::kPlayerProfile);
+	if (!profile || g_keptProfileOf) return;
+	__try {
+		memcpy(g_keptProfileRoom, static_cast<char *>(profile) + kProfileRoomOffset, kProfileRoomSize);
+		g_keptProfileOf = profile;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		g_keptProfileOf = nullptr;
+	}
+}
+
+// 1 put back and saved, 0 nothing had changed, -1 the profile could not be read.
+int PutBackProfileRoom(void *profile)
+{
+	__try {
+		char *block = static_cast<char *>(profile) + kProfileRoomOffset;
+		if (memcmp(block, g_keptProfileRoom, kProfileRoomSize) == 0) return 0;
+		memcpy(block, g_keptProfileRoom, kProfileRoomSize);
+		reinterpret_cast<ProfileSave_t>(addr::kProfileSave)(profile, nullptr, nullptr);
+		return 1;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return -1;
+	}
+}
+
+void RestoreProfileRoom()
+{
+	void *kept = g_keptProfileOf;
+	g_keptProfileOf = nullptr;
+	if (!kept) return;
+	void *profile = *reinterpret_cast<void **>(addr::kPlayerProfile);
+	if (profile != kept) {
+		LogW("room", "another profile is in use: its options for normal rooms are left as they are");
+		return;
+	}
+	const int r = PutBackProfileRoom(profile);
+	if (r > 0) LogI("room", "the profile's options for normal rooms are put back as they were before the ranked or cup room, and saved");
+	else if (r < 0) LogE("room", "the profile's options for normal rooms could not be put back");
+}
+
 std::string RoomIniPath()
 {
-	char path[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	if (char *slash = strrchr(path, '\\')) strcpy_s(slash + 1, MAX_PATH - (slash + 1 - path), "imperivm-mod.ini");
-	return path;
+	return winpath::GameDir() + "\\imperivm-mod.ini";
 }
 
 unsigned LoadRoomFlags(const char *key, unsigned def)
@@ -109,10 +199,60 @@ void SaveRoomRules(unsigned rules)
 }
 typedef int(__fastcall *GetGameOptions_t)(void *dlg);
 PickerOnShow_t g_origPickerOnShow = nullptr;
+typedef void(__fastcall *PickerFill_t)(void *picker);
+typedef const char *(__cdecl *LoadGameInfo_t)(const char *path, void *info, void *players, void *extra);
+PickerFill_t g_origPickerFill = nullptr;
+LoadGameInfo_t g_origLoadGameInfo = nullptr;
+// While the selector fills its list (game thread): the file stem it may read, empty for none.
+bool g_filling = false;
+std::string g_fillOnly;
+bool g_loggedFillPath = false;
+// The selector's OK, pressed on the tick after an offer selected its file.
+bool g_acceptOffer = false;
+std::string g_pickerRefused;
 ThisOnly_t g_origPickerDtor = nullptr;
 std::mutex g_lock;
 GameRoomSnapshot g_snap;
 std::deque<std::function<void()>> g_actions;
+
+// The player of a preset map behind each row of the room, and that player's colour. The game gives its rows to the players a person
+// may take (control Human or Both in the map) in their order, while the civilizations it reads come per player: a map whose second
+// human is its fourth player has that player in the second row, with the fourth player's colour. The players the scenario keeps follow,
+// in their order. Until the map's file has been read, or when its players do not match the room's positions, row i is player i.
+struct RowMap {
+	int player[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+	uint32_t color[8] = {};
+	bool known = false;
+};
+
+RowMap RowPlayers(const std::string &scenario, unsigned positions)
+{
+	RowMap m;
+	const std::shared_ptr<const MapPreviewData> d = scenario.empty() ? nullptr : MapPreviewGet(scenario);
+	if (!d || d->failed) return m;
+	std::vector<const MapPlayer *> people, others;
+	for (const MapPlayer &p : d->info.players) {
+		if (p.slot >= 0 && p.slot < 8) (p.human ? people : others).push_back(&p);
+	}
+	if (people.size() != positions) return m;
+	int row = 0;
+	for (const std::vector<const MapPlayer *> *group : {&people, &others}) {
+		for (const MapPlayer *p : *group) {
+			m.player[row] = p->slot;
+			m.color[row] = p->color;
+			row++;
+		}
+	}
+	for (; row < 8; row++) m.player[row] = -1;
+	m.known = true;
+	return m;
+}
+
+unsigned RoomPositions(void *dlg)
+{
+	const unsigned raw = *reinterpret_cast<unsigned short *>(static_cast<char *>(dlg) + 0xcc);
+	return raw && raw <= 8 ? raw : 8;
+}
 
 struct CountdownState {
 	std::mutex mx;
@@ -150,15 +290,6 @@ std::string ScenarioName(const std::string &path)
 {
 	const size_t slash = path.find_last_of("/\\");
 	return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
-std::string AnsiToUtf8(const char *text)
-{
-	wchar_t w[2048];
-	const int n = MultiByteToWideChar(CP_ACP, 0, text, -1, w, 2048);
-	if (n <= 0) return text;
-	char out[4096];
-	return WideCharToMultiByte(CP_UTF8, 0, w, -1, out, sizeof(out), nullptr, nullptr) > 0 ? out : text;
 }
 
 std::vector<std::string> ComboItems(void *combo)
@@ -220,11 +351,45 @@ const int kMapSizeCombo = 0x01000008;
 const int kMapSizes = 3;
 const size_t kTemplateEntrySize = 0x44;
 const size_t kTemplateSizeField = 0x38;
+const size_t kTemplateName = 0x1c;
 
 const char *TemplateName(const char *entry)
 {
-	const unsigned capacity = *reinterpret_cast<const unsigned *>(entry + 0x34);
-	return capacity < 0x10 ? entry + 0x20 : *reinterpret_cast<const char *const *>(entry + 0x20);
+	return layout::StringChars(entry + kTemplateName);
+}
+
+// The template behind item `index` of the map type list: the item's data is its entry in the options' template list, whose
+// entries (RandomMapEntry) hold the file's path at +0x00 (a std::string), the template's name at +0x1c and its size at +0x38.
+// The path is copied into `out`; false for the predefined map (item 0) or when it can't be read.
+bool TemplatePathOf(void *options, void *typeCombo, unsigned index, char *out, size_t size)
+{
+	__try {
+		const char *list = *reinterpret_cast<char *const *>(static_cast<char *>(typeCombo) + 0x64);
+		const unsigned count = *reinterpret_cast<const unsigned *>(list + 0x58);
+		if (index == 0 || index >= count) return false;
+		const char *items = *reinterpret_cast<const char *const *>(list + 0x94);
+		const unsigned entry = *reinterpret_cast<const unsigned *>(items + index * 0x14 + 0xc);
+		const char *begin = *reinterpret_cast<char *const *>(static_cast<char *>(options) + 0x6c);
+		const char *end = *reinterpret_cast<char *const *>(static_cast<char *>(options) + 0x70);
+		if (!begin || end <= begin || entry >= static_cast<unsigned>((end - begin) / kTemplateEntrySize)) return false;
+		const char *path = layout::StringChars(begin + entry * kTemplateEntrySize);
+		return path && strncpy_s(out, size, path, _TRUNCATE) == 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+// The league's ids of the items of the map type list (their template files) or of the size list (their order); empty where unknown.
+std::vector<std::string> MapKeys(void *options, void *combo, int id, const std::vector<int> &order)
+{
+	std::vector<std::string> keys;
+	for (int real : order) {
+		char path[MAX_PATH] = {};
+		if (id == kMapSizeCombo) keys.push_back(order.size() == static_cast<size_t>(kMapSizes) ? LeagueMapSizeIdAt(real) : std::string());
+		else keys.push_back(TemplatePathOf(options, combo, static_cast<unsigned>(real), path, sizeof(path)) ? LeagueMapIdOfTemplate(path) : std::string());
+	}
+	return keys;
 }
 
 bool SizesOfMapType(void *options, void *typeCombo, int selected, bool fits[kMapSizes])
@@ -267,6 +432,15 @@ const OptionDef kOptions[] = {
 	{0x1007, "No fog", true}, {0x1008, "Map pre-explored", true}, {0x1009, "Shared support", true},
 	{0x100a, "Shared control", true}, {0x10a7, "Disable bonuses", true},
 };
+
+// The choice of a list as the game's key of its text, which each player shows in their own language (mods/lang.h). The random map
+// types are "Random map: Continent"; only the type travels.
+std::string OptionKey(int id, const std::string &item)
+{
+	const char *context = id == 0x1005 ? "gold" : id == 0x1004 ? "population" : id == kMapSizeCombo ? "mapsize" : "";
+	const size_t colon = id == 0x1000 ? item.find(": ") : std::string::npos;
+	return LangGameTextKey(colon == std::string::npos ? item : item.substr(colon + 2), context);
+}
 
 int AlternativeItem(const std::vector<std::string> &items)
 {
@@ -342,9 +516,8 @@ bool PickerPath(void *picker, int i, char *buf, unsigned bufSize)
 {
 	__try {
 		const char *e = *reinterpret_cast<char *const *>(static_cast<char *>(picker) + 0x64) + i * 0x1a0;
-		const unsigned size = *reinterpret_cast<const unsigned *>(e + 0x14);
-		const unsigned cap = *reinterpret_cast<const unsigned *>(e + 0x18);
-		const char *text = cap < 0x10 ? e + 4 : *reinterpret_cast<const char *const *>(e + 4);
+		const unsigned size = layout::StringSize(e);
+		const char *text = layout::StringChars(e);
 		unsigned k = 0;
 		for (; text && k < size && k + 1 < bufSize; k++) buf[k] = text[k];
 		buf[k] = 0;
@@ -491,6 +664,27 @@ bool SlotHandshaking(int row)
 	return *reinterpret_cast<void **>(record + 0x1d) != nullptr && *reinterpret_cast<int *>(record + 8) == 0;
 }
 
+// The players' twelve colours of the last room, kept (and saved once they change) for when no room is open.
+std::mutex g_paletteLock;
+uint32_t g_palette[12] = {};
+bool g_paletteKnown = false;
+
+void KeepPalette(const uint32_t colors[12])
+{
+	bool any = false;
+	for (int i = 0; i < 12; i++) any = any || colors[i] != 0;
+	if (!any) return;
+	std::lock_guard<std::mutex> lock(g_paletteLock);
+	if (g_paletteKnown && memcmp(g_palette, colors, sizeof(g_palette)) == 0) return;
+	memcpy(g_palette, colors, sizeof(g_palette));
+	g_paletteKnown = true;
+	for (int i = 0; i < 12; i++) {
+		char key[16];
+		sprintf_s(key, "Palette%d", i);
+		GameRoomSaveSetting(key, static_cast<int>(colors[i] & 0xffffff));
+	}
+}
+
 void TakeSnapshot()
 {
 	GameRoomSnapshot s;
@@ -515,6 +709,13 @@ void TakeSnapshot()
 		s.localSlot = reinterpret_cast<IntThis_t>(addr::kGetLocalSlot)(g_dlg);
 		s.teamChoices = TeamChoices(Button(g_dlg, (((s.localSlot & 7) + 1) << 12) | 0x32));
 		memcpy(s.colors, reinterpret_cast<const void *>(addr::kPlayerColorTable), sizeof(s.colors));
+		KeepPalette(s.colors);
+		std::string lastScenario;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			lastScenario = g_snap.scenario;
+		}
+		const RowMap rows = RowPlayers(lastScenario, RoomPositions(g_dlg));
 		for (int i = 0; i < 8; i++) {
 			GameRoomSlot &slot = s.slots[i];
 			const char *name = nullptr;
@@ -547,7 +748,8 @@ void TakeSnapshot()
 				reinterpret_cast<ComboSetSelected_t>(addr::kComboSetSelected)(raceCombo, nullptr, 0, 0);
 				slot.race = ComboSel(raceCombo);
 			}
-			slot.fixedRace = *reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) == 0 ? g_scenarioRace[i] : -1;
+			const int mapPlayer = rows.player[i];
+			slot.fixedRace = *reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) == 0 && mapPlayer >= 0 ? g_scenarioRace[mapPlayer] : -1;
 			if (slot.fixedRace >= 0 && slot.fixedRace < static_cast<int>(slot.raceNames.size())) slot.race = slot.fixedRace;
 			void *nameCombo = Combo(g_dlg, base | 0x02);
 			slot.nameItems = ComboItems(nameCombo);
@@ -557,6 +759,8 @@ void TakeSnapshot()
 			const unsigned char mark = *(static_cast<unsigned char *>(g_dlg) + 0x84 + 0x2c + i);
 			slot.exists = static_cast<unsigned>(i) < positions && mark != 1;
 			slot.aiAllowed = slot.exists && mark == 2;
+			slot.scenario = !slot.exists && mark == 1 && slot.fixedRace >= 0;
+			if (slot.scenario && rows.known) slot.scenarioColor = rows.color[i];
 		}
 		void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
 		if (s.host && opts) {
@@ -585,7 +789,9 @@ void TakeSnapshot()
 					if (o.sel < 0 && d.id == 0x1002 && realSel == 0 && AlternativeItem(real) > 0) o.sel = 0;
 					if (o.sel >= 0 && o.sel < static_cast<int>(o.items.size())) {
 						s.optionsText += std::string(d.label) + ": " + o.items[o.sel] + "\n";
+						s.optionsText += std::string(d.label) + kOptionKeySuffix + ": " + OptionKey(d.id, o.items[o.sel]) + "\n";
 					}
+					if (d.id == 0x1000 || d.id == kMapSizeCombo) o.keys = MapKeys(opts, c, d.id, order);
 				}
 				if (d.id == kMapSizeCombo && !d.checkbox) {
 					void *typeCombo = Combo(opts, 0x1000);
@@ -605,7 +811,10 @@ void TakeSnapshot()
 						continue;
 					}
 					std::string list;
-					for (size_t i = 0; i < o.items.size(); i++) list += (i ? " | " : "") + std::to_string(i) + "=\"" + o.items[i] + "\"";
+					for (size_t i = 0; i < o.items.size(); i++) {
+						list += (i ? " | " : "") + std::to_string(i) + "=\"" + o.items[i] + "\"";
+						if (i < o.keys.size() && !o.keys[i].empty()) list += " (" + o.keys[i] + ")";
+					}
 					LogI("room", "options: 0x%x %s, chosen %d of %d: %s", o.id, o.label.c_str(), o.sel, static_cast<int>(o.items.size()), list.c_str());
 				}
 			}
@@ -615,6 +824,9 @@ void TakeSnapshot()
 			const unsigned bits = ro ? *reinterpret_cast<const unsigned *>(ro + 0x34) : 0;
 			s.siteFlags = bits & kSiteMask;
 			s.rules = (s.host ? g_ruleFlags : bits) & kRuleMask;
+			s.gameSpeed = ro ? *reinterpret_cast<const int *>(ro + kOptGameSpeed) : -1;
+			s.normalSpeed = NormalSpeed();
+			s.optionsLocked = g_lockOn;
 			s.randomMap = ro ? *reinterpret_cast<const int *>(ro + 0x18) != 0 : *reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) != 0;
 			if (ro) s.mode.assign(ro + 0x60, strnlen(ro + 0x60, 0x20));
 			if (const GameMode *mode = GameModeFor(s.mode.c_str())) {
@@ -636,6 +848,7 @@ void TakeSnapshot()
 			s.optionsText += std::string("Free unit attachment: ") + ((s.rules & kRuleFreeAttach) ? "yes" : "no") + "\n";
 			s.optionsText += std::string("Diplomacy locked: ") + ((s.rules & kRuleLockDiplomacy) ? "yes" : "no") + "\n";
 			s.optionsText += std::string("Cheats: ") + ((s.rules & kRuleCheats) ? "yes" : "no") + "\n";
+			s.optionsText += std::string("Respawn timers: ") + ((s.rules & kRuleNoTimers) ? "no" : "yes") + "\n";
 			for (const ModOption &o : ModOptions()) {
 				if (o.id == kSeasonOptionId && !s.randomMap) continue;
 				const int v = ModOptionGet(o, s.rules);
@@ -643,6 +856,7 @@ void TakeSnapshot()
 					s.optionsText += o.name + (v ? ": yes\n" : ": no\n");
 				}
 				else s.optionsText += o.name + ": " + o.values[v < static_cast<int>(o.values.size()) ? v : 0] + "\n";
+				s.optionsText += o.name + kOptionKeySuffix + ": " + kModOptionKeyPrefix + o.id + "\n";
 			}
 		}
 		if (*reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) == 0) {
@@ -658,9 +872,10 @@ void TakeSnapshot()
 			if (desc) {
 				char buf[2048] = {};
 				reinterpret_cast<GetTextA_t>(addr::kTextGetTextA)(desc, nullptr, buf, sizeof(buf) - 1);
-				s.pickerDescription = AnsiToUtf8(buf);
+				s.pickerDescription = winpath::Utf8(winpath::Widen(buf, CP_ACP));
 			}
 			s.pickerPaths = PickerPaths(g_picker);
+			s.pickerRefused = g_pickerRefused;
 		}
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -805,6 +1020,7 @@ void CountdownTick()
 	case CountdownEvent::Start:
 		LogI("room", "countdown: everyone is ready; the game starts in %d s", kRoomCountdownMs / 1000);
 		CountdownSend(seq, kRoomCountdownMs);
+		AlertPlayerCountdown(reinterpret_cast<uintptr_t>(g_dlg));
 		break;
 	case CountdownEvent::Cancel:
 		LogI("room", "countdown cancelled: %s", CountdownReasonText(step).c_str());
@@ -827,6 +1043,7 @@ void __fastcall HookOnShow(void *dlg)
 		g_countdown.clock.Reset();
 	}
 	g_dlg = dlg;
+	GameRoomChatClear();
 	g_civResetGate = CivResetGate();
 	g_optionsLogged = false;
 	g_optionsSeenFor = nullptr;
@@ -835,12 +1052,20 @@ void __fastcall HookOnShow(void *dlg)
 	g_scenarioCheckedFor = nullptr;
 	g_siteFlags = LoadRoomFlags("Sites", 0) & kSiteMask;
 	g_ruleFlags = LoadRoomRules();
+	g_keepAsked = false;
+	g_prefsKept = false;
+	g_lockOn = false;
 	LogI("room", "open (managed by the mod's interface)");
 }
 
 void __fastcall HookDtor(void *dlg)
 {
+	bool restore = false;
 	if (dlg == g_dlg) {
+		restore = g_prefsKept;
+		g_prefsKept = false;
+		g_lockOn = false;
+		g_keepAsked = false;
 		g_dlg = nullptr;
 		bool host = false;
 		{
@@ -854,10 +1079,45 @@ void __fastcall HookDtor(void *dlg)
 		LogI("room", "closed");
 	}
 	g_origDtor(dlg);
+	if (restore) RestoreProfileRoom();
+}
+
+std::string FileStemOf(const char *path)
+{
+	std::string s = path ? path : "";
+	for (char &c : s) c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	const size_t slash = s.find_last_of('/');
+	if (slash != std::string::npos) s = s.substr(slash + 1);
+	if (s.size() > 5 && s.compare(s.size() - 5, 5, ".bfhp") == 0) s.resize(s.size() - 5);
+	return s;
+}
+
+// LoadGameInfoFromFile mounts each scenario and reads its game.xml, map.xml and the 16 player files: for every file of Scenarios, in
+// CVXUIScenarioPicker::FillScenarioList (006f9b30), the room stopped until all were read. While it fills, a file other than the one
+// offered is refused at once (a non-null result is an error: FillScenarioList leaves it out); its other callers are left alone.
+const char *__cdecl HookLoadGameInfo(const char *path, void *info, void *players, void *extra)
+{
+	if (g_filling) {
+		if (!g_loggedFillPath) {
+			g_loggedFillPath = true;
+			LogD("room", "scenario selector: the game names its files as \"%s\"", path ? path : "");
+		}
+		if (g_fillOnly.empty() || FileStemOf(path) != g_fillOnly) return "skipped by the mod's selector";
+	}
+	return g_origLoadGameInfo(path, info, players, extra);
+}
+
+void __fastcall HookPickerFill(void *picker)
+{
+	g_filling = true;
+	g_origPickerFill(picker);
+	g_filling = false;
 }
 
 int __fastcall HookPickerOnShow(void *picker)
 {
+	g_fillOnly.clear();
+	g_pickerRefused.clear();
 	const int r = g_origPickerOnShow(picker);
 	g_picker = picker;
 	LogI("room", "scenario selector open");
@@ -868,12 +1128,6 @@ void __fastcall HookPickerDtor(void *picker)
 {
 	if (picker == g_picker) g_picker = nullptr;
 	g_origPickerDtor(picker);
-}
-
-bool HookAt(uintptr_t addr, void *detour, void **orig)
-{
-	void *t = reinterpret_cast<void *>(addr);
-	return HookCreate(t, detour, orig) == MH_OK && HookEnable(t) == MH_OK;
 }
 
 typedef int(__fastcall *ApplyToGame_t)(void *self, void *edx, char *opts);
@@ -913,8 +1167,9 @@ void LogApplied(const char *opts)
 	void *sizeCombo = dialog ? Combo(dialog, kMapSizeCombo) : nullptr;
 	const int size = sizeCombo ? ComboSel(sizeCombo) : -1;
 	char line[300];
-	sprintf_s(line, "%s%s, size %d, %u positions, mode \"%s\", flags 0x%x, %u mods loaded", random ? "random map " : "scenario", random ? mapName : "", size, positions, mode,
-		*reinterpret_cast<const unsigned *>(opts + 0x34), static_cast<unsigned>(ModsMountedProfile().mods.size()));
+	sprintf_s(line, "%s%s, size %d, %u positions, mode \"%s\", flags 0x%x, speed %d, %u mods loaded", random ? "random map " : "scenario", random ? mapName : "", size,
+		positions, mode, *reinterpret_cast<const unsigned *>(opts + 0x34), *reinterpret_cast<const int *>(opts + kOptGameSpeed),
+		static_cast<unsigned>(ModsMountedProfile().mods.size()));
 	static std::string last;
 	if (last == line) return;
 	last = line;
@@ -932,7 +1187,20 @@ int __fastcall HookApplyToGame(void *self, void *edx, char *opts)
 	if (r && opts) {
 		unsigned &flags = *reinterpret_cast<unsigned *>(opts + 0x34);
 		const bool random = *reinterpret_cast<int *>(opts + 0x18) != 0;
-		flags = (flags & ~(kSiteMask | kRuleMask)) | (random ? g_siteFlags : 0) | (g_ruleFlags & (random ? ~0u : ~kSeasonBits));
+		const unsigned rules = g_lockOn ? g_lockRules : g_ruleFlags, sites = g_lockOn ? g_lockSites : g_siteFlags;
+		flags = (flags & ~(kSiteMask | kRuleMask)) | (random ? sites : 0) | (rules & (random ? ~0u : ~kSeasonBits));
+		// OnApply (006f6320) publishes this block after ApplyToGame; its +0x5c becomes the game's speed (TVXGameSettings +0xd98).
+		int &speed = *reinterpret_cast<int *>(opts + kOptGameSpeed);
+		if (g_lockOn && speed != g_lockSpeed) {
+			LogI("room", "the room had the game speed %d; it is played at the league's, %d", speed, g_lockSpeed);
+			speed = g_lockSpeed;
+		}
+		else if (!g_lockOn && GameRoomSpeed() != kRoomSpeedProfile) speed = GameRoomSpeed();
+		// Builds of 2026-11-28 saved the options' slider (1 to 100) in the profile, which the game would take as the pace.
+		if (speed != -1 && (speed < kRoomSpeedMin || speed > kRoomSpeedMax)) {
+			LogW("room", "the room had the game speed %d, not a pace: it is played at the normal speed", speed);
+			speed = -1;
+		}
 		if (!NetMultiplayerSaveLoading()) GameModeApplyOptions(opts);
 		LogApplied(opts);
 	}
@@ -942,6 +1210,8 @@ int __fastcall HookApplyToGame(void *self, void *edx, char *opts)
 unsigned g_pendingRules = 0;
 DWORD g_pendingRulesTick = 0;
 bool g_gameRunning = false;
+// The game being played came from the room.
+bool g_roomGame = false;
 
 unsigned PeekGameRules()
 {
@@ -987,8 +1257,50 @@ void *__fastcall HookCreateWorldCore(void *game, void *edx, void *helper, unsign
 typedef void(__fastcall *BuildSettings_t)(void *dlg, void *edx, void *settings);
 BuildSettings_t g_origBuildSettings = nullptr;
 
+// The first profile the room offers for an AI (FillAIProfileCombo skips "_..." and "default"), or -1.
+int FirstOfferedAiProfile(const char *begin, int count)
+{
+	for (int i = 0; i < count && i < 127; ++i) {
+		const char *s = begin + i * 0x1c;
+		const unsigned size = *reinterpret_cast<const unsigned *>(s + 0x14), capacity = *reinterpret_cast<const unsigned *>(s + 0x18);
+		const char *name = capacity < 16 ? s + 4 : *reinterpret_cast<const char *const *>(s + 4);
+		if (!name || !size || size > 64 || name[0] == '_' || (size == 7 && _strnicmp(name, "default", 7) == 0)) continue;
+		return i;
+	}
+	return -1;
+}
+
+// BuildGameSettings copies, for every AI row, the name of the profile its index points to in g_aiProfileList; an index outside the
+// list reads freed memory and crashes the start. Seen after the room's options were applied again in a scenario room (8 positions).
+void GuardAiProfiles(void *dlg)
+{
+	__try {
+		const char *begin = *reinterpret_cast<const char *const *>(addr::kAiProfilesBegin);
+		const char *end = *reinterpret_cast<const char *const *>(addr::kAiProfilesEnd);
+		const int count = begin && end > begin ? static_cast<int>((end - begin) / 0x1c) : 0;
+		// CVXUIMultiplayerGame +0xd8: per row, char[8], the index of its AI profile.
+		signed char *profiles = static_cast<signed char *>(dlg) + 0xd8;
+		LogD("room", "start: AI profile per row %d %d %d %d %d %d %d %d of %d", profiles[0], profiles[1], profiles[2], profiles[3], profiles[4], profiles[5], profiles[6], profiles[7], count);
+		int fallback = -2;
+		for (int row = 0; row < 8; ++row) {
+			if (profiles[row] >= 0 && profiles[row] < count) continue;
+			if (fallback == -2) fallback = FirstOfferedAiProfile(begin, count);
+			if (fallback < 0) {
+				LogE("room", "start: row %d has AI profile %d but the game lists %d profiles, and none can stand in for it", row, profiles[row], count);
+				continue;
+			}
+			LogW("room", "start: row %d had AI profile %d, outside the %d profiles of the game; it plays with profile %d", row, profiles[row], count, fallback);
+			profiles[row] = static_cast<signed char>(fallback);
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		LogE("room", "start: the AI profiles of the rows could not be read");
+	}
+}
+
 void __fastcall HookBuildSettings(void *dlg, void *edx, void *settings)
 {
+	GuardAiProfiles(dlg);
 	CivsBuildBegin();
 	g_origBuildSettings(dlg, edx, settings);
 	CivsBuildEnd(settings);
@@ -1018,21 +1330,29 @@ long __fastcall HookEnvGetInt(void *env, void *edx, const char *key)
 typedef void(__fastcall *ThisVoid_t)(void *self);
 ThisVoid_t g_origDiplomacyExecute = nullptr, g_origDiplomacyApply = nullptr;
 
+// CVXDiplomacyChange (004e5f80): +0xc the player who grants, +0x10 the one granted (-1: allied victory, +0x18), +0x14 the permissions.
+// Locked, the diplomacy keeps only its ceasefire: changing it mid-game was the exploit (training a hero on a stronger ally, a forum
+// saved by a sudden peace), while shared control, supplies and vision stay each player's to give. Every computer runs the command
+// with the same rule, so all of them keep the same ceasefire.
 void __fastcall HookDiplomacyExecute(void *cmd)
 {
-	if ((ModRulesActive() & kRuleLockDiplomacy) && *reinterpret_cast<int *>(static_cast<char *>(cmd) + 0x10) != -1) {
-		LogW("room", "rules: diplomacy change of player %d ignored (diplomacy locked)", *reinterpret_cast<int *>(static_cast<char *>(cmd) + 0xc));
-		return;
+	char *c = static_cast<char *>(cmd);
+	const int from = *reinterpret_cast<int *>(c + 0xc), to = *reinterpret_cast<int *>(c + 0x10);
+	char *game = *reinterpret_cast<char **>(addr::kGame);
+	if ((ModRulesActive() & kRuleLockDiplomacy) && game && from >= 0 && from < 16 && to >= 0 && to < 16) {
+		const unsigned now = Field<unsigned>(layout::PlayerAt(game, from), layout::kPlayerDiplomacy + to * 4);
+		unsigned &asked = *reinterpret_cast<unsigned *>(c + 0x14);
+		const unsigned kept = (asked & ~diplomacy::kCeasefire) | (now & diplomacy::kCeasefire);
+		if (kept != asked) {
+			LogW("room", "rules: player %d's ceasefire towards player %d kept as it was (ceasefire locked)", from, to);
+			asked = kept;
+		}
 	}
 	g_origDiplomacyExecute(cmd);
 }
 
 void __fastcall HookDiplomacyApply(void *dlg)
 {
-	if (ModRulesActive() & kRuleLockDiplomacy) {
-		UiToast("Diplomacy is locked in this game.");
-		return;
-	}
 	g_origDiplomacyApply(dlg);
 }
 
@@ -1166,7 +1486,7 @@ void SaveRoomOption(void *opts, const OptionDef &d)
 void RoomOptionsTick()
 {
 	void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
-	if (!g_dlg || !opts || !reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg) || NetMultiplayerSaveLoading() || NetRejoinLoading()) return;
+	if (!g_dlg || !opts || g_prefsKept || !reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg) || NetMultiplayerSaveLoading() || NetRejoinLoading()) return;
 	if (g_optionsSeenFor != g_dlg) {
 		g_optionsSeenFor = g_dlg;
 		return;
@@ -1273,8 +1593,16 @@ void EnforceFixedRaces()
 {
 	if (!g_dlg || *reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) != 0) return;
 	char *choice = static_cast<char *>(g_dlg) + 0xa8;
-	for (int i = 0; i < 8; i++) {
-		const int want = g_scenarioRace[i];
+	const unsigned positions = RoomPositions(g_dlg);
+	std::string scenario;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		scenario = g_snap.scenario;
+	}
+	const RowMap rows = RowPlayers(scenario, positions);
+	for (int i = 0; i < static_cast<int>(positions); i++) {
+		const int player = rows.player[i];
+		const int want = player >= 0 ? g_scenarioRace[player] : -1;
 		if (want < 0 || choice[i] == want) continue;
 		static int logged = 0;
 		if (logged++ < 12) LogD("room", "slot %d has the map's fixed civilization (%d); setting it again (was %d)", i + 1, want, static_cast<int>(choice[i]));
@@ -1290,7 +1618,7 @@ void *__cdecl HookCreateSettings(int *path, int *out, int type, void *xml)
 		char *settings = reinterpret_cast<char *>(*out);
 		char line[128] = "";
 		for (int i = 0; i < 8; i++) {
-			int *race = reinterpret_cast<int *>(settings + 0xa4 + i * 0xc0);
+			int *race = &At<int>(layout::SettingsEntry(settings, i), layout::kEntryRace);
 			const int id = *race;
 			*race = RaceIdToSlotChoice(id);
 			g_scenarioRace[i] = *race >= 0 && *race < 8 ? *race : -1;
@@ -1325,23 +1653,126 @@ void __fastcall HookRefreshOptions(void *room)
 
 }
 
+namespace {
+// A local network room has no Steam lobby: its chat is the game's own, which CNGameShell sends to the other players and the
+// network callback shows with PostChatAsSlot (CNGameShellUiCallback, event 5), in a chat the mod's interface hides.
+typedef void *(__fastcall *ShellSendChat_t)(void *shell, void *edx, const char *text, int to, int length);
+typedef void(__fastcall *PostChatAsSlot_t)(void *dlg, void *edx, int slot, const char *text);
+PostChatAsSlot_t g_origPostChat = nullptr;
+std::mutex g_chatLock;
+std::vector<GameRoomChatLine> g_chatLines;
+uint32_t g_chatSerial = 0;
+std::deque<std::pair<std::string, DWORD>> g_chatSent;
+const size_t kChatMax = 200;
+
+int LocalMinute()
+{
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	return t.wHour * 60 + t.wMinute;
+}
+
+void AddChatLine(const std::string &who, const std::string &text)
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	g_chatLines.push_back({who, text, LocalMinute()});
+	g_chatSerial++;
+	if (g_chatLines.size() > 300) g_chatLines.erase(g_chatLines.begin());
+}
+
+// The name of the slot's player, as PostChatAsSlot reads it: the shell's player record of the slot's id (0x21 bytes each).
+const char *ChatSlotName(void *dlg, int slot)
+{
+	__try {
+		char *shell = *reinterpret_cast<char **>(static_cast<char *>(dlg) + 0x8228);
+		if (!shell || slot < 0 || slot > 7) return nullptr;
+		const int id = *(static_cast<char *>(dlg) + 0xa0 + slot);
+		char *record = *reinterpret_cast<char **>(shell + 8) + id * 0x21;
+		if (!*reinterpret_cast<int *>(record + 4)) return nullptr;
+		return *reinterpret_cast<const char **>(record);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return nullptr;
+	}
+}
+
+void __fastcall HookPostChat(void *dlg, void *edx, int slot, const char *text)
+{
+	g_origPostChat(dlg, edx, slot, text);
+	if (dlg != g_dlg || !text || !*text) return;
+	const char *name = ChatSlotName(dlg, slot);
+	const std::string line(text, strnlen(text, kChatMax));
+	{
+		std::lock_guard<std::mutex> lock(g_chatLock);
+		const DWORD now = GetTickCount();
+		while (!g_chatSent.empty() && now - g_chatSent.front().second > 5000) g_chatSent.pop_front();
+		for (auto it = g_chatSent.begin(); it != g_chatSent.end(); ++it) {
+			if (it->first != line) continue;
+			g_chatSent.erase(it);
+			return;
+		}
+	}
+	AddChatLine(name ? name : "?", line);
+}
+}
+
+void GameRoomSendChat(const std::string &who, const std::string &text)
+{
+	if (text.empty()) return;
+	const std::string line = text.substr(0, kChatMax);
+	AddChatLine(who, line);
+	{
+		std::lock_guard<std::mutex> lock(g_chatLock);
+		g_chatSent.push_back({line, GetTickCount()});
+	}
+	Queue([line] {
+		if (!g_dlg) return;
+		void *shell = *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
+		if (!shell) {
+			LogW("room", "chat: no network game to send it through");
+			return;
+		}
+		// To all players (0xffff); the length 0xffff makes the game count it.
+		reinterpret_cast<ShellSendChat_t>(addr::kShellSendChat)(shell, nullptr, line.c_str(), 0xffff, 0xffff);
+	});
+}
+
+void GameRoomChatClear()
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	g_chatLines.clear();
+	g_chatSent.clear();
+	g_chatSerial++;
+}
+
+std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial)
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	serial = g_chatSerial;
+	return g_chatLines;
+}
+
 void GameRoomInstall(bool knownExe)
 {
 	if (!knownExe) return;
-	const bool ok = HookAt(addr::kMpGameOnShow, reinterpret_cast<void *>(&HookOnShow), reinterpret_cast<void **>(&g_origOnShow)) &&
-		HookAt(addr::kMpGameDtor, reinterpret_cast<void *>(&HookDtor), reinterpret_cast<void **>(&g_origDtor)) &&
-		HookAt(addr::kPickerOnShow, reinterpret_cast<void *>(&HookPickerOnShow), reinterpret_cast<void **>(&g_origPickerOnShow)) &&
-		HookAt(addr::kPickerDtor, reinterpret_cast<void *>(&HookPickerDtor), reinterpret_cast<void **>(&g_origPickerDtor)) &&
-		HookAt(addr::kSetSlotInfo, reinterpret_cast<void *>(&HookSetSlotInfo), reinterpret_cast<void **>(&g_origSetSlotInfo)) &&
-		HookAt(addr::kApplyToGame, reinterpret_cast<void *>(&HookApplyToGame), reinterpret_cast<void **>(&g_origApplyToGame)) &&
-		HookAt(addr::kAskYesNo, reinterpret_cast<void *>(&HookAskYesNo), reinterpret_cast<void **>(&g_origAskYesNo)) &&
-		HookAt(addr::kBuildSettings, reinterpret_cast<void *>(&HookBuildSettings), reinterpret_cast<void **>(&g_origBuildSettings)) &&
-		HookAt(addr::kEnvGetInt, reinterpret_cast<void *>(&HookEnvGetInt), reinterpret_cast<void **>(&g_origEnvGetInt)) &&
-		HookAt(addr::kDiplomacyExecute, reinterpret_cast<void *>(&HookDiplomacyExecute), reinterpret_cast<void **>(&g_origDiplomacyExecute)) &&
-		HookAt(addr::kDiplomacyApply, reinterpret_cast<void *>(&HookDiplomacyApply), reinterpret_cast<void **>(&g_origDiplomacyApply)) &&
-		HookAt(addr::kCreateSettings, reinterpret_cast<void *>(&HookCreateSettings), reinterpret_cast<void **>(&g_origCreateSettings)) &&
-		HookAt(addr::kRefreshOptions, reinterpret_cast<void *>(&HookRefreshOptions), reinterpret_cast<void **>(&g_origRefreshOptions));
-	if (ok) HookAt(addr::kCreateWorldCore, reinterpret_cast<void *>(&HookCreateWorldCore), reinterpret_cast<void **>(&g_origCreateWorldCore));
+	if (!HookFunction(addr::kPostChatAsSlot, &HookPostChat, &g_origPostChat)) LogW("room", "chat: local network rooms cannot show the chat");
+	const bool ok = HookFunction(addr::kMpGameOnShow, &HookOnShow, &g_origOnShow) &&
+		HookFunction(addr::kMpGameDtor, &HookDtor, &g_origDtor) &&
+		HookFunction(addr::kPickerOnShow, &HookPickerOnShow, &g_origPickerOnShow) &&
+		HookFunction(addr::kPickerFillList, &HookPickerFill, &g_origPickerFill) &&
+		HookFunction(addr::kLoadGameInfoFromFile, &HookLoadGameInfo, &g_origLoadGameInfo) &&
+		HookFunction(addr::kPickerDtor, &HookPickerDtor, &g_origPickerDtor) &&
+		HookFunction(addr::kSetSlotInfo, &HookSetSlotInfo, &g_origSetSlotInfo) &&
+		HookFunction(addr::kApplyToGame, &HookApplyToGame, &g_origApplyToGame) &&
+		HookFunction(addr::kAskYesNo, &HookAskYesNo, &g_origAskYesNo) &&
+		HookFunction(addr::kBuildSettings, &HookBuildSettings, &g_origBuildSettings) &&
+		HookFunction(addr::kEnvGetInt, &HookEnvGetInt, &g_origEnvGetInt) &&
+		HookFunction(addr::kDiplomacyExecute, &HookDiplomacyExecute, &g_origDiplomacyExecute) &&
+		HookFunction(addr::kDiplomacyApply, &HookDiplomacyApply, &g_origDiplomacyApply) &&
+		HookFunction(addr::kCreateSettings, &HookCreateSettings, &g_origCreateSettings) &&
+		HookFunction(addr::kRefreshOptions, &HookRefreshOptions, &g_origRefreshOptions);
+	if (ok) HookFunction(addr::kCreateWorldCore, &HookCreateWorldCore, &g_origCreateWorldCore);
+	if (!HookFunction(addr::kUiClickSound, &HookClickSound, &g_origClickSound)) LogW("room", "the league rooms keep the click of their buttons");
 	LogAt(ok ? kLogInfo : kLogError, "room", "interface: %s", ok ? "connected to the mod's interface" : "could NOT hook");
 }
 
@@ -1385,8 +1816,52 @@ void StepSlotTypes()
 	}
 }
 
+// The game reads its players' twelve colours ([PlayerColors] of its settings, LoadPlayerColorTable 006081b0) only when a room or a
+// game needs them: a match page shows them before any room.
+bool g_paletteLoaded = false;
+
+bool ReadPaletteTable(uint32_t out[12])
+{
+	__try {
+		memcpy(out, reinterpret_cast<const void *>(addr::kPlayerColorTable), 12 * sizeof(uint32_t));
+		for (int i = 0; i < 12; i++) {
+			if (out[i]) return true;
+		}
+		return false;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+bool LoadPaletteTable()
+{
+	__try {
+		reinterpret_cast<int(__cdecl *)()>(addr::kLoadPlayerColorTable)();
+		return true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
 void GameRoomTick()
 {
+	static DWORD paletteAt = 0;
+	if (!g_paletteLoaded && GetTickCount() - paletteAt >= 2000) {
+		// Its settings may not be read yet so early: tried again every two seconds until it has them.
+		paletteAt = GetTickCount();
+		uint32_t now[12];
+		if (ReadPaletteTable(now) || (LoadPaletteTable() && ReadPaletteTable(now))) {
+			g_paletteLoaded = true;
+			KeepPalette(now);
+			LogI("room", "players' colours read from the game's settings");
+		}
+	}
+	if (g_acceptOffer) {
+		g_acceptOffer = false;
+		if (g_dlg && g_picker) Click(Child(g_picker, 0xa001, addr::kClassNameCUIButton));
+	}
 	for (;;) {
 		std::function<void()> fn;
 		{
@@ -1450,6 +1925,11 @@ int GameRoomCountdownLeftMs()
 	return g_countdown.clock.LeftMs(GetTickCount());
 }
 
+void GameRoomSetQuietClicks(bool on)
+{
+	if (g_quietClicks.exchange(on) != on) LogD("room", "buttons' click sound %s", on ? "off (a league room)" : "on");
+}
+
 void GameRoomSetAutoStart(bool on)
 {
 	if (g_countdown.autoStart.exchange(on) != on) LogI("room", "start countdown when everyone is ready: %s", on ? "on" : "off");
@@ -1458,26 +1938,6 @@ void GameRoomSetAutoStart(bool on)
 void GameRoomSetStartGate(bool (*blocked)())
 {
 	g_countdown.startBlocked.store(blocked);
-}
-
-void GameRoomCountdownCancel()
-{
-	Queue([] {
-		if (!reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg)) {
-			LogD("room", "countdown: only the host can stop it (a guest stops it by not being ready)");
-			return;
-		}
-		CountdownStep step;
-		uint32_t seq = 0;
-		{
-			std::lock_guard<std::mutex> lock(g_countdown.mx);
-			step = g_countdown.clock.HostCancel();
-			seq = g_countdown.clock.Seq();
-		}
-		if (step.event != CountdownEvent::Cancel) return;
-		LogI("room", "countdown cancelled: %s", CountdownReasonText(step).c_str());
-		CountdownSend(seq, -1);
-	});
 }
 
 void GameRoomCountdownReceived(unsigned seq, int ms)
@@ -1493,7 +1953,10 @@ void GameRoomCountdownReceived(unsigned seq, int ms)
 		changed = ms >= 0 ? g_countdown.clock.RemoteStart(seq, ms, now) : g_countdown.clock.RemoteCancel(seq);
 	}
 	if (!changed) return;
-	if (ms >= 0) LogI("room", "countdown from the host: the game starts in %d ms", ms);
+	if (ms >= 0) {
+		LogI("room", "countdown from the host: the game starts in %d ms", ms);
+		AlertPlayerCountdown(reinterpret_cast<uintptr_t>(g_dlg));
+	}
 	else LogI("room", "countdown cancelled by the host");
 }
 
@@ -1578,7 +2041,9 @@ void GameRoomSetTeam(int slot, int team)
 			LogW("room", "team of slot %d not changed: only its player, or the host for an AI, can change it", slot + 1);
 			return;
 		}
-		if (shell && *reinterpret_cast<int *>(d + 0x78)) {
+		// The native rows lock while the local player is ready; an AI's seat the host keeps for the league (a practice bot's team) is set
+		// anyway, or a host ready before it was would leave the bot with no team and the room would never start.
+		if (shell && *reinterpret_cast<int *>(d + 0x78) && !(host && type == 1 && !local)) {
 			LogD("room", "team of slot %d not changed: the rows are locked while you are ready", slot + 1);
 			return;
 		}
@@ -1624,14 +2089,23 @@ void GameRoomSetBonus(int slot, int index)
 		typedef void(__fastcall * UpdateSlotRow_t)(void *, void *, unsigned);
 		if (!g_dlg || slot < 0 || slot > 7 || LockedByMode(0x10a7)) return;
 		if (index < 0 || index >= static_cast<int>(RoomBonuses(g_dlg).size())) return;
+		const char *name = nullptr;
+		int type = 0, color = 0, ready = 0, race = 0, current = 0, extra = 0;
+		if (!reinterpret_cast<GetSlotInfo_t>(addr::kGetSlotInfo)(g_dlg, nullptr, slot, &name, &type, &color, &ready, &race, &current, &extra) ||
+			(type != 1 && type != 3) || SlotHandshaking(slot)) {
+			LogD("room", "bonus of slot %d not changed: the slot is empty or a player is joining it", slot + 1);
+			return;
+		}
 		char *d = static_cast<char *>(g_dlg);
 		const int player = static_cast<int>(*reinterpret_cast<signed char *>(d + 0xa0 + slot));
+		if (player < 0 || player > 7) return;
 		char *shell = *reinterpret_cast<char **>(d + 0x8228);
 		if (!shell) {
 			*reinterpret_cast<int *>(player * 0x34 + *reinterpret_cast<char **>(d + 0x174) + 0x30) = index;
 		}
 		else {
 			char *rec = *reinterpret_cast<char **>(shell + 8) + player * 0x21;
+			if (!*reinterpret_cast<int *>(rec + 4) || !*reinterpret_cast<char **>(rec)) return;
 			*reinterpret_cast<int *>(rec + 8) = 1;
 			*reinterpret_cast<int *>(*reinterpret_cast<char **>(rec) + 0x6c) = index;
 			reinterpret_cast<SendPlayerInfo_t>(addr::kSendPlayerInfo)(shell, nullptr, player, 0xffff, 0);
@@ -1641,8 +2115,9 @@ void GameRoomSetBonus(int slot, int index)
 	});
 }
 
-void GameRoomToggleReady()
+void GameRoomToggleReady(const char *why)
 {
+	LogI("room", "ready button pressed (%s)", why);
 	Queue([] { Click(Button(g_dlg, 0x9008)); });
 }
 
@@ -1705,8 +2180,12 @@ void GameRoomSaveSetting(const char *key, int value)
 void GameRoomSetSiteFlags(unsigned bits)
 {
 	Queue([bits] {
+		if (g_lockOn) {
+			LogD("room", "neutral sites 0x%x not taken: the league's are locked in this room", bits & kSiteMask);
+			return;
+		}
 		g_siteFlags = bits & kSiteMask;
-		SaveRoomFlags("Sites", g_siteFlags);
+		if (!g_prefsKept) SaveRoomFlags("Sites", g_siteFlags);
 		void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
 		typedef void(__fastcall *OnApply_t)(void *opts);
 		if (opts) reinterpret_cast<OnApply_t>(addr::kOnApplyOptions)(opts);
@@ -1714,15 +2193,84 @@ void GameRoomSetSiteFlags(unsigned bits)
 	});
 }
 
+namespace {
+// Read from the settings the first time it is asked.
+int g_roomSpeed = -3;
+}
+
+int GameRoomSpeed()
+{
+	if (g_roomSpeed == -3) {
+		const int saved = GameRoomLoadSetting("GameSpeed", kRoomSpeedProfile);
+		g_roomSpeed = saved == -1 || (saved >= kRoomSpeedMin && saved <= kRoomSpeedMax) ? saved : kRoomSpeedProfile;
+	}
+	return g_roomSpeed;
+}
+
+void GameRoomSetSpeed(int value)
+{
+	Queue([value] {
+		if (g_lockOn) return;
+		g_roomSpeed = value == -1 || (value >= kRoomSpeedMin && value <= kRoomSpeedMax) ? value : kRoomSpeedProfile;
+		if (!g_prefsKept) GameRoomSaveSetting("GameSpeed", g_roomSpeed);
+		void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
+		typedef void(__fastcall *OnApply_t)(void *opts);
+		if (opts) reinterpret_cast<OnApply_t>(addr::kOnApplyOptions)(opts);
+		LogI("room", "game speed %d", g_roomSpeed);
+	});
+}
+
 void GameRoomSetRules(unsigned bits)
 {
 	Queue([bits] {
+		if (g_lockOn) {
+			LogD("room", "rules 0x%x not taken: the league's are locked in this room", bits & kRuleMask);
+			return;
+		}
 		g_ruleFlags = bits & kRuleMask;
-		if (!NetMultiplayerSaveLoading()) SaveRoomRules(g_ruleFlags);
+		if (!NetMultiplayerSaveLoading() && !g_prefsKept) SaveRoomRules(g_ruleFlags);
 		void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
 		typedef void(__fastcall *OnApply_t)(void *opts);
 		if (opts) reinterpret_cast<OnApply_t>(addr::kOnApplyOptions)(opts);
 		LogI("room", "rules 0x%x", g_ruleFlags);
+	});
+}
+
+namespace {
+void KeepPrefsNow()
+{
+	if (!g_dlg || g_prefsKept) return;
+	g_prefsKept = true;
+	KeepProfileRoom();
+	LogI("room", "a ranked or cup room: the player's options for normal rooms are kept aside%s", g_keptProfileOf ? "" : " (the profile could not be read)");
+}
+}
+
+void GameRoomKeepPlayerPrefs()
+{
+	if (g_keepAsked.exchange(true)) return;
+	Queue([] { KeepPrefsNow(); });
+}
+
+void GameRoomLockOptions(unsigned rules, unsigned sites, int speed)
+{
+	const int pace = speed >= kRoomSpeedMin && speed <= kRoomSpeedMax ? speed : -1;
+	Queue([rules, sites, pace] {
+		KeepPrefsNow();
+		if (!reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg)) return;
+		const unsigned r = rules & kRuleMask, s = sites & kSiteMask;
+		const char *ro = reinterpret_cast<const char *>(reinterpret_cast<GetGameOptions_t>(addr::kGetGameOptions)(g_dlg));
+		const int speed = ro ? *reinterpret_cast<const int *>(ro + kOptGameSpeed) : -1;
+		const bool same = g_lockOn && g_lockRules == r && g_lockSites == s && g_lockSpeed == pace && speed == pace;
+		g_lockOn = true;
+		g_lockSpeed = pace;
+		g_lockRules = g_ruleFlags = r;
+		g_lockSites = g_siteFlags = s;
+		if (same) return;
+		void *opts = *reinterpret_cast<void **>(addr::kGameOptionsDialog);
+		typedef void(__fastcall *OnApply_t)(void *opts);
+		if (opts) reinterpret_cast<OnApply_t>(addr::kOnApplyOptions)(opts);
+		LogI("room", "the league's rules 0x%x, removed sites 0x%x and game speed %d are locked in the room", r, s, pace);
 	});
 }
 
@@ -1751,8 +2299,14 @@ void GameRulesOnGameStart()
 		source = "Steam lobby (rejoining the game)";
 	}
 	g_pendingRulesTick = 0;
+	g_roomGame = strcmp(source, "none") != 0;
 	ModRulesSetActive(rules);
 	LogI("room", "game rules: 0x%x (%s)", rules, source);
+}
+
+bool GameRoomGameRunning()
+{
+	return g_gameRunning && g_roomGame;
 }
 
 void GameRulesOnGameEnd()
@@ -1760,6 +2314,7 @@ void GameRulesOnGameEnd()
 	CrashLogLoadingEnd();
 	VfsLayerDiagSummary("the game has ended");
 	g_gameRunning = false;
+	g_roomGame = false;
 	ModRulesSetActive(0);
 	if (!g_pendingRulesTick || static_cast<int>(GetTickCount() - g_pendingRulesTick) > 5000) g_pendingRulesTick = 0;
 }
@@ -1773,14 +2328,16 @@ void GameRoomToggleOption(int id)
 	});
 }
 
-static void ApplyColor(int slot, int start, int dir, bool relative)
+static void ApplyColor(int slot, int start)
 {
-	Queue([slot, start, dir, relative] {
+	Queue([slot, start] {
 		typedef unsigned(__fastcall * FindFreeColor_t)(void *, void *, unsigned, int);
 		typedef void(__fastcall * SendPlayerInfo_t)(void *, void *, int, unsigned, int);
 		typedef void(__fastcall * UpdateSlotRow_t)(void *, void *, unsigned);
+		if (slot < 0 || slot > 7) return;
 		char *d = static_cast<char *>(g_dlg);
 		const int player = static_cast<int>(*reinterpret_cast<signed char *>(d + 0xa0 + slot));
+		if (player < 0 || player > 7) return;
 		char *shell = *reinterpret_cast<char **>(d + 0x8228);
 		unsigned color = 0;
 		if (!shell) {
@@ -1788,12 +2345,12 @@ static void ApplyColor(int slot, int start, int dir, bool relative)
 		}
 		else {
 			char *rec = *reinterpret_cast<char **>(shell + 8) + player * 0x21;
-			if (!*reinterpret_cast<int *>(rec + 4)) return;
+			if (!*reinterpret_cast<int *>(rec + 4) || !*reinterpret_cast<char **>(rec)) return;
 			color = *reinterpret_cast<unsigned *>(*reinterpret_cast<char **>(rec) + 0x60);
 		}
-		const unsigned from = relative ? (color + 12 + dir) % 12 : static_cast<unsigned>(start) % 12;
-		if (!relative && from == color) return;
-		color = reinterpret_cast<FindFreeColor_t>(addr::kFindFreeColor)(g_dlg, nullptr, from, dir);
+		const unsigned from = static_cast<unsigned>(start) % 12;
+		if (from == color) return;
+		color = reinterpret_cast<FindFreeColor_t>(addr::kFindFreeColor)(g_dlg, nullptr, from, 1);
 		if (!shell) {
 			*reinterpret_cast<unsigned *>(player * 0x34 + *reinterpret_cast<char **>(d + 0x174) + 0x20) = color;
 		}
@@ -1806,11 +2363,6 @@ static void ApplyColor(int slot, int start, int dir, bool relative)
 		reinterpret_cast<ThisOnly_t>(addr::kUpdatePlayerCounts)(g_dlg);
 		reinterpret_cast<UpdateSlotRow_t>(addr::kUpdateSlotRow)(g_dlg, nullptr, static_cast<unsigned>(slot));
 	});
-}
-
-void GameRoomCycleColor(int slot, int dir)
-{
-	ApplyColor(slot, 0, dir, true);
 }
 
 void GameRoomSwapSlots(int a, int b)
@@ -1828,7 +2380,7 @@ void GameRoomSwapSlots(int a, int b)
 
 void GameRoomSetColor(int slot, int color)
 {
-	ApplyColor(slot, color, 1, false);
+	ApplyColor(slot, color);
 }
 
 namespace {
@@ -1847,11 +2399,7 @@ static void SetProfileName(const std::string &name)
 static std::string ProfileName()
 {
 	const char *p = *reinterpret_cast<const char **>(addr::kPlayerProfile);
-	if (!p) return "";
-	const unsigned size = *reinterpret_cast<const unsigned *>(p + 0x14);
-	const unsigned cap = *reinterpret_cast<const unsigned *>(p + 0x18);
-	const char *text = cap < 0x10 ? p + 4 : *reinterpret_cast<const char *const *>(p + 4);
-	return text && size < 256 ? std::string(text, size) : std::string();
+	return p ? layout::StringValue(p, 256) : "";
 }
 
 void GameRoomUseOnlineName(const std::string &name)
@@ -1884,6 +2432,49 @@ void GameRoomPickerSelect(int index)
 		void *list = g_picker ? Child(g_picker, 0xa105, addr::kClassNameCUISList) : nullptr;
 		if (list) reinterpret_cast<SelectExclusive_t>(addr::kListSelectExclusive)(list, nullptr, static_cast<unsigned>(index), 1, 1);
 	});
+}
+
+void GameRoomPickerOffer(const std::string &scenarioPath, bool accept)
+{
+	Queue([scenarioPath, accept] {
+		if (!g_picker) return;
+		// Through the hook: only with g_filling set does HookLoadGameInfo refuse the other files, so row 0 is the one offered.
+		g_fillOnly = FileStemOf(scenarioPath.c_str());
+		HookPickerFill(g_picker);
+		g_fillOnly.clear();
+		void *list = Child(g_picker, 0xa105, addr::kClassNameCUISList);
+		const unsigned count = list ? *reinterpret_cast<const unsigned *>(static_cast<const char *>(list) + 0x58) : 0;
+		if (!count) {
+			g_pickerRefused = scenarioPath;
+			LogW("room", "scenario selector: the game did not take \"%s\" (not for multiplayer, or unreadable)", scenarioPath.c_str());
+			return;
+		}
+		g_pickerRefused.clear();
+		if (count > 1) LogW("room", "scenario selector: %u files are named like \"%s\"; the first is offered", count, scenarioPath.c_str());
+		reinterpret_cast<SelectExclusive_t>(addr::kListSelectExclusive)(list, nullptr, 0, 1, 1);
+		g_acceptOffer = accept;
+		LogI("room", "scenario selector: \"%s\" offered%s", scenarioPath.c_str(), accept ? " and taken" : "");
+	});
+}
+
+void GameRoomPalette(uint32_t out[12])
+{
+	if (ReadPaletteTable(out)) return;
+	// Not loaded yet (GameRoomTick loads it on the game thread): the twelve of the last room, if one was seen.
+	std::lock_guard<std::mutex> lock(g_paletteLock);
+	if (!g_paletteKnown) {
+		bool all = true;
+		for (int i = 0; i < 12; i++) {
+			char key[16];
+			sprintf_s(key, "Palette%d", i);
+			const int v = GameRoomLoadSetting(key, -1);
+			all = all && v >= 0;
+			g_palette[i] = v >= 0 ? static_cast<uint32_t>(v) & 0xffffff : 0;
+		}
+		if (!all) memset(g_palette, 0, sizeof(g_palette));
+		g_paletteKnown = all;
+	}
+	memcpy(out, g_palette, 12 * sizeof(uint32_t));
 }
 
 void GameRoomPickerAccept()
