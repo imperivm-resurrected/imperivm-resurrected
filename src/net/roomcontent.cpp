@@ -3,6 +3,8 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/roomcontent.h"
 
+#include <cctype>
+
 RoomContent CompareRoomContent(const RoomContentFacts &facts)
 {
 	const bool keysKnown = !facts.roomKey.empty() && !facts.ownKey.empty();
@@ -36,6 +38,20 @@ bool RoomContentDiffers(RoomContent content)
 bool RoomContentBlocksEntry(RoomContent content)
 {
 	return content != RoomContent::kSame;
+}
+
+bool RoomMayChangeRulesInPlace(bool lanRoom)
+{
+	return !lanRoom;
+}
+
+bool RoomRulesetIsPackage(const std::string &rulesetPackage, const std::string &modId, const std::string &layer)
+{
+	if (rulesetPackage.empty() || !layer.empty() || rulesetPackage.size() != modId.size()) return false;
+	for (size_t i = 0; i < modId.size(); i++) {
+		if (tolower(static_cast<unsigned char>(rulesetPackage[i])) != tolower(static_cast<unsigned char>(modId[i]))) return false;
+	}
+	return true;
 }
 
 std::string RoomRulesetText(const std::vector<std::pair<std::string, std::string>> &packRulesets)

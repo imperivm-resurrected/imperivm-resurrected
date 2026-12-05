@@ -284,7 +284,7 @@ bool OpenRoomHost(const State &st)
 bool RulesetNeedsRestart(const State &st, const ModRuleset &ruleset)
 {
 	if (!OpenRoomHost(st) || ModsSameChoice(ruleset, ModsMountedChoice()) || ModsSameMount(ruleset, ModsMountedProfile().ruleset)) return false;
-	return !ModsCanSwitchWithoutRestart(ruleset);
+	return !RoomMayChangeRulesInPlace(st.lan) || !ModsCanSwitchWithoutRestart(ruleset);
 }
 
 std::string RulesetRestartWhy(const ModRuleset &ruleset)
@@ -822,8 +822,10 @@ bool AdoptRoomRules(const OnlineLobby &room)
 	if (ModsSameMount(before, want) || !ModsSwitchRulesetAndRemember(want)) return false;
 	if (SteamOwnGameplayKey() != room.gameplayKey) {
 		// Not what the host has (something else differs): put the rules back and let the usual check decide.
-		ModsSwitchRulesetAndRemember(before);
-		LogW("room", "the room's rules (%s %s) do not give the host's key; they were put back", want.pack.c_str(), want.id.c_str());
+		const bool back = ModsSwitchRulesetAndRemember(before);
+		LogAt(back ? kLogWarn : kLogError, "room", "the room's rules (%s %s) do not give the host's key (mine %s, the host's %s); %s", want.pack.c_str(),
+			want.id.c_str(), SteamOwnGameplayKey().c_str(), room.gameplayKey.c_str(), back ? "they were put back" : "they could NOT be put back: leaving the room");
+		if (!back) SteamLeaveForContent();
 		return false;
 	}
 	LogI("room", "the room's rules (%s %s) are now mine, without a restart; the game loads them when it starts", want.pack.c_str(), want.id.c_str());
@@ -861,6 +863,11 @@ void RoomFollowRules(const GameRoomSnapshot &snap)
 void ChooseRulesetInRoom(const ModRuleset &picked)
 {
 	if (ModsSameChoice(picked, ModsMountedChoice())) return;
+	if (!RoomMayChangeRulesInPlace(g_s.lan)) {
+		LogI("room", "a room of the local network keeps its ruleset: its guests would not follow a change");
+		ModUiToast("That change needs a restart: close the room and create it again with that ruleset.");
+		return;
+	}
 	if (!g_s.hostSave.name.empty()) {
 		ModUiToast("The room is for a saved game: its ruleset is the one it was saved with.");
 		return;

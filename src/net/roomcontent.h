@@ -34,6 +34,15 @@ enum class RoomRulesStep { kInSync, kTryAdopt, kWait, kLeave };
 const unsigned kRoomRulesGraceMs = 4000;
 RoomRulesStep RoomRulesDecide(const std::string &roomKey, const std::string &ownKey, bool adoptFailed, unsigned differentForMs);
 
+// Whether the host of an open room may change its ruleset in place. A room of the local network has no lobby data: its guests read the host's key
+// from a beacon only while they choose a room, never again, so a change would leave them playing the old rules (RoomFollowRules cannot see it).
+bool RoomMayChangeRulesInPlace(bool lanRoom);
+
+// Whether a room's package is the room's ruleset although it has no ruleset of its own (the "@package" line of the mods list: a root with files that
+// replace the game's). A joiner that restarts for the room must put that package in the profile it builds as the ruleset, or its hash lacks the mark
+// the host's has (mods/profilehash.cpp) and the check before the restart refuses a room it could play.
+bool RoomRulesetIsPackage(const std::string &rulesetPackage, const std::string &modId, const std::string &layer);
+
 // What the Ruleset row shows a guest: "pack \xC2\xB7 ruleset" for each package of the room that has a ruleset (the pairs are the pack name and
 // the ruleset name), joined with commas. Empty when the room has none, which the row shows as the game's own rules.
 std::string RoomRulesetText(const std::vector<std::pair<std::string, std::string>> &packRulesets);
