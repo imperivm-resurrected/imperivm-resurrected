@@ -69,7 +69,7 @@ Small text needs a **4.5:1 contrast** over the surface it is on. The validator w
 
 ## What it looks like in the game
 
-- **Main menu**: the theme's logo and isotype in the place of the brand's, its name on a line under the tagline when it has no logo. The menu's picture is the game's own.
+- **Main menu**: the theme's logo and isotype in the place of the brand's, its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With no theme chosen the menu is the default look, with any mod enabled.
 - **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, 86 % of the page colour at full strength, fading out below the caption line; the brand's own dark backdrop gets none.
 - **Windows in a match**: the palette only.
 - Not themed: the game's own pictures (the match, the command bar, the help pictures), the league's ranks and emblems, the colours of players, and the few colours painted in a fixed value (some chat colours, the green and red of results). A few screens use fixed RGB values for details; those stay as they are.

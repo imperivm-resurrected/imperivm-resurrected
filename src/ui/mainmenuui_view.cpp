@@ -39,10 +39,10 @@ const char kChevron[] = "\xE2\x80\xBA";
 enum class ThemeLogo { kReplace, kBeside };
 constexpr ThemeLogo kThemeLogo = ThemeLogo::kReplace;
 constexpr int kMarkGap = 56, kMarkW = 360, kNameGap = 8;
-// Whether a theme's backdrop also covers the main menu, in the place of the game's own menu picture (the full screens show it either way). Off: the
-// menu keeps the game's picture and the theme gives it a logo, a name and the palette. On: the picture is dimmed toward the left, by this share at the
+// Whether a theme's backdrop also covers the main menu, in the place of the game's own menu picture (the full screens show it either way). On (the
+// maintainer wants a chosen theme to show on the main menu): the picture is dimmed toward the left, by this share at the
 // column's width, so the list reads over any picture: the scrim of ui/scrim.h (its strength and its fade are the maintainer's constants there).
-constexpr bool kThemeMenuBackdrop = false;
+constexpr bool kThemeMenuBackdrop = true;
 
 struct ScaledPicture {
 	HBITMAP bmp = nullptr;
