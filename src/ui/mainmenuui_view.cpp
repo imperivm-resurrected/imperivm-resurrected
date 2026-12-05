@@ -38,7 +38,10 @@ const char kChevron[] = "\xE2\x80\xBA";
 enum class ThemeLogo { kReplace, kBeside };
 constexpr ThemeLogo kThemeLogo = ThemeLogo::kReplace;
 constexpr int kMarkGap = 56, kMarkW = 360, kNameGap = 8;
-// A theme's backdrop shows over the whole menu. The list is dimmed toward the left, by this share at the edge, so its text reads over any picture.
+// Whether a theme's backdrop also covers the main menu, in the place of the game's own menu picture (the full screens show it either way). Off: the
+// menu keeps the game's picture and the theme gives it a logo, a name and the palette. On: the picture is dimmed toward the left, by this share at the
+// edge, so the list reads over any picture.
+constexpr bool kThemeMenuBackdrop = false;
 constexpr int kBackdropShadePercent = 80;
 
 struct ScaledPicture {
@@ -426,7 +429,7 @@ void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 {
 	if (g_artState.load() <= 0 || w <= 0 || h <= 0 || v.main.empty()) return;
 	RefreshThemeArt();
-	PaintThemeBackdrop(buf, w, h);
+	if (kThemeMenuBackdrop) PaintThemeBackdrop(buf, w, h);
 	const float s = std::max(0.5f, std::min(h / 1080.0f, w / 1440.0f));
 	EnsureMenuFonts(s);
 	const unsigned since = v.subChangedAt ? MenuClockMs() - v.subChangedAt : 0x40000000u;
