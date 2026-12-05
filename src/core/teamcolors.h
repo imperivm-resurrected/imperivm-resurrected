@@ -7,7 +7,7 @@
 
 constexpr int kTeamColorPalette = 12, kTeamColorSlots = 8;
 
-// White and grey shades used by neutral troops and selection highlights, in 0xRRGGBB.
+// Black, grey and white shades reserved from player selection, in 0xRRGGBB.
 bool IsReservedPlayerColor(uint32_t rgb);
 
 // "Team colours" of a room: each team takes the palette's colours nearest its own hue (team 1 red, 2 blue, 3 green, 4 yellow), one

@@ -3503,7 +3503,7 @@ extern const TrRow kTrRows[] = {
 	{"Own colour...", "Color propio...", "Colore proprio..."},
 	{"Own colour (in use)...", "Color propio (en uso)...", "Colore proprio (in uso)..."},
 	{"Use", "Usar", "Usa"},
-	{"Reserved for neutral troops", "Reservado para tropas neutrales", "Riservato alle truppe neutrali"},
+	{"Choose another colour", "Elige otro color", "Scegli un altro colore"},
 	{"Too close to the colour of %s: pick another one.", "Demasiado parecido al color de %s: elige otro.", "Troppo simile al colore di %s: scegline un altro."},
 	{"Each side in its own colour, only on your screen", "Cada bando de su color, solo en tu pantalla", "Ogni schieramento del suo colore, solo sul tuo schermo"},
 	{"each side in its own colour, only on your screen", "cada bando de su color, solo en tu pantalla", "ogni schieramento del suo colore, solo sul tuo schermo"},

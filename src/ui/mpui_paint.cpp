@@ -1201,7 +1201,7 @@ void PaintDropList(Painter &p, const State &st)
 		if (reserved) {
 			p.Fill(x + pad + 1, sy + 1, colorwheel::kWidth - 2, 26, pal::panel);
 			p.Font(3);
-			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Reserved for neutral troops"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Choose another colour"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		const int by = sy + 28 + 10, half = (colorwheel::kWidth - 8) / 2;
 		p.Button(x + pad, by, half, btnH, "Back", kGColorBack, 0, mx, my, true, false, 3);

@@ -40,10 +40,10 @@ float HueGap(const Hsv &c, float hue)
 
 bool IsReservedPlayerColor(uint32_t rgb)
 {
-	// Units render in RGB555. Keep black available, and reserve low-saturation greys up to white.
+	// Compare the RGB555 values rendered on units so colours that round down to black are reserved too.
 	const int red = (rgb >> 19) & 31, green = (rgb >> 11) & 31, blue = (rgb >> 3) & 31;
 	const int high = std::max({red, green, blue}), low = std::min({red, green, blue});
-	return high >= 4 && (high - low) * 8 <= high;
+	return (high - low) * 8 <= high;
 }
 
 std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamColorPalette], const int (&team)[kTeamColorSlots],

@@ -411,8 +411,8 @@ void CustomColorsStep(State &st, const GameRoomSnapshot &g)
 		uint32_t rgb = 0;
 		while (SteamTakeColorRequest(slot, rgb)) {
 			if (slot < 0 || slot >= 8 || !g.slots[slot].used) continue;
-			if (IsReservedPlayerColor(rgb)) continue;
-			if (rgb && CloserSlot(st, g, slot, rgb) >= 0) continue;
+			// Zero restores the preset when a guest clears a custom colour.
+			if (rgb && (IsReservedPlayerColor(rgb) || CloserSlot(st, g, slot, rgb) >= 0)) continue;
 			st.customColors[slot] = rgb;
 		}
 		// A slot left empty has the game's colour again; under the team colours each player shows a shade of their team's colour.

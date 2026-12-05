@@ -526,7 +526,7 @@ int MatchColor(Ui &u)
 		u.colorPick = GameRoomLoadSetting("TourneyColor", 0);
 		u.colorRgb = static_cast<uint32_t>(GameRoomLoadSetting("TourneyColorRgb", 0)) & 0xffffff;
 		if (u.colorPick != kOwnColor && (u.colorPick < 0 || u.colorPick >= 12)) u.colorPick = 0;
-		if (u.colorPick == kOwnColor && (!u.colorRgb || IsReservedPlayerColor(u.colorRgb))) {
+		if (u.colorPick == kOwnColor && IsReservedPlayerColor(u.colorRgb)) {
 			u.colorPick = 0;
 			u.colorRgb = 0;
 		}
@@ -541,7 +541,7 @@ COLORREF MatchColorRef(const Ui &u)
 	if (pick < 0 || pick >= 12) return CLR_INVALID;
 	uint32_t palette[12] = {};
 	GameRoomPalette(palette);
-	if (!palette[pick]) return CLR_INVALID;
+	if (IsReservedPlayerColor(palette[pick])) return CLR_INVALID;
 	return RGB((palette[pick] >> 16) & 255, (palette[pick] >> 8) & 255, palette[pick] & 255);
 }
 
@@ -569,7 +569,7 @@ void PaintMatchColorMenu(Painter &p, const State &st, const Ui &u)
 		if (reserved) {
 			p.Fill(x + pad + 1, sy + 1, colorwheel::kWidth - 2, 26, pal::panel);
 			p.Font(3);
-			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Reserved for neutral troops"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Choose another colour"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		const int by = sy + 38, half = (colorwheel::kWidth - 8) / 2;
 		p.Button(x + pad, by, half, btnH, "Back", kTourney, ArgOf(kSubColorOpen, 0), mx, my, true, false, 3);
