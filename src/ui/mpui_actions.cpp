@@ -122,6 +122,10 @@ void DoAction(int action, int arg)
 			g_s.syncConfirm = false;
 			break;
 		}
+		if (BrowsingRooms(g_s)) {
+			g_s.browseRooms = false;
+			break;
+		}
 		// Under a cup match's page its room stays: back moves within the tournaments' screens, the room is left only from itself.
 		if (g_s.game.active && TourneyRoomHiddenHeld(g_s)) TourneyBack();
 		else if (g_s.game.active && RankedRoomLocked(g_s)) {
@@ -143,7 +147,16 @@ void DoAction(int action, int arg)
 			g_flow.backToMain = true;
 		}
 		break;
-	case kRefresh: SteamRefreshLobbies(); break;
+	case kBackToRoom: g_s.browseRooms = false; break;
+	case kBrowseRooms:
+		if (!g_s.game.active || !g_s.game.host || !g_s.game.online || RankedRoomLocked(g_s)) break;
+		g_s.browseRooms = true;
+		g_s.dropOpen = false;
+		[[fallthrough]];
+	case kRefresh:
+		g_s.lastRefresh = GetTickCount();
+		SteamRefreshLobbies();
+		break;
 	case kSort:
 		if (g_s.sortCol == arg) g_s.sortDesc = !g_s.sortDesc;
 		else {
@@ -228,6 +241,7 @@ void DoAction(int action, int arg)
 	// Not blocked by the room: the drag is the slider's (mpui_input).
 	case kGSpeedSlider: g_s.speedDrag = true; break;
 	case kJoin: {
+		if (BrowsingRooms(g_s)) break;
 		const std::vector<int> vis = Visible(g_s);
 		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
 			const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];

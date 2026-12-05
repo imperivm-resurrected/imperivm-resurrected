@@ -66,6 +66,7 @@ void MpUiGameThreadTick()
 				g_s.setupDialog = 0;
 				g_s.createSave = -1;
 				g_s.roomTab = 0;
+				g_s.browseRooms = false;
 				g_s.teamColors = false;
 				for (int &want : g_s.teamColorWant) want = -1;
 				g_s.teamColorSeen.clear();

@@ -200,7 +200,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 				g_s.opt.scroll = std::max(0, std::min(g_s.optGeom.maxScroll, g_s.opt.scroll - GET_WHEEL_DELTA_WPARAM(wp) * 20 / WHEEL_DELTA));
 				return true;
 			}
-			if (!g_s.dropOpen && !g_s.passPrompt && g_s.view == kViewList && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
+			if (!g_s.dropOpen && !g_s.passPrompt && ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
 				g_s.detail.scroll = std::max(0, std::min(g_s.detailGeom.maxScroll, g_s.detail.scroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 40));
 				return true;
 			}

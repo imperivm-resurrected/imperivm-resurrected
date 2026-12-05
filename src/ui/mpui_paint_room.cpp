@@ -847,6 +847,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
 	// A ranked match's room has no way out: it starts, or its minute runs out and the match is called off, which closes it.
 	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
+	if (g.online && g.host && !RankedRoomLocked(st)) buttons.push_back({Tr("Browse rooms"), kBrowseRooms});
 	std::string tourneyNote;
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
@@ -1268,16 +1269,27 @@ void PaintGameRoom(Painter &p, const State &st)
 	const RoomFacts f = Facts(st);
 	const RoomLayout l = LayoutFor(st);
 	UseScreenFonts(p);
-	PaintRoomHeader(p, st, f, l);
-	if (st.roomTab == 1) {
+	const bool browsing = BrowsingRooms(st);
+	if (browsing) {
+		const ScreenLayout header = ScreenLayoutFor(st.viewW, st.viewH, false);
+		const int right = PaintHeaderActions(p, header, {{Tr("Back to room"), kBackToRoom, true}}, st.mouseX, st.mouseY);
+		PaintScreenTitle(p, header, "Rooms", {}, right, st.mouseX, st.mouseY);
+	}
+	else PaintRoomHeader(p, st, f, l);
+	if (st.roomTab == 1 || browsing) {
 		{
 			std::lock_guard<std::mutex> lock(g_chat.mx);
 			g_chat.rectValid = false;
+			if (browsing) g_optRect = {};
 		}
 		// The host's slot menus and the seat buttons rely on where the arrivals go, also while the table is hidden.
 		Arrival arriving[8];
 		PlaceArrivals(st, f, arriving);
-		PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
+		if (browsing) {
+			g_optGeomOut = ListGeom();
+			PaintList(p, st);
+		}
+		else PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
 	}
 	else {
 		{
