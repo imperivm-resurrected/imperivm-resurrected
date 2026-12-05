@@ -168,12 +168,6 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	}
 	if (st.selected < 0 || st.selected >= static_cast<int>(vis.size())) {
 		g_detail.geomOut = ListGeom();
-		p.Font(0);
-		p.TextWrapped(dx + 24, dy + 24, dw - 48, 120,
-			BrowsingRooms(st) ? Tr("Select a room to see its details.")
-			: vis.empty() ? "When there are rooms, pick one to see its content and join, or make your own with \"Create a room\"."
-						: "Pick a room from the list to see its content and join.",
-			pal::textDim);
 		return;
 	}
 	const OnlineLobby &g = st.lobbies[vis[st.selected]];
@@ -234,10 +228,8 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 															  : Tr("You don't have the content this room needs. The game will download these: ")) +
 								std::to_string(missing.size()) + (missing.size() == 1 ? Tr(" content pack") : Tr(" content packs")) + " (" + HumanBytes(bytes) + Tr(") and restart."));
 	}
-	if (g.password) note(pal::redText, pal::raised, "Password protected");
 
 	if (!g.saveName.empty()) note(pal::redText, pal::raised, Tr("Continues the saved game \"") + g.saveName + "\"");
-	if (canReturn) note(pal::ok, RGB(26, 36, 22), "You were in this game and your seat is still free: you can return to it.");
 
 	section("Players");
 	// The players there, then how many places are left: a list of empty rows says less.
@@ -453,7 +445,15 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 		p.Button(bx, by, bw, bh, "Watch the game", kSpectate, 0, mx, my, st.ready, !canReturn);
 	}
 	else if (!canReturn) {
-		p.Button(bx, by, bw, bh, label, kJoin, 0, mx, my, !g.playing && !full && !g.kickedMe && (st.ready || g.lan), true);
+		const bool enabled = !g.playing && !full && !g.kickedMe && (st.ready || g.lan);
+		p.Button(bx, by, bw, bh, label, kJoin, 0, mx, my, enabled, true);
+		if (g.password) {
+			const int lx = bx + (bw - p.CapsWidth(label, 1)) / 2 - 22, ly = by + (bh - 16) / 2;
+			const COLORREF c = enabled ? pal::onRed : pal::disabled;
+			p.Frame(lx + 2, ly, 8, 9, c);
+			p.Fill(lx, ly + 7, 12, 9, c);
+			p.Fill(lx + 5, ly + 10, 2, 4, enabled ? pal::red : pal::field);
+		}
 	}
 }
 }
@@ -525,7 +525,7 @@ void PaintList(Painter &p, const State &st)
 	static const struct {
 		int filter;
 		const char *label;
-	} kTabs[] = {{0, "Every room"}, {6, "Open to join"}, {7, "Live"}, {1, "Friends'"}, {8, "Local network"}};
+	} kTabs[] = {{0, "Every room"}, {6, "Open to join"}, {7, "Live"}, {1, "Friends"}, {8, "Local"}};
 	const int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
 	int counts[kTabCount] = {};
 	for (const OnlineLobby &g : st.lobbies) {
@@ -695,7 +695,7 @@ void PaintList(Painter &p, const State &st)
 			const int y = pane.Top() + rowTop[r];
 			cursor = y + rowH;
 			if (startsGroup(r) && pane.Shows(y - groupH, groupH)) {
-				static const char *const kGroups[] = {"Open rooms", "Live \xC2\xB7 you can watch", "Not available"};
+				static const char *const kGroups[] = {"Open rooms", "Live", "Not available"};
 				const int group = groupOf(r), gy = y - groupH;
 				p.Font(4);
 				const int labelW = p.CapsWidth(kGroups[group], 2) + 4;
@@ -774,16 +774,11 @@ void PaintList(Painter &p, const State &st)
 			}
 		}
 	}
-	// Under a short list, an invitation to make a room, so the table is not an empty box.
-	const int panelTop = vis.empty() ? rowsTop + 96 : cursor + 36, panelH = 160;
-	if (!BrowsingRooms(st) && st.ready && !skeleton && panelTop + panelH <= ty + th - 16) {
-		const int pw = std::min(560, tw - 80), px = tx + (tw - pw) / 2;
-		p.Font(4);
-		p.TextCaps(px, panelTop, pw, 22, vis.empty() ? "No rooms here yet" : "None suits you?", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 2);
+	// An empty list: the faint mark and one line (Create a room is in the bar above).
+	if (vis.empty() && !BrowsingRooms(st) && st.ready && !skeleton && rowsTop + 200 <= ty + th - 16) {
+		PaintIsotype(p, tx + tw / 2, rowsTop + 96, 64, 46);
 		p.Font(0);
-		p.TextWrapped(px, panelTop + 32, pw, 48, "Make your own room: it shows in this list for everyone looking for a game.", pal::textDim);
-		const int bw = std::max(220, GhostButtonWidth(p, "Create a room", false));
-		PaintGhostButton(p, px + (pw - bw) / 2, panelTop + 96, bw, 44, "Create a room", kCreate, false, true, mx, my);
+		p.Text(tx, rowsTop + 140, tw, 28, "No rooms here yet", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
 	PaintLobbyDetail(p, st, vis, l);
 }
@@ -838,9 +833,6 @@ void PaintLinkOffer(Painter &p, const State &st)
 	const std::string lead = "Link your Steam account to play ranked and tournaments.";
 	const int leadH = p.Measure(tw, lead);
 	p.TextWrapped(tx, d.y + 76, tw, leadH + 2, lead, pal::text);
-	p.Font(3);
-	const std::string note = "Sign in to Steam once in the window that opens. There is nothing to type.";
-	p.TextWrapped(tx, d.y + 84 + leadH, tw, p.Measure(tw, note) + 2, note, pal::textDim);
 	p.Font(1);
 	const int noW = std::max(120, p.CapsWidth("Not now", 1) + 44), yesW = std::max(220, p.CapsWidth("Link with Steam", 1) + 76);
 	const int by = d.FooterTop(), right = d.x + d.w - d.pad;
@@ -911,9 +903,6 @@ void PaintCreate(Painter &p, const State &st)
 			// Only its ruleset differs and the switch is made for you when the room is created: not a problem.
 			const bool inPlace = needs.AllInstalled() && ModsCanSwitchForNeeds(needs);
 			p.Text(fx + 4, y, fw, 24, (inPlace ? Tr("Other ruleset: ") : Tr("This game needs: ")) + ShortList(needs.Names(true), 2), inPlace ? pal::textDim : pal::bad,
-				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			y += 24;
-			p.Text(fx + 4, y, fw, 24, needs.AllInstalled() ? (inPlace ? "They are switched in place when you create it." : "They are activated when you create it (the game must restart).") : "You don't have it installed: Options > Content > Browse content.", pal::textDim,
 				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			y += 24;
 		}

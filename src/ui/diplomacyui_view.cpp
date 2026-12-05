@@ -243,7 +243,7 @@ void PaintDiplomacy(Painter &p, const View &v)
 {
 	const int h = PanelHeight(v);
 	PaintWindowCard(p, kPanelW, h);
-	PaintWindowHeading(p, kPanelW, "Diplomacy", "Choose what you give each player; what they give you is their choice.");
+	PaintWindowHeading(p, kPanelW, "Diplomacy");
 	if (v.locked) {
 		p.Font(4);
 		p.Text(kPad, kCardsTop - 4, kPanelW - kPad * 2, kNoticeH - 6, "The ceasefire is locked in this game.", pal::redText,
@@ -272,8 +272,6 @@ void PaintDiplomacy(Painter &p, const View &v)
 	PaintCheck(p, kPad, fy + 4, 20, v.alliedVictory, !v.locked, hot);
 	p.Font(1);
 	p.Text(kPad + 32, fy, 420, 26, "Allied victory", v.locked ? pal::textDim : pal::text);
-	p.Font(3);
-	p.Text(kPad + 32, fy + 24, 470, 22, "Win together with your allies. Both of you need it on.", pal::textDim);
 	if (!v.locked) p.AddHit(kPad, fy, 420, kFooterH, kActAllied);
 
 	constexpr int btnW = 150, btnH = 42, btnGap = 12;

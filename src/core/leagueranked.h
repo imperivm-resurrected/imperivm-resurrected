@@ -183,9 +183,6 @@ uint64_t LeagueTicketLobby(const LeagueMatchTicket &t);
 std::string LeagueRankedRoomTag(int64_t matchId);
 // The match may still be called off: both accepted and its game has not started.
 bool LeagueTicketAbandonable(const LeagueMatchTicket &t);
-// Whether calling it off now would lock that player out of the queue, as the server decides it: without a room, whoever walks away
-// before roomDueAt and the host after it; with a room every player is in, whoever leaves it; with one never reached, nobody.
-bool LeagueAbandonCosts(const LeagueMatchTicket &t, const std::string &steamId, int64_t nowMs);
 
 struct LeagueBoardRow {
 	int position = 0;

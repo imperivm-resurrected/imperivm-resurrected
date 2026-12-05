@@ -194,11 +194,6 @@ const LeaguePlayerCard *LeagueTicketCard(const LeagueMatchTicket &t, const std::
 	return nullptr;
 }
 
-int LeagueAcceptedCount(const LeagueMatchTicket &t)
-{
-	return static_cast<int>(std::count_if(t.players.begin(), t.players.end(), [](const LeaguePlayerCard &p) { return p.accepted; }));
-}
-
 const LeaguePlayerCard *LeagueTeamPartner(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId)
 {
 	const int side = LeagueSideOf(teams, steamId);

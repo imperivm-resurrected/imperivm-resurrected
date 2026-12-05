@@ -159,7 +159,6 @@ public:
 	void Clear();
 	uint32_t Serial() const { return next_ - 1; }
 	const std::deque<ChatEntry> &Lines() const { return lines_; }
-	bool AnyFresh(uint32_t now) const;
 
 private:
 	std::deque<ChatEntry> lines_;

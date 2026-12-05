@@ -210,9 +210,6 @@ void PaintYourSeason(Painter &p, const State &st, const LeagueCeremony &c, const
 	p.fonts[5] = BrandFont(BrandFace::Display, k.tight ? 32 : 36, p.s);
 	p.Button(bx, by, bw, k.buttonH, "Equip and continue", kRankedAct, kRkCeremonyEquip, mx, my, !busy, true, 5);
 	PaintGhostButton(p, bx + bw + 16, by, gw, k.buttonH, "Choose later", kRankedAct, false, !busy, mx, my, kRkCeremonyLater);
-	p.Font(3);
-	p.Text(x + 24, y + k.noteY, w - 48, 22, "Your showcase keeps what you won in every season: it never expires, even if your rank goes down.", pal::caption,
-		DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 // A player of the podium: their picture, name and figures over a plinth with their place in Roman numerals.

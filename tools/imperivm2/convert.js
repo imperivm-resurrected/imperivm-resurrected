@@ -21,7 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const { loadGbr, loadI2, findFile, readFunctions } = require('../imperivm1/lib/catalog');
 const { readHpfs, writeHpfs } = require('../imperivm1/lib/hpfs');
-const { planI1Classes, specialityClasses, i1ClassFiles, portScript, readConstants } = require('../imperivm1/lib/i1classes');
+const { planI1Classes, specialityClasses, i1ClassFiles, portScript, readConstants, readFormations, formationsByName } = require('../imperivm1/lib/i1classes');
 const { Report } = require('../imperivm1/lib/adventure');
 const { validateAdventure } = require('../imperivm1/lib/validate');
 const S = require('../imperivm1/lib/script');
@@ -114,6 +114,9 @@ function adventureScript(src, ctx, where) {
 	s = s.replace(/((?:[A-Za-z_]\w*)(?:\.\w+(?:\s*\(\s*\))?)*)\.IsSpellCasted\s*\(\s*\)/g, (all, receiver) => `(EnvReadInt(${receiver}, "StonehengeStart") == 1)`);
 	s = portScript(s, ctx.literals, ctx.constants, {}, 'Imperivm II', ctx.specialities).src;
 	s = S.aiProfile(s, AI_PROFILE).src;
+	// SetFormation with Imperivm II's formations, which the data mod adds as "I2 <name>".
+	s = S.formationNames(s, AI_PROFILE, formationsByName(readFormations(ctx.src.formations).formations)).src;
+	s = S.aiHelpers(s, AI_PROFILE, new Set(ctx.src.aiHelpers.map((f) => f.name))).src;
 	s = s.replace(/(["'])movies[\\/]+([^"'\\/]+\.avi)\1/gi, (all, q, movie) => {
 		const file = ctx.movies.get(lower(movie));
 		if (!file) {
