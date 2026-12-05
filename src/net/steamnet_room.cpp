@@ -253,6 +253,7 @@ void TrackRestarting(OnlineRoom &room)
 namespace steamnet_impl {
 void UpdateRoom()
 {
+	RefreshVoteMatch();
 	OnlineRoom room;
 	std::vector<std::pair<uint64_t, int>> peers;
 	int myK = 0;
@@ -402,6 +403,12 @@ void UpdateRoom()
 	if (heldPlaying) {
 		const DWORD tick = GetTickCount();
 		for (auto it = heldNumbers.begin(); it != heldNumbers.end();) {
+			if (VoteRemoved(g_lobby, it->first)) {
+				S.SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser(g_steam.msgs, Identity(it->first));
+				heldGoneAt.erase(it->first);
+				it = heldNumbers.erase(it);
+				continue;
+			}
 			bool present = false;
 			for (const auto &p : peers) present = present || p.first == it->first;
 			if (present) {
