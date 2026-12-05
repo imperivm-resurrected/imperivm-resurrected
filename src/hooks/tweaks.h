@@ -37,11 +37,7 @@ void TweaksFrameTick();
 bool TweaksOnlyHumanOnline(void *game);
 // A match with other humans in it (a network game): its size must not change, or this computer alone would build the match's view again.
 bool TweaksOthersInMatch();
-// Pauses or resumes the match at once, without the game's pause notice: only for a player alone in it, whose pause no one else follows.
-void TweaksSetPausedQuietly(void *game, bool paused);
 bool TweaksGamePaused(void *game);
-// While held, the pause stays: the pause key, the menu and the window coming back do not resume the match.
-void TweaksHoldPause(bool held);
 // Asked on the game thread before this computer's request to pause an online game with other players goes out: false keeps it
 // here. The league limits each player's pauses in a ranked game (net/leagueclient_match.cpp); without a gate every request goes.
 void TweaksSetPauseGate(bool (*mayPause)());

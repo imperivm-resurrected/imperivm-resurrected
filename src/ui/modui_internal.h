@@ -289,7 +289,6 @@ std::vector<int> VisibleRows(const State &st, int state, const CatalogFilter &fi
 // How many rows each state filter would show under the search and `filter`, counted in one pass.
 void CountStates(const State &st, const CatalogFilter &filter, int counts[kStateCount]);
 CatalogFacts ModFactsOf(const ModInfo &m);
-uint32_t ModCategoriesOf(const ModInfo &m);
 int ModMainCategory(const ModInfo &m);
 bool RowHasProblems(const State &st, const Row &r);
 ClashSummary ClashSummaryOf(const State &st, const std::string &folder);
@@ -312,7 +311,6 @@ void PaintSeg(Painter &p, int x, int y, int w, int h, const std::string &label, 
 void PaintClashCell(Painter &p, const State &st, const Row &r, int x, int y, int w, int h);
 // The band that names a group of the load order and counts its packs.
 void PaintGroupBand(Painter &p, int x, int y, int w, int group, int count);
-void SetTipText(const std::string &text, int x, int y);
 bool IsMarked(const State &st, const std::string &folder);
 std::vector<std::string> Targets(const State &st);
 CatalogCounts InstalledCounts(const State &st);

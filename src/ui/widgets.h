@@ -300,7 +300,7 @@ struct TabSpec {
 constexpr int kTabH = 46;
 constexpr int kTabsY = 56, kTabsH = 34;
 
-// Text tabs: the active one is bright with a red underline. The hairline under the whole row is the caller's (PaintTabBar).
+// Text tabs: the active one is bright with a red underline. The hairline under the whole row is the caller's.
 inline void PaintTabs(Painter &p, int x, int y, const std::vector<TabSpec> &tabs, int mx, int my, int tabW = 190, int h = kTabH, int font = 1)
 {
 	for (const TabSpec &t : tabs) {
@@ -312,12 +312,6 @@ inline void PaintTabs(Painter &p, int x, int y, const std::vector<TabSpec> &tabs
 		if (t.enabled && !t.active) p.AddHit(x, y, tabW, h, t.action, t.arg);
 		x += tabW + 6;
 	}
-}
-
-inline void PaintTabBar(Painter &p, int w, const std::vector<TabSpec> &tabs, int mx, int my, int tabW = 190)
-{
-	p.Fill(16, kTabsY + kTabsH - 1, w - 32, 1, pal::hairline);
-	PaintTabs(p, 16, kTabsY, tabs, mx, my, tabW, kTabsH);
 }
 
 struct Dialog {

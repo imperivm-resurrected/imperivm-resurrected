@@ -189,7 +189,7 @@ std::string GameFacts(const LeagueHistoryGame &g)
 
 // A player's name with the patron's laurel on its left and, where asked, the badge on its right.
 // A leaderboard's name, with the badge of the civilization of the player's highest mastery after their league badge, from Legionario
-// on (everyone who played has a Tiro).
+// on (everyone who played is a Novice).
 void PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, const LeagueBadge &badge, bool you, int mx, int my,
 	const std::string &masteryCiv = std::string(), const LeagueMastery &mastery = LeagueMastery())
 {
@@ -276,8 +276,8 @@ void PaintSeasonBand(Painter &p, const State &st, const HubLayout &h)
 	const LeagueSeason &s = v.season;
 	const int64_t now = EpochNow();
 	const bool started = s.startsAt <= now, over = s.endsAt <= now;
-	std::string state = TrFmt("Season %s", {LeagueRoman(s.number)}) + "  \xC2\xB7  " +
-		(over ? Tr("finished") : started ? Tr("in progress") : TrFmt("starts on %s", {DateText(LocalTime(s.startsAt))}));
+	std::string state = TrFmt("Season %s", {LeagueRoman(s.number)});
+	if (over || !started) state += "  \xC2\xB7  " + (over ? Tr("finished") : TrFmt("starts on %s", {DateText(LocalTime(s.startsAt))}));
 	p.raw = true;
 	Caps(p, x + 120, y + 14, 700, 18, state, pal::redText);
 	p.raw = false;
@@ -303,10 +303,7 @@ void PaintSeasonBand(Painter &p, const State &st, const HubLayout &h)
 		p.Font(0);
 		RawText(p, nx, y + 44, std::max(0, guideX - 16 - nx), 30, s.theme, pal::textDim);
 	}
-	const bool team = LeagueQueueIsTeam(v.queue);
-	const size_t maps = team ? s.maps2v2.size() : s.maps.size();
-	std::string facts = DateText(LocalTime(s.startsAt)) + " \xE2\x80\x93 " + DateText(LocalTime(s.endsAt)) + "  \xC2\xB7  " + Tr(team ? "Ranked 2 vs 2" : "Ranked 1 vs 1");
-	if (maps) facts += "  \xC2\xB7  " + TrFmt("%s maps", {std::to_string(maps)});
+	const std::string facts = DateText(LocalTime(s.startsAt)) + " \xE2\x80\x93 " + DateText(LocalTime(s.endsAt));
 	p.Font(0);
 	RawText(p, x + 120, y + 84, w - 520, 22, facts, pal::caption);
 	// The days left, with how much of the season has gone.
@@ -740,6 +737,23 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 
 const int kRecentRowH = 50, kRecentTop = 51;
 
+// What a card of the hub shows with nothing in it: the faint mark and one line, in the middle of the room under its titles. The three
+// cards share it, and the bars of PaintSkeletonRows while they are read.
+void PaintHubEmpty(Painter &p, int x, int y, int w, int h, const char *text)
+{
+	const int mark = std::min(64, std::max(0, h - 70)), cy = y + h / 2 - 12;
+	if (mark >= 32) PaintIsotype(p, x + w / 2, cy - mark / 2, mark, 46);
+	p.Font(0);
+	p.Text(x + 24, cy + (mark >= 32 ? 12 : -12), w - 48, 48, text, pal::caption, DT_CENTER | DT_TOP | DT_WORDBREAK);
+}
+
+// The recent games' and the mastery's rows while they are read.
+void PaintRecentSkeleton(Painter &p, int ix, int y, int iw, int cardH)
+{
+	const int rows = std::max(1, std::min(kLeagueRecentGames, (cardH - kRecentTop - 4) / (kRecentRowH + 1)));
+	PaintSkeletonRows(p, ix, y + kRecentTop, iw, kRecentRowH + 1, rows, {{ix, 84}, {ix + 96, 56}, {ix + 160, iw - 160 - 110}, {ix + iw - 80, 80}});
+}
+
 // One ranked game in a row: result, Glory, the rival with their rank, the map and the civilizations, and when.
 void PaintGameRow(Painter &p, const LeagueHistoryGame &g, int x, int ry, int w, int rowH, int64_t now, int mx, int my, int rightW)
 {
@@ -785,11 +799,8 @@ void PaintMasteryList(Painter &p, const State &st, const LeagueMeView &me, int x
 	const std::vector<LeagueCivMastery> &list = me.me.mastery;
 	const int rows = std::min<int>(static_cast<int>(list.size()), (cardH - kRecentTop - 4) / (kRecentRowH + 1));
 	if (!rows) {
-		p.Font(0);
-		const char *text = !me.loaded ? "Reading your games..."
-			: !me.me.masteryKnown	  ? "The league server does not count the mastery yet."
-									  : "No wins yet.";
-		p.TextWrapped(ix, y + 68, iw, 60, text, pal::caption);
+		if (!me.loaded) PaintRecentSkeleton(p, ix, y, iw, cardH);
+		else PaintHubEmpty(p, x, y + kRecentTop, w, cardH - kRecentTop, me.me.masteryKnown ? "No wins yet." : "The league server does not count the mastery yet.");
 		return;
 	}
 	for (int i = 0; i < rows; i++) {
@@ -865,11 +876,8 @@ void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMe
 	}
 	const int rows = std::min<int>({static_cast<int>(v.recent.size()), kLeagueRecentGames, (cardH - kRecentTop - 4) / (kRecentRowH + 1)});
 	if (!rows) {
-		p.Font(0);
-		const char *text = !v.recentLoaded && v.recentFailed ? "No connection to the league."
-			: !v.recentLoaded									? "Reading your games..."
-																: "No games yet.";
-		p.TextWrapped(ix, y + 68, iw, 60, text, pal::caption);
+		if (!v.recentLoaded && !v.recentFailed) PaintRecentSkeleton(p, ix, y, iw, cardH);
+		else PaintHubEmpty(p, x, y + kRecentTop, w, cardH - kRecentTop, v.recentLoaded ? "No games yet." : "No connection to the league.");
 		return;
 	}
 	std::vector<uint64_t> ids;
@@ -885,18 +893,18 @@ void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMe
 
 const int kRewardsMinH = 312;
 
-// One of the three rewards of today, in a slot `w` wide: the picture on top, its name and what it is; dim while it is not won yet.
-void PaintRewardSlot(Painter &p, int x, int y, int w, const std::string &name, const std::string &what, bool won)
+// One of the three rewards of today, in a slot `w` wide: the picture (`pic` tall) on top, its name and what it is; dim while it is not won yet.
+void PaintRewardSlot(Painter &p, int x, int y, int w, int pic, const std::string &name, const std::string &what, bool won)
 {
-	if (!won) PaintTint(p, x, y, w, 64, pal::raised, 170);
+	if (!won) PaintTint(p, x, y, w, pic + 4, pal::raised, 170);
 	// A narrow slot takes the smaller type before its name would be cut.
 	Body(p, 15, true);
 	p.raw = true;
 	if (p.TextWidth(name) > w - 8) Body(p, 13, true);
 	p.raw = false;
-	RawText(p, x + 4, y + 66, w - 8, 20, name, won ? pal::text : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	RawText(p, x + 4, y + pic + 6, w - 8, 20, name, won ? pal::text : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.Font(3);
-	RawText(p, x + 4, y + 85, w - 8, 30, what, won ? pal::caption : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	RawText(p, x + 4, y + pic + 25, w - 8, 30, what, won ? pal::caption : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 // What the season would leave if it closed today: the games, the ranks lit up to the one of the rewards, the vexillum, the frame and the
@@ -919,66 +927,6 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 	Caps(p, ix, y + 16, iw - countW - 12, 22, "Season rewards", pal::redText);
 	RawText(p, ix + iw - countW, y + 16, countW, 22, count, today.goal ? pal::caption : pal::ok, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-	// The ranks, lit up to the one of the rewards.
-	const LeagueTier mine = today.tier;
-	const int n = kLeagueTierCount, step = iw / n, track = y + 120, emblem = std::min(36, step - 4);
-	// Too narrow for every rank's name: only the one of the rewards is written, wider, under its emblem.
-	const bool allNames = step >= 56;
-	const LeagueTier named = today.tier != LeagueTier::None ? today.tier : static_cast<LeagueTier>(1);
-	p.Fill(ix + step / 2, track, step * (n - 1), 2, pal::lineStrong);
-	if (mine != LeagueTier::None) p.Fill(ix + step / 2, track, step * (static_cast<int>(mine) - 1), 2, Ink(mine));
-	for (int i = 0; i < n; i++) {
-		const LeagueTier t = static_cast<LeagueTier>(i + 1);
-		const int cx = ix + step * i + step / 2;
-		const bool lit = mine != LeagueTier::None && static_cast<int>(t) <= static_cast<int>(mine);
-		DrawLeagueEmblem(p, cx - emblem / 2, y + 74 + (36 - emblem) / 2, emblem, t, lit ? 255 : 110);
-		p.Fill(cx - 6, track - 5, 12, 12, t == mine ? pal::bg : lit ? Ink(t) : pal::hairline);
-		if (t == mine) p.Frame(cx - 6, track - 5, 12, 12, Ink(t));
-		Display(p, step >= 70 ? 16 : 14);
-		if (!allNames && t != named) continue;
-		const int nameW = allNames ? step : std::min(iw, 4 * step), nameX = std::max(ix, std::min(ix + iw - nameW, cx - nameW / 2));
-		p.TextCaps(nameX, y + 130, nameW, 18, LeagueTierName(t), lit || t == mine ? Ink(t) : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-			0);
-	}
-
-	// What today's standing gives: from 10 games and 5 wins the vexillum, from 25 games and 12 wins the frame and the title too.
-	const int boxY = y + 156, boxH = 122, slotW = (iw - 16) / 3;
-	p.Fill(ix, boxY, iw, boxH, pal::raised);
-	p.Frame(ix, boxY, iw, boxH, pal::hairline);
-	LeagueFrame frame;
-	frame.season = season;
-	frame.tier = today.tier;
-	frame.seasonName = v.seasonLoaded ? LeagueSeasonName(v.season, v.lang) : std::string();
-	// The test season's frame and title keep the rank: only its vexillum is the Founder's.
-	frame.founder = false;
-	const int sy = boxY + 8;
-	DrawLeagueBadge(p, ix + (slotW - 60) / 2, sy, 60, LeagueVexillumBadge(today.tier, today.founder, season));
-	const bool vexillum = today.vexillum && !today.placing;
-	PaintRewardSlot(p, ix, sy, slotW, today.founder ? Tr("The Founder's vexillum") : Tr("Vexillum"),
-		vexillum ? Tr("next to your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueVexillumGames), std::to_string(kLeagueVexillumWins)}), vexillum);
-	const int fx = ix + slotW + 8;
-	PaintFramedAvatar(p, fx + (slotW - 56) / 2, sy, 56, SteamOwnId(), st.player, frame);
-	const bool framed = today.frame && !today.placing;
-	PaintRewardSlot(p, fx, sy, slotW, Tr("Avatar frame"), framed ? Tr("around your avatar") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}),
-		framed);
-	const int tx = fx + slotW + 8;
-	// The name over its title; a title too long for one line takes the name's place, on two lines.
-	p.Font(3);
-	const std::string title = today.placing ? TrFmt("Title of Season %s", {LeagueRoman(season)}) : LeagueTitleLabel(frame);
-	p.raw = true;
-	const bool twoLines = p.TextWidth(title) > slotW - 12;
-	p.raw = false;
-	if (twoLines) RawText(p, tx + 6, sy + 12, slotW - 12, 40, title, LeagueFrameInk(frame), DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
-	else {
-		Body(p, 15);
-		RawText(p, tx + 6, sy + 6, slotW - 12, 24, st.player, pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Font(3);
-		RawText(p, tx + 6, sy + 32, slotW - 12, 20, title, LeagueFrameInk(frame), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	}
-	PaintRewardSlot(p, tx, sy, slotW, Tr("Season title"), framed ? Tr("under your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}), framed);
-	p.Fill(ix + slotW + 4, boxY + 12, 1, boxH - 24, pal::hairline);
-	p.Fill(tx - 4, boxY + 12, 1, boxH - 24, pal::hairline);
-
 	// How far the next rank is: the rewards go up with it.
 	std::string next;
 	COLORREF ink = pal::caption;
@@ -991,6 +939,74 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 		next = TrFmt("%s Glory to %s", {std::to_string(today.gloryToNext), Tr(LeagueTierName(today.nextTier))});
 		ink = pal::textDim;
 	}
+
+	// A taller card than the least one, and the line of the next rank when there is none, make the emblems and the pictures bigger.
+	const int n = kLeagueTierCount, step = iw / n;
+	int extra = std::max(0, cardH - kRewardsMinH) + 18 + (next.empty() ? 10 : 0);
+	const int emblem = std::max(std::min(36, step - 4), std::min({56, step - 6, 36 + extra / 3}));
+	extra = std::max(0, extra - std::max(0, emblem - 36));
+	const int emblemY = y + 56, track = emblemY + emblem + 10;
+
+	// The ranks, lit up to the one of the rewards.
+	const LeagueTier mine = today.tier;
+	// Too narrow for every rank's name: only the one of the rewards is written, wider, under its emblem.
+	const bool allNames = step >= 56;
+	const LeagueTier named = today.tier != LeagueTier::None ? today.tier : static_cast<LeagueTier>(1);
+	p.Fill(ix + step / 2, track, step * (n - 1), 2, pal::lineStrong);
+	if (mine != LeagueTier::None) p.Fill(ix + step / 2, track, step * (static_cast<int>(mine) - 1), 2, Ink(mine));
+	for (int i = 0; i < n; i++) {
+		const LeagueTier t = static_cast<LeagueTier>(i + 1);
+		const int cx = ix + step * i + step / 2;
+		const bool lit = mine != LeagueTier::None && static_cast<int>(t) <= static_cast<int>(mine);
+		DrawLeagueEmblem(p, cx - emblem / 2, emblemY + std::max(0, 36 - emblem) / 2, emblem, t, lit ? 255 : 110);
+		p.Fill(cx - 6, track - 5, 12, 12, t == mine ? pal::bg : lit ? Ink(t) : pal::hairline);
+		if (t == mine) p.Frame(cx - 6, track - 5, 12, 12, Ink(t));
+		Display(p, step >= 70 ? 16 : 14);
+		if (!allNames && t != named) continue;
+		const int nameW = allNames ? step : std::min(iw, 4 * step), nameX = std::max(ix, std::min(ix + iw - nameW, cx - nameW / 2));
+		p.TextCaps(nameX, track + 10, nameW, 18, LeagueTierName(t), lit || t == mine ? Ink(t) : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+			0);
+	}
+
+	// What today's standing gives: from 10 games and 5 wins the vexillum, from 25 games and 12 wins the frame and the title too.
+	const int boxY = track + 36, boxH = 122 + extra, slotW = (iw - 16) / 3;
+	const int pic = std::max(60, std::min({60 + extra / 2, 104, slotW - 40})), lift = (pic - 60) / 2;
+	p.Fill(ix, boxY, iw, boxH, pal::raised);
+	p.Frame(ix, boxY, iw, boxH, pal::hairline);
+	LeagueFrame frame;
+	frame.season = season;
+	frame.tier = today.tier;
+	frame.seasonName = v.seasonLoaded ? LeagueSeasonName(v.season, v.lang) : std::string();
+	// The test season's frame and title keep the rank: only its vexillum is the Founder's.
+	frame.founder = false;
+	const int sy = boxY + std::max(8, (boxH - pic - 55) / 2);
+	DrawLeagueBadge(p, ix + (slotW - pic) / 2, sy, pic, LeagueVexillumBadge(today.tier, today.founder, season));
+	const bool vexillum = today.vexillum && !today.placing;
+	PaintRewardSlot(p, ix, sy, slotW, pic, today.founder ? Tr("The Founder's vexillum") : Tr("Vexillum"),
+		vexillum ? Tr("next to your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueVexillumGames), std::to_string(kLeagueVexillumWins)}), vexillum);
+	const int fx = ix + slotW + 8;
+	PaintFramedAvatar(p, fx + (slotW - pic + 4) / 2, sy, pic - 4, SteamOwnId(), st.player, frame);
+	const bool framed = today.frame && !today.placing;
+	PaintRewardSlot(p, fx, sy, slotW, pic, Tr("Avatar frame"), framed ? Tr("around your avatar") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}),
+		framed);
+	const int tx = fx + slotW + 8;
+	// The name over its title; a title too long for one line takes the name's place, on two lines.
+	p.Font(3);
+	const std::string title = today.placing ? TrFmt("Title of Season %s", {LeagueRoman(season)}) : LeagueTitleLabel(frame);
+	p.raw = true;
+	const bool twoLines = p.TextWidth(title) > slotW - 12;
+	p.raw = false;
+	if (twoLines) RawText(p, tx + 6, sy + lift + 12, slotW - 12, 40, title, LeagueFrameInk(frame), DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+	else {
+		Body(p, 15);
+		RawText(p, tx + 6, sy + lift + 6, slotW - 12, 24, st.player, pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Font(3);
+		RawText(p, tx + 6, sy + lift + 32, slotW - 12, 20, title, LeagueFrameInk(frame), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	}
+	PaintRewardSlot(p, tx, sy, slotW, pic, Tr("Season title"), framed ? Tr("under your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}), framed);
+	p.Fill(ix + slotW + 4, boxY + 12, 1, boxH - 24, pal::hairline);
+	p.Fill(tx - 4, boxY + 12, 1, boxH - 24, pal::hairline);
+
 	p.Font(3);
 	RawText(p, ix, boxY + boxH + 6, iw, 22, next, ink);
 }
@@ -1030,24 +1046,18 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 		p.Font(0);
 		RawText(p, ix + iw - wlW, ry, wlW, rowH, std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses), pal::caption);
 	};
-	if (!v.boardLoaded && v.boardFailed) {
-		p.Font(0);
-		p.TextWrapped(ix, y + 84, iw, 60, "Couldn't reach the league server. Check your connection and try again.", pal::caption);
-	}
+	if (!v.boardLoaded && v.boardFailed) PaintHubEmpty(p, x, y + 79, w, cardH - 79 - 60, "No connection to the league.");
 	else if (!v.boardLoaded) {
-		PaintSkeletonRows(p, ix, y + 80, iw, rowH, std::max(1, std::min(10, (cardH - 82 - 64) / rowH)),
+		PaintSkeletonRows(p, ix, y + 82, iw, rowH, std::max(1, std::min(kLeagueHubRows, (cardH - 82 - 64) / rowH)),
 			{{ix, 40}, {ix + 40, nameW}, {ix + 40 + nameW + 16, glW}, {ix + iw - wlW, wlW}});
 	}
-	else if (v.top.rows.empty()) {
-		p.Font(0);
-		p.TextWrapped(ix, y + 96, iw, 60, "Nobody ranked yet.", pal::caption);
-	}
+	else if (v.top.rows.empty()) PaintHubEmpty(p, x, y + 79, w, cardH - 79 - 60, "Nobody ranked yet.");
 	bool listed = false;
-	// The first ten, fewer on a short screen: the player's own row and the button keep their room under them.
+	// As many as the card holds (the server sends kLeagueHubRows), fewer on a short screen: the player's own row and the button keep their room under them.
 	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
 	const int room = cardH - 82 - 64;
-	int shown = std::min(10, room / rowH);
-	if (mine && mine->position > shown) shown = std::min(10, (room - 78) / rowH);
+	int shown = std::min(kLeagueHubRows, room / rowH);
+	if (mine && mine->position > shown) shown = std::min(kLeagueHubRows, (room - 78) / rowH);
 	// Under the duo's panel of a short screen the card is short: fewer rows before the player's own.
 	shown = std::max(mine && mine->position > 3 ? 1 : 3, shown);
 	for (size_t i = 0; i < v.top.rows.size() && i < static_cast<size_t>(shown); i++) {
@@ -1064,7 +1074,7 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 		p.AddHit(x + 1, ry, w - 2, rowH, kRankedAct, kRkProfileTop + static_cast<int>(i));
 		row(r, ry, you);
 	}
-	// The player's own row stays pinned under the first ten.
+	// The player's own row stays pinned under the first ones.
 	const int pinY = y + 82 + shown * rowH + 28;
 	if (mine && !listed) {
 		p.Font(0);
@@ -1375,7 +1385,7 @@ void PaintBoard(Painter &p, const State &st)
 	const RankedBoardFrame frame = RankedBoardFrameFor(st.viewW, st.viewH);
 	const int detailW = frame.detailW, tableW = frame.tableW;
 	const LeagueBoard &b = v.page;
-	const int rows = RankedBoardRowsFor(st.viewW, st.viewH);
+	const int rows = RankedBoardRowsFor(st);
 	const int pages = std::max(1, (b.total + rows - 1) / rows), page = b.offset / rows + 1;
 	const bool defaultView = DefaultBoard(st);
 
@@ -1529,7 +1539,7 @@ void PaintBoard(Painter &p, const State &st)
 		const std::string text = !q.name.empty() ? TrFmt("Nobody called \"%s\" is on this leaderboard.", {q.name})
 			: q.friends								 ? Tr("None of your Steam friends is ranked in this season yet.")
 			: q.season >= 0							 ? Tr("Nobody was ranked in this season.")
-													 : Tr("Nobody has finished their placement games yet. Be the first on the leaderboard.");
+													 : Tr("Nobody ranked yet.");
 		p.Font(0);
 		p.raw = true;
 		p.TextWrapped(m + 24, ry + 18, tableW - 48, 60, text, pal::caption);
@@ -1802,8 +1812,7 @@ void PaintHistory(Painter &p, const State &st)
 		return;
 	}
 	if (v.history.games.empty()) {
-		p.Font(0);
-		p.TextWrapped(m + 24, ry + 18, inner - 48, 60, "Your ranked games will show here, with the Glory each one gave.", pal::caption);
+		PaintHubEmpty(p, m, ry, inner, 240, "No games yet.");
 		return;
 	}
 	std::vector<uint64_t> ids;

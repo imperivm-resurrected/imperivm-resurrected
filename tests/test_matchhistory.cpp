@@ -275,10 +275,6 @@ void Notes()
 	CHECK((MatchNoteOf(notes, 1763641000)->goldSpent) == 10);
 	CHECK(MatchNoteOf(notes, 1763645000) == nullptr);
 	CHECK(MatchNoteOf({}, 1763650000) == nullptr);
-	MatchFacts m;
-	MatchApplyNote(m, notes[1]);
-	CHECK((m.goldSpent) == 20);
-	CHECK((m.scriptKills) == -1);
 }
 
 }

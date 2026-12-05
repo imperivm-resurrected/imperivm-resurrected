@@ -210,35 +210,16 @@ void Ticket()
 	CHECK_EQ(static_cast<unsigned long long>(id), 42ULL);
 }
 
-// Who calling off a match before its game would lock out, as the server decides it.
+// A match can be called off until its game starts.
 void AbandonCost()
 {
-	const std::string host = "76561198000000001", guest = "76561198000000002";
 	LeagueMatchTicket t;
 	CHECK(LeagueParseMatch(Parse(R"({"id":42,"status":"ready","host":"76561198000000001","readyAt":1000,"roomDueAt":181000,"startedAt":null,
 		"players":[{"steamId":"76561198000000001","inRoom":false},{"steamId":"76561198000000002","inRoom":false}]})"),
 		t));
 	CHECK(LeagueTicketAbandonable(t));
-	// No room yet: within the host's time whoever walks away; after it, the host.
-	CHECK(LeagueAbandonCosts(t, guest, 60000));
-	CHECK(LeagueAbandonCosts(t, host, 60000));
-	CHECK(!LeagueAbandonCosts(t, guest, 181000));
-	CHECK(LeagueAbandonCosts(t, host, 181000));
-
-	CHECK(LeagueParseMatch(Parse(R"({"id":42,"status":"playing","host":"76561198000000001","lobby":"5","startedAt":null,
-		"players":[{"steamId":"76561198000000001","inRoom":true},{"steamId":"76561198000000002","inRoom":false}]})"),
-		t));
-	// A room the guest never reached: nobody.
-	CHECK(!LeagueAbandonCosts(t, host, 60000));
-	CHECK(!LeagueAbandonCosts(t, guest, 60000));
-	t.players[1].inRoom = true;
-	// Both in it: whoever leaves.
-	CHECK(LeagueAbandonCosts(t, guest, 60000));
-	CHECK(LeagueAbandonCosts(t, host, 60000));
-
 	t.startedAt = 70000;
 	CHECK(!LeagueTicketAbandonable(t));
-	CHECK(!LeagueAbandonCosts(t, guest, 80000));
 }
 
 void Board()

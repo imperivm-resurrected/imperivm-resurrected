@@ -271,7 +271,7 @@ void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 	const int shown = PaintLeagueShowcase(p, x, y + 44, w, 56, v.me, v.pub.on ? -1 : kActLeagueBadge, v.mouseX, v.mouseY);
 	p.Font(3);
 	if (!shown && !v.pub.on) {
-		const char *text = "What you win in each season stays here. Play 10 ranked games in a season and win 5 to earn its vexillum.";
+		const char *text = "No rewards yet.";
 		p.TextWrapped(x, y + 46, w, 58, text, kMuted);
 		return;
 	}
@@ -582,7 +582,6 @@ void PaintLeagueRank(Painter &p, const View &v, const char *title, const LeagueR
 				p.Frame(tx + i * (box + gap), by + 84, box, 10, pal::hairline);
 			}
 		}
-		if (labels && !pub) PaintRankCaption(p, tx, by + 102, tw, captionRoom, "Your first five games place you, at most in Centurion I.");
 	}
 	else {
 		std::string line = TrFmt("%s Glory", {Grouped(static_cast<uint64_t>(std::max(0, rk.glory)))});
@@ -597,11 +596,7 @@ void PaintLeagueRank(Painter &p, const View &v, const char *title, const LeagueR
 		}
 		if (labels) {
 			p.Font(3);
-			if (elite || !gp.capped) {
-				if (!pub) PaintRankCaption(p, tx, by + 102, tw, captionRoom,
-					elite ? "Elite rank: it goes by your place in the leaderboard." : "Top division: climb the leaderboard to the elite.");
-			}
-			else {
+			if (!elite && gp.capped) {
 				const std::string into = std::to_string(gp.into) + " / 100 " + Tr("Glory");
 				const int intoW = std::min(tw / 2, RawWidth(p, into) + 4);
 				TextAsIs(p, tx, by + 102, intoW, 22, into, pal::caption);
@@ -776,7 +771,7 @@ void PaintLeagueSeasons(Painter &p, const View &v, int x, int y, int w, int h)
 	}
 	if (v.me.rewards.empty()) {
 		p.Font(3);
-		p.TextWrapped(ix, listY + 6, iw, 64, "What you win in each season stays here. Play 10 ranked games in a season to win its vexillum.", kMuted);
+		p.TextWrapped(ix, listY + 6, iw, 64, "No rewards yet.", kMuted);
 		return;
 	}
 	const int count = static_cast<int>(v.me.rewards.size());
@@ -812,7 +807,7 @@ void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f, Ti
 		PaintSectionLabel(p, ix, top + 16, iw, 22, "League");
 		p.Font(0);
 		p.TextWrapped(ix, top + 54, iw, 80,
-			"Link your Steam account to the Imperivm Resurrected league. From then on every online game you play is recorded, and ranked play will use it.",
+			"Link your Steam account to play ranked and tournaments.",
 			pal::textDim);
 		PaintSteamButton(p, ix, top + h - 72, 300, 48, "Link with Steam", kActLeague, 0, v.mouseX, v.mouseY, true, true);
 		return;
@@ -863,7 +858,7 @@ void PaintSummary(Painter &p, const View &v, const Card &c, int x, int y, int w,
 	const std::string army = ok && s.largestArmy ? TrFmt("%s units", {Grouped(s.largestArmy)}) : std::string(kDash);
 	const SummaryRows rows = v.pub.on ? PublicSummaryRows(v)
 									  : SummaryRows{
-											{"Skirmish", ok ? GamesAndWins(s.singleGames, s.singleWins) : std::string(kDash)},
+											{"Single player", ok ? GamesAndWins(s.singleGames, s.singleWins) : std::string(kDash)},
 											{"Multiplayer", ok ? GamesAndWins(s.multiGames, s.multiWins) : std::string(kDash)},
 											{"Favourite civilization", civ},
 											{"Favourite unit", ok && !c.favoriteUnit.empty() ? c.favoriteUnit : std::string(kDash)},
@@ -956,7 +951,7 @@ std::string ModeText(const GameRow &g)
 {
 	if (g.league == kMatchLeague) return Tr("Ranked");
 	if (g.league == kMatchCup) return Tr("Tournament");
-	return Tr(g.multi ? "Multiplayer" : "Skirmish");
+	return Tr(g.multi ? "Multiplayer" : "Single player");
 }
 
 std::vector<MatchFacts> FactsOfCard(const Card &c)
@@ -1055,7 +1050,7 @@ void PaintEvolution(Painter &p, const View &v, const Card &c, const Box &b, Tip 
 		return;
 	}
 	// The mode follows the title, the metrics take the row under it and the range goes under the plot.
-	static const char *const kModeLabels[] = {"All games", "Skirmish", "Multiplayer", "Ranked", "Tournament"};
+	static const char *const kModeLabels[] = {"All games", "Single player", "Multiplayer", "Ranked", "Tournament"};
 	const std::vector<int> modeArgs = ChartModes(v), metricArgs = ChartMetrics(v);
 	std::vector<std::string> modes, metrics;
 	for (int m : modeArgs) modes.push_back(Tr(kModeLabels[m]));
@@ -1266,8 +1261,6 @@ void PaintHistory(Painter &p, const View &v, const Card &c, const Box &b, Tip &t
 		p.Font(0);
 		p.Text(x0, ty, gm.inner, 26, c.readable ? "No games recorded yet." : kDash, pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		if (v.pub.on) return;
-		p.Font(3);
-		p.Text(x0 + 20, ty + 34, gm.inner - 40, 66, "Finish a skirmish or a multiplayer game and it will show here.", pal::textDim, DT_CENTER | DT_TOP | DT_WORDBREAK);
 		return;
 	}
 	const std::vector<std::string> outcomes = Translated({"All games", "Victories", "Defeats"});
@@ -1786,7 +1779,7 @@ void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h, Tip 
 		const bool placing = !rk.present || rk.placementLeft > 0;
 		p.Font(3);
 		p.TextWrapped(ix, y + 60, iw, std::max(0, h - 76),
-			placing && !v.pub.on ? "Once your placement games are over, your Glory after each ranked game of the season shows here." : "No ranked games this season yet.", kMuted);
+			"No ranked games this season yet.", kMuted);
 		return;
 	}
 	// A queue stays hidden only while the other one shows.

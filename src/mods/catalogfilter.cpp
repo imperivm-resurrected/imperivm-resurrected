@@ -172,11 +172,6 @@ bool ParseVersus(const std::string &word, int &total)
 }
 }
 
-const char *CatalogCategoryName(int category)
-{
-	return category >= 0 && category < kCatCount ? kCategories[category].name : "";
-}
-
 const char *CatalogCategoryLabel(int category)
 {
 	return category >= 0 && category < kCatCount ? kCategories[category].label : "";

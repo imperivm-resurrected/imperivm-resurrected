@@ -76,38 +76,6 @@ void PersistBackground(const uint32_t *buf, int w, int h)
 	fclose(fp);
 }
 
-bool LoadPersistedBackground(int w, int h)
-{
-	FILE *fp = nullptr;
-	if (fopen_s(&fp, BackgroundCachePath().c_str(), "rb") != 0 || !fp) return false;
-	unsigned char head[54] = {};
-	bool ok = fread(head, 1, 54, fp) == 54 && head[0] == 'B' && head[1] == 'M' && *reinterpret_cast<unsigned short *>(head + 28) == 24;
-	const int sw = ok ? *reinterpret_cast<int *>(head + 18) : 0, sh = ok ? *reinterpret_cast<int *>(head + 22) : 0;
-	ok = ok && sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192;
-	if (!ok) {
-		fclose(fp);
-		return false;
-	}
-	const int stride = (sw * 3 + 3) & ~3;
-	std::vector<unsigned char> raw(static_cast<size_t>(stride) * sh);
-	ok = fread(raw.data(), 1, raw.size(), fp) == raw.size();
-	fclose(fp);
-	if (!ok) return false;
-	g_bg.resize(static_cast<size_t>(w) * h);
-	for (int y = 0; y < h; y++) {
-		const int sy = sh - 1 - std::min(sh - 1, y * sh / h);
-		for (int x = 0; x < w; x++) {
-			const unsigned char *px = &raw[static_cast<size_t>(sy) * stride + static_cast<size_t>(std::min(sw - 1, x * sw / w)) * 3];
-			const uint32_t c = (static_cast<uint32_t>(px[2]) << 16) | (static_cast<uint32_t>(px[1]) << 8) | px[0];
-			g_bg[static_cast<size_t>(y) * w + x] = 0xff000000u | ((c >> 1) & 0x7f7f7f);
-		}
-	}
-	g_bgW = w;
-	g_bgH = h;
-	g_bgTime = GetTickCount();
-	return true;
-}
-
 void SaveBackground(const uint32_t *buf, int w, int h, bool darkened)
 {
 	if (g_bgW == w && g_bgH == h && GetTickCount() - g_bgTime < 300) return;

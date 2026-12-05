@@ -137,7 +137,6 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	PaintGlassCard(p, x, y, w, h);
-	p.Fill(x, y, 4, h, pal::red);
 	const int logoW = 150, rightW = std::min(330, w / 3), pad = 32;
 	PaintIsotype(p, x + pad + logoW / 2, y + h / 2 - 18, std::min(120, h - 90), 255);
 	if (!t) {
@@ -145,8 +144,6 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 		PaintCaps(p, tx, y + 40, w - tx + x - pad, 20, "Official cups", pal::redText);
 		UseDisplay(p, 46);
 		p.TextCaps(tx, y + 66, w - tx + x - pad, 56, "No cup open right now", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
-		p.Font(0);
-		p.TextWrapped(tx, y + 132, w - tx + x - pad, 60, "The official cups are announced on Discord and open here for sign-up a few days before.", pal::textDim);
 		return;
 	}
 	const int tagW = TagWidth(p, t->official ? "Official" : "Community");
@@ -168,7 +165,7 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 	if (t->official) {
 		DrawLeaguePhalera(p, tx, ly, 22, LeagueMetal::Gold);
 		p.Font(0);
-		p.Text(tx + 32, ly - 1, tw - 32, 24, "Gold, silver and bronze phalerae for the podium: wear yours next to your name", pal::textDim,
+		p.Text(tx + 32, ly - 1, tw - 32, 24, "Phalerae for the podium", pal::textDim,
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 
@@ -394,7 +391,7 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 		const TourneySummary &t = *rows[i];
 		const int ry = top + rowY[i] - scroll;
 		if (startsGroup(i) && ry > top && ry - groupH < top + viewH) {
-			static const char *const kGroups[] = {"Sign-up open", "Live \xC2\xB7 under way"};
+			static const char *const kGroups[] = {"Sign-up open", "Live"};
 			const int group = groupOf(t), gy = ry - groupH;
 			p.Fill(x + 1, gy, w - 2, 1, pal::hairline);
 			p.Font(4);

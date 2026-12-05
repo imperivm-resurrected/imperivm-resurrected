@@ -364,7 +364,7 @@ void Mastery()
 	m.levelWins = 3;
 	m.nextWins = 10;
 	CHECK(LeagueMasteryProgress(m) > 0.42f && LeagueMasteryProgress(m) < 0.43f);
-	CHECK_EQ(std::string(LeagueMasteryName(0)), std::string("Tiro"));
+	CHECK_EQ(std::string(LeagueMasteryName(0)), std::string("Novice"));
 	CHECK_EQ(std::string(LeagueMasteryName(4)), std::string("Master"));
 	CHECK_EQ(std::string(LeagueMasteryName(9)), std::string("Master"));
 

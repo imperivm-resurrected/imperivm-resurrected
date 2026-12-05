@@ -413,15 +413,6 @@ int HelpResolve(const HelpDoc &doc, int from, const std::string &link)
 	return -1;
 }
 
-std::string HelpPath(const HelpDoc &doc, int topic)
-{
-	std::string path;
-	for (int t = topic, depth = 0; t >= 0 && t < static_cast<int>(doc.topics.size()) && depth < kMaxDepth; t = doc.topics[t].parent, depth++) {
-		path = "/" + doc.topics[t].id + path;
-	}
-	return path;
-}
-
 HelpIndex BuildHelpIndex(const HelpDoc &doc)
 {
 	HelpIndex x;

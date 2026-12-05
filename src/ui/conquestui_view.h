@@ -49,7 +49,7 @@ struct Box {
 
 struct Layout {
 	ui::ScreenLayout head;
-	Box path, mapCard, map, legend, hint, column, territory, desc, bonus, difficulty, main, second;
+	Box path, mapCard, map, legend, column, territory, desc, bonus, difficulty, main, second;
 	bool legendBeside = false;
 };
 
@@ -86,7 +86,6 @@ inline Layout LayoutFor(int w, int h, int picW, int picH)
 	if (l.legendBeside) {
 		const int sideX = l.mapCard.Right() + kGap, sideW = std::min(kSideMax, m + leftW - sideX);
 		l.legend = {sideX, areaTop, sideW, kLegendH};
-		l.hint = {sideX, l.legend.Bottom() + kRowGap, sideW, std::min(l.mapCard.Bottom(), bottom) - l.legend.Bottom() - kRowGap};
 	}
 	else {
 		l.legend = {m, l.mapCard.Bottom() + kRowGap, l.mapCard.w, kLegendRowH};

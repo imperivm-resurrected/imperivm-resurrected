@@ -320,13 +320,6 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 }
 }
 
-ModIssues ModsIssuesFor(const ModProfile &p, const std::string &folder)
-{
-	const std::vector<ModInfo> all = ModsList();
-	ClashCache cache{p, all};
-	return IssuesOf(p, all, folder, cache);
-}
-
 std::map<std::string, ModIssues> ModsIssuesForAll(const ModProfile &p)
 {
 	const std::vector<ModInfo> all = ModsList();

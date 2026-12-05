@@ -94,7 +94,7 @@ void PaintShareCard(Painter &p, const State &st, const PanelLayout &l)
 	p.Button(dx + dw - 40, y + 2, 40, 36, "\xE2\x9C\x95", kShareClose, 0, mx, my, true, false, 0);
 	y += 42;
 	p.Font(3);
-	y += p.TextWrapped(dx, y, dw, 44, "The same packs, in the same order and with your file choices, in one code.", pal::textDim) + 18;
+	y += 8;
 
 	PaintSectionLabel(p, dx, y, dw, 22, TrFmt("Your profile \"%s\"", {ModsProfileLabel(st.profile.name)}));
 	y += 30;
@@ -192,7 +192,6 @@ void PaintShareCard(Painter &p, const State &st, const PanelLayout &l)
 	}
 	p.Fill(dx + boxPad, boxBottom - 40, iw, 1, pal::hairline);
 	p.Font(3);
-	p.Text(dx + boxPad, boxBottom - 38, iw, 36, "It is made as a new profile; yours does not change.", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 	const int cancelW = 150;
 	p.Button(dx, btnY, cancelW, btnH, "Cancel", kImportClear, 0, mx, my, true, false, 0);

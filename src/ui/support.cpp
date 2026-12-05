@@ -319,8 +319,7 @@ void SupportDrawPanel(uint32_t *buf, int w, int h)
 
 	if (tab == 0) {
 		p.Font(3);
-		p.TextWrapped(x, y, w2, 40, "Imperivm Resurrected is free. If you like it, you can help keep it going.", pal::textDim);
-		y += 44;
+			y += 44;
 		// The top three as a teaser: a click goes to the whole roll.
 		if (!roll.empty()) {
 			// As on the podium: the first in the middle and a little bigger.
@@ -444,8 +443,7 @@ void SupportDrawPanel(uint32_t *buf, int w, int h)
 			}
 			else if (rows <= 0) {
 				p.Font(3);
-				p.Text(x, y, w2, 30, "Only three patrons so far: there is room for yours.", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			}
+						}
 		}
 		p.Button(x, H - 60, 220, 38, "See it on the website", kWholeRoll, 0, mx, my, true, false);
 		std::lock_guard<std::mutex> lock(g_lock);
