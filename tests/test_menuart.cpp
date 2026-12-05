@@ -208,7 +208,26 @@ static void MenuShell()
 	CHECK(IsMenuShellFile("menuini/menuback_scrolling.ini"));
 	CHECK(IsMenuShellFile("CurrentLang/MenuBackground.bmp"));
 	CHECK(IsMenuShellFile("currentlang/menubackgroundimperivm.bmp"));
+	// The pictures a patch or a language can point the screen at, wherever they live.
+	CHECK(IsMenuShellFile("UI/MENU/MENUBACKGROUND.BMP"));
+	CHECK(IsMenuShellFile("ui/menu/logo.bmp"));
+	CHECK(IsMenuShellFile("gameres/menu/menubackground.bmp"));
+	CHECK(IsMenuShellFile("menures/logo.bmp"));
+	CHECK(IsMenuShellFile("currentlang/logo.bmp"));
+	CHECK(IsMenuShellFile("currentlang/menu_16_9.bmp"));
+	CHECK(IsMenuShellFile("CurrentLang\\Menu_4_3.bmp"));
+	CHECK(IsMenuShellFile("local/english/menubackground.bmp"));
+	CHECK(IsMenuShellFile("Local\\Spanish\\logo.bmp"));
+	CHECK(IsMenuShellFile("local/french/menu_16_9.bmp"));
 	// The other menus, their pieces and the pack's texts stay the pack's.
+	CHECK(!IsMenuShellFile("ui/menu/adventuredefault.bmp"));
+	CHECK(!IsMenuShellFile("ui/menu/frame.bmp"));
+	CHECK(!IsMenuShellFile("maps/menu/menubackground.bmp"));
+	CHECK(!IsMenuShellFile("ui/menubackground.bmp"));
+	CHECK(!IsMenuShellFile("local/english/help.xml"));
+	CHECK(!IsMenuShellFile("local/english/tips.xml"));
+	CHECK(!IsMenuShellFile("currentlang/conquestdefault.bmp"));
+	CHECK(!IsMenuShellFile("menuini/gameoptions.ini"));
 	CHECK(!IsMenuShellFile("menuini/mpmenu.ini"));
 	CHECK(!IsMenuShellFile("menuini/template.ini"));
 	CHECK(!IsMenuShellFile("ui/menu/button.bmp"));

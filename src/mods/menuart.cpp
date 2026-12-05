@@ -10,7 +10,9 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <string>
 #include <utility>
+#include <vector>
 #include "mods/modtext.h"
 
 namespace {
@@ -391,16 +393,29 @@ bool IsMenuShellFile(const std::string &path)
 {
 	std::string p = path;
 	for (char &c : p) c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	const size_t slash = p.find_last_of('/');
-	if (slash == std::string::npos || slash == 0) return false;
-	const size_t dirStart = p.find_last_of('/', slash - 1);
-	const std::string dir = p.substr(dirStart == std::string::npos ? 0 : dirStart + 1, slash - (dirStart == std::string::npos ? 0 : dirStart + 1));
-	const std::string leaf = p.substr(slash + 1);
+	std::vector<std::string> parts;
+	for (size_t at = 0; at <= p.size();) {
+		size_t end = p.find('/', at);
+		if (end == std::string::npos) end = p.size();
+		parts.push_back(p.substr(at, end - at));
+		at = end + 1;
+	}
+	const size_t n = parts.size();
+	if (n < 2) return false;
+	const std::string &leaf = parts[n - 1], &dir = parts[n - 2];
+	const std::string up = n >= 3 ? parts[n - 3] : std::string();
 	auto is = [&](const char *start, const char *ext) {
-		const size_t n = strlen(start), e = strlen(ext);
-		return leaf.size() >= n + e && leaf.compare(0, n, start) == 0 && leaf.compare(leaf.size() - e, e, ext) == 0;
+		const size_t len = strlen(start), e = strlen(ext);
+		return leaf.size() >= len + e && leaf.compare(0, len, start) == 0 && leaf.compare(leaf.size() - e, e, ext) == 0;
 	};
-	if (dir == "menu" || dir == "menuini") return is("mainmenu", ".ini") || is("menuback", ".ini");
-	if (dir == "currentlang") return is("menubackground", ".bmp");
-	return false;
+	if (dir.empty()) return false;
+	if (dir == "menu" || dir == "menuini") {
+		if (is("mainmenu", ".ini") || is("menuback", ".ini")) return true;
+	}
+	// The pictures of the screen, wherever the game or a language looks for them: CurrentLang\, Local\<language>\, and the menu pictures' folder
+	// (ui\menu\, menures\, gameres\menu\). Not the buttons and frames there, which the other menus use.
+	const bool picture = is("menubackground", ".bmp") || is("logo", ".bmp") || leaf == "menu_16_9.bmp" || leaf == "menu_4_3.bmp";
+	if (!picture) return false;
+	if (dir == "currentlang" || up == "local") return true;
+	return (dir == "menu" && (up == "ui" || up == "gameres")) || dir == "menures";
 }
