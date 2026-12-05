@@ -163,6 +163,34 @@ Json SetupJson(const RoomSetup &s)
 	return j;
 }
 
+RoomSetup ParseRoomSetup(const Json &j)
+{
+	RoomSetup s;
+	s.name = j.GetString("name");
+	if (s.name.empty()) return {};
+	s.random = j.GetBool("random");
+	s.scenario = j.GetString("scenario");
+	s.rules = static_cast<unsigned>(j.GetInt64("rules"));
+	s.sites = static_cast<unsigned>(j.GetInt64("sites"));
+	const int speed = j.GetInt("speed", kRoomSpeedProfile);
+	s.speed = speed == -1 || (speed >= kRoomSpeedMin && speed <= kRoomSpeedMax) ? speed : kRoomSpeedProfile;
+	s.teamColors = j.GetBool("teamColors");
+	const Json *opts = j.Get("options");
+	for (size_t i = 0; opts && opts->type == Json::Array && i < opts->arr.size(); i++) {
+		const Json &o = opts->arr[i];
+		RoomSetupOption so;
+		so.id = static_cast<int>(o.GetInt64("id"));
+		const int on = o.GetFlag("on");
+		so.checkbox = on >= 0;
+		so.value = on == 1;
+		so.text = o.GetString("text");
+		so.key = o.GetString("key");
+		so.sel = o.GetInt("sel", -1);
+		if (so.id) s.options.push_back(so);
+	}
+	return s;
+}
+
 void WriteSetups(const std::vector<RoomSetup> &list)
 {
 	Json arr = Json::MakeArray();
@@ -184,29 +212,8 @@ std::vector<RoomSetup> ReadRoomSetups()
 	const Json *arr = root.Get("setups");
 	if (!arr || arr->type != Json::Array) return out;
 	for (const Json &j : arr->arr) {
-		RoomSetup s;
-		s.name = j.GetString("name");
+		RoomSetup s = ParseRoomSetup(j);
 		if (s.name.empty()) continue;
-		s.random = j.GetBool("random");
-		s.scenario = j.GetString("scenario");
-		s.rules = static_cast<unsigned>(j.GetInt64("rules"));
-		s.sites = static_cast<unsigned>(j.GetInt64("sites"));
-		const int speed = j.GetInt("speed", kRoomSpeedProfile);
-		s.speed = speed == -1 || (speed >= kRoomSpeedMin && speed <= kRoomSpeedMax) ? speed : kRoomSpeedProfile;
-		s.teamColors = j.GetBool("teamColors");
-		const Json *opts = j.Get("options");
-		for (size_t i = 0; opts && opts->type == Json::Array && i < opts->arr.size(); i++) {
-			const Json &o = opts->arr[i];
-			RoomSetupOption so;
-			so.id = static_cast<int>(o.GetInt64("id"));
-			const int on = o.GetFlag("on");
-			so.checkbox = on >= 0;
-			so.value = on == 1;
-			so.text = o.GetString("text");
-			so.key = o.GetString("key");
-			so.sel = o.GetInt("sel", -1);
-			if (so.id) s.options.push_back(so);
-		}
 		out.push_back(s);
 	}
 	return out;
@@ -239,7 +246,7 @@ int MatchRoomSetup(const State &st)
 	return -1;
 }
 
-void SaveRoomSetup(State &st, const std::string &name)
+static RoomSetup CurrentSetup(const State &st, const std::string &name)
 {
 	const GameRoomSnapshot &g = st.game;
 	RoomSetup s;
@@ -265,6 +272,25 @@ void SaveRoomSetup(State &st, const std::string &name)
 	s.sites = g.siteFlags & kSiteMask;
 	s.speed = g.gameSpeed;
 	s.teamColors = st.teamColors;
+	return s;
+}
+
+std::string EncodeHostSetup(const State &st)
+{
+	return SetupJson(CurrentSetup(st, st.room.info.name)).Dump();
+}
+
+bool DecodeHostSetup(const std::string &text, RoomSetup &setup)
+{
+	Json j;
+	if (!Json::Parse(text, j)) return false;
+	setup = ParseRoomSetup(j);
+	return !setup.name.empty();
+}
+
+void SaveRoomSetup(State &st, const std::string &name)
+{
+	const RoomSetup s = CurrentSetup(st, name);
 	bool replaced = false;
 	for (RoomSetup &old : st.setups) {
 		if (old.name != name) continue;

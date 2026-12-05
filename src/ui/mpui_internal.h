@@ -63,11 +63,11 @@ enum Action {
 	// The colour menu's own colour: open the wheel, drag on it or on its brightness, take it, go back to the twelve.
 	kGColorCustom, kGColorWheel, kGColorValue, kGColorUse, kGColorBack,
 	// The list's filter tabs: the filter is the argument.
-	kRoomFilter,
+	kRoomFilter, kBrowseRooms, kBackToRoom,
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
-	kGSpeedSlider,
+	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -332,6 +332,8 @@ struct State {
 	int setupDeleteAsk = -1;
 	std::string setupInput;
 	SetupApply setupApply;
+	std::vector<uint64_t> hostCandidates;
+	bool changingHost = false;
 	// The speed slider, while dragged and for a moment after it is let go (until the room has the new speed): its hit and its value.
 	bool speedDrag = false;
 	RECT speedRect = {};
@@ -513,6 +515,7 @@ struct State {
 	int dropKind = 0, dropIndex = 0, dropScroll = 0;
 	ScrollDrag dropBar;
 	int roomTab = 0;
+	bool browseRooms = false;
 	std::string roomNameInput;
 	RankedScreen ranked;
 	// The offer to link the account over Ranked or Tournaments: open now, and already made in this session.
@@ -521,6 +524,11 @@ struct State {
 	std::vector<std::string> tourneyDropItems;
 	int tourneyDropSel = -1;
 };
+
+inline bool BrowsingRooms(const State &st)
+{
+	return st.game.active && st.game.online && st.game.host && st.browseRooms;
+}
 
 extern std::mutex g_lock;
 extern State g_s;
@@ -890,6 +898,12 @@ void SaveRoomSetup(State &st, const std::string &name);
 void DeleteRoomSetup(State &st, const std::string &name);
 void StartRoomSetup(State &st, const RoomSetup &s);
 void StepRoomSetup(State &st, const GameRoomSnapshot &g);
+std::string EncodeHostSetup(const State &st);
+bool DecodeHostSetup(const std::string &text, RoomSetup &setup);
+bool CanTransferHost(const State &st);
+bool StepHostRoom(State &st, bool active);
+void PaintHostChoices(Painter &p, const State &st);
+void ChooseHost(State &st, int row);
 void PaintSetupPrompt(Painter &p, const State &st);
 void PaintSetupLoad(Painter &p, const State &st);
 extern std::vector<uint32_t> g_bg;

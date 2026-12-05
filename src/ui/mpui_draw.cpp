@@ -152,6 +152,7 @@ void MpUiObserveFrame(const uint32_t *buf, int w, int h)
 
 bool OverlayActive(const State &st)
 {
+	if (st.changingHost) return true;
 	if (st.game.active) return st.dropOpen || st.setupDialog || (st.game.picker && !SaveMapPicking(st));
 	return st.dropOpen || st.searching || st.connecting || st.passPrompt || st.syncConfirm || st.syncPhase || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
@@ -173,9 +174,11 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		g_s.loading = SteamLobbiesLoading();
 		g_s.lobbies = SteamLobbies();
 		// The rooms of the game's own local network, beside Steam's, while the list is on screen.
-		if (g_s.view == kViewList && !g_s.game.active) AddLanRooms(g_s.lobbies);
+		if ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) {
+			AddLanRooms(g_s.lobbies);
+			FollowSelectedRoom();
+		}
 		else LanBeaconStop();
-		if (g_s.view == kViewList && !g_s.game.active) FollowSelectedRoom();
 		g_s.room = SteamCurrentRoom();
 		if (g_s.room.id) g_s.lan = false;
 		else if (g_s.lan && GameRoomActive()) {
@@ -235,7 +238,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			}
 		}
 		if (g_s.ownKey.empty()) g_s.ownKey = SteamOwnGameplayKey();
-		if (g_s.view == kViewList && g_s.ready && !g_s.room.id && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
+		if (((g_s.view == kViewList && !g_s.room.id) || BrowsingRooms(g_s)) && g_s.ready && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
 			const std::vector<int> vis = Visible(g_s);
 			if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size()) && !g_s.lobbies[vis[g_s.selected]].lan) {
 				g_s.selectedPoll = GetTickCount();
@@ -268,7 +271,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			g_s.autoHost = false;
 			DoAction(kHostGame, 0);
 		}
-		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !RejoinBusy()) {
+		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !g_s.changingHost && g_s.room.transfer.key.empty() && !RejoinBusy()) {
 			if (!g_s.autoEntered && !g_s.connecting && !g_s.game.active && !g_s.syncPhase && !g_s.syncConfirm) {
 				g_s.autoEntered = true;
 				LogI("lobby", "the host created the game; joining alone");
@@ -316,7 +319,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		}
 		const std::string name = SteamOnlinePlayerName();
 		g_s.player = name.empty() ? "Player" : name;
-		if (g_s.ready && !g_s.room.id && GetTickCount() - g_s.lastRefresh > 15000) {
+		if (g_s.ready && (!g_s.room.id || BrowsingRooms(g_s)) && GetTickCount() - g_s.lastRefresh > 15000) {
 			g_s.lastRefresh = GetTickCount();
 			SteamRefreshLobbies();
 		}

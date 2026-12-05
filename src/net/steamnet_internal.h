@@ -38,7 +38,7 @@
 	X(SteamAPI_ISteamMatchmaking_JoinLobby) X(SteamAPI_ISteamMatchmaking_LeaveLobby)                       \
 	X(SteamAPI_ISteamMatchmaking_GetLobbyOwner) X(SteamAPI_ISteamMatchmaking_GetNumLobbyMembers)           \
 	X(SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex) X(SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit)  \
-	X(SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit)                                                      \
+	X(SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit) X(SteamAPI_ISteamMatchmaking_SetLobbyOwner)                                                      \
 	X(SteamAPI_ISteamMatchmaking_SendLobbyChatMsg) X(SteamAPI_ISteamMatchmaking_GetLobbyChatEntry)         \
 	X(SteamAPI_ISteamMatchmaking_SetLobbyJoinable) X(SteamAPI_ISteamMatchmaking_RequestLobbyData)           \
 	X(SteamAPI_ISteamMatchmaking_InviteUserToLobby) X(SteamAPI_ISteamMatchmaking_SetLobbyMemberData)         \
@@ -165,6 +165,8 @@ void ForgetArrival(uint64 member);
 void AssignNumbers();
 void RefreshOwnKey();
 void TakeOverHostData();
+OnlineHostTransfer ReadHostTransfer();
+void StepHostTransfer();
 void PublishPlayerList();
 extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;

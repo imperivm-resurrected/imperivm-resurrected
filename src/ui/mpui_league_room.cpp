@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/teamcolors.h"
 #include "core/log.h"
 #include "game/civs.h"
 #include "game/gamemodes.h"
@@ -229,6 +230,8 @@ LeagueSlotStep LeagueSlotKeepStep(LeagueSlotKeep &k, int race, int color, uint32
 	have.color = s.color;
 	have.own = CustomColorOf(g_s, g_s.game, slot);
 	for (int i = 0; i < 8; i++) have.colorTaken = have.colorTaken || (i != slot && g_s.game.slots[i].used && g_s.game.slots[i].color == color);
+	if (color >= 0 && color < 12 && IsReservedPlayerColor(g_s.game.colors[color])) color = -1;
+	if (IsReservedPlayerColor(rgb)) rgb = 0;
 	const LeagueSlotWanted want = LeagueSlotWants(k.tries, item, color, rgb, have);
 	if (!want.Any()) {
 		k.unreadied = false;

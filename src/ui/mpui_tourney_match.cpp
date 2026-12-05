@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/teamcolors.h"
 #include "core/tournament.h"
 #include "game/civs.h"
 #include "game/gameroom.h"
@@ -525,7 +526,10 @@ int MatchColor(Ui &u)
 		u.colorPick = GameRoomLoadSetting("TourneyColor", 0);
 		u.colorRgb = static_cast<uint32_t>(GameRoomLoadSetting("TourneyColorRgb", 0)) & 0xffffff;
 		if (u.colorPick != kOwnColor && (u.colorPick < 0 || u.colorPick >= 12)) u.colorPick = 0;
-		if (u.colorPick == kOwnColor && !u.colorRgb) u.colorPick = 0;
+		if (u.colorPick == kOwnColor && IsReservedPlayerColor(u.colorRgb)) {
+			u.colorPick = 0;
+			u.colorRgb = 0;
+		}
 	}
 	return u.colorPick;
 }
@@ -537,7 +541,7 @@ COLORREF MatchColorRef(const Ui &u)
 	if (pick < 0 || pick >= 12) return CLR_INVALID;
 	uint32_t palette[12] = {};
 	GameRoomPalette(palette);
-	if (!palette[pick]) return CLR_INVALID;
+	if (IsReservedPlayerColor(palette[pick])) return CLR_INVALID;
 	return RGB((palette[pick] >> 16) & 255, (palette[pick] >> 8) & 255, palette[pick] & 255);
 }
 
@@ -561,9 +565,15 @@ void PaintMatchColorMenu(Painter &p, const State &st, const Ui &u)
 		const int sy = y + pad + colorwheel::kWheel + 10;
 		p.Fill(x + pad, sy, colorwheel::kWidth, 28, colorwheel::Ref(st.colorTry));
 		p.Frame(x + pad, sy, colorwheel::kWidth, 28, pal::edge);
+		const bool reserved = IsReservedPlayerColor(st.colorTry);
+		if (reserved) {
+			p.Fill(x + pad + 1, sy + 1, colorwheel::kWidth - 2, 26, pal::panel);
+			p.Font(3);
+			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Choose another colour"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		}
 		const int by = sy + 38, half = (colorwheel::kWidth - 8) / 2;
 		p.Button(x + pad, by, half, btnH, "Back", kTourney, ArgOf(kSubColorOpen, 0), mx, my, true, false, 3);
-		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kTourney, ArgOf(kSubColorUse, 0), mx, my, true, true, 3);
+		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kTourney, ArgOf(kSubColorUse, 0), mx, my, !reserved, true, 3);
 		return;
 	}
 	// The game's twelve, as the room's menu shows them; under them the room's own and the wheel.
@@ -580,6 +590,7 @@ void PaintMatchColorMenu(Painter &p, const State &st, const Ui &u)
 	GameRoomPalette(palette);
 	const int pick = u.colorPick;
 	for (int c = 0; c < 12; c++) {
+		if (IsReservedPlayerColor(palette[c])) continue;
 		const int cx = x + pad + (c % 6) * (cell + gap), cy = y + pad + (c / 6) * (cell + gap);
 		const bool hot = p.Hover(cx, cy, cell, cell, mx, my);
 		p.Fill(cx, cy, cell, cell, RGB((palette[c] >> 16) & 255, (palette[c] >> 8) & 255, palette[c] & 255));

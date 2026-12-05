@@ -18,6 +18,7 @@
 
 #include "ui/mpui_tourney.h"
 #include "addr/state.h"
+#include "core/teamcolors.h"
 #include "core/guard.h"
 #include "core/league.h"
 #include "core/leaguemaps.h"
@@ -1756,6 +1757,9 @@ void TourneyAction(int arg)
 	case kSubColorPick: {
 		const int pick = static_cast<int>(value);
 		if (pick < 0 || pick >= 12) break;
+		uint32_t palette[12] = {};
+		GameRoomPalette(palette);
+		if (IsReservedPlayerColor(palette[pick])) break;
 		u.colorPick = pick;
 		u.colorOpen = u.colorWheel = false;
 		GameRoomSaveSetting("TourneyColor", u.colorPick);
@@ -1771,6 +1775,7 @@ void TourneyAction(int arg)
 		break;
 	}
 	case kSubColorUse:
+		if (IsReservedPlayerColor(g_s.colorTry)) break;
 		u.colorPick = kOwnColor;
 		u.colorRgb = g_s.colorTry;
 		u.colorOpen = u.colorWheel = false;

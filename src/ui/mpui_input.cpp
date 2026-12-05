@@ -200,7 +200,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 				g_s.opt.scroll = std::max(0, std::min(g_s.optGeom.maxScroll, g_s.opt.scroll - GET_WHEEL_DELTA_WPARAM(wp) * 20 / WHEEL_DELTA));
 				return true;
 			}
-			if (!g_s.dropOpen && !g_s.passPrompt && g_s.view == kViewList && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
+			if (!g_s.dropOpen && !g_s.passPrompt && ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
 				g_s.detail.scroll = std::max(0, std::min(g_s.detailGeom.maxScroll, g_s.detail.scroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 40));
 				return true;
 			}
@@ -251,6 +251,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		if (g_s.focus != kNoField) FieldKey(msg, wp);
 		return true;
 	case WM_KEYDOWN:
+		if (g_s.changingHost && !g_s.room.transfer.retry) return true;
 		// The button the keyboard was on may have left the screen (the cup published, a dialog closed) or be disabled now: Enter must not
 		// run it again from memory.
 		if (g_s.tabAction >= 0 && (wp == VK_RETURN || wp == VK_SPACE)) {

@@ -602,10 +602,9 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	p.Fill(t.x + 1, rowY, t.w - 2, 1, pal::hairline);
 	if (moving && i == st.moveFrom) p.Frame(t.x + 2, rowY + 1, t.w - 4, rowH - 1, pal::redText);
 
-	// The seat buttons end the player's column, or sit in the empty part of a free slot's row. On a player's row they show under the
-	// mouse, and always while the host moves a player.
 	const bool compact = !s.used && arrival.Empty();
-	const int seatW = 92, seatH = 32, seatX = compact ? c.civ : c.player + c.playerW - seatW;
+	const int playerRight = c.player + c.playerW;
+	const int seatW = 92, seatH = 32, seatX = playerRight - seatW;
 	std::string seatLabel;
 	int seatAction = 0;
 	bool seatStrong = false, seatAlways = false;
@@ -652,7 +651,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 			p.Button(seatX, cy - seatH / 2, seatW, seatH, seatLabel, seatAction, i, mx, my, true, seatStrong, 4);
 		}
 	};
-	const int nameRight = compact ? c.civ - 16 : seatShown ? seatX - 12 : c.player + c.playerW;
+	const int nameRight = seatShown ? seatX - 12 : compact ? c.civ - 16 : playerRight;
 	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	auto waiting = [&]() {
 		if (!c.statusOn) return;
@@ -844,9 +843,11 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	const std::string title = !g.online ? Tr("Skirmish") : st.room.id ? st.room.info.name : Tr("Local network game");
 
 	std::vector<GhostButton> buttons;
+	if (CanTransferHost(st)) buttons.push_back({"Transfer host", kTransferOpen, false, true});
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
 	// A ranked match's room has no way out: it starts, or its minute runs out and the match is called off, which closes it.
 	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
+	if (g.online && g.host && !RankedRoomLocked(st)) buttons.push_back({Tr("Browse rooms"), kBrowseRooms});
 	std::string tourneyNote;
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
@@ -1268,16 +1269,27 @@ void PaintGameRoom(Painter &p, const State &st)
 	const RoomFacts f = Facts(st);
 	const RoomLayout l = LayoutFor(st);
 	UseScreenFonts(p);
-	PaintRoomHeader(p, st, f, l);
-	if (st.roomTab == 1) {
+	const bool browsing = BrowsingRooms(st);
+	if (browsing) {
+		const ScreenLayout header = ScreenLayoutFor(st.viewW, st.viewH, false);
+		const int right = PaintHeaderActions(p, header, {{Tr("Back to room"), kBackToRoom, true}}, st.mouseX, st.mouseY);
+		PaintScreenTitle(p, header, "Rooms", {}, right, st.mouseX, st.mouseY);
+	}
+	else PaintRoomHeader(p, st, f, l);
+	if (st.roomTab == 1 || browsing) {
 		{
 			std::lock_guard<std::mutex> lock(g_chat.mx);
 			g_chat.rectValid = false;
+			if (browsing) g_optRect = {};
 		}
 		// The host's slot menus and the seat buttons rely on where the arrivals go, also while the table is hidden.
 		Arrival arriving[8];
 		PlaceArrivals(st, f, arriving);
-		PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
+		if (browsing) {
+			g_optGeomOut = ListGeom();
+			PaintList(p, st);
+		}
+		else PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
 	}
 	else {
 		{
@@ -1330,6 +1342,20 @@ void PaintSpectate(Painter &p, const State &st)
 namespace mpui_impl {
 void PaintScreen(Painter &p, const State &st)
 {
+	if (st.changingHost) {
+		UseSharedFonts(p);
+		if (st.room.transfer.retry) {
+			const Dialog d = DialogBegin(p, st.viewW, st.viewH, 500, 206, "Transfer host");
+			const bool retry = st.room.owner && st.room.transfer.oldHostClosed;
+			DialogText(p, d, 64, retry ? "The new host could not reopen the game. Retry from this room." : "Waiting for the host...");
+			if (retry) DialogButtons(p, d, {{"Retry", kTransferRetry}, {"Leave", kLeave}}, st.mouseX, st.mouseY);
+			else DialogButtons(p, d, {{"Leave", kLeave}}, st.mouseX, st.mouseY);
+			return;
+		}
+		const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 158, "Transferring host...");
+		PaintBusyBar(p, d.BodyX(), d.BodyTop() + 14, d.BodyW(), 8, GetTickCount());
+		return;
+	}
 	const bool linkOffer = LinkOfferShown(st);
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
 	p.noHover = st.dropOpen || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
@@ -1344,7 +1370,8 @@ void PaintScreen(Painter &p, const State &st)
 		PaintDropList(p, st);
 		if (st.setupDialog) {
 			UseSharedFonts(p);
-			if (st.setupDialog == kSetupOpenSave) PaintSetupPrompt(p, st);
+			if (st.setupDialog == kTransferOpen) PaintHostChoices(p, st);
+			else if (st.setupDialog == kSetupOpenSave) PaintSetupPrompt(p, st);
 			else PaintSetupLoad(p, st);
 		}
 		return;

@@ -276,6 +276,7 @@ void SteamTick()
 	if (g_lobby && now - g_lastRoomUpdate > 1000) {
 		g_lastRoomUpdate = now;
 		TakeOverHostData();
+		StepHostTransfer();
 		RefreshOwnKey();
 		AssignNumbers();
 		PublishPlayerList();

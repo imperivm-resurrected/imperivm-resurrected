@@ -6,6 +6,7 @@
 
 #include "ui/textedit.h"
 #include "MinHook.h"
+#include "core/teamcolors.h"
 #include "core/log.h"
 #include "core/names.h"
 #include "game/mappreview.h"
@@ -36,6 +37,7 @@ void ApplyOpenSection()
 
 void DoAction(int action, int arg)
 {
+	if (g_s.changingHost && action != kHostGame && !(g_s.room.transfer.retry && (action == kTransferRetry || action == kLeave))) return;
 	if (g_s.game.active && RankedRoomAction(action, arg)) {
 		ModUiToast("This is a ranked room: the league sets its options and its players.");
 		return;
@@ -122,6 +124,10 @@ void DoAction(int action, int arg)
 			g_s.syncConfirm = false;
 			break;
 		}
+		if (BrowsingRooms(g_s)) {
+			g_s.browseRooms = false;
+			break;
+		}
 		// Under a cup match's page its room stays: back moves within the tournaments' screens, the room is left only from itself.
 		if (g_s.game.active && TourneyRoomHiddenHeld(g_s)) TourneyBack();
 		else if (g_s.game.active && RankedRoomLocked(g_s)) {
@@ -143,7 +149,16 @@ void DoAction(int action, int arg)
 			g_flow.backToMain = true;
 		}
 		break;
-	case kRefresh: SteamRefreshLobbies(); break;
+	case kBackToRoom: g_s.browseRooms = false; break;
+	case kBrowseRooms:
+		if (!g_s.game.active || !g_s.game.host || !g_s.game.online || RankedRoomLocked(g_s)) break;
+		g_s.browseRooms = true;
+		g_s.dropOpen = false;
+		[[fallthrough]];
+	case kRefresh:
+		g_s.lastRefresh = GetTickCount();
+		SteamRefreshLobbies();
+		break;
 	case kSort:
 		if (g_s.sortCol == arg) g_s.sortDesc = !g_s.sortDesc;
 		else {
@@ -228,6 +243,7 @@ void DoAction(int action, int arg)
 	// Not blocked by the room: the drag is the slider's (mpui_input).
 	case kGSpeedSlider: g_s.speedDrag = true; break;
 	case kJoin: {
+		if (BrowsingRooms(g_s)) break;
 		const std::vector<int> vis = Visible(g_s);
 		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
 			const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];
@@ -273,18 +289,33 @@ void DoAction(int action, int arg)
 		SteamInviteFriends();
 		break;
 	case kLeave:
-		SteamLeaveLobby();
+		if (g_s.changingHost && GameRoomActive()) LeaveGameRoom();
+		else SteamLeaveLobby();
 		AbortJoin();
+		break;
+	case kTransferOpen:
+		if (!CanTransferHost(g_s)) break;
+		g_s.hostCandidates.clear();
+		for (const OnlineMember &m : g_s.room.members) {
+			if (!m.me && m.number) g_s.hostCandidates.push_back(m.id);
+		}
+		g_s.setupDialog = kTransferOpen;
+		break;
+	case kTransferRetry:
+		if (g_s.room.transfer.retry && g_s.room.owner) SteamRetryHostTransfer(g_s.room.id, g_s.room.transfer.key);
+		break;
+	case kTransferChoose:
+		ChooseHost(g_s, arg);
 		break;
 	case kHostGame:
 		g_s.connecting = true;
 		g_s.connectStart = GetTickCount();
-		g_s.classicPending = true;
+		g_s.classicPending = !g_s.changingHost || GetTickCount() - g_flow.lastLobbyUpdate >= 1000;
 		g_s.classicPendingAt = GetTickCount();
 		g_flow.backToMain = false;
 		g_flow.hostPending = true;
 		g_flow.nameSwapPending = true;
-		SteamSetHosting(true);
+		if (!g_s.changingHost) SteamSetHosting(true);
 		break;
 	case kEnterGame:
 		g_s.connecting = true;
@@ -359,6 +390,7 @@ void DoAction(int action, int arg)
 			}
 		}
 		else if (g_s.dropKind == kDropColor) {
+			if (arg < 0 || arg >= 12 || IsReservedPlayerColor(g_s.game.colors[arg])) break;
 			g_s.game.slots[idx & 7].color = arg;
 			Predict(kPredColor, idx & 7, arg);
 			GameRoomSetColor(idx & 7, arg);

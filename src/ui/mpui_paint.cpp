@@ -6,6 +6,7 @@
 #include "ui/colorwheel.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
+#include "core/teamcolors.h"
 #include "core/config.h"
 #include "core/names.h"
 #include "mods/modoptions.h"
@@ -169,7 +170,8 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 		g_detail.geomOut = ListGeom();
 		p.Font(0);
 		p.TextWrapped(dx + 24, dy + 24, dw - 48, 120,
-			vis.empty() ? "When there are rooms, pick one to see its content and join, or make your own with \"Create a room\"."
+			BrowsingRooms(st) ? Tr("Select a room to see its details.")
+			: vis.empty() ? "When there are rooms, pick one to see its content and join, or make your own with \"Create a room\"."
 						: "Pick a room from the list to see its content and join.",
 			pal::textDim);
 		return;
@@ -181,9 +183,10 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	uint64_t bytes = 0;
 	for (const OnlineMod &m : missing) bytes += m.bytes;
 
-	const bool canReturn = CanReturnToGame(st, g);
+	const bool browsing = BrowsingRooms(st);
+	const bool canReturn = !browsing && CanReturnToGame(st, g);
 	const int returnRoom = canReturn && g.specLobby ? 60 : 0;
-	const int viewTop = dy + 1, viewH = dh - 80 - returnRoom;
+	const int viewTop = dy + 1, viewH = browsing ? dh - 2 : dh - 80 - returnRoom;
 	const int x = dx + 24, w = dw - 52;
 	const int startY = viewTop + 16;
 	// The last frame's end of the content: a room whose content shrank does not stay scrolled past it.
@@ -223,7 +226,7 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 
 	section("Game content");
 	y = PaintLinesInline(p, OnlineLobbyLines(st, g, true), x, y, w, 26) + 8;
-	if (!same) {
+	if (!browsing && !same) {
 		y += 2;
 		note(pal::bad, pal::selected,
 			missing.empty() ? "Your content doesn't match the room's. The game will restart with the room's."
@@ -431,6 +434,7 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 		g_detail.geomOut = geom;
 	}
 
+	if (browsing) return;
 	p.Fill(dx + 1, dy + dh - 76 - returnRoom, dw - 2, 1, pal::hairline);
 	const int bx = dx + 24, bw = dw - 48, bh = 52, by = dy + dh - 64;
 	if (canReturn) p.Button(bx, by - returnRoom, bw, bh, "Return to the game", kReturnGame, 0, mx, my, st.ready && !RejoinBusy(), true);
@@ -585,7 +589,7 @@ void PaintList(Painter &p, const State &st)
 	}
 	PaintGhostButton(p, refreshX, toolY, refreshW, kToolH, st.loading ? "Searching..." : "Refresh", kRefresh, false, st.ready && !st.loading, mx, my);
 	// Over the room's card, the main action: making a room.
-	p.Button(l.w - m - l.detailW, toolY, l.detailW, kToolH, "Create a room", kCreate, 0, mx, my, true, true);
+	if (!BrowsingRooms(st)) p.Button(l.w - m - l.detailW, toolY, l.detailW, kToolH, "Create a room", kCreate, 0, mx, my, true, true);
 
 	const int tx = m, tw = l.tableW, ty = l.bodyY, th = l.bodyH, headH = 44, rowH = l.roomy ? 52 : 46;
 	PaintGlassCard(p, tx, ty, tw, th);
@@ -772,7 +776,7 @@ void PaintList(Painter &p, const State &st)
 	}
 	// Under a short list, an invitation to make a room, so the table is not an empty box.
 	const int panelTop = vis.empty() ? rowsTop + 96 : cursor + 36, panelH = 160;
-	if (st.ready && !skeleton && panelTop + panelH <= ty + th - 16) {
+	if (!BrowsingRooms(st) && st.ready && !skeleton && panelTop + panelH <= ty + th - 16) {
 		const int pw = std::min(560, tw - 80), px = tx + (tw - pw) / 2;
 		p.Font(4);
 		p.TextCaps(px, panelTop, pw, 22, vis.empty() ? "No rooms here yet" : "None suits you?", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 2);
@@ -1196,9 +1200,15 @@ void PaintDropList(Painter &p, const State &st)
 		const int sy = y + pad + colorwheel::kWheel + 10;
 		p.Fill(x + pad, sy, colorwheel::kWidth, 28, colorwheel::Ref(st.colorTry));
 		p.Frame(x + pad, sy, colorwheel::kWidth, 28, pal::edge);
+		const bool reserved = IsReservedPlayerColor(st.colorTry);
+		if (reserved) {
+			p.Fill(x + pad + 1, sy + 1, colorwheel::kWidth - 2, 26, pal::panel);
+			p.Font(3);
+			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Choose another colour"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		}
 		const int by = sy + 28 + 10, half = (colorwheel::kWidth - 8) / 2;
 		p.Button(x + pad, by, half, btnH, "Back", kGColorBack, 0, mx, my, true, false, 3);
-		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kGColorUse, 0, mx, my, true, true, 3);
+		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kGColorUse, 0, mx, my, !reserved, true, 3);
 		return;
 	}
 	if (st.dropKind == kDropColor) {
@@ -1213,6 +1223,7 @@ void PaintDropList(Painter &p, const State &st)
 		p.Fill(x, y, w, h, pal::panel);
 		p.Frame(x, y, w, h, pal::lineStrong);
 		for (int c = 0; c < 12; c++) {
+			if (IsReservedPlayerColor(st.game.colors[c])) continue;
 			const int cx = x + pad + (c % 6) * (cell + gap), cy = y + pad + (c / 6) * (cell + gap);
 			bool taken = false;
 			for (int i = 0; i < 8; i++) {

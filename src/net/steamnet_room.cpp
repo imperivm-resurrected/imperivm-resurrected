@@ -172,7 +172,9 @@ void TakeOverHostData()
 	if (!OwnLobby()) return;
 	const std::string prev = Data(g_lobby, "hostid");
 	if (_strtoui64(prev.c_str(), nullptr, 10) == g_steam.me) return;
-	if (!prev.empty() && *reinterpret_cast<void **>(addr::kGame) == nullptr) {
+	const OnlineHostTransfer transfer = ReadHostTransfer();
+	const bool handedOver = transfer.to == g_steam.me && transfer.from && transfer.from == _strtoui64(prev.c_str(), nullptr, 10);
+	if (!prev.empty() && !handedOver && *reinterpret_cast<void **>(addr::kGame) == nullptr) {
 		const std::string host = Data(g_lobby, "host");
 		LogI("steam", "the host (%s) left before the game started; out of the room", host.c_str());
 		Notice((host.empty() ? std::string("The host") : host) + Tr(" has closed the room."));
@@ -182,7 +184,7 @@ void TakeOverHostData()
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "hostid", std::to_string(g_steam.me).c_str());
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "host", g_myName.c_str());
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "irbuild", BuildSha256().c_str());
-	LogI("steam", "the host left; the room is in my charge");
+	LogI("steam", "the room is in my charge (%s)", handedOver ? "host transfer" : "previous host left");
 }
 
 void PublishPlayerList()
@@ -283,6 +285,12 @@ void UpdateRoom()
 	if (g_lobby) {
 		room.id = g_lobby;
 		room.info = ReadLobby(g_lobby);
+		room.transfer = ReadHostTransfer();
+		static std::string lastTransfer;
+		if (!room.transfer.key.empty() && room.transfer.key != lastTransfer) {
+			lastTransfer = room.transfer.key;
+			ResetRoomScenario();
+		}
 		const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
 		room.owner = owner == g_steam.me;
 		room.contentSync = g_lobby == g_pendingJoin.syncLobby;

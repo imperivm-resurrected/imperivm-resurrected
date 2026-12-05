@@ -110,7 +110,14 @@ struct OnlineChatLine {
 	bool patron = false;
 };
 
+struct OnlineHostTransfer {
+	uint64_t from = 0, to = 0;
+	std::string key, setup;
+	bool oldHostClosed = false, retry = false;
+};
+
 struct OnlineRoom {
+	OnlineHostTransfer transfer;
 	uint64_t id = 0;
 	int bannedPresent = 0;
 	OnlineLobby info;
@@ -225,6 +232,10 @@ std::vector<SteamFriendInfo> SteamFriendsInfo();
 // the overlay is off or Steam is not running. Only http and https addresses.
 void SteamOpenWebPage(const std::string &url);
 void SteamSetHosting(bool hosting);
+void SteamOfferHost(uint64_t room, uint64_t player, const std::string &setup);
+void SteamRetryHostTransfer(uint64_t room, const std::string &key);
+void SteamHostRoomClosed(uint64_t room, const std::string &key);
+void SteamFinishHostTransfer(uint64_t room, const std::string &key);
 void SteamSetPlaying(bool playing);
 void SteamPublishWatchers(int count);
 int SteamRoomWatchers();
