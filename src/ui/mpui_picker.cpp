@@ -153,7 +153,6 @@ void PaintScenarioPicker(Painter &p, const State &st)
 	const std::shared_ptr<const MapPreviewData> d = has ? MapPreviewGet(list[st.pickSel].path) : nullptr;
 	if (!has) {
 		p.Font(0);
-		p.TextWrapped(dx + 18, listY + 18, dw - 36, 80, "Pick a scenario from the list to see its preview and description.", pal::textDim);
 	}
 	else {
 		std::string note;

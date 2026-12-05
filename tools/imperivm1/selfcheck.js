@@ -348,7 +348,12 @@ function check(cond, what) {
 	check(S.aiProfile('AIStart(2, "DEFAULT", d); AIStart(3); AIStart(4, "defensive"); AIStart(5, p);', 'I1').src === 'AIStart(2, "I1", d); AIStart(3, "I1"); AIStart(4, "I1DEFENSIVE"); AIStart(5, p);', "the campaign's computer players run Imperivm I's AI profiles");
 	const dt = S.druidTargeting('// .FindUnit2HTL(1);\nUnit tgt;\ntgt = .FindUnit2HTL(action).AsUnit();\nx = .FindUnit2HTL(3);\ny = d.FindUnit2HTL(1, r);');
 	check(dt.count === 2 && dt.script.includes('{ if (action == 1) tgt = .FindUnitToHeal(); else tgt = .FindUnitToLearn(); }') && dt.script.includes('x = .FindUnitToLearn();') && dt.script.startsWith('// .FindUnit2HTL(1);') && dt.unsupported.join() === '5', "the druid's FindUnit2HTL as Great Battles of Rome's methods, a mode in a variable too (Imperivm II)");
-	check(S.bonusArguments('u.AddBonus(140, 200, 0, 5, 1600); v[i].RemoveBonus(1, f(2, 3), 4, 5, 6);').src === 'u.AddBonus(((140) + (200)) / 2, 0, 5, 1600, 0); v[i].RemoveBonus(((1) + (f(2, 3))) / 2, 4, 5, 6, 0);', "AddBonus and RemoveBonus in Great Battles of Rome's order");
+	check(S.bonusArguments('u.AddBonus(140, 200, 0, 5, 1600); v[i].RemoveBonus(1, f(2, 3), 4, 5, 6);').src === 'u.AddBonus(140, 0, 5, 1600, (200) - (140)); v[i].RemoveBonus(1, 4, 5, 6, (f(2, 3)) - (1));', "AddBonus and RemoveBonus in Great Battles of Rome's order");
+	check(S.aiHelpers('RunAIHelper(i, "Siege Gate", x); RunAIHelper(i, "other");', 'I1', new Set(['siege gate'])).src === 'RunAIHelper(i, "i1 siege gate", x); RunAIHelper(i, "other");', "the campaign's RunAIHelper calls run Imperivm I's helpers");
+	check(S.formationNames('h.AsHero().SetFormation("Line"); x . SetFormation( "Front");', 'I1', new Map([['line', 'Line']])).src === 'h.AsHero().SetFormation("I1 Line"); x . SetFormation( "Front");', "SetFormation with Imperivm I's own formations");
+	const { readFormations } = require('./lib/i1classes');
+	const rf = readFormations('<Formations><Default Name="B"/><FormationClass Name="A" BonusAttack="6" BonusDefensePierce="50" BonusRange="20"><Class Name="Unit"/></FormationClass><FormationClass Name="B" BonusDefenceSlash="5" BonusDefence="2000"/></Formations>');
+	check(rf.defaultName === 'B' && rf.formations.length === 2 && rf.formations[0].attack === 6 && rf.formations[0].defense_pierce === 0 && rf.formations[0].range === 20 && rf.formations[1].defense_slash === 1000 && rf.formations[1].defense_pierce === 1000, "Imperivm I's formations read as its reader does (misspelt attributes ignored, BonusDefence for both, 0..1000)");
 }
 
 // The real conversion, when both games are installed (I1_DIR / GBR_DIR, or their usual folders): it must convert with no

@@ -290,6 +290,8 @@ void LeagueBoardRefresh(bool force = false);
 void LeagueBoardRequest(const LeagueBoardQuery &query);
 // The hub's latest ranked games (GET /v1/league/matches?mine=1), at most once a minute unless forced.
 constexpr int kLeagueRecentGames = 5, kLeagueHistoryPage = 10;
+// The rows of the hub's leaderboard asked for: as many as a tall screen shows.
+constexpr int kLeagueHubRows = 20;
 void LeagueRecentRefresh(bool force = false);
 // A page of the full history: the games played before `before` (0: the newest).
 void LeagueHistoryRequest(int64_t before);

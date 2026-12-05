@@ -437,16 +437,6 @@ void SteamInviteFriends()
 	});
 }
 
-void SteamInviteToRoom(uint64_t user)
-{
-	if (!SteamOnlineReady() || !user) return;
-	Post([user] {
-		if (!g_lobby || user == g_steam.me) return;
-		const bool sent = S.SteamAPI_ISteamMatchmaking_InviteUserToLobby(g_steam.mm, g_lobby, user);
-		LogI("steam", "%s invited to the room%s", Name(user).c_str(), sent ? "" : " (Steam refused the invitation)");
-	});
-}
-
 std::string SteamTakeNotice()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -686,6 +676,7 @@ void SteamSetPlaying(bool playing)
 			const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 			g_startedAtMs = playing ? static_cast<long long>((now - 116444736000000000ULL) / 10000ULL) : 0;
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
+			VoteMatchStart(g_lobby, g_startedAtMs.load());
 			MirrorSpectators();
 			LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
 		}
@@ -754,7 +745,7 @@ void SteamKick(uint64_t member)
 {
 	if (!SteamOnlineReady() || !member) return;
 	Post([member] {
-		if (!OwnLobby() || member == g_steam.me) return;
+		if (!OwnLobby() || member == g_steam.me || Data(g_lobby, "playing") == "1") return;
 		std::string list = Data(g_lobby, "kick");
 		if (list.empty()) list = ";";
 		const std::string id = std::to_string(member);
@@ -960,6 +951,7 @@ void SteamRejoinSend(uint64_t peer, uint8_t type, const std::string &data)
 {
 	if (!SteamOnlineReady() || !peer) return;
 	Post([peer, type, data] {
+		if (IsBanned(g_lobby, peer)) return;
 		g_rejoinAllowed.insert(peer);
 		g_share.rejoinOut.push_back({peer, type, data});
 		PumpRejoinOut();
@@ -970,6 +962,7 @@ void SteamRejoinAllow(uint64_t peer)
 {
 	if (!SteamOnlineReady() || !peer) return;
 	Post([peer] {
+		if (IsBanned(g_lobby, peer)) return;
 		g_rejoinAllowed.insert(peer);
 		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, true);

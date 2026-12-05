@@ -205,9 +205,10 @@ function locEntries(pak, names) {
 // An older game as lib/i1classes.js ports it (Imperivm I, Imperivm II): {label, prefix of its classes in the campaign,
 // dir of its files in the data mod, classes (Map id -> parseClass info), readClass(info), read('data/...'): a file of its
 // data or null, commands (text of its command files), constants (its [GamePlay] .ini text), bonus (its bonus.xml),
-// ai: Map profile ('' for the default one) -> [{name, read}], spanish: Map text -> its Spanish}.
+// formations (its formations.xml),
+// ai: Map profile ('' for the default one) -> [{name, read}], aiHelpers: [{name, read}], spanish: Map text -> its Spanish}.
 function legacySource(fields) {
-	return { ...fields, ai: fields.ai || new Map(), spanish: fields.spanish || new Map() };
+	return { ...fields, formations: fields.formations || '', ai: fields.ai || new Map(), aiHelpers: fields.aiHelpers || [], spanish: fields.spanish || new Map() };
 }
 
 // The AI scripts of a package under `root` (AI\ or DATA\AI\): its own files and, per profile (a folder), the profile's.
@@ -223,6 +224,16 @@ function aiFiles(pak, root) {
 	return ai;
 }
 
+// The AI helpers of a package (RunAIHelper's scripts, AI Helpers\ or DATA\AI Helpers\): [{name ("siege gate"), read}].
+function aiHelperFiles(pak, root) {
+	const out = [];
+	for (const e of pak.index.values()) {
+		const m = new RegExp(`^${root.replace(/\\/g, '\\\\')}([^\\\\]+)\\.vs$`, 'i').exec(e.name);
+		if (m) out.push({ name: m[1].toLowerCase(), read: () => pak.read(e.name) });
+	}
+	return out;
+}
+
 function i1Source(i1) {
 	return legacySource({
 		label: 'Imperivm I',
@@ -234,7 +245,9 @@ function i1Source(i1) {
 		commands: (i1.data.read('COMMANDS.XML') || Buffer.alloc(0)).toString('latin1'),
 		constants: (i1.data.read('VXCONST.INI') || Buffer.alloc(0)).toString('latin1'),
 		bonus: (i1.data.read('BONUS.XML') || Buffer.alloc(0)).toString('latin1'),
+		formations: (i1.data.read('FORMATIONS.XML') || Buffer.alloc(0)).toString('latin1'),
 		ai: aiFiles(i1.data, 'AI\\'),
+		aiHelpers: aiHelperFiles(i1.data, 'AI HELPERS\\'),
 		spanish: locEntries(i1.local, ['SPANISH/GAME.LOC.XML', 'SPANISH/TRANSLATION.LOC.XML']),
 	});
 }
@@ -258,9 +271,11 @@ function loadI2(i2Dir) {
 		commands: commands.join('\r\n'),
 		constants: (/^\[GamePlay\][^\r\n]*\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/im.exec(constText) || [])[1] || '',
 		bonus: (data.read('DATA/BONUS.XML') || Buffer.alloc(0)).toString('latin1'),
+		formations: (data.read('DATA/FORMATIONS.XML') || Buffer.alloc(0)).toString('latin1'),
 		ai: aiFiles(data, 'DATA\\AI\\'),
+		aiHelpers: aiHelperFiles(data, 'DATA\\AI HELPERS\\'),
 		spanish: locEntries(local, ['CURRENTLANG/GAME.LOC.XML', 'CURRENTLANG/TRANSLATION.LOC.XML', 'SPANISH/GAME.LOC.XML', 'SPANISH/TRANSLATION.LOC.XML']),
 	});
 }
 
-module.exports = { loadGbr, loadI1, loadI2, i1Source, legacySource, readTerrains, readDecors, readFunctions, findFile, parseClass };
+module.exports = { loadGbr, loadI1, loadI2, i1Source, aiHelperFiles, legacySource, readTerrains, readDecors, readFunctions, findFile, parseClass };

@@ -192,7 +192,7 @@ enum RankedProfileArg {
 };
 enum RankedSub { kRankedHub, kRankedBoard, kRankedHistory, kRankedGuide };
 // The rows of a page of the full leaderboard at most; RankedBoardRows says how many fit the screen.
-const int kRankedBoardRows = 13;
+const int kRankedBoardRows = 30;
 
 struct RankedScreen {
 	int sub = kRankedHub;
@@ -736,8 +736,6 @@ void SteamProfileHotspot(ui::Painter &p, int x, int y, int w, int h, const std::
 // kColumnBaseW wide, so the ones the player dragged follow the screen.
 int LobbyTableWidth(int viewW, int viewH);
 const int kColumnBaseW = 600;
-// Straight strokes, each {x0, y0, x1, y1} across or down, in a box of w by h at (x, y), smoothed, with square corners.
-void PaintSquareStrokes(Painter &p, int x, int y, int w, int h, const std::vector<std::array<float, 4>> &segments, float width, COLORREF c);
 // The ranked search's ring: a faint track and an arc turning round it, centred on (cx, cy).
 void PaintSearchRing(Painter &p, float cx, float cy, float radius, float width, COLORREF c, DWORD tick);
 void PaintHeader(Painter &p, const State &st);
@@ -752,6 +750,9 @@ bool LinkOfferShown(const State &st);
 void PaintLinkOffer(Painter &p, const State &st);
 std::map<std::string, std::string> PublishedOptions(const State &st);
 std::string RoomOptionText(const State &st, int id, const char *published);
+// The league's id of the room's random map type ("coastal"): the one behind the host's choice, else the one its text names; empty
+// when neither says.
+std::string RoomRandomMapType(const State &st);
 std::string RoomMapLabel(const State &st);
 void PaintGameTab(Painter &p, const State &st, int x, int y, int w, int h);
 void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool markers);
@@ -872,7 +873,7 @@ void PaintRankLadder(Painter &p, int x, int y, int w, int h, LeagueTier mine);
 // kRkArgEnd, the page with the filters, the season's menu, and the ceremony, which opens once over Multiplayer after a season closes.
 void RankedSeasonAction(int arg);
 void RankedBoardAsk(int offset, bool aroundMe);
-int RankedBoardRowsFor(int viewW, int viewH);
+int RankedBoardRowsFor(const State &st);
 int RankedBoardRows();
 std::vector<std::string> RankedSeasonItems(const State &st, int &sel);
 void RankedSeasonPick(int index);

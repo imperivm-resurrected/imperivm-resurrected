@@ -28,7 +28,6 @@ constexpr int kLeagueTierCount = 8;
 // The server's id ("centurion"), its number (1 is Recruit) or nothing. Accents, case and the English names are accepted.
 LeagueTier LeagueTierFromJson(const Json *v);
 LeagueTier LeagueTierFromId(const std::string &id);
-const char *LeagueTierId(LeagueTier t);
 // The id the league server uses ("signifer"); it does not follow the rank's shown name.
 const char *LeagueTierServerId(LeagueTier t);
 // The English name, the key of its translation.
@@ -130,12 +129,6 @@ struct LeagueGloryAxis {
 	int low = 0, high = 100, step = 25;
 };
 LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points);
-// Where each point goes in a box: the games evenly spread from its left edge to its right one (a single game in the middle), the
-// axis from its bottom to its top.
-struct LeagueChartDot {
-	int x = 0, y = 0;
-};
-std::vector<LeagueChartDot> LeagueGloryDots(const std::vector<LeagueGloryPoint> &points, const LeagueGloryAxis &axis, int x, int y, int w, int h);
 
 struct LeagueRanked {
 	bool present = false;
@@ -194,7 +187,7 @@ struct LeagueCup {
 	int placement = 0, entries = 0;
 };
 
-// The mastery of a civilization as the league counts it (its src/mastery.ts keeps the thresholds): the level, 0 (Tiro) to 4
+// The mastery of a civilization as the league counts it (its src/mastery.ts keeps the thresholds): the level, 0 (Novice) to 4
 // (Maestro), climbed with the rated wins won with it in any season and queue, and the wins the level and the next one ask for.
 constexpr int kLeagueMasteryTop = 4;
 struct LeagueMastery {
@@ -205,7 +198,7 @@ struct LeagueMastery {
 	bool Top() const { return level >= kLeagueMasteryTop; }
 };
 LeagueMastery LeagueMasteryFromJson(const Json *v);
-// The level's name for Tr(): "Tiro", "Legionary", "Veteran", "Evocatus" and "Master".
+// The level's name for Tr(): "Novice", "Apprentice", "Veteran", "Expert" and "Master".
 const char *LeagueMasteryName(int level);
 // How far the wins have gone from the level to the next one, 0 to 1; 1 at Maestro.
 float LeagueMasteryProgress(const LeagueMastery &m);
