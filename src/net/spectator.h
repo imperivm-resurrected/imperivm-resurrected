@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "game/playerpov.h"
 
 void InstallSpectator(bool knownExe);
 void SpectatorGameThreadTick();
@@ -44,3 +45,8 @@ bool SpectatorHandleKey(unsigned msg, unsigned wp, long lp);
 // A player's camera (the centre of their view) at a time of the match's clock, from the player's computer: the host keeps them while
 // it broadcasts and sends them to the spectators, who can follow a player's view.
 void SpectatorNoteCamera(int player, int x, int y, uint32_t clock);
+
+bool SpectatorPovBroadcastActive();
+void SpectatorPublishPov(int player, const PlayerPovFrame &frame);
+bool SpectatorFollowPov(PlayerPovView &out);
+void SpectatorOnPlayerPov(int roomNumber, const std::string &wire);
