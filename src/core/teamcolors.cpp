@@ -38,6 +38,14 @@ float HueGap(const Hsv &c, float hue)
 
 }
 
+bool IsReservedPlayerColor(uint32_t rgb)
+{
+	// Units render in RGB555. Keep black available, and reserve low-saturation greys up to white.
+	const int red = (rgb >> 19) & 31, green = (rgb >> 11) & 31, blue = (rgb >> 3) & 31;
+	const int high = std::max({red, green, blue}), low = std::min({red, green, blue});
+	return high >= 4 && (high - low) * 8 <= high;
+}
+
 std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamColorPalette], const int (&team)[kTeamColorSlots],
 	const bool (&used)[kTeamColorSlots])
 {
@@ -56,7 +64,7 @@ std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamCo
 		int best = -1;
 		float bestGap = 0, bestVivid = 0;
 		for (int c = 0; c < kTeamColorPalette; c++) {
-			if (taken[c]) continue;
+			if (taken[c] || IsReservedPlayerColor(palette[c])) continue;
 			const float gap = HueGap(hsv[c], anchor), vivid = hsv[c].sat * hsv[c].val;
 			if (best < 0 || gap < bestGap - 0.5f || (std::fabs(gap - bestGap) <= 0.5f && vivid > bestVivid + 0.01f)) {
 				best = c;
@@ -81,7 +89,7 @@ std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamCo
 		int best = -1;
 		float bestGap = -1;
 		for (int c = 0; c < kTeamColorPalette; c++) {
-			if (taken[c]) continue;
+			if (taken[c] || IsReservedPlayerColor(palette[c])) continue;
 			float gap = 180;
 			for (int o = 0; o < kTeamColorPalette; o++) {
 				if (taken[o]) gap = std::min(gap, hsv[c].sat < 0.15f || hsv[o].sat < 0.15f ? 90.0f : HueGap(hsv[o], hsv[c].hue));

@@ -6,6 +6,7 @@
 #include "ui/colorwheel.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
+#include "core/teamcolors.h"
 #include "core/config.h"
 #include "core/names.h"
 #include "mods/modoptions.h"
@@ -1196,9 +1197,15 @@ void PaintDropList(Painter &p, const State &st)
 		const int sy = y + pad + colorwheel::kWheel + 10;
 		p.Fill(x + pad, sy, colorwheel::kWidth, 28, colorwheel::Ref(st.colorTry));
 		p.Frame(x + pad, sy, colorwheel::kWidth, 28, pal::edge);
+		const bool reserved = IsReservedPlayerColor(st.colorTry);
+		if (reserved) {
+			p.Fill(x + pad + 1, sy + 1, colorwheel::kWidth - 2, 26, pal::panel);
+			p.Font(3);
+			p.Text(x + pad, sy, colorwheel::kWidth, 28, Tr("Reserved for neutral troops"), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		}
 		const int by = sy + 28 + 10, half = (colorwheel::kWidth - 8) / 2;
 		p.Button(x + pad, by, half, btnH, "Back", kGColorBack, 0, mx, my, true, false, 3);
-		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kGColorUse, 0, mx, my, true, true, 3);
+		p.Button(x + pad + half + 8, by, colorwheel::kWidth - half - 8, btnH, "Use", kGColorUse, 0, mx, my, !reserved, true, 3);
 		return;
 	}
 	if (st.dropKind == kDropColor) {
@@ -1213,6 +1220,7 @@ void PaintDropList(Painter &p, const State &st)
 		p.Fill(x, y, w, h, pal::panel);
 		p.Frame(x, y, w, h, pal::lineStrong);
 		for (int c = 0; c < 12; c++) {
+			if (IsReservedPlayerColor(st.game.colors[c])) continue;
 			const int cx = x + pad + (c % 6) * (cell + gap), cy = y + pad + (c / 6) * (cell + gap);
 			bool taken = false;
 			for (int i = 0; i < 8; i++) {

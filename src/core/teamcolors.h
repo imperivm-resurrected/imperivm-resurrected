@@ -7,10 +7,13 @@
 
 constexpr int kTeamColorPalette = 12, kTeamColorSlots = 8;
 
+// White and grey shades used by neutral troops and selection highlights, in 0xRRGGBB.
+bool IsReservedPlayerColor(uint32_t rgb);
+
 // "Team colours" of a room: each team takes the palette's colours nearest its own hue (team 1 red, 2 blue, 3 green, 4 yellow), one
 // round at a time so that every team gets its nearest first; the players without a team then take the colours furthest from those
 // already given. The hues come from the palette itself (0xRRGGBB, [PlayerColors] of const.ini, which mods change). `team[i]` is 1 to 4
-// or 0, `used[i]` whether slot i has a player. The palette index of each used slot, all different; -1 for the others.
+// or 0, `used[i]` whether slot i has a player. The palette index of each used slot, all different; -1 for empty slots or when no eligible colour remains.
 std::array<int, kTeamColorSlots> TeamColorsFor(const uint32_t (&palette)[kTeamColorPalette], const int (&team)[kTeamColorSlots],
 	const bool (&used)[kTeamColorSlots]);
 // The colour each player shows under "Team colours" (0xRRGGBB, the room's own colours over the palette's): shades of their team's colour,

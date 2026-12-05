@@ -135,6 +135,19 @@ void ShadesOfEachTeam()
 
 int main()
 {
+	CHECK(IsReservedPlayerColor(0xffffff));
+	CHECK(IsReservedPlayerColor(0x808080));
+	CHECK(IsReservedPlayerColor(0xf0f4ee));
+	CHECK(!IsReservedPlayerColor(0x010101));
+	for (uint32_t rgb : kVanilla) CHECK(!IsReservedPlayerColor(rgb));
+	uint32_t mostlyGrey[kTeamColorPalette];
+	for (auto &rgb : mostlyGrey) rgb = 0x909090;
+	mostlyGrey[4] = 0xee5500;
+	const int teams[kTeamColorSlots] = {1, 0};
+	const bool used[kTeamColorSlots] = {true, true};
+	const auto picks = TeamColorsFor(mostlyGrey, teams, used);
+	CHECK_EQ(picks[0], 4);
+	CHECK_EQ(picks[1], -1);
 	ShadesOfEachTeam();
 	FourAgainstFour();
 	FourTeams();

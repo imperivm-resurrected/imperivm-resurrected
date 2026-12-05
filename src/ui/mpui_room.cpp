@@ -384,7 +384,7 @@ int CloserSlot(const State &st, const GameRoomSnapshot &g, int slot, uint32_t rg
 bool UseCustomColor(State &st, int slot, uint32_t rgb)
 {
 	const GameRoomSnapshot &g = st.game;
-	if (slot < 0 || slot >= 8 || !rgb) return false;
+	if (slot < 0 || slot >= 8 || !rgb || IsReservedPlayerColor(rgb)) return false;
 	const int other = CloserSlot(st, g, slot, rgb);
 	if (other >= 0) {
 		ModUiToast(TrFmt("Too close to the colour of %s: pick another one.", {g.slots[other].name.empty() ? Tr("another player") : g.slots[other].name}), true);
@@ -411,6 +411,7 @@ void CustomColorsStep(State &st, const GameRoomSnapshot &g)
 		uint32_t rgb = 0;
 		while (SteamTakeColorRequest(slot, rgb)) {
 			if (slot < 0 || slot >= 8 || !g.slots[slot].used) continue;
+			if (IsReservedPlayerColor(rgb)) continue;
 			if (rgb && CloserSlot(st, g, slot, rgb) >= 0) continue;
 			st.customColors[slot] = rgb;
 		}
@@ -511,7 +512,7 @@ void TeamColorsStep(State &st, const GameRoomSnapshot &g)
 	}
 	if (stepAside < 0) return;
 	for (int c = 0; c < kTeamColorPalette; c++) {
-		if (held(c, -1) || wanted(c)) continue;
+		if (IsReservedPlayerColor(g.colors[c]) || held(c, -1) || wanted(c)) continue;
 		set(stepAside, c);
 		return;
 	}
