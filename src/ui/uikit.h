@@ -135,6 +135,8 @@ inline void ResetColors()
 // Archivo's static SemiBold is a family of its own for GDI ("Archivo SemiBold", regular weight). A theme may swap the first of each pair
 // (theme::Apply, the render thread, followed by FontsChanged()); the strings it points at are never freed.
 inline const wchar_t *kFontBody = L"Archivo", *kFontUi = L"Archivo", *kFontUiStrong = L"Archivo SemiBold", *kFontDisplay = L"League Gothic";
+// The weight kFontUiStrong is asked in: a family of its own (Archivo SemiBold) is regular; a theme that only gives a UI family has its strong text semibold.
+inline int kFontUiStrongWeight = FW_NORMAL;
 constexpr const wchar_t *kFontBodyFallback = L"Georgia", *kFontUiFallback = L"Segoe UI", *kFontDisplayFallback = L"Georgia";
 constexpr const wchar_t *kBrandFontFiles[] = {L"LeagueGothic.ttf", L"Archivo-Regular.ttf", L"Archivo-Medium.ttf", L"Archivo-SemiBold.ttf", L"Archivo-Bold.ttf"};
 }
@@ -982,7 +984,7 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	case BrandFace::Ui: name = brand ? pal::kFontUi : pal::kFontUiFallback; break;
 	case BrandFace::UiStrong:
 		name = brand ? pal::kFontUiStrong : pal::kFontUiFallback;
-		weight = brand ? FW_NORMAL : FW_SEMIBOLD;
+		weight = brand ? pal::kFontUiStrongWeight : FW_SEMIBOLD;
 		break;
 	// League Gothic has one weight: asking it bold would make Windows smear a fake one.
 	case BrandFace::Display: name = brand ? pal::kFontDisplay : pal::kFontDisplayFallback; break;
@@ -1014,7 +1016,7 @@ inline void EnsureFonts(float s)
 		g_fonts[1] = make(15, FW_BOLD, pal::kFontBody);
 		g_fonts[2] = make(22, FW_NORMAL, pal::kFontDisplay);
 		g_fonts[3] = make(13, FW_NORMAL, pal::kFontUi);
-		g_fonts[4] = make(13, FW_NORMAL, pal::kFontUiStrong);
+		g_fonts[4] = make(13, pal::kFontUiStrongWeight, pal::kFontUiStrong);
 		g_fonts[5] = make(30, FW_NORMAL, pal::kFontDisplay);
 	}
 	else {

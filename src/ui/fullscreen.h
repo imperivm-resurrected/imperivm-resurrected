@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +14,10 @@ namespace ui {
 
 // The engraved map of the brand under the full screens, cover-scaled to the canvas; false when the file is missing.
 bool PaintBackdrop(Canvas &canvas);
+
+// The theme's own backdrop (ui/theme.h), cover-scaled to w x h as 0x00RRGGBB, kept until the size or the theme changes; null when the theme in use has
+// none or it is unreadable. The render thread only. For the screens that paint over the game's frame and not over a canvas of their own (the main menu).
+const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h);
 
 // Starts a frame on the whole screen, in the units of `view`, with the engraved map (or the page colour without it) under everything.
 bool BeginFullScreen(PanelRender &r, const ScreenView &view);

@@ -26,6 +26,7 @@
 #include "ui/optionsui_view.h"
 #include "ui/fullscreen.h"
 #include "ui/report.h"
+#include "ui/theme.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -53,6 +54,12 @@ struct State {
 std::mutex g_lock;
 State g_s;
 Canvas g_canvas;
+
+Values BaselineValues()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.baseline;
+}
 
 Values ViewValues()
 {
@@ -184,6 +191,51 @@ void SetDevices(Values &v, const std::string &wanted)
 	v.disabled[kOutputDevice] = !DmShimReady();
 }
 
+// The themes of the loaded packages: item 0 is the default look, then one per theme, and the keys to store for them.
+std::mutex g_themeLock;
+std::vector<std::string> g_themeKeys;
+
+void SetThemeExtras(Values &v, const Config &c)
+{
+	const std::vector<theme::Option> options = theme::Options();
+	std::vector<std::string> keys = {""}, items = {"Default"};
+	int selected = 0;
+	for (const theme::Option &o : options) {
+		if (o.key == c.theme) selected = static_cast<int>(keys.size());
+		keys.push_back(o.key);
+		items.push_back(o.label);
+	}
+	v.items[kTheme] = items;
+	v.combos[kTheme] = selected;
+	std::lock_guard<std::mutex> lock(g_themeLock);
+	g_themeKeys = keys;
+}
+
+std::string ThemeKeyOf(const Values &v)
+{
+	const int index = ComboIndex(v, kTheme, static_cast<int>(v.items.count(kTheme) ? v.items.at(kTheme).size() : 0));
+	std::lock_guard<std::mutex> lock(g_themeLock);
+	return index >= 0 && index < static_cast<int>(g_themeKeys.size()) ? g_themeKeys[index] : std::string();
+}
+
+// The theme shows while it is picked, and goes back to the saved one when it is the one the screen opened with (or on Cancel). Saved on Apply and OK
+// only if another was picked: a theme whose package is not loaded stays in the settings for when it is.
+void ApplyThemeLive(const Values &v, const Values &baseline)
+{
+	const auto now = v.combos.find(kTheme), before = baseline.combos.find(kTheme);
+	if (now == v.combos.end()) return;
+	theme::Choose(before != baseline.combos.end() && before->second == now->second ? GetConfig().theme : ThemeKeyOf(v));
+}
+
+void CommitTheme(const Values &v, const Values &baseline)
+{
+	const auto now = v.combos.find(kTheme), before = baseline.combos.find(kTheme);
+	if (now == v.combos.end() || (before != baseline.combos.end() && before->second == now->second)) return;
+	MutableConfig().theme = ThemeKeyOf(v);
+	theme::Choose(GetConfig().theme);
+	LogI("options", "theme: %s", GetConfig().theme.empty() ? "default" : GetConfig().theme.c_str());
+}
+
 void SetSystemExtras(Values &v, const Config &c)
 {
 	v.combos[kLogLevel] = c.logLevel <= kLogDebug ? 1 : 0;
@@ -212,6 +264,7 @@ void SetExtras(Values &v, const Config &c)
 	SetSystemExtras(v, c);
 	SetDisplayExtras(v, c);
 	SetPanelExtras(v, c);
+	SetThemeExtras(v, c);
 	v.checks[kSmoothCamera] = c.smoothScroll;
 	v.combos[kHealthBars] = c.healthBarOwners;
 	v.combos[kAllyPalette] = c.allyPalette;
@@ -278,6 +331,8 @@ void CopyExtras(Values &to, const Values &from)
 	CopySystemExtras(to, from);
 	for (int id : {kSmoothCamera, kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers}) CopyId(to.checks, from.checks, id);
 	CopyId(to.combos, from.combos, kHealthBars);
+	CopyId(to.combos, from.combos, kTheme);
+	CopyId(to.items, from.items, kTheme);
 	CopyId(to.combos, from.combos, kAllyPalette);
 	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
 	CopyDisplayExtras(to, from);
@@ -353,9 +408,10 @@ void CommitDevice(const Values &v)
 	DmShimSetOutputDevice(name);
 }
 
-void CommitExtras(const Values &v)
+void CommitExtras(const Values &v, const Values &baseline)
 {
 	Config &c = MutableConfig();
+	CommitTheme(v, baseline);
 	ApplyPanelSettings(c, v);
 	c.smoothScroll = CheckOr(v, kSmoothCamera, c.smoothScroll);
 	const auto bars = v.combos.find(kHealthBars);
@@ -512,6 +568,7 @@ void Execute(const Command &cmd)
 			}
 			ApplyDisplayLive(ViewValues());
 			ApplyPanelLive(ViewValues());
+			if (cmd.value == kTheme) ApplyThemeLive(ViewValues(), BaselineValues());
 			break;
 		}
 		OptionsWriteCombo(cmd.value, cmd.arg);
@@ -539,6 +596,7 @@ void Execute(const Command &cmd)
 			ApplyPanelLive(g_s.view.values);
 		}
 		ApplyDisplayLive(ViewValues());
+		ApplyThemeLive(ViewValues(), BaselineValues());
 		OptionsWriteScroll(kBrightness, OptionsReadScroll(kBrightness, 100));
 		Refresh();
 		PreviewResolutions();
@@ -548,14 +606,14 @@ void Execute(const Command &cmd)
 	}
 	case kActApply: {
 		CommitSystemExtras(cmd.values);
-		CommitExtras(cmd.values);
+		CommitExtras(cmd.values, BaselineValues());
 		OptionsClick(kNativeApply);
 		Refresh(true);
 		break;
 	}
 	case kActOk: {
 		CommitSystemExtras(cmd.values);
-		CommitExtras(cmd.values);
+		CommitExtras(cmd.values, BaselineValues());
 		{
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_s.closedAt = GetTickCount();
@@ -573,6 +631,7 @@ void Execute(const Command &cmd)
 		}
 		ApplyDisplayLive(baseline);
 		ApplySoundLive(baseline);
+		theme::Choose(GetConfig().theme);
 		OptionsClick(kNativeCancel);
 		break;
 	}

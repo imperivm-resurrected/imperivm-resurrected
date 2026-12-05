@@ -13,7 +13,9 @@
 
 #include "core/log.h"
 #include "ui/brandart.h"
+#include "ui/fullscreen.h"
 #include "ui/screenscale.h"
+#include "ui/theme.h"
 
 using namespace ui;
 
@@ -30,6 +32,15 @@ constexpr int kLineGap = 48, kSubGap = 30, kSubRowH = 42, kSubFont = 30;
 constexpr int kOpenMs = 220, kStaggerMs = 35, kCloseMs = 140, kSlide = 24;
 const char kChevron[] = "\xE2\x80\xBA";
 
+// Where a theme's logo goes (ui/theme.h; the maintainer decides which stays). kReplace: its logo takes the place of the brand's logotype, its isotype
+// the place of the brand's isotype, each fitted in the box of the one it replaces, so the list and the tagline do not move. kBeside: the brand's art stays
+// and the theme's logo (its isotype when it has no logo) stands to the right of the logotype, which makes the menu's region wider.
+enum class ThemeLogo { kReplace, kBeside };
+constexpr ThemeLogo kThemeLogo = ThemeLogo::kReplace;
+constexpr int kMarkGap = 56, kMarkW = 360, kNameGap = 8;
+// A theme's backdrop shows over the whole menu. The list is dimmed toward the left, by this share at the edge, so its text reads over any picture.
+constexpr int kBackdropShadePercent = 80;
+
 struct ScaledPicture {
 	HBITMAP bmp = nullptr;
 	int w = 0, h = 0;
@@ -38,6 +49,15 @@ struct ScaledPicture {
 Picture g_iso, g_logo;
 std::atomic<int> g_artState{0};
 std::mutex g_artLock;
+
+// The pictures of the theme in use, read when theme::Serial changes: the render thread's own.
+Picture g_themeIso, g_themeLogo;
+ScaledPicture g_themeIsoScaled, g_themeLogoScaled;
+unsigned g_themeSerial = 0;
+// The theme's backdrop with that shading, for the size it was made at.
+std::vector<uint32_t> g_themeBackdrop;
+int g_themeBackdropW = 0, g_themeBackdropH = 0;
+unsigned g_themeBackdropSerial = 0;
 
 // Only the render thread touches these.
 ScaledPicture g_isoScaled, g_logoScaled;
@@ -101,6 +121,9 @@ HBITMAP ScaledBitmap(const Picture &pic, ScaledPicture &cache, int w, int h)
 	return bmp;
 }
 
+// `pic` as large as fits in the box (w x h in 1080p pixels) with its proportions, at the left of it and centred on its height.
+void DrawPictureIn(Painter &p, const Picture &pic, ScaledPicture &cache, int x, int y, int w, int h);
+
 void DrawPicture(Painter &p, const Picture &pic, ScaledPicture &cache, int x, int y, int w)
 {
 	if (pic.w <= 0) return;
@@ -114,6 +137,55 @@ void DrawPicture(Painter &p, const Picture &pic, ScaledPicture &cache, int x, in
 	GdiAlphaBlend(p.dc, r.left, r.top, pw, ph, mem, 0, 0, pw, ph, blend);
 	SelectObject(mem, old);
 	DeleteDC(mem);
+}
+
+void DrawPictureIn(Painter &p, const Picture &pic, ScaledPicture &cache, int x, int y, int w, int h)
+{
+	if (pic.w <= 0 || pic.h <= 0 || w <= 0 || h <= 0) return;
+	const int fitW = std::min(w, static_cast<int>(static_cast<int64_t>(h) * pic.w / pic.h));
+	if (fitW <= 0) return;
+	DrawPicture(p, pic, cache, x, y + (h - fitW * pic.h / pic.w) / 2, fitW);
+}
+
+// Reads the theme's pictures again when the theme changed. The cached scalings are dropped with them: they are kept by size alone.
+void RefreshThemeArt()
+{
+	const unsigned serial = theme::Serial();
+	if (serial == g_themeSerial) return;
+	g_themeSerial = serial;
+	for (ScaledPicture *c : {&g_themeIsoScaled, &g_themeLogoScaled}) {
+		if (c->bmp) DeleteObject(c->bmp);
+		*c = ScaledPicture();
+	}
+	g_themeIso = Picture();
+	g_themeLogo = Picture();
+	const std::wstring iso = theme::IsotypeFile(), logo = theme::LogoFile();
+	if (!iso.empty() && !LoadPicture(iso, g_themeIso)) LogW("ui", "theme isotype is unreadable or over 4096 pixels; the brand's is used");
+	if (!logo.empty() && !LoadPicture(logo, g_themeLogo)) LogW("ui", "theme logo is unreadable or over 4096 pixels; the brand's is used");
+}
+
+// Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture.
+void PaintThemeBackdrop(uint32_t *buf, int w, int h)
+{
+	const std::vector<uint32_t> *map = ThemeBackdropPixels(w, h);
+	if (!map || map->size() != static_cast<size_t>(w) * h) return;
+	if (g_themeBackdropW != w || g_themeBackdropH != h || g_themeBackdropSerial != g_themeSerial) {
+		g_themeBackdrop = *map;
+		const uint32_t shade = PixelOf(pal::bg);
+		const int reach = std::max(1, w * 6 / 10);
+		for (int x = 0; x < std::min(w, reach); x++) {
+			const uint32_t keep = 256 - 256u * kBackdropShadePercent / 100 * (reach - x) / reach;
+			for (int y = 0; y < h; y++) {
+				uint32_t &px = g_themeBackdrop[static_cast<size_t>(y) * w + x];
+				const uint32_t rb = ((px & 0xff00ff) * keep + (shade & 0xff00ff) * (256 - keep)) >> 8, g = ((px & 0x00ff00) * keep + (shade & 0x00ff00) * (256 - keep)) >> 8;
+				px = (rb & 0xff00ff) | (g & 0x00ff00);
+			}
+		}
+		g_themeBackdropW = w;
+		g_themeBackdropH = h;
+		g_themeBackdropSerial = g_themeSerial;
+	}
+	for (int y = 0; y < h; y++) memcpy(buf + static_cast<size_t>(y) * w, &g_themeBackdrop[static_cast<size_t>(y) * w], static_cast<size_t>(w) * sizeof(uint32_t));
 }
 
 HFONT MakeFont(float s, int size, const wchar_t *face)
@@ -210,7 +282,8 @@ Layout Measure(const View &v, float s)
 	for (const std::vector<Item> *rows : {&v.subSingle, &v.subMulti}) {
 		for (const Item &item : *rows) l.subW = std::max(l.subW, m.CapsWidth(item.label) + kChevronGap + kChevronW);
 	}
-	l.regionW = std::max(kLeft + widest + kLineGap + kSubGap + l.subW + kSlide + 24, kLeft + kIsoW + kLogoGap + kLogoW + 24);
+	const int beside = kThemeLogo == ThemeLogo::kBeside && (g_themeLogo.w > 0 || g_themeIso.w > 0) ? kMarkGap + kMarkW : 0;
+	l.regionW = std::max(kLeft + widest + kLineGap + kSubGap + l.subW + kSlide + 24, kLeft + kIsoW + kLogoGap + kLogoW + beside + 24);
 	return l;
 }
 
@@ -245,13 +318,30 @@ int HotIndex(const Painter &p, const View &v, int keyboardIndex, int x, int top,
 
 void PaintLogo(Painter &p, const View &v)
 {
-	DrawPicture(p, g_iso, g_isoScaled, kLeft, kLogoTop, kIsoW);
+	// The boxes are the brand's pictures' own, so the list and the tagline stand where they always did; what a theme gives is fitted into them.
 	const int isoH = g_iso.w > 0 ? kIsoW * g_iso.h / g_iso.w : 0;
 	const int logoH = g_logo.w > 0 ? kLogoW * g_logo.h / g_logo.w : 0;
 	const int logoX = kLeft + kIsoW + kLogoGap, logoY = kLogoTop + std::max(0, (isoH - logoH - kTaglineGap - kTaglineH) / 2);
-	DrawPicture(p, g_logo, g_logoScaled, logoX, logoY, kLogoW);
+	const bool replace = kThemeLogo == ThemeLogo::kReplace;
+	if (replace && g_themeIso.w > 0) DrawPictureIn(p, g_themeIso, g_themeIsoScaled, kLeft, kLogoTop, kIsoW, isoH);
+	else DrawPicture(p, g_iso, g_isoScaled, kLeft, kLogoTop, kIsoW);
+	if (replace && g_themeLogo.w > 0) DrawPictureIn(p, g_themeLogo, g_themeLogoScaled, logoX, logoY, kLogoW, logoH);
+	else DrawPicture(p, g_logo, g_logoScaled, logoX, logoY, kLogoW);
+	bool markShown = replace && g_themeLogo.w > 0;
+	if (!replace) {
+		// The theme's mark beside the brand's logotype: its logo, or its isotype when it has no logo.
+		const bool logo = g_themeLogo.w > 0;
+		if (logo || g_themeIso.w > 0) {
+			DrawPictureIn(p, logo ? g_themeLogo : g_themeIso, logo ? g_themeLogoScaled : g_themeIsoScaled, logoX + kLogoW + kMarkGap, kLogoTop, kMarkW, isoH);
+			markShown = true;
+		}
+	}
 	p.Font(4);
-	p.TextCaps(logoX, logoY + logoH + kTaglineGap, kLogoW, kTaglineH, v.tagline, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 4);
+	const int taglineY = logoY + logoH + kTaglineGap;
+	p.TextCaps(logoX, taglineY, kLogoW, kTaglineH, v.tagline, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 4);
+	// A theme with no logo of its own still says whose it is.
+	const std::string name = theme::Name();
+	if (!markShown && !name.empty()) p.TextCaps(logoX, taglineY + kTaglineH + kNameGap, kLogoW, kTaglineH, name, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 4);
 }
 
 void PaintList(Painter &p, const View &v, const Layout &l)
@@ -335,6 +425,8 @@ bool LoadBrandArt()
 void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 {
 	if (g_artState.load() <= 0 || w <= 0 || h <= 0 || v.main.empty()) return;
+	RefreshThemeArt();
+	PaintThemeBackdrop(buf, w, h);
 	const float s = std::max(0.5f, std::min(h / 1080.0f, w / 1440.0f));
 	EnsureMenuFonts(s);
 	const unsigned since = v.subChangedAt ? MenuClockMs() - v.subChangedAt : 0x40000000u;

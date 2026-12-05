@@ -288,6 +288,14 @@ std::vector<ModInfo> ModsList();
 std::vector<ModInfo> ModsSummaries();
 bool ModsFind(const std::string &folder, ModInfo &out);
 
+// The themes of the packages the mounted profile loads (ModTheme), in the profile's order. `dir` is the theme's folder, absolute; `key` is what the player's
+// choice stores (mods/themes.h ThemeKey). A package that is installed but not in the mounted profile offers none.
+struct ModsThemeEntry {
+	std::string key, modId, modName, folder, dir;
+	ModTheme theme;
+};
+std::vector<ModsThemeEntry> ModsThemes();
+
 std::vector<std::string> ModsProfileNames();
 ModProfile ModsLoadProfile(const std::string &name);
 bool ModsSaveProfile(const ModProfile &p);

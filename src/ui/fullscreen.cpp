@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "ui/brandart.h"
+#include "ui/theme.h"
 
 namespace ui {
 
@@ -25,6 +26,9 @@ struct Backdrop {
 	int state = 0;
 	std::vector<uint32_t> scaled;
 	int w = 0, h = 0;
+	// The theme (theme::Serial) the picture was read under, and whether the picture is the theme's own and not the brand's.
+	unsigned theme = 0;
+	bool themed = false;
 };
 Backdrop g_backdrop;
 
@@ -115,6 +119,7 @@ struct Isotype {
 	int state = 0;
 	// Premultiplied for GdiAlphaBlend, one per size in pixels; a screen only asks for a few.
 	std::map<std::pair<int, int>, HBITMAP> scaled;
+	unsigned theme = 0;
 };
 Isotype g_isotype;
 std::mutex g_isotypeLock;
@@ -168,8 +173,19 @@ void PaintIsotype(Painter &p, int cx, int cy, int h, int alpha)
 {
 	std::lock_guard<std::mutex> lock(g_isotypeLock);
 	Isotype &iso = g_isotype;
+	// A theme with its own isotype is read in its place; a change of theme makes the picture be read again.
+	const unsigned theme = theme::Serial();
+	if (iso.state && iso.theme != theme) {
+		for (auto &kv : iso.scaled) DeleteObject(kv.second);
+		iso.scaled.clear();
+		iso.state = 0;
+	}
 	if (!iso.state) {
-		iso.state = LoadPicture(BrandFile(L"isotype.png"), iso.pic) ? 1 : -1;
+		iso.theme = theme;
+		const std::wstring themed = theme::IsotypeFile();
+		const bool fromTheme = !themed.empty() && LoadPicture(themed, iso.pic);
+		if (!themed.empty() && !fromTheme) LogW("ui", "theme isotype is unreadable or over 4096 pixels; the brand's is used");
+		iso.state = fromTheme || LoadPicture(BrandFile(L"isotype.png"), iso.pic) ? 1 : -1;
 		if (iso.state < 0) LogW("ui", "brand/isotype.png is missing or unreadable; the missing pictures stay plain");
 	}
 	if (iso.state < 0 || h <= 0 || iso.pic.h <= 0) return;
@@ -188,19 +204,43 @@ void PaintIsotype(Painter &p, int cx, int cy, int h, int alpha)
 	DeleteDC(mem);
 }
 
-bool PaintBackdrop(Canvas &canvas)
+// Reads the picture again when the theme changed, and scales it to w x h. False when there is none.
+bool PrepareBackdrop(int w, int h)
 {
 	Backdrop &b = g_backdrop;
+	const unsigned theme = theme::Serial();
+	if (b.state && b.theme != theme) {
+		b.state = 0;
+		b.w = b.h = 0;
+		b.scaled.clear();
+	}
 	if (!b.state) {
-		b.state = LoadPicture(BrandFile(L"backdrop-map.jpg"), b.map) ? 1 : -1;
+		b.theme = theme;
+		const std::wstring themed = theme::BackdropFile();
+		const bool fromTheme = !themed.empty() && LoadPicture(themed, b.map);
+		if (!themed.empty() && !fromTheme) LogW("ui", "theme backdrop is unreadable or over 4096 pixels; the brand's is used");
+		b.themed = fromTheme;
+		b.state = fromTheme || LoadPicture(BrandFile(L"backdrop-map.jpg"), b.map) ? 1 : -1;
 		if (b.state > 0) LogI("ui", "screen backdrop %dx%d", b.map.w, b.map.h);
 		else LogW("ui", "screen backdrop: brand/backdrop-map.jpg is missing or unreadable; the full screens keep their flat background");
 	}
-	if (b.state < 0 || !canvas.bits || canvas.w <= 0 || canvas.h <= 0) return false;
-	if (b.w != canvas.w || b.h != canvas.h) ScaleBackdrop(b, canvas.w, canvas.h);
-	GdiFlush();
-	std::copy(b.scaled.begin(), b.scaled.end(), canvas.bits);
+	if (b.state < 0 || w <= 0 || h <= 0) return false;
+	if (b.w != w || b.h != h) ScaleBackdrop(b, w, h);
 	return true;
+}
+
+bool PaintBackdrop(Canvas &canvas)
+{
+	if (!canvas.bits || !PrepareBackdrop(canvas.w, canvas.h)) return false;
+	GdiFlush();
+	std::copy(g_backdrop.scaled.begin(), g_backdrop.scaled.end(), canvas.bits);
+	return true;
+}
+
+const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h)
+{
+	if (theme::BackdropFile().empty() || !PrepareBackdrop(w, h) || !g_backdrop.themed) return nullptr;
+	return &g_backdrop.scaled;
 }
 
 bool BeginFullScreen(PanelRender &r, const ScreenView &view)

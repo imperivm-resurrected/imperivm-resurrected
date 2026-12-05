@@ -79,6 +79,9 @@ struct Config {
 	// [Game] AllyPalette: 0 classic, 1 for colour blindness, 2 the player's own; AllySelf, AllyAllies, AllyEnemies: the colours (0xRRGGBB).
 	int allyPalette = 0;
 	uint32_t allyRgb[3] = {0x0000ff, 0xffff00, 0xff0000};
+	// [Game] Theme: the theme of the interface this player chose, "<package id>/<theme id>" (mods/themes.h); empty is the default look. Per player, not per
+	// content profile, and never sent to other players.
+	std::string theme;
 	bool pauseInBackground = false;
 	// [Game] RespawnTimers: the big map marks the item sites seen and the time until their item is back (game/respawnsites.h).
 	bool respawnTimers = true;
