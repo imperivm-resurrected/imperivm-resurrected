@@ -63,14 +63,15 @@ const SteamVotePeer *Peer(const SteamVoteRoom &room, uint64_t id)
 
 uint64_t UpdateEvidence(const SteamVoteRoom &room, const std::vector<uint64_t> &roster, uint64_t now)
 {
-	std::vector<int> numbers;
+	std::vector<NetPeerPing> pings;
 	for (const auto &p : room.peers) {
-		if (p.id != room.self) numbers.push_back(p.number);
+		if (p.id != room.self) pings.push_back({p.number, p.id, p.pingMs});
 	}
 	const std::string epoch = std::to_string(room.match);
-	const std::string ready = "R " + epoch, conflict = "A " + epoch;
+	// Every participant must publish ping-aware status before the room can use this vote protocol.
+	const std::string ready = "R2 " + epoch, conflict = "A2 " + epoch;
 	bool ambiguous = false;
-	const auto measured = NetTuneLagEvidence(numbers, &ambiguous);
+	const auto measured = NetTuneLagEvidence(room.match, pings, &ambiguous);
 	std::string local = ambiguous ? conflict : ready;
 	if (measured.size() == 1) {
 		const NetLagEvidence &e = measured.front();

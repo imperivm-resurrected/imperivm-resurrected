@@ -13,11 +13,12 @@ int main()
 	Observation decoded;
 	CHECK(ReadObservation(Encode(match, mine), match, 11, decoded));
 	CHECK_EQ(decoded.firstRecent, 101u);
+	CHECK(!ReadObservation("E 8888 22 100 99 100", match, 11, decoded));
 	CHECK(!ReadObservation(Encode(match, mine), match + 1, 11, decoded));
 	CHECK(!ReadObservation(Encode(match, mine), match, 22, decoded));
-	CHECK(!ReadObservation("E 8888 22 100 100 100", match, 11, decoded));
-	CHECK(!ReadObservation("E 8888 22 100 99 4294967296", match, 11, decoded));
-	CHECK(!ReadObservation("E 8888 22 98 99 100", match, 11, decoded));
+	CHECK(!ReadObservation("I 8888 22 100 100 100", match, 11, decoded));
+	CHECK(!ReadObservation("I 8888 22 100 99 4294967296", match, 11, decoded));
+	CHECK(!ReadObservation("I 8888 22 98 99 100", match, 11, decoded));
 	CHECK_EQ(Candidate(roster, 11, {mine, peer}), 22ull);
 	CHECK_EQ(Candidate(roster, 11, {mine, mine}), 0ull);
 	CHECK_EQ(Candidate(roster, 11, {peer, {44, 22, 100, {99, 100}}}), 0ull);

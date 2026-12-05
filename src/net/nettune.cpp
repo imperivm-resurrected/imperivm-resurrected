@@ -52,19 +52,18 @@ Ctor_t g_origCtor = nullptr;
 bool g_patched = false;
 // The transport's constructor is hooked: every online game gets the values above, whether or not the delay's patch went in.
 bool g_forced = false;
-bool g_haveLast = false;
+NetTurnClock g_turnClock;
 std::mutex g_arrivalMx;
 PeerDelayWindow g_peerWindow;
 void *g_delayGame = nullptr;
 uint32_t g_delayMembership = 0;
-unsigned g_previousBudget = 0;
 
 void ResetPeerDelaysLocked(uint32_t membership)
 {
 	g_peerWindow = {};
 	g_delayGame = nullptr;
 	g_delayMembership = membership;
-	g_previousBudget = 0;
+	g_turnClock = {};
 }
 
 // Config.ini [system] as the game read it at startup: the game changes none of them later (AIEnabled only from a saved game's AI).
@@ -135,7 +134,6 @@ void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigne
 		std::lock_guard<std::mutex> lock(g_arrivalMx);
 		ResetPeerDelaysLocked(SteamMembership());
 	}
-	g_haveLast = false;
 	void *r = g_origCtor(self, edx, a, b, c, d);
 	if (self) {
 		int &tickPercent = *reinterpret_cast<int *>(addr::kTickPercentAddr);
@@ -269,8 +267,6 @@ void LogArrivals()
 }
 
 LARGE_INTEGER g_freq = {};
-LARGE_INTEGER g_last = {};
-unsigned g_lastTick = 0;
 
 struct Window {
 	std::vector<unsigned> intervals;
@@ -403,15 +399,19 @@ std::vector<NetPeerDelay> NetTunePeerDelays()
 	return SamePeerDelayGame() ? g_peerWindow.Stats(GetTickCount64()) : std::vector<NetPeerDelay>{};
 }
 
-std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
+std::vector<NetLagEvidence> NetTuneLagEvidence(uint64_t match, const std::vector<NetPeerPing> &pings, bool *ambiguous)
 {
 	std::lock_guard<std::mutex> lock(g_arrivalMx);
-	if (SamePeerDelayGame()) return g_peerWindow.Evidence(GetTickCount64(), remotePlayers, ambiguous);
+	if (SamePeerDelayGame()) {
+		const uint64_t now = GetTickCount64();
+		g_peerWindow.SamplePings(now, match, pings);
+		return g_peerWindow.Evidence(now, ambiguous);
+	}
 	if (ambiguous) *ambiguous = false;
 	return {};
 }
 
-void NetTuneAfterAdvance(void *transport)
+void NetTuneAfterAdvance(void *transport, const NetTurnPackets &packets, int64_t entered)
 {
 	if (!transport || !g_freq.QuadPart) return;
 	LARGE_INTEGER now;
@@ -422,21 +422,23 @@ void NetTuneAfterAdvance(void *transport)
 	if (!game || *static_cast<const uintptr_t *>(game) != addr::kMultiplayerVtable ||
 		RejoinBusy() || RejoinHosting() || SpectatorWatching() || SpectatorViewing()) game = nullptr;
 	const bool playing = game && !TweaksGamePaused(game);
-	const bool sequential = g_haveLast && tick == g_lastTick + 1;
-	const double elapsed = sequential ? static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart) : 0;
-	const unsigned interval = static_cast<unsigned>(elapsed + 0.5);
+	const unsigned budget = playing && suggested && suggested < 5000 && delay < 5000 ? suggested + delay : 0;
+	NetTurnInterval step;
 	{
 		std::lock_guard<std::mutex> lock(g_arrivalMx);
 		const uint32_t membership = SteamMembership();
-		if (g_delayGame != game || g_delayMembership != membership || (g_haveLast && !sequential && tick != g_lastTick))
-			ResetPeerDelaysLocked(membership);
-		// AdvanceTick reports PEER DELAY before incrementing its counter. The prior turn budget applied to this interval.
-		if (playing && sequential && tick && g_previousBudget)
-			g_peerWindow.CompleteTurn(GetTickCount64(), tick - 1, interval, g_previousBudget);
-		g_previousBudget = playing && suggested && suggested < 5000 && delay < 5000 ? suggested + delay : 0;
+		if (g_delayGame != game || g_delayMembership != membership) ResetPeerDelaysLocked(membership);
 		g_delayGame = game;
+		const double toMs = 1000.0 / static_cast<double>(g_freq.QuadPart);
+		step = g_turnClock.Advance(entered * toMs, now.QuadPart * toMs, tick, budget);
+		if (!playing || (!step.repeated && !step.sequential)) g_peerWindow = {};
+		if (step.repeated) return;
+		// AdvanceTick consumed the prior turn. Its previous budget covered the whole interval, including any retries.
+		if (playing && step.sequential && tick && step.budget)
+			g_peerWindow.CompleteTurn(GetTickCount64(), tick - 1, step.beforeAdvance, step.budget, packets);
 	}
-	if (!sequential) {
+	const unsigned interval = step.elapsed;
+	if (!step.sequential) {
 		FlushWindow();
 		g_win.since = GetTickCount();
 	}
@@ -462,7 +464,4 @@ void NetTuneAfterAdvance(void *transport)
 			g_win.since = GetTickCount();
 		}
 	}
-	g_last = now;
-	g_lastTick = tick;
-	g_haveLast = true;
 }

@@ -40,7 +40,7 @@ void Reset(int players = 3, uint64_t self = kHost)
 	localShared = false;
 	for (int i = 1; i <= players; i++) {
 		const uint64_t id = i * 10;
-		room.peers.push_back({id, i, std::to_string(i), "R " + std::to_string(room.match)});
+		room.peers.push_back({id, i, std::to_string(i), "R2 " + std::to_string(room.match)});
 		if (id == kHost || id == kWitness) {
 			Member(id).observation = lagvote::Encode(room.match, {id, kTarget, 52, {50, 52}});
 			if (id == self) measured.push_back({3, {50, 52}, 52});
@@ -190,14 +190,20 @@ void ParticipationAndFreshness()
 {
 	Reset(4);
 	auto &fourth = Member(40).observation;
+	fourth = "R " + std::to_string(room.match);
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+	fourth = "E " + std::to_string(room.match) + " 30 52 50 52";
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
 	fourth.clear();
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	fourth = "A " + std::to_string(room.match);
+	fourth = "A2 " + std::to_string(room.match);
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	fourth = "R " + std::to_string(room.match);
-	Member(kTarget).observation = "A " + std::to_string(room.match);
+	fourth = "R2 " + std::to_string(room.match);
+	Member(kTarget).observation = "A2 " + std::to_string(room.match);
 	Tick();
 	CHECK(MatchVoteCurrent().canPropose);
 	Tick(8000);
@@ -210,7 +216,7 @@ void ParticipationAndFreshness()
 	measured.clear();
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	CHECK_EQ(Member(kHost).observation, "A " + std::to_string(room.match));
+	CHECK_EQ(Member(kHost).observation, "A2 " + std::to_string(room.match));
 }
 
 lagvote::Election ClientVote()
@@ -266,12 +272,18 @@ void ClientCertificates()
 }
 }
 
-std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
+std::vector<NetLagEvidence> NetTuneLagEvidence(uint64_t match, const std::vector<NetPeerPing> &pings, bool *ambiguous)
 {
 	if (ambiguous) *ambiguous = localShared;
 	std::vector<int> expected;
 	for (const auto &p : room.peers) if (p.id != room.self) expected.push_back(p.number);
-	CHECK(remotePlayers == expected);
+	CHECK_EQ(match, room.match);
+	CHECK_EQ(pings.size(), expected.size());
+	for (size_t i = 0; i < pings.size() && i < expected.size(); i++) {
+		CHECK_EQ(pings[i].number, expected[i]);
+		CHECK_EQ(pings[i].id, static_cast<uint64_t>(expected[i] * 10));
+		CHECK_EQ(pings[i].ms, Member(pings[i].id).pingMs);
+	}
 	return measured;
 }
 

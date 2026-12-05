@@ -14,18 +14,48 @@ struct NetPeerDelay {
 	unsigned over250 = 0;
 };
 
+constexpr int kLagVotePingMs = 250;
+
+struct NetPeerPing {
+	int number;
+	uint64_t id;
+	int ms;
+};
+
+struct NetTurnPackets {
+	struct Packet { int number; uint32_t ageMs; };
+	std::array<Packet, 8> peers{};
+	unsigned count = 0;
+};
+
 struct NetLagEvidence {
 	int number = 0;
 	std::vector<uint32_t> ticks;
 	uint32_t firstRecentTick = 0;
 };
 
+struct NetTurnInterval {
+	bool repeated = false, sequential = false;
+	unsigned elapsed = 0, beforeAdvance = 0, budget = 0;
+};
+
+class NetTurnClock {
+public:
+	NetTurnInterval Advance(double enteredMs, double finishedMs, uint32_t tick, unsigned budget);
+private:
+	bool started_ = false;
+	uint32_t tick_ = 0;
+	double at_ = 0;
+	unsigned budget_ = 0;
+};
+
 class PeerDelayWindow {
 public:
 	void Note(uint64_t now, uint32_t tick, unsigned a, unsigned b, unsigned c, unsigned d, unsigned delayMs);
-	void CompleteTurn(uint64_t now, uint32_t tick, unsigned intervalMs, unsigned plannedMs);
+	void SamplePings(uint64_t now, uint64_t match, std::vector<NetPeerPing> peers);
+	void CompleteTurn(uint64_t now, uint32_t tick, unsigned intervalMs, unsigned plannedMs, const NetTurnPackets &packets = {});
 	std::vector<NetPeerDelay> Stats(uint64_t now);
-	std::vector<NetLagEvidence> Evidence(uint64_t now, const std::vector<int> &remotePlayers, bool *ambiguous = nullptr);
+	std::vector<NetLagEvidence> Evidence(uint64_t now, bool *ambiguous = nullptr);
 
 private:
 	struct Stamp {
@@ -49,9 +79,12 @@ private:
 		uint64_t at = 0;
 		uint32_t tick = 0;
 		int number = 0;
-		std::array<int, kSlots> roster{};
 		bool shared = false;
 	};
+	std::array<int, kSlots> roster_{};
+	std::array<uint64_t, kSlots> ids_{};
+	uint64_t match_ = 0, pingAt_ = 0;
+	int pingSource_ = 0;
 	std::map<int, History> players_;
 	std::deque<Stall> stalls_;
 	uint32_t tick_ = 0;

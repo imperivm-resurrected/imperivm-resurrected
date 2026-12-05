@@ -60,7 +60,7 @@ bool ValidRoster(const std::vector<uint64_t> &roster)
 
 std::string Encode(uint64_t match, const Observation &r)
 {
-	std::string out = "E " + std::to_string(match) + " " + std::to_string(r.target) + " " + std::to_string(r.firstRecent);
+	std::string out = "I " + std::to_string(match) + " " + std::to_string(r.target) + " " + std::to_string(r.firstRecent);
 	for (uint32_t tick : r.ticks) out += " " + std::to_string(tick);
 	return out;
 }
@@ -71,7 +71,7 @@ bool ReadObservation(const std::string &wire, uint64_t match, uint64_t from, Obs
 	char type = 0;
 	Observation r;
 	uint64_t recent = 0;
-	if (!f.Header(type, match) || type != 'E' || !from || !f.Number(r.target) || !r.target || from == r.target ||
+	if (!f.Header(type, match) || type != 'I' || !from || !f.Number(r.target) || !r.target || from == r.target ||
 		!f.Number(recent) || recent > UINT32_MAX) return false;
 	r.from = from;
 	r.firstRecent = static_cast<uint32_t>(recent);
