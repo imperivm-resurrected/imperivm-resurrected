@@ -539,12 +539,72 @@ function spanishTexts(commandsText, gbr, src) {
 	return { text: lines.join('\r\n'), count: entries.length };
 }
 
+// The older game's formations (formations.xml): [{name, attrs (its own attributes), body (its <Class> entries), attack,
+// defense_slash, defense_pierce}], and its default formation's name. Its reader (Imperivm.exe 0054c7c0; Imperivm II's is the
+// same) takes BonusAttack, BonusDefencePierce, BonusDefenceSlash, BonusDefence (both defences) and BonusRange, by name without
+// case and in their order, each kept to 0..1000.
+function readFormations(text) {
+	const out = [];
+	for (const m of live(text).matchAll(/<FormationClass\b([^>]*?)(\/>|>([\s\S]*?)<\/FormationClass\s*>)/gi)) {
+		const f = { name: attrValue(m[1], 'Name'), attrs: m[1], body: m[3] || '', attack: 0, defense_slash: 0, defense_pierce: 0, range: 0 };
+		if (!f.name) continue;
+		const clamp = (v) => Math.max(0, Math.min(1000, parseInt(v, 10) || 0));
+		for (const a of m[1].matchAll(/([\w]+)\s*=\s*"([^"]*)"/g)) {
+			const k = lower(a[1]);
+			if (k === 'bonusattack') f.attack = clamp(a[2]);
+			else if (k === 'bonusdefencepierce') f.defense_pierce = clamp(a[2]);
+			else if (k === 'bonusdefenceslash') f.defense_slash = clamp(a[2]);
+			else if (k === 'bonusdefence') f.defense_slash = f.defense_pierce = clamp(a[2]);
+			else if (k === 'bonusrange') f.range = clamp(a[2]);
+		}
+		out.push(f);
+	}
+	const def = /<Default\b[^>]*\bName\s*=\s*"([^"]*)"/i.exec(live(text));
+	return { formations: out, defaultName: def ? def[1] : '' };
+}
+
+// The older game's formations added to the game's (patches/data/formations.xml) as "<prefix> <name>": the layout and the
+// range as they were (gbr.exe applies BonusRange the same way), and no bonus gbr.exe would read otherwise (its
+// BonusDefenceSlash is a flat armour); the mod's DLL gives the attack and the defences in percent from stats.ini's
+// [formation:<prefix> <name>] sections. Returns {patch, stats (lines), names (lower case), defaultName} or null.
+// Map lower-case name -> name of formations (readFormations), as formationNames takes them.
+function formationsByName(formations) {
+	return new Map(formations.map((f) => [lower(f.name), f.name]));
+}
+
+function formationPatch(src, prefix, classLiterals) {
+	const { formations, defaultName } = readFormations(src.formations || '');
+	if (!formations.length) return null;
+	const keep = new Set(['width', 'height', 'offsetfrontlinebyy', 'offsetwingsbyx', 'offsetwingsbyy', 'description']);
+	const blocks = formations.map((f) => {
+		const attrs = [...f.attrs.matchAll(/([\w]+)\s*=\s*"([^"]*)"/g)].filter((a) => keep.has(lower(a[1]))).map((a) => `${a[1]}="${a[2]}"`);
+		if (f.range) attrs.push(`BonusRange="${f.range}"`);
+		const body = f.body.replace(/(<Class\b[^>]*\bName\s*=\s*")([^"]*)"/gi, (all, head, cls) => `${head}${classLiterals[cls] || cls}"`);
+		return [`\t<FormationClass Name="${prefix} ${f.name}"`, ...attrs.map((a) => `\t\t${a}`)].join('\r\n') + `>${body.replace(/\s+$/, '')}\r\n\t</FormationClass>`;
+	});
+	const patch = ['<patch>', '<add select="/Formations">', ...blocks, '</add>', '</patch>', ''].join('\r\n');
+	const stats = [];
+	for (const f of formations) {
+		const own = ['attack', 'defense_slash', 'defense_pierce'].filter((k) => f[k]).map((k) => `${k}=${f[k]}`);
+		if (own.length) stats.push(`[formation:${prefix} ${f.name}]`, ...own, '');
+	}
+	const known = formations.find((f) => lower(f.name) === lower(defaultName));
+	return { patch, stats, names: formationsByName(formations), defaultName: known ? `${prefix} ${known.name}` : '' };
+}
+
 // The files of the classes for the mod, after the conversion (classLiterals: Imperivm I class -> class of the campaign).
 // Returns Map mod-relative path -> Buffer.
-function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile) {
+// itemBonuses (optional): Map item id -> {attack, maxattack, defense_slash, defense_pierce} of the older game's items.
+function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonuses = new Map()) {
 	const files = new Map();
 	const dir = scriptDir(src);
 	const section = `${src.label} classes`;
+	const forms = formationPatch(src, aiProfile, classLiterals);
+	if (forms) {
+		files.set('patches/data/formations.xml', Buffer.from(forms.patch, 'latin1'));
+		report.add(section, `patches/data/formations.xml: ${src.label}'s ${forms.names.size} formations as "${aiProfile} <name>", their bonuses in stats.ini`);
+	}
+	const withFormations = (text) => (forms ? S.formationNames(text, aiProfile, forms.names).src : text);
 	const commandsFile = `data/commands/${src.dir}.xml`;
 	const constants = readConstants(src.constants);
 	const i1Commands = live(src.commands);
@@ -582,7 +642,7 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile) {
 		const buf = src.read(s);
 		if (!buf) throw new Error(`${section}: ${src.label} has no ${s}`);
 		const p = portScript(buf.toString('latin1'), classLiterals, constants, classSets, src.label, specialities);
-		files.set(to, Buffer.from(p.src, 'latin1'));
+		files.set(to, Buffer.from(withFormations(p.src), 'latin1'));
 		report.add(section, `${to}: ${src.label}'s ${s}${p.inlined ? `, ${p.inlined} constants of ${src.label}` : ''}`);
 	}
 	// The game's commands a full copy would get through its parent and Imperivm I did not give that class (autotrain,
@@ -637,7 +697,7 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile) {
 			let text = f.read().toString('latin1');
 			if (/\.vs$/.test(name)) {
 				text = portScript(text, classLiterals, constants, classSets, src.label, specialities).src;
-				text = S.aiScriptFixes(text, name).src;
+				text = withFormations(S.aiScriptFixes(text, name).src);
 			} else {
 				for (const [from, to] of Object.entries(classLiterals)) text = text.replace(new RegExp(`\\b${from}\\b`, 'g'), to);
 				text = S.aiScriptFixes(text, name).src;
@@ -647,13 +707,20 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile) {
 		}
 	}
 	if (aiCount) report.add(section, `data/ai/${lower(aiProfile)}*/: ${src.label}'s AI, ${src.ai.size} profiles, ${aiCount} files`);
+	// Its AI helpers, under names of their own (the campaign's RunAIHelper calls are renamed to them): the game's helpers
+	// of the same names stay as they are for every other game.
+	for (const f of src.aiHelpers) {
+		const text = portScript(f.read().toString('latin1'), classLiterals, constants, classSets, src.label, specialities).src;
+		files.set(`data/ai helpers/${lower(aiProfile)} ${f.name}.vs`, Buffer.from(withFormations(text), 'latin1'));
+	}
+	if (src.aiHelpers.length) report.add(section, `data/ai helpers/${lower(aiProfile)} *.vs: ${src.label}'s AI helpers (${src.aiHelpers.map((f) => f.name).join(', ')})`);
 	// Imperivm I's combat values, which Great Battles of Rome's classes cannot hold: the mod's DLL reads them to fight as
 	// Imperivm I did (imperivm-re/analisis/i1-vs-gbr/combate.md).
 	const stats = plan.defs.filter((d) => d.built.stats && Object.keys(d.built.stats).length);
 	if (stats.length) {
 		const lines = [`; ${src.label} combat values of the campaign classes, written by its converter. Read by the mod.`, ''];
 		// The game's [GamePlay] constants of its combat, levels and ghosts (VXCONST.INI; Imperivm II's CONST.INI adds its own).
-		const gameplay = ['ExpA', 'ExpB', 'ExpT', 'DeathBlowPerc', 'BerserkPerc', 'SpreadPerc', 'ChargeTime', 'ChargeBonusPerc', 'SpikePerc', 'TramplePerc', 'VampireBlowPerc', 'SacraficeBlowPerc', 'HealthPerLevel', 'HeroHealthPerLevel', 'ExpFromArmyDivider', 'GhostMinHealthPercent', 'LevelExpDivider', 'RagePerc', 'BleedingPerc', 'FullArmor', 'MinDamage', 'CoverOfMercy'];
+		const gameplay = ['ExpA', 'ExpB', 'ExpT', 'DeathBlowPerc', 'BerserkPerc', 'SpreadPerc', 'ChargeTime', 'ChargeBonusPerc', 'SpikePerc', 'TramplePerc', 'VampireBlowPerc', 'SacraficeBlowPerc', 'HealthPerLevel', 'HeroHealthPerLevel', 'ExpFromArmyDivider', 'GhostMinHealthPercent', 'LevelExpDivider', 'RagePerc', 'BleedingPerc', 'FullArmor', 'MinDamage', 'CoverOfMercy', 'NormalSpeed', 'StonehengeDurationBloodlust'];
 		lines.push('[GamePlay]', ...gameplay.filter((k) => constants.has(lower(k))).map((k) => `${k}=${constants.get(lower(k))}`), '');
 		// Imperivm I's bonus.xml: the percent of each hit of an attacker class against a kind of target (Catapult against
 		// Building, 600), given to the classes that derive from the attacker.
@@ -666,10 +733,18 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile) {
 			const own = bonuses.filter((b) => d.i1Names && d.i1Names.has(b.attacker)).map((b) => `bonus_${b.defender}=${b.bonus}`);
 			lines.push(`[${d.id}]`, ...Object.entries(d.built.stats).map(([k, v]) => `${k}=${v}`), ...own, '');
 		}
+		// Its items' combat bonuses (Imperivm.exe 0050d340: minattack += attack, maxattack += maxattack + attack, defences as
+		// they are; one of each item counts), by the item's id.
+		// Its formations' bonuses (formationPatch) and the formation its heroes start in.
+		if (forms) {
+			if (forms.defaultName) lines.push('[Formations]', `Default=${forms.defaultName}`, '');
+			lines.push(...forms.stats);
+		}
+		for (const [id, b] of itemBonuses) lines.push(`[item:${id}]`, ...Object.entries(b).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`), '');
 		files.set(dir + 'stats.ini', Buffer.from(lines.join('\r\n'), 'latin1'));
-		report.add(section, `${dir}stats.ini: ${src.label}'s combat values of ${stats.length} classes`);
+		report.add(section, `${dir}stats.ini: ${src.label}'s combat values of ${stats.length} classes and ${itemBonuses.size} items`);
 	}
 	return files;
 }
 
-module.exports = { planI1Classes, specialityClasses, i1ClassFiles, buildFromI1Text, buildFullText, portParam, i1Methods, portScript, portCommands, readConstants, SCRIPT_DIR };
+module.exports = { planI1Classes, specialityClasses, i1ClassFiles, readFormations, formationsByName, buildFromI1Text, buildFullText, portParam, i1Methods, portScript, portCommands, readConstants, SCRIPT_DIR };
