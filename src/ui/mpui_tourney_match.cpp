@@ -366,7 +366,6 @@ void PaintPickPanel(Painter &p, const State &st, const TourneyNext &n, int x, in
 	const bool raw = p.raw;
 	p.raw = true;
 	PaintGlassCard(p, x, y, w, h);
-	p.Fill(x, y, 4, h, mine ? pal::red : pal::edgeHot);
 	// Below 170 the title and the clock go to the left of the options; otherwise above them.
 	const bool beside = h < 170;
 	const int pad = beside ? 18 : 24, headW = beside ? std::min(400, w * 30 / 100) : w - 2 * pad;
@@ -1233,7 +1232,7 @@ void PaintChampionScreen(Painter &p, const State &st, const Ui &u)
 	if (!page->loaded) {
 		PaintGlassCard(p, m, top, inner, 160);
 		p.Font(0);
-		p.Text(m + 32, top + 40, inner - 64, 30, page->failed ? "Couldn't reach the league server. Check your connection and try again." : "Reading the tournament...", pal::textDim);
+		p.Text(m + 32, top + 40, inner - 64, 30, page->failed ? "No connection to the league." : "Reading the tournament...", pal::textDim);
 		return;
 	}
 	const TourneyDetail &d = page->detail;

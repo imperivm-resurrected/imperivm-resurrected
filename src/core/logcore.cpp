@@ -408,24 +408,6 @@ void LogCore::WriteLegacy(const char *fmt, va_list args)
 	WriteLocked(parsed.level, parsed.channel.c_str(), fmt, message.c_str(), message.size());
 }
 
-bool LogCore::Due(const void *key, unsigned intervalMs)
-{
-	std::lock_guard<std::recursive_timed_mutex> lock(mutex_);
-	const int64_t now = NowMs(clock_());
-	auto it = every_.find(key);
-	if (it == every_.end() || now < it->second || now - it->second >= static_cast<int64_t>(intervalMs)) {
-		every_[key] = now;
-		return true;
-	}
-	return false;
-}
-
-bool LogCore::FirstTime(const void *key)
-{
-	std::lock_guard<std::recursive_timed_mutex> lock(mutex_);
-	return once_.insert(key).second;
-}
-
 void LogCore::DumpContext(const char *reason)
 {
 	std::lock_guard<std::recursive_timed_mutex> lock(mutex_);

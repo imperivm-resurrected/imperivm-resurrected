@@ -1023,7 +1023,47 @@ void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &o
 	}
 }
 
+// The knockout of groups + knockout: its bracket, the columns only until it is drawn.
+void PaintKnockout(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+{
+	TourneyDetail knockout = c.d;
+	knockout.matches.clear();
+	for (const TourneyMatch &m : c.d.matches) {
+		if (m.bracket != TourneyBracket::Swiss) knockout.matches.push_back(m);
+	}
+	Ctx kc{c.st, c.u, knockout, c.mine};
+	kc.me = c.me;
+	kc.mx = c.mx;
+	kc.my = c.my;
+	kc.next = c.next;
+	PaintBracket(p, kc, x, y, w, h, out);
+	c.ids.insert(c.ids.end(), kc.ids.begin(), kc.ids.end());
+}
+
+// The strip over groups + knockout when the groups leave no room under them for the knockout: the groups or the knockout, the stage
+// being played marked in red.
+void PaintGroupsStrip(Painter &p, Ctx &c, int x, int y, int w, bool knockout, bool drawn)
+{
+	const int live = c.d.status == TourneyStatus::Running ? (drawn ? 1 : 0) : -1;
+	const int gap = 2, h = 40, cw = TourneyStripCellWidth(w, 2, gap, 190);
+	for (int i = 0; i < 2; i++) {
+		const int cx = x + i * (cw + gap);
+		const bool on = (i == 1) == knockout, hot = !on && p.Hover(cx, y, cw, h, c.mx, c.my), current = i == live;
+		p.WellSegment(cx, y, cw, h, on, hot);
+		const std::string label = Tr(i ? "Knockout" : "Groups");
+		UseFace(p, BrandFace::UiStrong, 15);
+		p.raw = true;
+		const int dot = current ? 14 : 0, tw = std::min(cw - 16 - dot, p.TextWidth(label) + 2), tx = cx + (cw - tw - dot) / 2;
+		if (current) p.Shape(tx, y + h / 2 - 4, 8, 8, InUnitEllipse, pal::red);
+		p.Text(tx + dot, y, tw, h, label, on || hot || current ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.raw = false;
+		if (current && !on) p.Fill(cx, y + h - 2, cw, 2, pal::red);
+		if (!on) p.AddHit(cx, y, cw, h, kTourney, ArgOf(kSubPageTab, kRoundTab + 1 + i));
+	}
+}
+
 // Groups + knockout: the table of every group, two across, and under them the knockout's bracket (its columns only, until it is drawn).
+// More than two groups leave no room for it: a strip chooses between them then, the knockout once it is drawn.
 void PaintGroups(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 {
 	const TourneyDetail &d = c.d;
@@ -1036,6 +1076,17 @@ void PaintGroups(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 	}
 	const int cols = std::min(2, groups), gap = 32, colW = (w - (cols - 1) * gap) / cols, rowH = d.Teams() ? 56 : 46;
 	const int tableH = 30 + 30 + std::max(1, most) * rowH + 4, rows = (groups + cols - 1) / cols;
+	if (rows > 1) {
+		const bool drawn = std::any_of(d.matches.begin(), d.matches.end(), [](const TourneyMatch &m) { return m.bracket != TourneyBracket::Swiss; });
+		const bool knockout = c.u.pageTab == kRoundTab + 2 || (c.u.pageTab != kRoundTab + 1 && drawn);
+		PaintGroupsStrip(p, c, x, y, w + 20, knockout, drawn);
+		y += 60;
+		h -= 60;
+		if (knockout) {
+			PaintKnockout(p, c, x, y, w, h, out);
+			return;
+		}
+	}
 	for (int g = 0; g < groups; g++) {
 		const int gx = x + (g % cols) * (colW + gap), gy = y + (g / cols) * (tableH + 16);
 		UseFace(p, BrandFace::UiStrong, 17);
@@ -1054,20 +1105,9 @@ void PaintGroups(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 		c.ids.insert(c.ids.end(), gc.ids.begin(), gc.ids.end());
 	}
 	const int ky = y + rows * (tableH + 16) + 8;
-	if (ky + 120 > y + h) return;
+	if (rows > 1 || ky + 120 > y + h) return;
 	p.Fill(x, ky, w, 1, pal::hairline);
-	TourneyDetail knockout = d;
-	knockout.matches.clear();
-	for (const TourneyMatch &m : d.matches) {
-		if (m.bracket != TourneyBracket::Swiss) knockout.matches.push_back(m);
-	}
-	Ctx kc{c.st, c.u, knockout, c.mine};
-	kc.me = c.me;
-	kc.mx = c.mx;
-	kc.my = c.my;
-	kc.next = c.next;
-	PaintBracket(p, kc, x, ky + 16, w, y + h - ky - 16, out);
-	c.ids.insert(c.ids.end(), kc.ids.begin(), kc.ids.end());
+	PaintKnockout(p, c, x, ky + 16, w, y + h - ky - 16, out);
 }
 
 // A side of a Swiss pairing: the disc next to the score and the name away from it, with the points the player had before the round.
@@ -1506,7 +1546,6 @@ bool PaintBanner(Painter &p, Ctx &c, int x, int y, int w)
 	const int h = 64;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, pal::edge);
-	p.Fill(x, y, 4, h, pal::red);
 	int bx = x + w - 12;
 	for (int i = static_cast<int>(buttons.size()) - 1; i >= 0; i--) {
 		p.Font(1);
@@ -1770,7 +1809,6 @@ void PaintOrganizer(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		}
 		p.Fill(rx, cy, rw, ch, pal::raised);
 		p.Frame(rx, cy, rw, ch, pal::edge);
-		p.Fill(rx, cy, 3, ch, pal::warn);
 		const int px = rx + 16;
 		UseFace(p, BrandFace::UiStrong, 16);
 		p.raw = true;
@@ -1849,7 +1887,6 @@ int PaintOrganizerCard(Painter &p, Ctx &c, int x, int y, int w)
 	const int buttons = !on ? 0 : d.status == TourneyStatus::Running ? (disputes ? 1 : 0) + (official ? 0 : 1) : 2;
 	const int h = 20 + 26 + codeH + 64 + buttons * 50 + 10;
 	PaintGlassCard(p, x, y, w, h);
-	p.Fill(x, y, 4, h, pal::red);
 	PaintCaps(p, x + pad, y + 20, bw, 20, official ? "You run this tournament" : "You organise this cup", pal::redText);
 	int cy = y + 50;
 	if (codeH) {

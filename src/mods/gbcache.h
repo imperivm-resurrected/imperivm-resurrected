@@ -21,4 +21,3 @@ bool GbCacheWrite(const std::string &dir, const std::string &url, const std::str
 void GbCacheRemove(const std::string &dir, const std::string &url);
 std::vector<std::string> GbCachePlanPrune(std::vector<GbCacheEntry> entries, uint64_t maxBytes, int64_t maxIdleSeconds, int64_t now);
 uint64_t GbCachePrune(const std::string &dir, uint64_t maxBytes, int64_t maxIdleSeconds, int64_t now);
-void GbCacheClear(const std::string &dir);

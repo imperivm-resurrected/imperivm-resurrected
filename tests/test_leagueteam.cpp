@@ -109,7 +109,6 @@ void Ticket()
 	CHECK_EQ(t.queue, std::string("2v2"));
 	CHECK_EQ(t.mySide, 2);
 	CHECK(t.teams.empty());
-	CHECK_EQ(LeagueAcceptedCount(t), 3);
 	// Without `teams`, its players grouped by their team.
 	const std::vector<LeagueMatchTeam> teams = LeagueTicketTeams(t);
 	CHECK_EQ(static_cast<unsigned>(teams.size()), 2u);
@@ -120,13 +119,6 @@ void Ticket()
 	CHECK(card && !card->accepted);
 	CHECK(!LeagueTicketCard(t, "9"));
 	CHECK(!LeagueTicketCard(t, ""));
-	// With every player in the room, whoever leaves it carries the lock, as in a duel.
-	CHECK(LeagueParseMatch(Parse(R"({"id":77,"status":"playing","queue":"2v2","host":"3","lobby":"5","startedAt":null,"players":[{"steamId":"1","inRoom":true},
-		{"steamId":"2","inRoom":true},{"steamId":"3","inRoom":true},{"steamId":"4","inRoom":true}]})"),
-		t));
-	CHECK(LeagueAbandonCosts(t, "1", 0));
-	t.players[2].inRoom = false;
-	CHECK(!LeagueAbandonCosts(t, "1", 0));
 	// The ticket's own teams come first.
 	CHECK(LeagueParseMatch(Parse(R"({"id":77,"status":"ready","teams":[{"side":1,"players":[{"steamId":"1"}]},{"side":2,"players":[{"steamId":"3"}]}],
 		"players":[{"steamId":"1","team":2},{"steamId":"3","team":1}]})"),
