@@ -6,15 +6,24 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "core/names.h"
+#include "hooks/alerts.h"
 #include "ui/modui.h"
 #include "mods/civsets.h"
 #include "mods/modoptions.h"
+#include "core/buildid.h"
+#include "core/version.h"
+#include "net/lanbeacon.h"
 #include "net/netdrop.h"
+#include "net/nettune.h"
 #include "net/rejoin.h"
+#include "game/gamelayout.h"
+#include "net/spectator.h"
+#include "net/vnet.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 
 #include "ui/mpui_internal.h"
+#include "ui/mpui_tourney.h"
 
 using namespace mpui_impl;
 
@@ -50,17 +59,47 @@ void MpUiGameThreadTick()
 	}
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (active) {
+		const bool changingHost = StepHostRoom(g_s, active);
+		if (!changingHost && active) {
 			if (!g_s.gameWasActive) {
 				LogI("lobby", "game room ready");
+				g_s.setups = ReadRoomSetups();
+				g_s.setupApply = SetupApply();
+				g_s.setupDialog = 0;
 				g_s.createSave = -1;
 				g_s.roomTab = 0;
+				g_s.browseRooms = false;
+				g_s.teamColors = false;
+				for (int &want : g_s.teamColorWant) want = -1;
+				g_s.teamColorSeen.clear();
 			}
 			g_s.open = true;
 			g_s.connecting = false;
 			g_s.gameWasActive = true;
 			const GameRoomSnapshot snap = GameRoomGet();
-			g_s.gameWasOnline = snap.online;
+			VnetSetLanTarget(0);
+			if (g_s.lan && snap.host && !g_s.lanRoomName.empty()) {
+				GameRoomRename(g_s.lanRoomName);
+				g_s.lanRoomName.clear();
+			}
+			// The host of a room of the local network tells the network about it once a second, for the room lists of the others.
+			if (g_s.lan && snap.host && snap.online && !g_s.room.id && !snap.busy && GetTickCount() - g_s.lanAnnouncedAt >= 1000) {
+				g_s.lanAnnouncedAt = GetTickCount();
+				LanRoom r;
+				r.name = snap.roomName;
+				r.host = snap.localSlot >= 0 && snap.localSlot < 8 && !snap.slots[snap.localSlot].name.empty() ? snap.slots[snap.localSlot].name : g_s.player;
+				r.options = snap.optionsText;
+				r.version = ModVersionText();
+				r.rulesLevel = NetRulesLevel();
+				r.build = BuildSha256();
+				r.gameplayKey = SteamOwnGameplayKey();
+				for (const GameRoomSlot &rs : snap.slots) {
+					if (rs.used && rs.type == 3) r.players++;
+					if (rs.exists && ((rs.used && rs.type == 3) || (!rs.used && rs.type == 0))) r.maxPlayers++;
+				}
+				if (!r.name.empty() && r.maxPlayers >= 2) LanBeaconAnnounce(r);
+			}
+			if (!g_s.leftByUser) g_s.gameWasOnline = snap.online;
 			static DWORD foodForcedAt = 0;
 			if (snap.host && !snap.busy && g_s.hostSave.name.empty() && GetTickCount() - foodForcedAt > 1000) {
 				for (const GameRoomOption &o : snap.options) {
@@ -71,6 +110,7 @@ void MpUiGameThreadTick()
 					}
 				}
 			}
+			if (snap.host && !snap.busy && g_s.hostSave.name.empty()) StepRoomSetup(g_s, snap);
 			bool owner = false;
 			for (const OnlineMember &m : g_s.room.members) {
 				if (m.me && m.owner) owner = true;
@@ -82,13 +122,22 @@ void MpUiGameThreadTick()
 			if (!pending.empty()) {
 				std::string cams = g_s.room.info.cams;
 				if (owner) {
-					cams.clear();
-					FILE *f = nullptr;
-					if (fopen_s(&f, (g_s.hostSave.file + ".cameras").c_str(), "rb") == 0 && f) {
-						char buf[1024] = {};
-						cams.assign(buf, fread(buf, 1, sizeof(buf) - 1, f));
-						fclose(f);
+					// Read once a second, not on every image of the game: nothing saves the game while its room is open.
+					static std::string readPath, readCams;
+					static DWORD readAt = 0;
+					const std::string path = g_s.hostSave.file + ".cameras";
+					if (path != readPath || GetTickCount() - readAt >= 1000) {
+						readCams.clear();
+						FILE *f = nullptr;
+						if (fopen_s(&f, path.c_str(), "rb") == 0 && f) {
+							char buf[1024] = {};
+							readCams.assign(buf, fread(buf, 1, sizeof(buf) - 1, f));
+							fclose(f);
+						}
+						readPath = path;
+						readAt = GetTickCount();
 					}
+					cams = readCams;
 				}
 				MpSaveSetPendingCameras(cams);
 			}
@@ -120,6 +169,8 @@ void MpUiGameThreadTick()
 				LogI("room", "the room was created for %d players: the other open slots are closed", g_s.roomLimit);
 				g_s.roomLimit = 0;
 			}
+			TeamColorsStep(g_s, snap);
+			CustomColorsStep(g_s, snap);
 			if (snap.online && !snap.host) {
 				RoomFollowRules(snap);
 				if (!LocalReady(snap)) {
@@ -171,6 +222,7 @@ void MpUiGameThreadTick()
 						g_s.saveMapStep = 0;
 						g_s.saveMapPick = -1;
 						g_s.saveMapTries = 0;
+						g_s.saveMapOffered.clear();
 						g_s.saveMapTick = 0;
 						g_s.saveMapError.clear();
 						{
@@ -262,6 +314,7 @@ void MpUiGameThreadTick()
 				}
 				SteamPublishOptions(opts);
 				SteamPublishRules(snap.randomMap ? snap.rules : snap.rules & ~kSeasonBits);
+				SteamPublishTeamColors(g_s.teamColors);
 				SteamPublishCivSets(CivSetsJoin(CivRoomSets()));
 				{
 					std::string slotsText;
@@ -281,8 +334,12 @@ void MpUiGameThreadTick()
 				SteamPublishScenario(snap.scenario);
 			}
 		}
-		else if (g_s.gameWasActive) {
+		else if (!changingHost && g_s.gameWasActive) {
 			g_s.gameWasActive = false;
+			g_s.setupApply.on = false;
+			if (g_s.focus == kSetupNameField) g_s.focus = kNoField;
+			g_s.setupDialog = 0;
+			g_s.speedDrag = false;
 			g_s.closedRoomGen = g_s.lastRoomGen;
 			g_s.gameClosedAt = GetTickCount();
 			g_s.closedByUser = g_s.leftByUser;
@@ -306,11 +363,18 @@ void MpUiGameThreadTick()
 			if (playing) {
 				g_s.open = false;
 				if (g_s.gameWasOnline) {
-					SteamSetPlaying(true);
 					g_s.inOnlineGame = true;
 					g_s.classicPending = false;
-					RecordOnlineGame(g_s.room);
-					NetDropReset();
+					// A game of the local network has no Steam room: nothing to show in Steam, to come back to or to report.
+					if (!g_s.lan) {
+						SteamSetPlaying(true);
+						RecordOnlineGame(g_s.room);
+						LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
+						g_s.leagueTick = GetTickCount();
+						NetDropReset();
+					}
+					// The game is loaded while the player is somewhere else: called back to it.
+					AlertPlayer(PlayerAlert::GameStarts);
 				}
 				if (g_s.hostSavePublished) {
 					SteamPublishSave("", "");
@@ -379,10 +443,10 @@ void MpUiGameThreadTick()
 					ownerName = m.name;
 				}
 			}
-			if (g_s.leftByUser) {
+			if (changingHost || g_s.leftByUser) {
 				roomId = gameHost = 0;
 			}
-			else if (active && g_s.game.online && !g_s.inOnlineGame && !g_s.room.id && roomId) {
+			else if (active && g_s.game.online && !g_s.inOnlineGame && !g_s.room.id && roomId && !g_s.lan) {
 				LogI("lobby", "the Steam lobby closed before starting; out of the game room");
 				g_s.classicPending = false;
 				roomId = gameHost = 0;
@@ -495,28 +559,43 @@ void MpUiGameThreadTick()
 			LogI("lobby", "in a room by invitation; opening the menu to join the game");
 			OpenMpMenu(false);
 		}
-		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.camTick > 3000) {
-			g_s.camTick = GetTickCount();
+		// The camera goes out four times a second while it moves, for the spectators who follow this player, and every 3 s anyway.
+		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.camTick > 250) {
 			int player = 0, x = 0, y = 0;
-			if (MpSaveLocalCamera(player, x, y)) {
+			if (MpSaveLocalCamera(player, x, y) && (x != g_s.camX || y != g_s.camY || GetTickCount() - g_s.camTick > 3000)) {
+				g_s.camTick = GetTickCount();
+				g_s.camX = x;
+				g_s.camY = y;
+				const uint32_t clock = *reinterpret_cast<uint32_t *>(*reinterpret_cast<char **>(addr::kGame) + layout::kGameClock);
 				MpSaveSetPlayerCamera(player, x, y);
-				SteamBroadcastCamera(player, x, y);
+				SpectatorNoteCamera(player, x, y, clock);
+				SteamBroadcastCamera(player, x, y, clock);
 			}
 		}
+		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.leagueTick > 2000) {
+			g_s.leagueTick = GetTickCount();
+			LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
+		}
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) == nullptr && !RejoinReloading()) {
+			LeagueMatchEnded();
 			g_s.inOnlineGame = false;
 			g_s.classicPending = false;
-			if (g_userQuit.tick && GetTickCount() - g_userQuit.tick < 120000) ClearOnlineGame();
+			// A game left on purpose or played to its end is no game to come back to: only one cut off (the connection, a crash) is offered later.
+			const bool over = LeagueLastGameOver();
+			if (over || (g_userQuit.tick && GetTickCount() - g_userQuit.tick < 120000)) ClearOnlineGame();
+			if (over) LogI("lobby", "the online game ended; it is not offered to come back to");
 			g_userQuit.id = 0;
 			g_userQuit.tick = 0;
 			SteamLeaveLobby();
 		}
+		RankedGameThreadTick();
 		if (g_s.connecting && GetTickCount() - g_s.connectStart > 65000) {
 			g_s.connecting = false;
 			g_s.classicPending = false;
 			ModUiToast("Couldn't join the game. Try again in a moment.");
 		}
 	}
+	TourneyGameThreadTick();
 	void *dlg = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);

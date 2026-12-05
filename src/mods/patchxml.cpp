@@ -12,6 +12,7 @@
 
 #include "core/legacy.h"
 #include "i18n/tr.h"
+#include "mods/modtext.h"
 
 namespace {
 
@@ -34,11 +35,7 @@ struct Node {
 
 typedef std::unique_ptr<Node> NodePtr;
 
-std::string Lower(std::string s)
-{
-	for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return s;
-}
+using modtext::Lower;
 
 bool IEq(const std::string &a, const std::string &b)
 {
@@ -928,6 +925,11 @@ bool PatchIniText(std::string &data, const std::string &patch, std::vector<std::
 		const char op = t[0] == '-' || t[0] == '+' ? t[0] : '=';
 		if (op == '-') {
 			const std::string key = Trim(t.substr(1));
+			// A bare "-" would match every blank and comment line of the section.
+			if (key.empty()) {
+				errors.push_back(where + TrFmt("there is no \"%s\" in [%s]", {key, section}));
+				continue;
+			}
 			// A key of the game's file is the game's to keep.
 			if (addOnly && policy->gameIni->count(IniValueKey(section, key))) {
 				skippedDeletes.insert(IniValueKey(section, key));

@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **Maps in a ruleset are switched in place**: `.bfhp`, `.bmp` and documents in `scenarios\`, `adventures\`, `conquests\` and `conquestmaps\`, `packs\*.bfhp`, `randommap\<Name>\*.bmp` and `randommapsettlements\` no longer restart the game: the game lists them from disk when a window asks and opens a map when a game is made, and nothing of them is kept. A ruleset's random map type (`data\randommap\<Name>.rm.xml`) appears in the *Map type* dropdown only under that ruleset. A `.pak` in a ruleset keeps the restart (the engine mounts paks once, and the DLL does not unmount them). See [Rulesets](rulesets.md#switching-without-a-restart).

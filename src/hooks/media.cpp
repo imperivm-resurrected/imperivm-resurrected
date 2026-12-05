@@ -15,7 +15,6 @@
 #include <set>
 #include <string>
 
-#include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
 #include "hooks/dmshim.h"
@@ -23,8 +22,10 @@
 #include "core/log.h"
 #include "hooks/media.h"
 #include "hooks/soundlevels.h"
+#include "hooks/tweaks.h"
 #include "addr/state.h"
 #include "addr/media.h"
+#include "core/winpath.h"
 
 namespace {
 typedef HRESULT(WINAPI *CoCreateInstance_t)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
@@ -268,15 +269,6 @@ const CLSID kClsidAMMultiMediaStream = {0x49c47ce5, 0x9ba4, 0x11d0, {0x82, 0x12,
 const IID kIidAMMultiMediaStream = {0xbebe595c, 0x9a6f, 0x11d0, {0x8f, 0xde, 0x00, 0xc0, 0x4f, 0xd9, 0x18, 0x9d}};
 const unsigned kOpenFileSlot = 16;
 
-std::string Narrow(const std::wstring &w)
-{
-	if (w.empty()) return "";
-	const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-	std::string out(n > 0 ? n : 0, '\0');
-	if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &out[0], n, nullptr, nullptr);
-	return out;
-}
-
 bool IsRelative(const wchar_t *p)
 {
 	return p[0] && p[0] != L'\\' && p[0] != L'/' && !(p[1] == L':');
@@ -301,7 +293,7 @@ HRESULT STDMETHODCALLTYPE HookOpenFile(void *self, LPCWSTR file, DWORD flags)
 				std::lock_guard<std::mutex> lock(g_dirsLock);
 				first = g_reportedMovies.insert(rel).second;
 			}
-			if (first) LogI("video", "%s from %s", Narrow(rel).c_str(), Narrow(dir).c_str());
+			if (first) LogI("video", "%s from %s", winpath::Utf8(rel).c_str(), winpath::Utf8(dir).c_str());
 			return g_origOpenFile(self, full.c_str(), flags);
 		}
 	}
@@ -318,7 +310,7 @@ void HookOpenFileOf(IUnknown *created)
 		return;
 	}
 	void *open = (*reinterpret_cast<void ***>(stream))[kOpenFileSlot];
-	if (HookCreate(open, reinterpret_cast<void *>(&HookOpenFile), reinterpret_cast<void **>(&g_origOpenFile)) == MH_OK && HookEnable(open) == MH_OK) {
+	if (HookInstall(open, &HookOpenFile, &g_origOpenFile)) {
 		LogD("video", "cutscenes are looked up in the active content packs first");
 	}
 	else {
@@ -339,8 +331,7 @@ void HookGraphRun()
 		return;
 	}
 	void *run = (*reinterpret_cast<void ***>(control))[7];
-	if (HookCreate(run, reinterpret_cast<void *>(&HookRun), reinterpret_cast<void **>(&g_origRun)) == MH_OK &&
-		HookEnable(run) == MH_OK) {
+	if (HookInstall(run, &HookRun, &g_origRun)) {
 		LogI("video", "player hooked (full screen and volume)");
 	}
 	control->Release();
@@ -357,18 +348,17 @@ HRESULT WINAPI HookCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD ctx, 
 	return hr;
 }
 
-const unsigned kIsPausedSlot = 22;
 // A conversation pauses the match while it is on screen and moves on when its voice (type 9) stops playing.
 const unsigned short kTypeMusic = 1, kTypeUI = 6, kTypeConversation = 9;
 
 typedef void(__fastcall *SetVolume_t)(void *channel, void *edx, long volume);
 typedef void(__fastcall *ThisOnly_t)(void *self);
-typedef int(__fastcall *IsPaused_t)(void *game);
 
 bool g_muted = false;
 std::vector<void *> g_pausedPaths;
 bool g_musicMuted = false;
 std::vector<void *> g_pausedMusic;
+bool g_knownExe = false;
 
 }
 
@@ -377,15 +367,13 @@ void MediaInstall(bool knownExe)
 	HMODULE ole = GetModuleHandleA("ole32.dll");
 	if (!ole) ole = LoadLibraryA("ole32.dll");
 	void *target = ole ? reinterpret_cast<void *>(GetProcAddress(ole, "CoCreateInstance")) : nullptr;
-	if (target && HookCreate(target, reinterpret_cast<void *>(&HookCoCreateInstance), reinterpret_cast<void **>(&g_origCoCreate)) ==
-					  MH_OK &&
-		HookEnable(target) == MH_OK) {
+	if (target && HookInstall(target, &HookCoCreateInstance, &g_origCoCreate)) {
 		LogI("video", "ready to adjust the cutscenes");
 	}
 	else {
 		LogE("video", "could not intercept CoCreateInstance (no videos or modern audio)");
 	}
-	(void)knownExe;
+	g_knownExe = knownExe;
 }
 
 void MediaSetModDirs(const std::vector<std::string> &dirs)
@@ -404,10 +392,11 @@ void MediaSetModDirs(const std::vector<std::string> &dirs)
 
 void MediaFrameTick()
 {
+	if (!g_knownExe) return;
 	char *mgr = *reinterpret_cast<char **>(addr::kSoundManager);
 	void *game = *reinterpret_cast<void **>(addr::kGame);
 	if (!mgr) return;
-	const bool paused = game && reinterpret_cast<IsPaused_t>((*reinterpret_cast<void ***>(game))[kIsPausedSlot])(game) != 0;
+	const bool paused = TweaksGamePaused(game);
 	if (paused && !g_muted) {
 		int count = 0;
 		bool realPause = true;
@@ -439,6 +428,7 @@ void MediaFrameTick()
 
 void MediaPauseMusic(bool pause)
 {
+	if (!g_knownExe) return;
 	char *mgr = *reinterpret_cast<char **>(addr::kSoundManager);
 	if (!mgr || pause == g_musicMuted) return;
 	if (pause) {
@@ -492,7 +482,8 @@ bool MediaTakeVideoFrame(std::vector<uint32_t> &out, int &w, int &h)
 	std::lock_guard<std::mutex> lock(g_videoLock);
 	if (!g_videoNew) return false;
 	g_videoNew = false;
-	out = g_videoFrame;
+	// The next sample rewrites every row of whatever buffer comes back.
+	out.swap(g_videoFrame);
 	w = g_videoW;
 	h = g_videoH;
 	return true;

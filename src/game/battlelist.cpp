@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "game/battlelist.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,15 @@ std::string Trim(const std::string &s)
 	while (a < z && isspace(static_cast<unsigned char>(s[a]))) a++;
 	while (z > a && isspace(static_cast<unsigned char>(s[z - 1]))) z--;
 	return s.substr(a, z - a);
+}
+
+// "adventures/GreatBattles/1_Great_Battles_Zama.bfhp" gives "1_Great_Battles_Zama".
+std::string AdventureFileName(const std::string &adventurePath)
+{
+	const size_t slash = adventurePath.find_last_of("/\\");
+	std::string file = slash == std::string::npos ? adventurePath : adventurePath.substr(slash + 1);
+	if (EndsWithNoCase(file, ".bfhp")) file.resize(file.size() - 5);
+	return file;
 }
 
 }
@@ -130,6 +140,218 @@ std::string BattleTitleWithoutGame(const std::string &title)
 	return t;
 }
 
+BattleCampaignPack BattleCampaignPackOf(const std::vector<BattlePackFiles> &packs, BattleGame game)
+{
+	BattleCampaignPack out;
+	if (game == kBattleGameOther) return out;
+	for (const BattlePackFiles &pack : packs) {
+		if (out.active) break;
+		if (out.installed && !pack.active) continue;
+		for (const std::string &file : pack.files) {
+			const bool adventure = file.size() > 11 && (_strnicmp(file.c_str(), "adventures/", 11) == 0 || _strnicmp(file.c_str(), "adventures\\", 11) == 0) &&
+				EndsWithNoCase(file, ".bfhp");
+			if (!adventure || BattleGameOf(file) != game) continue;
+			out.installed = true;
+			out.active = pack.active;
+			out.folder = pack.folder;
+			out.adventure = file;
+			break;
+		}
+	}
+	return out;
+}
+
+std::vector<BattleCampaignCover> BattleCampaignCovers(BattleGame game)
+{
+	static const BattleCampaignCover kImperivm1[] = {
+		{"imperivm1-the-gallic-war.jpg", "Imperivm I - La guerra de las Galias", "The Gallic War"},
+	};
+	static const BattleCampaignCover kImperivm2[] = {
+		{"imperivm2-hannibals-campaigns.jpg", "Imperivm II - Hannibal's Campaigns", "Hannibal's Campaigns"},
+		{"imperivm2-numantia.jpg", "Imperivm II - Numantia", "Numantia"},
+		{"imperivm2-the-punic-wars.jpg", "Imperivm II - The Punic Wars", "The Punic Wars"},
+	};
+	if (game == kBattleGameImperivm1) return {std::begin(kImperivm1), std::end(kImperivm1)};
+	if (game == kBattleGameImperivm2) return {std::begin(kImperivm2), std::end(kImperivm2)};
+	return {};
+}
+
+std::string BattleCampaignCoverOf(const std::string &adventurePath)
+{
+	const std::string file = AdventureFileName(adventurePath);
+	for (BattleGame game : {kBattleGameImperivm1, kBattleGameImperivm2}) {
+		for (const BattleCampaignCover &c : BattleCampaignCovers(game)) {
+			if (_stricmp(file.c_str(), c.adventure) == 0) return c.file;
+		}
+	}
+	return "";
+}
+
+std::string BattleRemasteredCoverOf(const std::string &adventurePath)
+{
+	static const char *const kGreat[] = {
+		"1_Great_Battles_Zama", "2_Great_Battles_Numantia", "3_Great_Battles_Alesia", "4_Great_Battles_Egypt",
+		"5_Great_Battles_Britain", "6_Great_Battles_Danube", "1_Great_Losses_Rome", "2_Great_loses_Spain",
+		"3_Great_Losses_Egypt", "4_Great_Loses_Gaul", "5_Great_Loses_German", "6_Great_loses_Boudicca",
+	};
+	const std::string file = AdventureFileName(adventurePath);
+	for (const char *name : kGreat) {
+		if (_stricmp(file.c_str(), name) == 0) return std::string(name) + ".jpg";
+	}
+	return "";
+}
+
+namespace {
+
+std::string OneLine(const std::string &s)
+{
+	std::string out = Trim(s);
+	for (char &c : out) {
+		if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+	}
+	return out;
+}
+
+bool SameAdventure(const BattleLaurel &l, const std::string &path, const std::string &title)
+{
+	if (!path.empty() && !l.path.empty()) return _stricmp(path.c_str(), l.path.c_str()) == 0;
+	return !title.empty() && l.title == title;
+}
+
+}
+
+std::vector<BattleLaurel> BattleLaurelsDecode(const std::string &text)
+{
+	std::vector<BattleLaurel> out;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		if (end == std::string::npos) end = text.size();
+		std::string line = text.substr(at, end - at);
+		at = end + 1;
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? std::string::npos : line.find('\t', t1 + 1);
+		if (t2 == std::string::npos || t1 != 1 || line[0] < '1' || line[0] > '3') continue;
+		BattleLaurel l;
+		l.level = line[0] - '0';
+		l.path = line.substr(t1 + 1, t2 - t1 - 1);
+		l.title = line.substr(t2 + 1);
+		if (!l.path.empty() || !l.title.empty()) out.push_back(l);
+	}
+	return out;
+}
+
+std::string BattleLaurelsEncode(const std::vector<BattleLaurel> &laurels)
+{
+	std::string out;
+	for (const BattleLaurel &l : laurels) {
+		if (l.level < 1 || l.level > 3) continue;
+		out += std::to_string(l.level) + "\t" + OneLine(l.path) + "\t" + OneLine(l.title) + "\n";
+	}
+	return out;
+}
+
+bool BattleLaurelsAdd(std::vector<BattleLaurel> &laurels, const std::string &pathIn, const std::string &titleIn, int level)
+{
+	const std::string path = OneLine(pathIn), title = OneLine(titleIn);
+	if (level < 1 || level > 3 || (path.empty() && title.empty())) return false;
+	for (BattleLaurel &l : laurels) {
+		if (!SameAdventure(l, path, title)) continue;
+		const BattleLaurel before = l;
+		l.level = std::max(l.level, level);
+		if (l.path.empty()) l.path = path;
+		if (l.title.empty()) l.title = title;
+		return l.level != before.level || l.path != before.path || l.title != before.title;
+	}
+	BattleLaurel l;
+	l.path = path;
+	l.title = title;
+	l.level = level;
+	laurels.push_back(l);
+	return true;
+}
+
+int BattleLaurelOf(const std::vector<BattleLaurel> &laurels, const std::string &pathIn, const std::string &titleIn)
+{
+	const std::string path = OneLine(pathIn), title = OneLine(titleIn);
+	int best = 0;
+	for (const BattleLaurel &l : laurels) {
+		if (SameAdventure(l, path, title) || (!title.empty() && l.title == title)) best = std::max(best, l.level);
+	}
+	return best;
+}
+
+std::string ConquestKeyOf(const std::string &path)
+{
+	const size_t slash = path.find_last_of("/\\");
+	std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+	if (EndsWithNoCase(name, ".bfhp")) name.resize(name.size() - 5);
+	name = OneLine(name);
+	for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return name;
+}
+
+std::vector<ConquestLaurel> ConquestLaurelsDecode(const std::string &text)
+{
+	std::vector<ConquestLaurel> out;
+	for (const BattleLaurel &l : BattleLaurelsDecode(text)) {
+		if (!l.path.empty()) out.push_back({l.path, l.title, l.level});
+	}
+	return out;
+}
+
+std::string ConquestLaurelsEncode(const std::vector<ConquestLaurel> &laurels)
+{
+	std::vector<BattleLaurel> lines;
+	for (const ConquestLaurel &l : laurels) lines.push_back({l.conquest, l.territory, l.level});
+	return BattleLaurelsEncode(lines);
+}
+
+bool ConquestLaurelsAdd(std::vector<ConquestLaurel> &laurels, const std::string &conquestIn, const std::string &territoryIn, int level)
+{
+	const std::string conquest = OneLine(conquestIn), territory = OneLine(territoryIn);
+	if (level < 1 || level > 3 || conquest.empty()) return false;
+	for (ConquestLaurel &l : laurels) {
+		if (l.conquest != conquest || _stricmp(l.territory.c_str(), territory.c_str()) != 0) continue;
+		if (l.level >= level) return false;
+		l.level = level;
+		return true;
+	}
+	laurels.push_back({conquest, territory, level});
+	return true;
+}
+
+int ConquestLaurelOf(const std::vector<ConquestLaurel> &laurels, const std::string &conquest, const std::string &territory)
+{
+	int best = 0;
+	for (const ConquestLaurel &l : laurels) {
+		if (l.conquest == conquest && _stricmp(l.territory.c_str(), territory.c_str()) == 0) best = std::max(best, l.level);
+	}
+	return best;
+}
+
+std::string BattlePicturePath(const std::string &adventureFile)
+{
+	if (!EndsWithNoCase(adventureFile, ".bfhp")) return "";
+	return adventureFile.substr(0, adventureFile.size() - 5) + ".bmp";
+}
+
+int BattleSaveAdventure(const std::string &saveBaseName, const std::vector<std::string> &titles, std::string *name)
+{
+	int best = -1;
+	size_t bestLen = 0;
+	for (size_t i = 0; i < titles.size(); i++) {
+		const std::string &t = titles[i];
+		if (t.empty() || t.size() <= bestLen || saveBaseName.size() < t.size() + 2) continue;
+		const size_t at = saveBaseName.size() - t.size();
+		if (saveBaseName[at - 1] != '-' || _strnicmp(saveBaseName.c_str() + at, t.c_str(), t.size()) != 0) continue;
+		best = static_cast<int>(i);
+		bestLen = t.size();
+	}
+	if (name) *name = best >= 0 ? saveBaseName.substr(0, saveBaseName.size() - bestLen - 1) : std::string();
+	return best;
+}
+
 std::string BattleDescriptionText(const std::string &raw)
 {
 	std::string out;
@@ -144,4 +366,36 @@ std::string BattleDescriptionText(const std::string &raw)
 		}
 	}
 	return Trim(out);
+}
+
+BattleImage ShrinkBattleImage(BattleImage image, int maxWidth)
+{
+	if (maxWidth <= 0 || image.w <= maxWidth || image.h <= 0 || image.bgra.size() < static_cast<size_t>(image.w) * image.h) return image;
+	const int sw = image.w, sh = image.h;
+	const int dw = maxWidth, dh = std::max(1, static_cast<int>((static_cast<long long>(sh) * dw + sw / 2) / sw));
+	BattleImage out;
+	out.w = dw;
+	out.h = dh;
+	out.bgra.resize(static_cast<size_t>(dw) * dh);
+	for (int y = 0; y < dh; ++y) {
+		const int y0 = static_cast<int>(static_cast<long long>(y) * sh / dh);
+		const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<long long>(y + 1) * sh / dh));
+		for (int x = 0; x < dw; ++x) {
+			const int x0 = static_cast<int>(static_cast<long long>(x) * sw / dw);
+			const int x1 = std::max(x0 + 1, static_cast<int>(static_cast<long long>(x + 1) * sw / dw));
+			uint32_t sum[4] = {0, 0, 0, 0};
+			for (int sy = y0; sy < y1; ++sy) {
+				const uint32_t *row = image.bgra.data() + static_cast<size_t>(sy) * sw;
+				for (int sx = x0; sx < x1; ++sx) {
+					const uint32_t px = row[sx];
+					for (int c = 0; c < 4; ++c) sum[c] += (px >> (c * 8)) & 0xffu;
+				}
+			}
+			const uint32_t n = static_cast<uint32_t>((y1 - y0) * (x1 - x0));
+			uint32_t px = 0;
+			for (int c = 0; c < 4; ++c) px |= ((sum[c] + n / 2) / n) << (c * 8);
+			out.bgra[static_cast<size_t>(y) * dw + x] = px;
+		}
+	}
+	return out;
 }
