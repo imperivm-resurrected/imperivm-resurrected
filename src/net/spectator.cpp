@@ -18,6 +18,7 @@
 #include "game/civs.h"
 #include "game/controls.h"
 #include "net/spectator.h"
+#include "net/spectatorbatch.h"
 #include "core/buildid.h"
 #include "core/log.h"
 #include "mods/savelib.h"
@@ -153,18 +154,10 @@ bool WriteAll(const std::string &path, const std::string &data)
 	FILE *f = nullptr;
 	if (fopen_s(&f, path.c_str(), "wb") != 0 || !f) return false;
 	const size_t put = data.empty() ? 0 : fwrite(data.data(), 1, data.size(), f);
-	fclose(f);
-	return put == data.size();
+	return fclose(f) == 0 && put == data.size();
 }
 
 void Put32(std::string &s, uint32_t v) { s.append(reinterpret_cast<const char *>(&v), 4); }
-bool Get32(const std::string &s, size_t &pos, uint32_t &v)
-{
-	if (pos + 4 > s.size()) return false;
-	memcpy(&v, s.data() + pos, 4);
-	pos += 4;
-	return true;
-}
 
 bool StreamWrite(const char *path, uint8_t *game, size_t first, size_t last, bool header)
 {
@@ -271,7 +264,6 @@ const DWORD kCoverStallMs = 30000;
 const DWORD kCoverMaxMs = 10 * 60 * 1000;
 const size_t kChunk = 48 * 1024;
 const size_t kCaptureChunk = 128;
-const size_t kTicksMsgMax = 192 * 1024;
 // The size of a snapshot comes from the host: reserving more than this up front could throw out of the game's frame.
 const size_t kSnapReserveMax = 64 * 1024 * 1024;
 const double kStartBufferMs = 2000;
@@ -286,10 +278,6 @@ std::deque<Msg> g_queue;
 
 void Send(uint64_t peer, uint8_t type, const std::string &data = std::string()) { SteamSpectatorSend(peer, type, data); }
 
-struct Rec {
-	uint32_t first = 0, count = 0, tick = 0;
-	std::string bytes;
-};
 // A player's camera at a time of the match, for the spectators who follow that player.
 struct CamSample {
 	uint32_t clock = 0;
@@ -309,14 +297,13 @@ struct Client {
 	size_t next = 0;
 	size_t camNext = 0;
 	uint32_t nextBucket = 0;
-	uint32_t sentV = 0;
 	DWORD lastSend = 0, since = 0, lastWait = 0;
 	bool seen = false;
 };
 struct Host {
 	bool armed = false;
 	uint8_t *game = nullptr;
-	std::vector<Rec> recs;
+	std::vector<SpectatorRecord> recs;
 	size_t captured = 0;
 	std::map<uint64_t, Client> clients;
 	uint32_t lastClock = 0;
@@ -337,8 +324,9 @@ bool BuildFile(uint8_t *game, size_t first, size_t last, bool header, std::strin
 
 void HostSendSnapshot(Client &c, uint8_t *game, uint32_t V, uint32_t clock)
 {
-	size_t nr = 0, nb = 0;
-	while (nr < g_h.recs.size() && g_h.recs[nr].tick <= V) nb += g_h.recs[nr++].count;
+	const SpectatorBatch batch = PlanSpectatorBatch(g_h.recs, 0, V, SpectatorBatchKind::Snapshot);
+	const size_t nb = batch.end ? g_h.recs[batch.end - 1].first + g_h.recs[batch.end - 1].count : 0;
+	V = batch.clock;
 	std::string file;
 	if (!BuildFile(game, 0, nb, true, file)) {
 		LogW("spectator", "could not prepare the header for %llu", c.id);
@@ -354,9 +342,8 @@ void HostSendSnapshot(Client &c, uint8_t *game, uint32_t V, uint32_t clock)
 	Send(c.id, kSpSnapBegin, begin);
 	for (size_t p = 0; p < file.size(); p += kChunk) Send(c.id, kSpSnapData, file.substr(p, kChunk));
 	Send(c.id, kSpSnapEnd);
-	c.next = nr;
+	c.next = batch.end;
 	c.nextBucket = static_cast<uint32_t>(nb);
-	c.sentV = V;
 	c.state = 2;
 	{
 		std::lock_guard<std::mutex> lock(g_camMx);
@@ -391,18 +378,12 @@ void HostSendCams(Client &c)
 
 void HostSendTicks(Client &c, uint32_t V, bool force, bool all = false)
 {
-	size_t last = c.next, bytes = 0;
-	while (last < g_h.recs.size() && (all || g_h.recs[last].tick <= V) && last - c.next < 200) {
-		const size_t size = g_h.recs[last].bytes.size();
-		if (last > c.next && bytes + size > kTicksMsgMax) break;
-		bytes += size;
-		last++;
-	}
+	const SpectatorBatch batch = PlanSpectatorBatch(g_h.recs, c.next, V, all ? SpectatorBatchKind::FinalTicks : SpectatorBatchKind::Ticks);
+	const size_t last = batch.end;
 	const DWORD now = GetTickCount();
 	if (last == c.next && !force && now - c.lastSend < 250) return;
-	if (V < c.sentV) V = c.sentV;
 	std::string data;
-	Put32(data, V);
+	Put32(data, batch.clock);
 	Put32(data, c.nextBucket);
 	Put32(data, static_cast<uint32_t>(last - c.next));
 	uint8_t *hostGame = Game();
@@ -415,7 +396,6 @@ void HostSendTicks(Client &c, uint32_t V, bool force, bool all = false)
 	Send(c.id, kSpTicks, data);
 	if (last > c.next) c.nextBucket = g_h.recs[last - 1].first + g_h.recs[last - 1].count;
 	c.next = last;
-	c.sentV = V;
 	c.lastSend = now;
 	HostSendCams(c);
 }
@@ -428,6 +408,7 @@ void HostFinish()
 			while (c.next < g_h.recs.size());
 			std::string end;
 			Put32(end, g_h.lastClock);
+			Put32(end, c.nextBucket);
 			Send(c.id, kSpEnd, end);
 		}
 	}
@@ -488,7 +469,7 @@ void HostResend(uint64_t peer, const std::string &data)
 	size_t pos = 0;
 	uint32_t from = 0;
 	const auto it = g_h.clients.find(peer);
-	if (it == g_h.clients.end() || it->second.state != 2 || !Get32(data, pos, from)) return;
+	if (it == g_h.clients.end() || it->second.state != 2 || !ReadSpectatorWord(data, pos, from)) return;
 	Client &c = it->second;
 	for (size_t i = 0; i < g_h.recs.size(); i++) {
 		if (g_h.recs[i].first != from) continue;
@@ -549,10 +530,11 @@ void HostCapture(uint8_t *game)
 	EnsureScratchDir();
 	const std::string vfs = ScratchVfs("bucket.tmp");
 	const size_t first = g_h.captured, last = std::min(n, first + kCaptureChunk);
-	Rec r;
+	SpectatorRecord r;
 	r.first = static_cast<uint32_t>(first);
 	r.count = static_cast<uint32_t>(last - first);
-	r.tick = BucketTickAt(game, last - 1);
+	r.firstTick = BucketTickAt(game, first);
+	r.lastTick = BucketTickAt(game, last - 1);
 	DeleteFileA(DiskOf(vfs).c_str());
 	const bool ok = StreamWrite(vfs.c_str(), game, first, last, false) && ReadAll(DiskOf(vfs), r.bytes) && !r.bytes.empty();
 	DeleteFileA(DiskOf(vfs).c_str());
@@ -577,7 +559,7 @@ void HostDrive(std::deque<Msg> &msgs)
 	if (!g_h.armed || !game) return;
 	if (!g_h.clients.empty()) HostCapture(game);
 	const uint32_t clock = At<uint32_t>(game, kGameTick);
-	g_h.lastClock = clock;
+	g_h.lastClock = g_h.captured < BucketCount(game) ? SpectatorClockBefore(clock, BucketTickAt(game, g_h.captured)) : clock;
 	static DWORD lastDiag = 0;
 	if (GetTickCount() - lastDiag > 15000) {
 		lastDiag = GetTickCount();
@@ -586,7 +568,7 @@ void HostDrive(std::deque<Msg> &msgs)
 			At<uint32_t>(game, kReplayData + 0x18) ? "yes" : "NO", static_cast<unsigned>(g_h.clients.size()));
 	}
 	const uint32_t delayMs = static_cast<uint32_t>(delaySec) * 1000;
-	const uint32_t V = clock > delayMs ? clock - delayMs : 0;
+	const uint32_t V = (std::min)(clock > delayMs ? clock - delayMs : 0u, g_h.lastClock);
 	for (auto &kv : g_h.clients) {
 		Client &c = kv.second;
 		if (c.state == 1) {
@@ -855,58 +837,67 @@ void RequestReplayLoad(const std::string &vfs)
 	if (char *frame = *reinterpret_cast<char **>(addr::kMenuFrame)) *reinterpret_cast<int *>(frame + 0x6c) = 1;
 }
 
+void ViewerAbortStream()
+{
+	uint8_t *game = Game();
+	if (game && game == g_v.game && IsDemo()) {
+		g_v.quitAsked = true;
+		At<uint32_t>(game, kReplayEnd) = g_v.limit;
+		QuitToMenu();
+	}
+	ViewerFail(Tr("The game arrived incomplete."));
+}
+
+void ViewerRequestRecords()
+{
+	const DWORD now = GetTickCount();
+	if (!g_v.mismatchSince) g_v.mismatchSince = now;
+	if (now - g_v.mismatchSince >= kResendWaitMs) {
+		ViewerAbortStream();
+		return;
+	}
+	if (g_v.resendAt && now - g_v.resendAt < 1500) return;
+	g_v.resendAt = now;
+	std::string ask;
+	Put32(ask, static_cast<uint32_t>(g_v.buckets));
+	Send(g_v.host, kSpResend, ask);
+	LogW("spectator", "asking the host to resend from bucket %u", static_cast<unsigned>(g_v.buckets));
+}
+
 void ViewerApplyTicks(const std::string &data)
 {
 	uint8_t *game = Game();
 	size_t pos = 0;
 	uint32_t V = 0, first = 0, count = 0, speed = 0, flags = 0;
-	if (!game || !Get32(data, pos, V) || !Get32(data, pos, first) || !Get32(data, pos, count) || !Get32(data, pos, speed) || !Get32(data, pos, flags)) return;
+	if (!game) return;
+	if (!ReadSpectatorWord(data, pos, V) || !ReadSpectatorWord(data, pos, first) || !ReadSpectatorWord(data, pos, count) ||
+		!ReadSpectatorWord(data, pos, speed) || !ReadSpectatorWord(data, pos, flags)) {
+		ViewerRequestRecords();
+		return;
+	}
 	if (speed >= 1 && speed <= 100000) g_v.hostSpeed = speed;
 	g_v.hostPaused = (flags & 1) != 0;
-	if (first != g_v.buckets) {
-		const DWORD now = GetTickCount();
-		if (!g_v.mismatchSince) g_v.mismatchSince = now;
-		if (now - g_v.mismatchSince < kResendWaitMs) {
-			if (first > g_v.buckets && now - g_v.resendAt > 1500) {
-				g_v.resendAt = now;
-				std::string ask;
-				Put32(ask, static_cast<uint32_t>(g_v.buckets));
-				Send(g_v.host, kSpResend, ask);
-				LogW("spectator", "data from bucket %u was lost on the way: asking the host to send it again", static_cast<unsigned>(g_v.buckets));
-			}
-			return;
-		}
-		LogW("spectator", "bucket %u arrived and %u was expected for %u s: following the host's numbering", first, static_cast<unsigned>(g_v.buckets),
-			kResendWaitMs / 1000);
-		g_v.buckets = first;
-	}
-	g_v.mismatchSince = 0;
-	EnsureScratchDir();
+	const size_t before = g_v.buckets;
 	const std::string vfs = ScratchVfs("received-bucket.tmp");
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t len = 0;
-		if (!Get32(data, pos, len) || pos + len > data.size()) break;
-		DeleteFileA(DiskOf(vfs).c_str());
-		if (!WriteAll(DiskOf(vfs), data.substr(pos, len))) break;
-		pos += len;
+	const std::string disk = DiskOf(vfs);
+	if (count && first == before) EnsureScratchDir();
+	const auto received = ApplySpectatorBatch(data, pos, first, count, V, g_v.buckets, g_v.limit, [&](const std::string &record) {
 		uint32_t tick = 0;
-		const int n = StreamAppend(vfs.c_str(), game, &tick, 1);
-		if (n < 0) {
-			static DWORD lastLog = 0;
-			if (GetTickCount() - lastLog > 3000) {
-				lastLog = GetTickCount();
-				LogW("spectator", "could not read a received bucket");
-			}
-			continue;
-		}
-		g_v.buckets += static_cast<size_t>(n);
+		const int n = WriteAll(disk, record) ? StreamAppend(vfs.c_str(), game, &tick, 1) : 0;
+		DeleteFileA(disk.c_str());
+		return n;
+	});
+	if (received == SpectatorReceive::Applied || g_v.buckets > before) g_v.mismatchSince = 0;
+	if (received == SpectatorReceive::Retry) ViewerRequestRecords();
+	if (received == SpectatorReceive::Failed) {
+		LogW("spectator", "could not append the received record at bucket %u", static_cast<unsigned>(g_v.buckets));
+		ViewerAbortStream();
 	}
-	DeleteFileA(DiskOf(vfs).c_str());
-	g_v.limit = std::max(g_v.limit, V);
 }
 
 void ViewerHandle(const Msg &m)
 {
+	if (g_v.phase == kFailed) return;
 	g_v.lastHostMsg = GetTickCount();
 	switch (m.type) {
 	case kSpOk: {
@@ -929,10 +920,11 @@ void ViewerHandle(const Msg &m)
 	case kSpSnapBegin: {
 		size_t pos = 0;
 		g_v.snap.clear();
-		if (Get32(m.data, pos, g_v.snapTotal) && Get32(m.data, pos, g_v.snapBuckets) && Get32(m.data, pos, g_v.snapV)) {
-			g_v.limit = g_v.snapV;
-			g_v.snap.reserve((std::min<size_t>)(g_v.snapTotal, kSnapReserveMax));
+		if (!ReadSpectatorWord(m.data, pos, g_v.snapTotal) || !ReadSpectatorWord(m.data, pos, g_v.snapBuckets) || !ReadSpectatorWord(m.data, pos, g_v.snapV)) {
+			ViewerFail(Tr("The game arrived incomplete."));
+			break;
 		}
+		g_v.snap.reserve((std::min<size_t>)(g_v.snapTotal, kSnapReserveMax));
 		g_v.phase = kRecvSnap;
 		SetStatus("Receiving the game...");
 		break;
@@ -974,11 +966,11 @@ void ViewerHandle(const Msg &m)
 	case kSpCams: {
 		size_t pos = 0;
 		uint32_t n = 0;
-		if (!Get32(m.data, pos, n) || n > kCamsPerMsg) break;
+		if (!ReadSpectatorWord(m.data, pos, n) || n > kCamsPerMsg) break;
 		for (uint32_t i = 0; i < n; i++) {
 			CamSample s;
 			uint32_t x = 0, y = 0;
-			if (!Get32(m.data, pos, s.clock) || !Get32(m.data, pos, s.player) || !Get32(m.data, pos, x) || !Get32(m.data, pos, y)) break;
+			if (!ReadSpectatorWord(m.data, pos, s.clock) || !ReadSpectatorWord(m.data, pos, s.player) || !ReadSpectatorWord(m.data, pos, x) || !ReadSpectatorWord(m.data, pos, y)) break;
 			if (s.player >= 16) continue;
 			s.x = static_cast<int32_t>(x);
 			s.y = static_cast<int32_t>(y);
@@ -991,11 +983,13 @@ void ViewerHandle(const Msg &m)
 	}
 	case kSpEnd:
 		if (g_v.phase == kViewing && !g_sk.reloading) {
-			size_t pos = 0;
-			uint32_t t = 0;
-			Get32(m.data, pos, t);
+			if (!ApplySpectatorEnd(m.data, g_v.buckets, g_v.mismatchSince != 0, g_v.limit)) {
+				ViewerAbortStream();
+				break;
+			}
 			g_v.ended = true;
-			g_v.endTick = std::max(t, g_v.limit);
+			g_v.mismatchSince = 0;
+			g_v.endTick = g_v.limit;
 			if (Game()) At<uint32_t>(Game(), kReplayEnd) = g_v.endTick;
 			LogI("spectator", "the game ended (tick %u)", g_v.endTick);
 		}
@@ -1008,6 +1002,13 @@ void ViewerHandle(const Msg &m)
 void ViewerAdopt(uint8_t *game)
 {
 	g_v.game = game;
+	const size_t n = BucketCount(game);
+	if (n != g_v.snapBuckets) {
+		LogW("spectator", "the snapshot has %u buckets and %u were expected", static_cast<unsigned>(n), g_v.snapBuckets);
+		ViewerAbortStream();
+		return;
+	}
+	g_v.limit = g_v.snapV;
 	g_v.phase = kViewing;
 	g_v.flow = kFlowWaiting;
 	g_v.covering = true;
@@ -1015,9 +1016,6 @@ void ViewerAdopt(uint8_t *game)
 	g_covering = true;
 	// The game runs at full speed under the cover to reach the live game; its sound would play all of that.
 	AudioSetCoverMute(true);
-	const size_t n = BucketCount(game);
-	if (n != g_v.buckets) LogD("spectator", "the replay has %u buckets and %u were expected", static_cast<unsigned>(n), static_cast<unsigned>(g_v.buckets));
-	g_v.buckets = n;
 	At<uint32_t>(game, kReplayEnd) = 0x7fffffff;
 	g_viewing = true;
 	LogI("spectator", "watching the broadcast (%u buckets, visible up to tick %u)", static_cast<unsigned>(n), g_v.limit);
@@ -1031,7 +1029,10 @@ void ViewerAdopt(uint8_t *game)
 void ViewerReattach(uint8_t *game)
 {
 	g_v.game = game;
-	g_v.buckets = BucketCount(game);
+	if (BucketCount(game) != g_v.buckets) {
+		ViewerAbortStream();
+		return;
+	}
 	g_v.flow = kFlowWaiting;
 	At<uint32_t>(game, kReplayEnd) = g_v.ended ? g_v.endTick : 0x7fffffff;
 	while (!g_v.pending.empty()) {
@@ -1191,6 +1192,7 @@ void ViewerTick(std::deque<Msg> &msgs)
 			g_v.quitAsked = true;
 			QuitToMenu();
 		}
+		else if (!g_v.ended && g_v.mismatchSince) ViewerRequestRecords();
 		break;
 	default: break;
 	}
@@ -1228,7 +1230,10 @@ void SeekPoll(uint8_t *game, bool broadcast)
 		if (fresh) {
 			g_sk.reloading = false;
 			broadcast = g_sk.wasBroadcast;
-			if (broadcast) ViewerReattach(game);
+			if (broadcast) {
+				ViewerReattach(game);
+				if (g_v.phase != kViewing) return;
+			}
 			else if (g_sk.origEnd) At<unsigned>(game, kReplayEnd) = g_sk.origEnd;
 			g_sk.ffActive = true;
 			g_sk.ffTarget = g_sk.reloadTarget;
@@ -1375,6 +1380,7 @@ void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 	uint8_t *game = Game();
 	if (g_v.phase == kLoading && game && IsDemo()) ViewerAdopt(game);
 	if (game && IsDemo()) ViewerPump(game);
+	if (g_v.phase == kFailed && g_v.quitAsked && game && game == g_v.game) return;
 	const bool demo = game && IsDemo();
 	g_ctl.active = demo;
 	g_ctl.broadcast = demo && g_v.phase == kViewing && game == g_v.game;
