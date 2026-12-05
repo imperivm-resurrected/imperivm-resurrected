@@ -38,18 +38,6 @@ bool Member(const std::vector<uint64_t> &roster, uint64_t id)
 {
 	return std::binary_search(roster.begin(), roster.end(), id);
 }
-
-bool Agrees(const Observation &a, const Observation &b)
-{
-	size_t common = 0;
-	bool recent = false;
-	for (uint32_t tick : a.ticks) {
-		if (!std::binary_search(b.ticks.begin(), b.ticks.end(), tick)) continue;
-		++common;
-		recent = recent || (tick >= a.firstRecent && tick >= b.firstRecent);
-	}
-	return common >= 2 && recent;
-}
 }
 
 bool ValidRoster(const std::vector<uint64_t> &roster)
@@ -60,9 +48,7 @@ bool ValidRoster(const std::vector<uint64_t> &roster)
 
 std::string Encode(uint64_t match, const Observation &r)
 {
-	std::string out = "E " + std::to_string(match) + " " + std::to_string(r.target) + " " + std::to_string(r.firstRecent);
-	for (uint32_t tick : r.ticks) out += " " + std::to_string(tick);
-	return out;
+	return "G " + std::to_string(match) + " " + std::to_string(r.sample) + " " + std::to_string(static_cast<unsigned>(r.state)) + " " + std::to_string(r.target);
 }
 
 bool ReadObservation(const std::string &wire, uint64_t match, uint64_t from, Observation &out)
@@ -70,18 +56,14 @@ bool ReadObservation(const std::string &wire, uint64_t match, uint64_t from, Obs
 	Fields f(wire);
 	char type = 0;
 	Observation r;
-	uint64_t recent = 0;
-	if (!f.Header(type, match) || type != 'E' || !from || !f.Number(r.target) || !r.target || from == r.target ||
-		!f.Number(recent) || recent > UINT32_MAX) return false;
+	uint64_t state = 0;
+	if (!f.Header(type, match) || type != 'G' || !from || !f.Number(r.sample) || !r.sample || !f.Number(state) ||
+		state > static_cast<unsigned>(PingState::Ambiguous) || !f.Number(r.target) || !f.Done()) return false;
 	r.from = from;
-	r.firstRecent = static_cast<uint32_t>(recent);
-	while (!f.Done()) {
-		uint64_t tick = 0;
-		if (r.ticks.size() >= kMaxTicks || !f.Number(tick) || tick > UINT32_MAX || (!r.ticks.empty() && tick <= r.ticks.back())) return false;
-		r.ticks.push_back(static_cast<uint32_t>(tick));
-	}
-	if (r.ticks.size() < 2 || !std::binary_search(r.ticks.begin(), r.ticks.end(), r.firstRecent)) return false;
-	out = std::move(r);
+	r.state = static_cast<PingState>(state);
+	const bool namesPlayer = r.state == PingState::High || r.state == PingState::Repeated;
+	if (namesPlayer != (r.target != 0) || r.target == from) return false;
+	out = r;
 	return true;
 }
 
@@ -134,12 +116,12 @@ uint64_t Candidate(const std::vector<uint64_t> &roster, uint64_t host, const std
 {
 	if (!ValidRoster(roster) || !Member(roster, host)) return 0;
 	const auto primary = std::find_if(reports.begin(), reports.end(), [host](const Observation &r) { return r.from == host; });
-	if (primary == reports.end() || primary->target == host || !Member(roster, primary->target)) return 0;
+	if (primary == reports.end() || primary->state != PingState::Repeated || primary->target == host || !Member(roster, primary->target)) return 0;
 	bool agreed = false;
 	for (const Observation &r : reports) {
-		if (!Member(roster, r.from) || !Member(roster, r.target) || r.from == r.target) continue;
-		if (r.target != primary->target) return 0;
-		if (r.from != host && Agrees(*primary, r)) agreed = true;
+		if (!Member(roster, r.from) || r.from == primary->target) continue;
+		if (r.state == PingState::Ambiguous || (r.target && r.target != primary->target)) return 0;
+		if (r.from != host && r.target == primary->target && r.state == PingState::Repeated) agreed = true;
 	}
 	return agreed ? primary->target : 0;
 }
