@@ -3798,5 +3798,11 @@ extern const TrRow kTrRows[] = {
 	{"Groups + knockout", "Grupos + eliminatoria", "Gironi + eliminazione diretta"},
 	{"Group %s", "Grupo %s", "Girone %s"},
 	{"Two groups; the first two of each play the semifinals.", "Dos grupos; los dos primeros de cada uno juegan las semifinales.", "Due gironi; i primi due di ciascuno giocano le semifinali."},
+	{"Transfer host", "Ceder el puesto de anfitrión", "Cedi il ruolo di host"},
+	{"Transferring host...", "Cediendo el puesto de anfitrión...", "Cambio di host in corso..."},
+	{"The host transfer was cancelled. The original host keeps the room.", "Se ha cancelado el cambio. El anfitrión original conserva la sala.", "Il cambio è stato annullato. L'host originale mantiene la stanza."},
+	{"Could not transfer the room to this player.", "No se ha podido ceder la sala a este jugador.", "Impossibile cedere la stanza a questo giocatore."},
+	{"The new host could not reopen the game. Retry from this room.", "El nuevo anfitrión no ha podido abrir la partida. Puedes reintentarlo desde esta sala.", "Il nuovo host non è riuscito a riaprire la partita. Puoi riprovare da questa stanza."},
+	{"Players reconnect automatically and must ready up again. Check seats and player choices before starting.", "Los jugadores se reconectarán y tendrán que volver a marcarse como listos. Revisa los puestos y las opciones de cada jugador antes de empezar.", "I giocatori si ricollegheranno e dovranno confermare di essere pronti. Controlla i posti e le scelte dei giocatori prima di iniziare."},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);

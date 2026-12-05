@@ -152,6 +152,7 @@ void MpUiObserveFrame(const uint32_t *buf, int w, int h)
 
 bool OverlayActive(const State &st)
 {
+	if (st.changingHost) return true;
 	if (st.game.active) return st.dropOpen || st.setupDialog || (st.game.picker && !SaveMapPicking(st));
 	return st.dropOpen || st.searching || st.connecting || st.passPrompt || st.syncConfirm || st.syncPhase || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
@@ -270,7 +271,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			g_s.autoHost = false;
 			DoAction(kHostGame, 0);
 		}
-		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !RejoinBusy()) {
+		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !g_s.changingHost && g_s.room.transfer.key.empty() && !RejoinBusy()) {
 			if (!g_s.autoEntered && !g_s.connecting && !g_s.game.active && !g_s.syncPhase && !g_s.syncConfirm) {
 				g_s.autoEntered = true;
 				LogI("lobby", "the host created the game; joining alone");

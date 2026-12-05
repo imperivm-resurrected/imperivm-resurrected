@@ -3790,5 +3790,11 @@
 {"en":"Fog of war","es":"Niebla de guerra","it":"Nebbia di guerra"},
 {"en":"Groups + knockout","es":"Grupos + eliminatoria","it":"Gironi + eliminazione diretta"},
 {"en":"Group %s","es":"Grupo %s","it":"Girone %s"},
-{"en":"Two groups; the first two of each play the semifinals.","es":"Dos grupos; los dos primeros de cada uno juegan las semifinales.","it":"Due gironi; i primi due di ciascuno giocano le semifinali."}
+{"en":"Two groups; the first two of each play the semifinals.","es":"Dos grupos; los dos primeros de cada uno juegan las semifinales.","it":"Due gironi; i primi due di ciascuno giocano le semifinali."},
+{"en":"Transfer host","es":"Ceder el puesto de anfitrión","it":"Cedi il ruolo di host"},
+{"en":"Transferring host...","es":"Cediendo el puesto de anfitrión...","it":"Cambio di host in corso..."},
+{"en":"The host transfer was cancelled. The original host keeps the room.","es":"Se ha cancelado el cambio. El anfitrión original conserva la sala.","it":"Il cambio è stato annullato. L'host originale mantiene la stanza."},
+{"en":"Could not transfer the room to this player.","es":"No se ha podido ceder la sala a este jugador.","it":"Impossibile cedere la stanza a questo giocatore."},
+{"en":"The new host could not reopen the game. Retry from this room.","es":"El nuevo anfitrión no ha podido abrir la partida. Puedes reintentarlo desde esta sala.","it":"Il nuovo host non è riuscito a riaprire la partita. Puoi riprovare da questa stanza."},
+{"en":"Players reconnect automatically and must ready up again. Check seats and player choices before starting.","es":"Los jugadores se reconectarán y tendrán que volver a marcarse como listos. Revisa los puestos y las opciones de cada jugador antes de empezar.","it":"I giocatori si ricollegheranno e dovranno confermare di essere pronti. Controlla i posti e le scelte dei giocatori prima di iniziare."}
 ]
