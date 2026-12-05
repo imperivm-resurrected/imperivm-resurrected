@@ -8,7 +8,6 @@
 #include "hooks/hookcount.h"
 #include "core/config.h"
 #include "core/log.h"
-#include "core/leagueseats.h"
 #include "core/perfstats.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
@@ -17,7 +16,6 @@
 #include "net/steamnet.h"
 #include "addr/engine.h"
 #include "addr/net.h"
-#include "addr/state.h"
 #include "addr/world.h"
 
 #include "net/rejoin_internal.h"
@@ -68,29 +66,6 @@ void SendOwnTickData(char *t)
 
 namespace rejoin_impl {
 namespace {
-NetTurnPackets ReadTurnPackets(char *transport)
-{
-	NetTurnPackets packets;
-	const char *gate = *reinterpret_cast<char **>(transport + 0x50);
-	const char *settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);
-	if (!gate || !settings) return {};
-	const unsigned connected = *reinterpret_cast<const uint8_t *>(gate + 0x108);
-	const int tick = *reinterpret_cast<const int *>(transport + 0x54);
-	const int local = *reinterpret_cast<const int *>(transport + 0x4c);
-	if (tick < 0 || local < 0 || local >= 8) return {};
-	const unsigned now = Now();
-	for (int slot = 0; slot < 8; slot++) {
-		if (slot == local || !(connected & (1u << slot))) continue;
-		const char *rec = Record(transport, slot, tick);
-		const int number = RoomNumberOfAddress(*reinterpret_cast<const uint32_t *>(settings + 0xdc8 + 4 * slot));
-		// AdvanceTick consumes these three-tick ring records. +0x1c is the local engine clock when the packet arrived.
-		const unsigned age = now - *reinterpret_cast<const uint32_t *>(rec + 0x1c);
-		if (!number || !*reinterpret_cast<char *const *>(rec + 0x14) || age >= 30000) return {};
-		packets.peers[packets.count++] = {number, age};
-	}
-	return packets;
-}
-
 void *__fastcall AdvanceTickInner(void *tp)
 {
 	char *t = static_cast<char *>(tp);
@@ -148,11 +123,8 @@ void *__fastcall AdvanceTickInner(void *tp)
 namespace rejoin_impl {
 void *__fastcall HookAdvanceTick(void *tp)
 {
-	LARGE_INTEGER entered;
-	QueryPerformanceCounter(&entered);
-	const NetTurnPackets packets = ReadTurnPackets(static_cast<char *>(tp));
 	void *r = AdvanceTickInner(tp);
-	NetTuneAfterAdvance(tp, packets, entered.QuadPart);
+	NetTuneAfterAdvance(tp);
 	LeagueSyncAfterAdvance(tp);
 	return r;
 }

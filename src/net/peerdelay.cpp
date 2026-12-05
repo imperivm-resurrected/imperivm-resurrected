@@ -6,28 +6,9 @@
 #include <algorithm>
 
 namespace {
-constexpr uint64_t kWindowMs = 30000, kFreshMs = 8000, kPingFreshMs = 2500;
+constexpr uint64_t kWindowMs = 30000, kFreshMs = 8000;
 constexpr unsigned kLateMs = 250;
 constexpr size_t kMaxEvidenceTicks = 16;
-}
-
-NetTurnInterval NetTurnClock::Advance(double enteredMs, double finishedMs, uint32_t tick, unsigned budget)
-{
-	if (started_ && tick == tick_) {
-		if (!budget) budget_ = 0;
-		return {true};
-	}
-	const bool sequential = started_ && tick == tick_ + 1;
-	auto elapsed = [&](double end) -> unsigned {
-		const double ms = end - at_;
-		return sequential && ms >= 0 && ms < UINT32_MAX ? static_cast<unsigned>(ms + 0.5) : 0;
-	};
-	NetTurnInterval result{false, sequential, elapsed(finishedMs), elapsed(enteredMs), budget_};
-	started_ = true;
-	at_ = finishedMs;
-	tick_ = tick;
-	budget_ = budget;
-	return result;
 }
 
 void PeerDelayWindow::History::Expire(uint64_t now)
@@ -83,88 +64,32 @@ void PeerDelayWindow::Note(uint64_t now, uint32_t tick, unsigned a, unsigned b, 
 	else ambiguous_ = true;
 }
 
-void PeerDelayWindow::SamplePings(uint64_t now, uint64_t match, std::vector<NetPeerPing> peers)
-{
-	std::sort(peers.begin(), peers.end(), [](const auto &a, const auto &b) { return a.number < b.number; });
-	std::array<int, kSlots> roster{};
-	std::array<uint64_t, kSlots> ids{};
-	int high = 0;
-	bool complete = match && peers.size() >= 2 && peers.size() <= kSlots;
-	for (size_t i = 0; complete && i < peers.size(); i++) {
-		const NetPeerPing &p = peers[i];
-		if (p.number <= 0 || !p.id || (i && roster[i - 1] == p.number) || std::find(ids.begin(), ids.end(), p.id) != ids.end()) {
-			complete = false;
-			break;
-		}
-		roster[i] = p.number;
-		ids[i] = p.id;
-		if (p.ms > kLagVotePingMs) high = high ? -1 : p.number;
-	}
-	if (match != match_ || roster != roster_ || ids != ids_) stalls_.clear();
-	match_ = match;
-	roster_ = roster;
-	ids_ = ids;
-	pingAt_ = now;
-	pingSource_ = complete && std::all_of(peers.begin(), peers.end(), [](const auto &p) { return p.ms >= 0; }) ? high : 0;
-}
-
-void PeerDelayWindow::CompleteTurn(uint64_t now, uint32_t tick, unsigned intervalMs, unsigned plannedMs, const NetTurnPackets &packets)
+void PeerDelayWindow::CompleteTurn(uint64_t now, uint32_t tick, unsigned intervalMs, unsigned plannedMs)
 {
 	while (!stalls_.empty() && now - stalls_.front().at >= kWindowMs) stalls_.pop_front();
 	if (plannedMs >= intervalMs || intervalMs >= kWindowMs) return;
 	const unsigned excess = intervalMs - plannedMs;
 	if (excess <= kLateMs || (!stalls_.empty() && tick <= stalls_.back().tick)) return;
+	// Keep a real stall even when its source cannot be distinguished. It invalidates earlier attributions.
 	stalls_.push_back({now, tick});
 	Stall &stall = stalls_.back();
-	if (!pingSource_ || now - pingAt_ >= kPingFreshMs) return;
-	if (pingSource_ < 0) {
-		stall.shared = true;
-		return;
-	}
-
+	if (tick != tick_ || seen_ < 2 || ambiguous_) return;
 	unsigned peak = 0, runnerUp = 0;
-	std::array<int, kSlots> logged{};
-	if (tick_ == tick) {
-		if (ambiguous_) return;
-		for (int i = 0; i < seen_; i++) {
-			const auto &sample = seenPlayers_[i];
-			logged[i] = sample.number;
-			if (sample.number == pingSource_) peak = sample.delay;
-			else runnerUp = std::max(runnerUp, sample.delay);
+	int source = 0;
+	for (int i = 0; i < seen_; i++) {
+		const Observation &sample = seenPlayers_[i];
+		stall.roster[i] = sample.number;
+		if (sample.delay > peak) {
+			runnerUp = peak;
+			peak = sample.delay;
+			source = sample.number;
 		}
-		std::sort(logged.begin(), logged.begin() + seen_);
-		if (runnerUp > kLateMs || (peak > kLateMs && peak <= runnerUp + kLateMs)) {
-			stall.shared = true;
-			return;
-		}
+		else runnerUp = std::max(runnerUp, sample.delay);
 	}
-
-	if (packets.count) {
-		if (packets.count < 2 || packets.count > kSlots) return;
-		std::array<int, kSlots> arrived{};
-		unsigned targetAge = UINT32_MAX, otherAge = UINT32_MAX;
-		for (unsigned i = 0; i < packets.count; i++) {
-			const auto &packet = packets.peers[i];
-			arrived[i] = packet.number;
-			if (packet.number == pingSource_) targetAge = packet.ageMs;
-			else otherAge = std::min(otherAge, packet.ageMs);
-		}
-		const auto end = arrived.begin() + packets.count;
-		std::sort(arrived.begin(), end);
-		const auto rosterEnd = std::find(roster_.begin(), roster_.end(), 0);
-		if (arrived.front() <= 0 || std::adjacent_find(arrived.begin(), end) != end ||
-			!std::includes(arrived.begin(), end, roster_.begin(), rosterEnd)) return;
-		if (otherAge <= kLateMs && (targetAge >= otherAge || otherAge - targetAge <= kLateMs)) {
-			stall.shared = true;
-			return;
-		}
-		// The last player's data must have arrived near the advance, by itself, late enough to explain the missed budget.
-		if (targetAge <= kLateMs && excess > targetAge + kLateMs && otherAge > targetAge + kLateMs && excess <= otherAge - targetAge + kLateMs)
-			stall.number = pingSource_;
-	}
-	else if (logged == roster_ && peak > kLateMs && excess <= peak + kLateMs && peak <= excess + kLateMs) {
-		stall.number = pingSource_;
-	}
+	// The arrival and the missed turn must account for one another within the lateness threshold.
+	std::sort(stall.roster.begin(), stall.roster.begin() + seen_);
+	stall.shared = runnerUp > kLateMs || (peak > kLateMs && peak <= runnerUp + kLateMs);
+	if (!stall.shared && peak > kLateMs && excess <= peak + kLateMs && peak <= excess + kLateMs) stall.number = source;
 }
 
 std::vector<NetPeerDelay> PeerDelayWindow::Stats(uint64_t now)
@@ -182,17 +107,22 @@ std::vector<NetPeerDelay> PeerDelayWindow::Stats(uint64_t now)
 	return out;
 }
 
-std::vector<NetLagEvidence> PeerDelayWindow::Evidence(uint64_t now, bool *ambiguous)
+std::vector<NetLagEvidence> PeerDelayWindow::Evidence(uint64_t now, const std::vector<int> &remotePlayers, bool *ambiguous)
 {
 	if (ambiguous) *ambiguous = false;
-	if (!pingSource_ || now - pingAt_ >= kPingFreshMs) return {};
+	if (remotePlayers.size() < 2 || remotePlayers.size() > kSlots) return {};
+	std::array<int, kSlots> roster{};
+	const auto end = std::copy(remotePlayers.begin(), remotePlayers.end(), roster.begin());
+	std::sort(roster.begin(), end);
+	if (roster.front() <= 0 || std::adjacent_find(roster.begin(), end) != end) return {};
+
 	NetLagEvidence result;
 	bool unaccounted = false;
 	for (auto it = stalls_.rbegin(); it != stalls_.rend() && now - it->at < kWindowMs; ++it) {
-		if (!it->number) {
+		if (!it->number || it->roster != roster) {
 			if (now - it->at < kFreshMs) {
 				unaccounted = true;
-				if (it->shared) {
+				if (it->shared && it->roster == roster) {
 					if (ambiguous) *ambiguous = true;
 					return {};
 				}
@@ -209,7 +139,7 @@ std::vector<NetLagEvidence> PeerDelayWindow::Evidence(uint64_t now, bool *ambigu
 		}
 		if (result.number == it->number && result.ticks.size() < kMaxEvidenceTicks) result.ticks.push_back(it->tick);
 	}
-	if (unaccounted || result.number != pingSource_ || result.ticks.size() < 2) return {};
+	if (unaccounted || result.ticks.size() < 2) return {};
 	std::reverse(result.ticks.begin(), result.ticks.end());
 	result.firstRecentTick = std::max(result.firstRecentTick, result.ticks.front());
 	return {result};

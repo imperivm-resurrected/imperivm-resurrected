@@ -2,7 +2,6 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/matchvote.h"
-#include "net/nettune.h"
 #include "net/steamnet_vote.h"
 #include "core/lagvote.h"
 #include "core/uiport.h"
@@ -42,7 +41,11 @@ struct VoteSession {
 	Election election;
 	lagvote::Ballots ballots;
 	std::map<uint64_t, uint64_t> proposals;
-	struct RemoteReport { uint32_t lastTick; uint64_t received; };
+	struct HighPings { uint64_t previous = 0, latest = 0; };
+	std::map<uint64_t, HighPings> high;
+	uint64_t sampledAt = 0;
+	lagvote::Observation local;
+	struct RemoteReport { uint64_t sample = 0, received = 0; };
 	std::map<uint64_t, RemoteReport> reports;
 } g_session;
 
@@ -61,51 +64,63 @@ const SteamVotePeer *Peer(const SteamVoteRoom &room, uint64_t id)
 	return nullptr;
 }
 
+lagvote::Observation SamplePings(const SteamVoteRoom &room, uint64_t now)
+{
+	using lagvote::PingState;
+	uint64_t target = 0;
+	bool complete = true, ambiguous = false;
+	for (const auto &p : room.peers) {
+		if (p.id == room.self) continue;
+		if (p.pingMs < 0) complete = false;
+		if (p.pingMs <= lagvote::kHighPingMs) continue;
+		if (target) ambiguous = true;
+		target = p.id;
+	}
+	const uint64_t stamp = now + 1;
+	const bool poll = !g_session.sampledAt || stamp - g_session.sampledAt >= lagvote::kPingPollMs;
+	if (poll) g_session.sampledAt = stamp;
+	PingState state = PingState::Clear;
+	if (ambiguous) {
+		state = PingState::Ambiguous;
+		target = 0;
+	}
+	else if (target) {
+		state = PingState::High;
+		auto &h = g_session.high[target];
+		if (poll && complete) {
+			h.previous = h.latest;
+			h.latest = stamp;
+		}
+		if (complete && h.previous && stamp - h.previous < lagvote::kPingWindowMs && stamp - h.latest < lagvote::kPingFreshMs)
+			state = PingState::Repeated;
+	}
+	auto &local = g_session.local;
+	if (!local.sample || local.target != target || local.state != state || (poll && state != PingState::Clear))
+		local = {room.self, target, (std::max)(local.sample + 1, stamp), state};
+	return local;
+}
+
 uint64_t UpdateEvidence(const SteamVoteRoom &room, const std::vector<uint64_t> &roster, uint64_t now)
 {
-	std::vector<NetPeerPing> pings;
-	for (const auto &p : room.peers) {
-		if (p.id != room.self) pings.push_back({p.number, p.id, p.pingMs});
-	}
-	const std::string epoch = std::to_string(room.match);
-	// Every participant must publish ping-aware status before the room can use this vote protocol.
-	const std::string ready = "R2 " + epoch, conflict = "A2 " + epoch;
-	bool ambiguous = false;
-	const auto measured = NetTuneLagEvidence(room.match, pings, &ambiguous);
-	std::string local = ambiguous ? conflict : ready;
-	if (measured.size() == 1) {
-		const NetLagEvidence &e = measured.front();
-		for (const auto &p : room.peers) {
-			if (e.number == p.number && p.id != room.self)
-				local = lagvote::Encode(room.match, {room.self, p.id, e.firstRecentTick, e.ticks});
-		}
-	}
+	const lagvote::Observation local = SamplePings(room, now);
+	const std::string wire = lagvote::Encode(room.match, local);
 	const auto *self = Peer(room, room.self);
-	if (local != g_session.observation || (self && self->observation != local)) {
-		SteamVoteSetObservation(room.lobby, room.match, local);
-		g_session.observation = local;
+	if (wire != g_session.observation || (self && self->observation != wire)) {
+		SteamVoteSetObservation(room.lobby, room.match, wire);
+		g_session.observation = wire;
 	}
-	std::vector<lagvote::Observation> reports;
-	std::vector<uint64_t> conflicts;
+	std::vector<lagvote::Observation> reports{local};
 	for (const auto &p : room.peers) {
-		const std::string &wire = p.id == room.self ? local : p.observation;
-		if (wire == ready || wire == conflict) {
-			if (wire == conflict) conflicts.push_back(p.id);
-			continue;
-		}
+		if (p.id == room.self) continue;
 		lagvote::Observation r;
-		if (!lagvote::ReadObservation(wire, room.match, p.id, r)) return 0;
-		if (p.id != room.self) {
-			auto &last = g_session.reports[p.id];
-			const auto tick = r.ticks.back();
-			if (!last.received || tick > last.lastTick) last = {tick, now};
-			if (tick != last.lastTick || now - last.received >= 8000) continue;
-		}
-		reports.push_back(std::move(r));
+		if (!lagvote::ReadObservation(p.observation, room.match, p.id, r) || (r.target && !Peer(room, r.target))) return 0;
+		auto &last = g_session.reports[p.id];
+		// Lobby metadata survives a silent peer. Only a sample seen to advance on this computer proves it is still reporting.
+		if (!last.sample) last.sample = r.sample;
+		if (r.sample > last.sample) last = {r.sample, now + 1};
+		if (last.received && r.sample == last.sample && now + 1 - last.received < lagvote::kPingFreshMs) reports.push_back(r);
 	}
-	const uint64_t candidate = lagvote::Candidate(roster, room.owner, reports);
-	for (uint64_t from : conflicts) if (from != candidate) return 0;
-	return candidate;
+	return lagvote::Candidate(roster, room.owner, reports);
 }
 
 void PublishView(const MatchVoteView &view)
@@ -244,6 +259,12 @@ void MatchVoteTick(const SteamVoteRoom &room, uint64_t now)
 		if (host && !room.election.empty()) SteamVoteSetElection(room.lobby, room.match, {});
 	}
 	const bool rosterChanged = roster != g_session.roster;
+	if (rosterChanged) {
+		g_session.high.clear();
+		g_session.local = {};
+		g_session.sampledAt = 0;
+		g_session.reports.clear();
+	}
 	g_session.roster = roster;
 	const uint64_t candidate = UpdateEvidence(room, roster, now);
 	if (!host) ReceiveElection(room, roster, candidate, now);

@@ -3,7 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/steamnet_internal.h"
 #include "net/steamnet_vote.h"
-#include "net/peerdelay.h"
+#include "core/lagvote.h"
 
 #include <algorithm>
 #include <array>
@@ -262,7 +262,7 @@ void SteamVoteTick()
 		g_exclusions.CancelPending();
 		MatchVoteTick({});
 	}
-	else if (g_lobby == lastLobby && now - polled < 1000) return;
+	else if (g_lobby == lastLobby && now - polled < lagvote::kPingPollMs) return;
 	lastLobby = g_lobby;
 	polled = now;
 	const SteamVoteRoom room = ReadRoom();
@@ -291,7 +291,7 @@ bool SteamVoteRemove(uint64_t lobby, uint64_t match, uint64_t target)
 			[](const SteamVotePeer &a, const SteamVotePeer &b) { return a.id == b.id && a.number == b.number; }) ||
 		std::none_of(room.peers.begin(), room.peers.end(), [target](const SteamVotePeer &p) { return p.id == target; })) return false;
 	for (const auto &p : room.peers) {
-		if (p.id != room.self && (p.pingMs < 0 || (p.pingMs > kLagVotePingMs) != (p.id == target))) return false;
+		if (p.id != room.self && (p.pingMs < 0 || (p.pingMs > lagvote::kHighPingMs) != (p.id == target))) return false;
 	}
 	const std::string epoch = std::to_string(match);
 	const std::string old = Data(lobby, "lagout");
