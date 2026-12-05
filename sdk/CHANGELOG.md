@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **Entity art in a ruleset is switched in place**: the `.ent.xml`, `.rle` and `.bmp` of `units\`, `buildings\`, `mapobjects\` and `visuals\` no longer restart the game. The game keeps each loaded entity in a cache by name (and the reload keeps the cache, since 1b); between two matches the DLL takes out of it, with the game's own `UnloadEntity`, only the entities whose folder has a changed file. A change to a decoration empties the cache as a new season does. `.pass` files and `rle.mmp.tail` keep the restart. The `blue` ruleset of the clash example turns the Roman hastatus into the cube soldier of the unit-graphics example. See [Rulesets](rulesets.md#switching-without-a-restart).

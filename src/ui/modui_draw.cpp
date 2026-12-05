@@ -22,9 +22,10 @@ bool ModUiNeedsDraw()
 	const bool inGame = *reinterpret_cast<void **>(addr::kGame) != nullptr;
 	SpectatorState spState;
 	const bool menu = !inGame && MpUiMainMenuVisible() && !MpUiIsOpen() && !SavesUiIsOpen() && !ControlsUiNeedsDraw();
+	const ToastNow toast = CurrentToast();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_icon.shown = menu && !g_s.open;
-	return g_s.open || (!g_s.toast.empty() && static_cast<int>(g_s.toastUntil - GetTickCount()) > 0) || DlStatus().active || g_icon.shown || SpectatorViewing() || SpectatorControls(spState) || CheatsPanelAvailable();
+	return g_s.open || (!toast.text.empty() && static_cast<int>(toast.until - GetTickCount()) > 0) || DlStatus().active || g_icon.shown || SpectatorViewing() || SpectatorControls(spState) || CheatsPanelAvailable();
 }
 
 void ModUiDraw(uint32_t *buf, int w, int h)
@@ -34,11 +35,15 @@ void ModUiDraw(uint32_t *buf, int w, int h)
 		g_rich.rectValid = false;
 	}
 	State st;
+	bool timed = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.confirm && g_s.confirmDeadline && static_cast<int>(GetTickCount() - g_s.confirmDeadline) >= 0) DoAction(kConfirmAlt, 0);
+		timed = g_s.confirm && g_s.confirmDeadline;
 		if (!g_s.open) ModsWatchStop();
 		if (g_s.open && ModsListSerial() != g_s.listSerial) {
-			const std::string keep = g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size()) ? g_s.rows[g_s.selected].folder : "";
+			const Row *sel = SelectedRow(g_s);
+			const std::string keep = sel ? sel->folder : "";
 			Reload();
 			if (!keep.empty()) SelectFolder(keep);
 			g_s.marked.erase(std::remove_if(g_s.marked.begin(), g_s.marked.end(), [](const std::string &f) { return !FindMod(f); }), g_s.marked.end());
@@ -52,6 +57,7 @@ void ModUiDraw(uint32_t *buf, int w, int h)
 				BuildUsage();
 				g_s.restartNeeded = ModsRestartNeeded();
 			}
+			if (!g_s.importWant.empty() || !g_s.importLoading.empty()) ImportTick();
 			if (g_s.tab == 2 && g_s.ioSearchDue && static_cast<int>(GetTickCount() - g_s.ioSearchDue) >= 0) {
 				g_s.ioSearchDue = 0;
 				g_s.ioPage = 0;
@@ -61,35 +67,52 @@ void ModUiDraw(uint32_t *buf, int w, int h)
 				const uint64_t before = g_s.io.serial;
 				g_s.io = GbGetResults();
 				if (g_s.io.serial != before) g_s.ioDetail = -1;
+				if (!g_s.io.loading) g_s.ioRefreshing = false;
 			}
 		}
-		st = g_s;
+		// Closed, only the toast is drawn from the state: the mod list and the catalogue it keeps are not copied on every pass.
+		if (g_s.open) st = g_s;
 	}
-	const float s = std::max(0.6f, std::min(1.6f, std::min((w - 24) / static_cast<float>(kDesignW),
-														  (h - 24) / static_cast<float>(kDesignH))));
+	{
+		const ToastNow toast = CurrentToast();
+		st.toast = toast.text;
+		st.toastUntil = toast.until;
+		st.toastLen = toast.len;
+		st.toastErr = toast.error;
+	}
+	const float s = FitScale(w, h, kDesignW, kDesignH, 24);
 	if (st.open) {
 		int confirmW = kConfirmW, confirmH = kConfirmH;
 		ConfirmSize(st, confirmW, confirmH);
 		PanelRender r(g_canvas, buf, w, h);
-		if (r.Begin(st.confirmOnly ? confirmW : kDesignW, st.confirmOnly ? confirmH : kDesignH, 24, true, s)) {
+		// The content screen fills the whole screen; a question asked on its own stays a dialog over the dimmed game.
+		const ScreenView view = ScreenViewFor(w, h);
+		if (!st.confirmOnly) {
+			st.viewW = view.w;
+			st.viewH = view.h;
+		}
+		if (st.confirmOnly ? r.Begin(confirmW, confirmH, 24, true, s) : BeginFullScreen(r, view)) {
 			r.Focus(st.tabAction, st.tabArg);
 			r.Press(st.hits, st.mouseDown, POINT{st.mouseX, st.mouseY});
 			if (st.confirmOnly) PaintConfirm(r.p, st);
 			else PaintPanel(r.p, st);
-			r.End(st.confirmOnly ? 255 : 248);
+			r.End(255);
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_s.hits = std::move(r.hits);
+			g_s.panes = std::move(r.panes);
 			g_s.confirmGeom = g_confirmGeomOut;
 			g_s.listGeom = g_listGeomOut;
 		}
 	}
+	// In the menu the game sends no frames: the seconds of a timed question ask for the next one.
+	if (timed) MpUiWakeGameThread();
 	const int left = static_cast<int>(st.toastUntil - GetTickCount());
 	if (!st.toast.empty() && left > 0) {
 		const int shown = static_cast<int>(st.toastLen) - left;
 		const int alpha = std::max(0, static_cast<int>(240 * std::min({1.0f, shown / 200.0f, left / 500.0f})));
 		Card card;
 		card.text = st.toast;
-		card.accent = st.toastErr ? kBad : kGold;
+		card.accent = st.toastErr ? pal::bad : pal::redText;
 		DrawCard(g_toastCanvas, buf, w, h, card, s, alpha);
 	}
 	bool iconShown = false;

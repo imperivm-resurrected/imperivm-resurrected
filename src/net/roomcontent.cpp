@@ -33,6 +33,11 @@ bool RoomContentDiffers(RoomContent content)
 	return content == RoomContent::kOtherGameplay || content == RoomContent::kOtherMap;
 }
 
+bool RoomContentBlocksEntry(RoomContent content)
+{
+	return content != RoomContent::kSame;
+}
+
 std::string RoomRulesetText(const std::vector<std::pair<std::string, std::string>> &packRulesets)
 {
 	std::string out;

@@ -3,12 +3,13 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "core/log.h"
 #include "mods/mods.h"
 #include "mods/modvars.h"
 #include "game/scriptevents.h"
+#include "game/gamelayout.h"
+#include "game/i1engine.h"
+#include "game/gamehook.h"
 
 #include <atomic>
 #include <string>
@@ -16,6 +17,7 @@
 #include "addr/state.h"
 #include "addr/script.h"
 #include "addr/world.h"
+#include "core/winpath.h"
 
 namespace {
 typedef void(__fastcall *StartVictory_t)(void *map);
@@ -46,14 +48,7 @@ bool FileExists(const std::string &p)
 	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
 void RunEvent(void *host, const Event &e)
 {
@@ -162,7 +157,9 @@ CalcAttackOutcome_t g_origCalcAttack = nullptr;
 void __cdecl HookCalcAttackOutcome(void *attacker, void *defender, int *dLifeAtt, int *dLifeDef, int *dEnergyAtt, int *dEnergyDef, int *learn,
 	void *xp, int *feedbackAtt, int *feedbackDef)
 {
+	const I1AttackState before = I1BeforeAttack(attacker);
 	g_origCalcAttack(attacker, defender, dLifeAtt, dLifeDef, dEnergyAtt, dEnergyDef, learn, xp, feedbackAtt, feedbackDef);
+	I1AfterAttack(before, attacker, defender, dLifeAtt, dLifeDef);
 	if ((g_onAttack.ready && g_onAttack.scripts.empty()) || !attacker || !defender || !dLifeDef || g_attack.active) return;
 	const int original = *dLifeDef;
 	if (original >= 0) return;
@@ -179,7 +176,7 @@ void __cdecl HookCalcAttackOutcome(void *attacker, void *defender, int *dLifeAtt
 bool GameRunning()
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
-	return game && *reinterpret_cast<int *>(game + 0x1258) > 0;
+	return game && Field<int>(game, layout::kGameClock) > 0;
 }
 
 void __fastcall HookSettlementSetPlayer(void *self, void *edx, int newPlayer)
@@ -202,13 +199,12 @@ void __cdecl HookDeclareDefeated(void *vec)
 	char *end = vec ? *reinterpret_cast<char **>(static_cast<char *>(vec) + 8) : nullptr;
 	for (char *p = begin; p && end && p < end && alive.size() < 16; p += 4) {
 		char *player = *reinterpret_cast<char **>(p);
-		if (player && *reinterpret_cast<int *>(player + 0x290) == 1 && *reinterpret_cast<int *>(player + 8) < 8) alive.push_back(player);
+		if (player && Field<int>(player, layout::kPlayerState) == layout::kStatePlaying && Field<int>(player, layout::kPlayerId) < 8) alive.push_back(player);
 	}
 	g_origDeclareDefeated(vec);
 	for (void *player : alive) {
-		char *p = static_cast<char *>(player);
-		if (*reinterpret_cast<int *>(p + 0x290) != 2) continue;
-		const unsigned w[1] = {static_cast<unsigned>(*reinterpret_cast<int *>(p + 8) + 1)};
+		if (Field<int>(player, layout::kPlayerState) != 2) continue;
+		const unsigned w[1] = {static_cast<unsigned>(Field<int>(player, layout::kPlayerId) + 1)};
 		FireWords(g_onDefeat, w, 1);
 	}
 }
@@ -237,30 +233,23 @@ void __fastcall HookStartVictory(void *map)
 void InstallScriptEvents(bool knownExe)
 {
 	if (!knownExe) return;
-	if (HookCreate(reinterpret_cast<void *>(addr::kStartVictoryScripts), reinterpret_cast<void *>(&HookStartVictory),
-			reinterpret_cast<void **>(&g_origStartVictory)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kStartVictoryScripts)) != MH_OK) {
+	if (!HookFunction(addr::kStartVictoryScripts, &HookStartVictory, &g_origStartVictory)) {
 		LogE("script", "events: could not hook StartVictoryScripts");
 		return;
 	}
-	if (HookCreate(reinterpret_cast<void *>(addr::kProcessDeath), reinterpret_cast<void *>(&HookProcessDeath), reinterpret_cast<void **>(&g_origProcessDeath)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kProcessDeath)) != MH_OK) {
+	if (!HookFunction(addr::kProcessDeath, &HookProcessDeath, &g_origProcessDeath)) {
 		LogE("script", "events: could not hook ProcessDeath (OnObjectDie will not be available)");
 	}
-	if (HookCreate(reinterpret_cast<void *>(addr::kOnKilled), reinterpret_cast<void *>(&HookOnKilled), reinterpret_cast<void **>(&g_origOnKilled)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kOnKilled)) != MH_OK) {
+	if (!HookFunction(addr::kOnKilled, &HookOnKilled, &g_origOnKilled)) {
 		LogE("script", "events: could not hook OnKilled (OnObjectKill will not be available)");
 	}
-	if (HookCreate(reinterpret_cast<void *>(addr::kSettlementSetPlayer), reinterpret_cast<void *>(&HookSettlementSetPlayer), reinterpret_cast<void **>(&g_origSettlementSetPlayer)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kSettlementSetPlayer)) != MH_OK) {
+	if (!HookFunction(addr::kSettlementSetPlayer, &HookSettlementSetPlayer, &g_origSettlementSetPlayer)) {
 		LogE("script", "events: could not hook Settlement::SetPlayer (OnSettlementCaptured will not be available)");
 	}
-	if (HookCreate(reinterpret_cast<void *>(addr::kDeclareDefeated), reinterpret_cast<void *>(&HookDeclareDefeated), reinterpret_cast<void **>(&g_origDeclareDefeated)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kDeclareDefeated)) != MH_OK) {
+	if (!HookFunction(addr::kDeclareDefeated, &HookDeclareDefeated, &g_origDeclareDefeated)) {
 		LogE("script", "events: could not hook DeclarePlayersDefeated (OnPlayerDefeated will not be available)");
 	}
-	if (HookCreate(reinterpret_cast<void *>(addr::kCalcAttackOutcome), reinterpret_cast<void *>(&HookCalcAttackOutcome), reinterpret_cast<void **>(&g_origCalcAttack)) != MH_OK ||
-		HookEnable(reinterpret_cast<void *>(addr::kCalcAttackOutcome)) != MH_OK) {
+	if (!HookFunction(addr::kCalcAttackOutcome, &HookCalcAttackOutcome, &g_origCalcAttack)) {
 		LogE("script", "events: could not hook CalcAttackOutcome (OnAttackResolved will not be available)");
 	}
 	LogI("script", "events: hooked");

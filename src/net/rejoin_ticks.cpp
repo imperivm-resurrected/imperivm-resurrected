@@ -8,6 +8,9 @@
 #include "hooks/hookcount.h"
 #include "core/config.h"
 #include "core/log.h"
+#include "core/perfstats.h"
+#include "net/leagueclient.h"
+#include "net/netdrop.h"
 #include "net/nettune.h"
 #include "game/cheats.h"
 #include "net/steamnet.h"
@@ -122,6 +125,7 @@ void *__fastcall HookAdvanceTick(void *tp)
 {
 	void *r = AdvanceTickInner(tp);
 	NetTuneAfterAdvance(tp);
+	LeagueSyncAfterAdvance(tp);
 	return r;
 }
 
@@ -170,11 +174,10 @@ void LogAiTrace(int from)
 namespace rejoin_impl {
 void __stdcall HookDesync(unsigned tick, unsigned hash, unsigned compared)
 {
-	uint32_t h[8];
-	for (int i = 0; i < 8; i++) h[i] = *reinterpret_cast<uint32_t *>(addr::kSyncState + 8 + i * 4);
-	LogE("match", "DESYNC at tick %u: my fingerprint %08x, the other's %08x. Fingerprints: slots %08x threads %08x "
-		"pathfinder %08x exploration %08x scriptstate %08x netcmds %08x extra %08x ai %08x",
-		tick, hash, compared, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+	perf::NoteEvent(perf::kEventDesync);
+	// Before the game's own report: it shows a box that holds the game thread until the player closes it.
+	DesyncReport(tick, hash, compared);
+	LeagueMatchDesync();
 	if (WriteMoves(static_cast<int>(tick) - kMovesTicksWritten)) {
 		LogI("match", "object moves of the last %d ticks in %s (send the problem report of every player)", kMovesTicksWritten, kMovesFile);
 	}
@@ -198,10 +201,13 @@ void __fastcall HookMsgExecute(void *cmd)
 	const unsigned cap = *reinterpret_cast<const unsigned *>(s + 0x18);
 	const char *text = cap < 0x10 ? s + 4 : *reinterpret_cast<const char *const *>(s + 4);
 	if (text && size > 4 && size < 32 && memcmp(text, kMagicPrefix, 4) == 0) {
+		const int slot = atoi(std::string(text + 4, size - 4).c_str());
+		// Every computer runs this on the same tick, whatever its role in the return, and so does a spectator of the broadcast: the AI of a
+		// ranked 2v2's player goes here.
+		NetDropAiRelease(slot);
 		if (reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
 		char *t = Transport();
 		if (!t) return;
-		const int slot = atoi(std::string(text + 4, size - 4).c_str());
 		if (g_session.role == kNoRole && g_session.ignoreFreezeUntil && static_cast<int>(GetTickCount() - g_session.ignoreFreezeUntil) < 0) {
 			g_session.ignoreFreezeUntil = 0;
 			LogW("rejoin", "stop order for slot %d from an already cancelled return; not stopping", slot);
@@ -220,12 +226,15 @@ void __fastcall HookMsgExecute(void *cmd)
 		return;
 	}
 	if (text && size > 7 && CheatsHandleCommand(cmd, text, size)) return;
+	if (text && LeagueVoteCommand(cmd, text, size)) return;
+	if (text && NetDropGoneCommand(cmd, text, size)) return;
 	g_orig.msgExec(cmd);
 }
 
 
 void __fastcall HookSetPosition(void *self, void *edx, uint32_t *pt, int a, int b)
 {
+	if (self && *reinterpret_cast<uint16_t *>(static_cast<char *>(self) + 8) < kFirstLocalHandle) NoteLocalTimerTouch("moved a shared object", _ReturnAddress());
 	const uint32_t before = PositionsHash();
 	g_orig.setPosition(self, edx, pt, a, b);
 	if (!KeepLocalOutOfPositionsHash(self, before)) MovePush('M', self, before, _ReturnAddress());
@@ -239,6 +248,7 @@ void __fastcall HookSetPosition(void *self, void *edx, uint32_t *pt, int a, int 
 
 void __fastcall HookRemoveFromMap(void *self)
 {
+	if (self && *reinterpret_cast<uint16_t *>(static_cast<char *>(self) + 8) < kFirstLocalHandle) NoteLocalTimerTouch("took a shared object off the map", _ReturnAddress());
 	const uint32_t before = PositionsHash();
 	g_orig.removeFromMap(self);
 	if (!KeepLocalOutOfPositionsHash(self, before)) MovePush('R', self, before, _ReturnAddress());

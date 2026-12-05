@@ -7,6 +7,7 @@
 #include "core/guard.h"
 
 #include "ui/modui_internal.h"
+#include "ui/textedit.h"
 
 using namespace modui_impl;
 
@@ -38,6 +39,7 @@ void SetActive(const std::vector<std::string> &folders, bool on)
 	if (!is.problems.empty()) SetStatus(name + ": " + is.problems[0]);
 	else if (!is.overlaps.empty()) SetStatus(name + ": " + OverlapText(is.overlaps[0]));
 	else if (!is.notices.empty()) SetStatus(name + ": " + is.notices[0]);
+	else if (!is.rootNotes.empty()) SetStatus(name + ": " + is.rootNotes[0]);
 }
 
 void AskUninstall(const std::vector<std::string> &folders)
@@ -84,8 +86,8 @@ void DoAction(int action, int arg)
 					g_s.verHas = true;
 				}
 			}
-			else if (g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size())) {
-				const ModInfo *m = FindMod(g_s.rows[g_s.selected].folder);
+			else if (const Row *sel = SelectedRow(g_s)) {
+				const ModInfo *m = FindMod(sel->folder);
 				const std::shared_ptr<const GbMod> io = m && m->gbId ? GbInfo(m->gbId) : nullptr;
 				if (io) {
 					g_s.verMod = *io;
@@ -118,9 +120,9 @@ void DoAction(int action, int arg)
 			SetStatus(Tr("Profile \"") + old + Tr("\" deleted"));
 		}
 		break;
-	case kSelect: g_s.selected = arg; break;
 	case kRowClick: {
 		if (arg < 0 || arg >= static_cast<int>(g_s.rows.size())) break;
+		g_s.shareOpen = false;
 		const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 		const std::string folder = g_s.rows[arg].folder;
 		if (shift && g_s.anchor >= 0 && g_s.anchor < static_cast<int>(g_s.rows.size())) {
@@ -136,9 +138,8 @@ void DoAction(int action, int arg)
 			}
 		}
 		else if (ctrl) {
-			if (g_s.marked.empty() && g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size()) && g_s.selected != arg) {
-				g_s.marked.push_back(g_s.rows[g_s.selected].folder);
-			}
+			const Row *sel = SelectedRow(g_s);
+			if (g_s.marked.empty() && sel && g_s.selected != arg) g_s.marked.push_back(sel->folder);
 			const auto it = std::find(g_s.marked.begin(), g_s.marked.end(), folder);
 			if (it == g_s.marked.end()) g_s.marked.push_back(folder);
 			else g_s.marked.erase(it);
@@ -184,8 +185,8 @@ void DoAction(int action, int arg)
 	case kBulkOff: SetActive(g_s.marked, false); break;
 	case kBulkUninstall: AskUninstall(g_s.marked); break;
 	case kSetActive:
-		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size())) {
-			const Row r = g_s.rows[g_s.selected];
+		if (const Row *sel = SelectedRow(g_s)) {
+			const Row r = *sel;
 			SetActive({r.folder}, !r.active);
 		}
 		break;
@@ -220,12 +221,96 @@ void DoAction(int action, int arg)
 		SetStatus(ModsRestartNeeded() ? TrFmt("The files of %s will be used after restarting", {name}) : TrFmt("The files of %s are used", {name}));
 		break;
 	}
-	case kUninstall:
-		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size())) AskUninstall({g_s.rows[g_s.selected].folder});
+	case kUseFile: {
+		const ModIssues *is = SelectedIssues(g_s);
+		int k = 0, file = 0;
+		bool mine = false;
+		if (!is || !UseFileFromArg(arg, static_cast<int>(is->overlaps.size()), k, file, mine) || file >= static_cast<int>(is->files.size())) break;
+		const ModOverlapFile &f = is->files[static_cast<size_t>(file)];
+		const std::string other = is->overlaps[static_cast<size_t>(k)].folder;
+		// Painted from another list (the packs were read again): the file must still be one the two packs share.
+		if (std::none_of(f.folders.begin(), f.folders.end(), [&](const std::string &d) { return _stricmp(d.c_str(), other.c_str()) == 0; })) break;
+		const std::string self = g_s.rows[g_s.selected].folder;
+		const std::string use = mine ? self : other;
+		const std::string path = f.path;
+		ModsChooseFile(g_s.profile, path, use);
+		CommitProfile();
+		const ModInfo *u = FindMod(use);
+		SetStatus(TrFmt("%s: the copy of %s is used", {path, u ? u->name : use}));
 		break;
-	case kOpenMod:
-		OpenFolderAsync(g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size()) ? g_s.rows[g_s.selected].folder : "");
+	}
+	case kDisableOther: {
+		const ModIssues *is = SelectedIssues(g_s);
+		const Row *sel = SelectedRow(g_s);
+		if (!sel) break;
+		std::string folder = sel->folder;
+		if (arg >= 0) {
+			if (!is || arg >= static_cast<int>(is->overlaps.size())) break;
+			folder = is->overlaps[static_cast<size_t>(arg)].folder;
+		}
+		SetActive({folder}, false);
 		break;
+	}
+	case kClearChoices:
+		if (const Row *sel = SelectedRow(g_s)) {
+			ModsClearChoices(g_s.profile, sel->folder);
+			CommitProfile();
+			SetStatus("Back to the load order: the pack higher up wins");
+		}
+		break;
+	case kShareOpen:
+		g_s.tab = kTabListInstalled;
+		g_s.shareOpen = true;
+		g_s.catOpen = false;
+		break;
+	case kShareClose: g_s.shareOpen = false; break;
+	case kCardTab: g_s.cardTab = std::max(0, std::min(static_cast<int>(kCardFiles), arg)); break;
+	case kCopyCode:
+		ClipboardSet(ModsProfileCode(g_s.profile));
+		SetStatus("Code copied: send it to whoever you want to share the profile with");
+		break;
+	case kPasteCode:
+		g_s.importText = ClipboardGet();
+		FocusField(kImportField);
+		break;
+	case kFocusImport: FocusField(kImportField); break;
+	case kImportClear:
+		// Also stops waiting for the packs of an import: what already started downloading still installs, but no longer joins it.
+		g_s.importText.clear();
+		g_s.importProfile.clear();
+		g_s.importWant.clear();
+		g_s.importLoading.clear();
+		g_s.focus = kNoField;
+		break;
+	case kImportCode: {
+		ModsSharedProfile sp;
+		std::string error;
+		if (!ModsParseProfileCode(g_s.importText, sp, error)) {
+			SetStatus(error);
+			break;
+		}
+		const std::string name = ModsImportProfile(sp);
+		if (name.empty()) {
+			SetStatus("The profile could not be saved");
+			break;
+		}
+		g_s.importProfile = name;
+		g_s.importWant.clear();
+		g_s.importLoading.clear();
+		for (const ModsSharedMod &m : sp.mods) {
+			if (!m.installed && m.gbId) g_s.importWant.push_back(m.gbId);
+		}
+		g_s.importText.clear();
+		SwitchProfile(name);
+		SetStatus(g_s.importWant.empty() ? TrFmt("Profile \"%s\" imported", {ModsProfileLabel(name)})
+										 : TrFmt("Profile \"%s\" imported: downloading %s packs", {ModsProfileLabel(name), std::to_string(g_s.importWant.size())}));
+		break;
+	}
+	case kOpenMod: {
+		const Row *sel = SelectedRow(g_s);
+		OpenFolderAsync(sel ? sel->folder : "");
+		break;
+	}
 	case kApply:
 		if (ModsRestartNeeded()) {
 			g_s.confirm = true;
@@ -247,6 +332,7 @@ void DoAction(int action, int arg)
 		if (g_s.confirmKind == kConfirmAction) {
 			std::function<void()> action = std::move(g_s.action);
 			g_s.action = nullptr;
+			g_s.alt = nullptr;
 			DoAction(kConfirmNo, 0);
 			if (action) action();
 			break;
@@ -279,7 +365,21 @@ void DoAction(int action, int arg)
 		LogI("content", "mod manager: restart to apply profile \"%s\"", g_s.profile.name.c_str());
 		ModsRestartGame(g_s.restartLargeAddress);
 		break;
+	case kConfirmAlt: {
+		std::function<void()> alt = std::move(g_s.alt);
+		g_s.alt = nullptr;
+		g_s.action = nullptr;
+		DoAction(kConfirmNo, 0);
+		if (alt) alt();
+		break;
+	}
 	case kConfirmNo:
+		// A timed question has no "Later": closing it is its second answer.
+		if (g_s.confirmDeadline && g_s.alt) {
+			DoAction(kConfirmAlt, 0);
+			break;
+		}
+		g_s.confirmDeadline = 0;
 		g_s.confirm = false, g_s.confirmItems.clear();
 		if ((g_s.confirmKind == kConfirmRestart || g_s.confirmKind == kConfirmNotice || g_s.confirmKind == kConfirmAction) && g_s.confirmOnly) {
 			g_s.open = false;
@@ -305,11 +405,13 @@ void DoAction(int action, int arg)
 		break;
 	case kTabInstalled:
 		g_s.tab = 0;
+		g_s.scroll.Reset();
 		g_s.catOpen = false;
 		g_s.ioFilterOpen = false;
 		break;
 	case kTabExplore:
 		g_s.catOpen = false;
+		g_s.scroll.Reset();
 		if (g_s.tab != 2) {
 			g_s.tab = 2;
 			IoSearch();
@@ -323,6 +425,7 @@ void DoAction(int action, int arg)
 		break;
 	case kIoRefresh:
 		GbForceRefresh();
+		g_s.ioRefreshing = g_s.ioPage == 0;
 		g_s.ioPage = 0;
 		IoSearch();
 		break;
@@ -361,8 +464,8 @@ void DoAction(int action, int arg)
 		}
 		break;
 	case kOpenSource:
-		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size())) {
-			const ModInfo *m = FindMod(g_s.rows[g_s.selected].folder);
+		if (const Row *sel = SelectedRow(g_s)) {
+			const ModInfo *m = FindMod(sel->folder);
 			const std::shared_ptr<const GbMod> io = m && m->gbId ? GbInfo(m->gbId) : nullptr;
 			if (io) OpenWeb(io->page);
 		}
@@ -385,10 +488,7 @@ void DoAction(int action, int arg)
 		for (size_t i = 0; i < problems.size() && i < 5; i++) text += (i ? "\n" : "") + problems[i];
 		if (problems.size() > 5) text += "\n(" + Tr("and ") + std::to_string(problems.size() - 5) + Tr(" more)");
 		if (!text.empty()) {
-			g_s.toast = text;
-			g_s.toastErr = true;
-			g_s.toastLen = 12000;
-			g_s.toastUntil = GetTickCount() + g_s.toastLen;
+			SetToast(text, true, 12000);
 		}
 		break;
 	}
@@ -414,8 +514,9 @@ void DoAction(int action, int arg)
 		break;
 	}
 	case kReinstall: {
-		if (g_s.selected < 0 || g_s.selected >= static_cast<int>(g_s.rows.size())) break;
-		const ModInfo *m = FindMod(g_s.rows[g_s.selected].folder);
+		const Row *sel = SelectedRow(g_s);
+		if (!sel) break;
+		const ModInfo *m = FindMod(sel->folder);
 		if (!m || !m->gbId) break;
 		CatalogEntry e;
 		e.id = m->id;
@@ -427,15 +528,17 @@ void DoAction(int action, int arg)
 		break;
 	}
 	case kUpdateMod: {
-		if (g_s.selected < 0 || g_s.selected >= static_cast<int>(g_s.rows.size())) break;
-		const ModInfo *m = FindMod(g_s.rows[g_s.selected].folder);
+		const Row *sel = SelectedRow(g_s);
+		if (!sel) break;
+		const ModInfo *m = FindMod(sel->folder);
 		CatalogEntry e;
 		if (m && FindUpdateFor(g_s, *m, e)) DlUpdateMod(m->folder, e);
 		break;
 	}
 	}
 	const bool keepsFocus =
-		action == kFocusName || action == kFocusSearch || action == kIoFocusSearch || action == kNone || action == kSaveAs ||
+		action == kFocusName || action == kFocusSearch || action == kIoFocusSearch || action == kFocusImport || action == kPasteCode ||
+		action == kNone || action == kSaveAs ||
 		(action == kNameOk && g_s.nameMode != kNameNone) ||
 		(action == kDropPick && g_s.nameMode != kNameNone);
 	if (!keepsFocus) {
@@ -446,7 +549,7 @@ void DoAction(int action, int arg)
 	}
 	const int maxScroll = std::max(0, static_cast<int>(VisibleRows(g_s).size()) - g_installedRows.load());
 	g_s.list.scroll = std::max(0, std::min(g_s.list.scroll, maxScroll));
-	if (action != kNone && action != kSelect) {
+	if (action != kNone) {
 		g_s.restartNeeded = ModsRestartNeeded();
 	}
 }

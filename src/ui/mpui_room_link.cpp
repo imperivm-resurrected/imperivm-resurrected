@@ -14,7 +14,7 @@ bool StartGateBlocked()
 {
 	const GameRoomSnapshot snap = GameRoomGet();
 	std::lock_guard<std::mutex> lock(g_lock);
-	return !StartBlocker(g_s, snap).toast.empty();
+	return g_s.changingHost || !g_s.room.transfer.key.empty() || !StartBlocker(g_s, snap).toast.empty();
 }
 }
 

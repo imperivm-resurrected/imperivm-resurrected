@@ -5,9 +5,13 @@
 #include "MinHook.h"
 #include "core/log.h"
 #include "core/names.h"
+#include "net/lanbeacon.h"
+#include "net/rejoin.h"
+#include "net/vnet.h"
 #include "ui/modui.h"
 
 #include "ui/mpui_internal.h"
+#include "ui/mpui_tourney.h"
 
 using namespace mpui_impl;
 
@@ -33,15 +37,6 @@ uint64_t UnixNow()
 }
 
 namespace mpui_impl {
-namespace {
-uint64_t FileTimeToUnix(uint64_t ft)
-{
-	return ft > 116444736000000000ULL ? (ft - 116444736000000000ULL) / 10000000ULL : 0;
-}
-}
-}
-
-namespace mpui_impl {
 void RecordOnlineGame(const OnlineRoom &room)
 {
 	bool host = false;
@@ -61,6 +56,19 @@ void RecordOnlineGame(const OnlineRoom &room)
 	const std::string value = std::to_string(UnixNow()) + "|" + (host ? "1" : "0") + "|" + std::to_string(hostId) + "|" + hostName + "|" + others +
 		"|" + otherIds;
 	WritePrivateProfileStringA("Online", "GameInProgress", value.c_str(), IniFile().c_str());
+}
+
+LeagueMatchInfo LeagueInfoOfRoom(const OnlineRoom &room)
+{
+	LeagueMatchInfo info;
+	info.lobby = room.id;
+	info.startedAtMs = SteamGameStartedAtMs();
+	info.map = LeagueMapFromOptions(room.info.optionsText, room.info.map);
+	info.contentKey = !room.info.gameplayKey.empty() ? room.info.gameplayKey : SteamOwnGameplayKey();
+	info.roomTag = room.info.leagueTag;
+	info.team = room.info.mode == kLeagueTeamRoomMode || room.info.mode == kLeagueTeamCupRoomMode;
+	for (const OnlineMember &m : room.members) info.members.emplace_back(m.id, m.name);
+	return info;
 }
 
 void RecordOnlineGameRaw(const RecoverInfo &r)
@@ -107,11 +115,7 @@ void CheckRecover()
 {
 	RecoverInfo r;
 	if (!ReadOnlineGame(r)) return;
-	if (!r.host) {
-		g_s.recover = r;
-		g_s.recoverAsk = true;
-		return;
-	}
+	// The host of the game that was cut off returns to it as a guest of one of the others.
 	if (r.host) {
 		if (r.otherIds.empty()) return;
 		const size_t comma = r.otherIds.find(',');
@@ -120,22 +124,6 @@ void CheckRecover()
 		const size_t sep = r.others.find(", ");
 		r.hostName = sep == std::string::npos ? r.others : r.others.substr(0, sep);
 		if (!r.hostId) return;
-		g_s.recover = r;
-		g_s.recoverAsk = true;
-		return;
-	}
-	if (r.host) {
-		for (size_t i = 0; i < g_s.saves.size(); i++) {
-			if (FileTimeToUnix(g_s.saves[i].time) >= r.start) {
-				r.saveIndex = static_cast<int>(i);
-				r.saveAge = UnixNow() - FileTimeToUnix(g_s.saves[i].time);
-				break;
-			}
-		}
-		if (r.saveIndex < 0) {
-			ClearOnlineGame();
-			return;
-		}
 	}
 	g_s.recover = r;
 	g_s.recoverAsk = true;
@@ -143,7 +131,7 @@ void CheckRecover()
 
 bool CanReturnToGame(const State &st, const OnlineLobby &g)
 {
-	if (!g.playing || g.specOnly || g.kickedMe || g.myNumber <= 0 || !g.owner) return false;
+	if (!g.playing || g.specOnly || g.kickedMe || g.myNumber <= 0 || !g.owner || RejoinRefusedSince(g.owner, g.started)) return false;
 	if (g.slots.empty()) return true;
 	for (const OnlineSlot &s : g.slots) {
 		if (s.type == 3 && PlayerNameMatches(s.name, st.player)) return true;
@@ -191,7 +179,11 @@ void TryJoinNow(const OnlineLobby &lobby, const std::string &password, bool watc
 		ModUiToast("That game has already started: you can't join midway.");
 		return;
 	}
-	const std::string mismatch = SteamVersionMismatch(g.version, g.rulesLevel);
+	if (!watch && TourneyLobbyWatchOnly(g)) {
+		ModUiToast("This room is for a tournament match: you can watch it once it starts.");
+		return;
+	}
+	const std::string mismatch = SteamVersionMismatch(g.version, g.rulesLevel, g.build);
 	if (!mismatch.empty()) {
 		ModUiToast(mismatch, true);
 		return;
@@ -264,6 +256,50 @@ void TryJoin(const OnlineLobby &g, const std::string &password, bool watch)
 	g_s.joinCheck.since = GetTickCount();
 	g_s.joinCheck.serial = SteamLobbyDataSerial(g.id);
 	SteamRequestLobbyData(g.id);
+}
+
+void LanJoin(const OnlineLobby &g)
+{
+	if (g.maxPlayers && g.players >= g.maxPlayers) {
+		ModUiToast("Room full");
+		return;
+	}
+	const std::string mismatch = SteamVersionMismatch(g.version, g.rulesLevel, g.build);
+	if (!mismatch.empty()) {
+		ModUiToast(mismatch, true);
+		return;
+	}
+	if (g_s.ownKey.empty()) g_s.ownKey = SteamOwnGameplayKey();
+	if (!g.gameplayKey.empty() && !g_s.ownKey.empty() && g.gameplayKey != g_s.ownKey) {
+		ModUiToast("That room is played with other content: use its host's content profile to join.", true);
+		return;
+	}
+	// The game's old screen searches the network behind the mod's, as it does for a Steam room; the search asks this host only, so the
+	// one game it finds is this room's.
+	LogI("lobby", "joining the local network room \"%s\" of %s", g.name.c_str(), g.host.c_str());
+	VnetSetLanTarget(g.lanIp);
+	g_s.lan = true;
+	DoAction(kEnterGame, 0);
+}
+
+void AddLanRooms(std::vector<OnlineLobby> &lobbies)
+{
+	for (const LanHeard &h : LanBeaconRooms()) {
+		OnlineLobby g;
+		g.lan = true;
+		g.lanIp = h.ip;
+		g.id = kLanLobbyIdBase | h.ip;
+		g.name = h.room.name;
+		g.host = h.room.host;
+		g.optionsText = h.room.options;
+		g.version = h.room.version;
+		g.rulesLevel = h.room.rulesLevel;
+		g.build = h.room.build;
+		g.gameplayKey = h.room.gameplayKey;
+		g.players = h.room.players;
+		g.maxPlayers = h.room.maxPlayers;
+		lobbies.push_back(g);
+	}
 }
 
 void TrySpectate(const OnlineLobby &g, const std::string &password)

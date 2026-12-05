@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include <atomic>
 #include <mutex>
 
 #include "ui/textedit.h"
 #include "MinHook.h"
+#include "core/teamcolors.h"
 #include "core/log.h"
 #include "core/names.h"
 #include "game/mappreview.h"
@@ -13,50 +15,102 @@
 #include "mods/modoptions.h"
 #include "game/civs.h"
 #include "net/rejoin.h"
+#include "net/vnet.h"
 
+#include "ui/mainmenuui.h"
 #include "ui/mpui_internal.h"
+#include "ui/mpui_tourney.h"
 #include "ui/patronui.h"
 
 using namespace mpui_impl;
 
+namespace {
+std::atomic<int> g_openSection{-1};
+}
+
 namespace mpui_impl {
+void ApplyOpenSection()
+{
+	const int section = g_openSection.exchange(-1);
+	if (section == static_cast<int>(MpSection::Ranked)) DoAction(kRanked, 0);
+	else if (section == static_cast<int>(MpSection::Tournaments)) DoAction(kTourney, kTourneyShowArg);
+	else g_s.view = kViewList;
+}
+
 void DoAction(int action, int arg)
 {
+	if (g_s.changingHost && action != kHostGame && !(g_s.room.transfer.retry && (action == kTransferRetry || action == kLeave))) return;
+	if (g_s.game.active && RankedRoomAction(action, arg)) {
+		ModUiToast("This is a ranked room: the league sets its options and its players.");
+		return;
+	}
 	if (g_s.game.active && RoomActionFrozen(g_s.game, action, arg)) {
 		ModUiToast("You are ready: press \"Not ready\" to change this.");
 		return;
 	}
+	if (TourneyBlocksAction(action, arg)) return;
 	if (action != kChatFocus && action != kFieldName && action != kFieldPass && action != kChatSend &&
-		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName) {
+		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName && action != kFieldTourney &&
+		action != kFieldCupName && action != kFieldCupDescription && action != kFieldCupCode && action != kFieldRanked && action != kFieldTeamName &&
+		action != kFieldTeamSearch && action != kFieldCupTime) {
 		g_s.focus = kNoField;
 	}
 	switch (action) {
-	case kQuick: {
-		for (const OnlineLobby &g : g_s.lobbies) {
-			if (g.players < g.maxPlayers && !g.playing && !g.password && !g.kickedMe && SteamRoomContent(g, g_s.ownKey) == RoomContent::kSame) {
-				TryJoin(g, "");
-				return;
-			}
-		}
-		ModUiToast(g_s.ready ? "There are no free rooms with your content right now. Create one with \"Create game\"."
-							 : Tr("Online is not available: ") + g_s.status);
-		SteamRefreshLobbies();
+	case kRanked:
+		g_s.view = kViewRanked;
+		OfferLink();
 		break;
-	}
-	case kRanked: g_s.view = kViewRanked; break;
+	case kRankedAct: RankedAction(arg); break;
+	case kLeagueLink: LeagueLinkStart(); break;
+	case kLeagueOpen: LeagueOpenLinkPage(); break;
+	case kLeagueCancel: LeagueLinkCancel(); break;
+	case kLeagueUnlink: LeagueUnlink(); break;
+	case kLinkOfferYes:
+		g_s.linkOffer = false;
+		LeagueLinkStart();
+		break;
+	case kLinkOfferNo:
+		g_s.linkOffer = false;
+		LeagueDeclineLinkOffer();
+		break;
+	case kTourney:
+		TourneyAction(arg);
+		if (arg == kTourneyShowArg) OfferLink();
+		break;
+	case kFieldTourney: FocusField(kTourneyField); break;
+	case kFieldCupName: FocusField(kCupNameField); break;
+	case kFieldCupDescription: FocusField(kCupDescriptionField); break;
+	case kFieldCupCode: FocusField(kCupCodeField); break;
+	case kFieldTeamName: FocusField(kTeamNameField); break;
+	case kFieldTeamSearch: FocusField(kTeamSearchField); break;
+	case kFieldCupTime:
+		TourneyCupTimeFocus();
+		FocusField(kCupTimeField);
+		break;
+	case kFieldRanked: FocusField(kRankedField); break;
 	case kCreate:
 		if (g_s.nameInput.empty()) g_s.nameInput = Tr("Game of ") + g_s.player;
 		g_s.view = kViewCreate;
 		break;
 	case kListView: g_s.view = kViewList; break;
-	case kClassic:
-		g_s.open = false;
-		g_s.classicPending = true;
-		g_s.classicPendingAt = GetTickCount();
-		LogI("lobby", "menu closed (classic menu)");
-		break;
 	case kBack:
-		if (g_s.recoverAsk || g_s.recoverWaitHost) {
+		if (g_s.view == kViewRanked && g_s.ranked.disputeMatch) {
+			RankedAction(kRkDisputeCancel);
+			break;
+		}
+		if (g_s.view == kViewRanked && g_s.ranked.contentOpen) {
+			RankedAction(kRkContentClose);
+			break;
+		}
+		if (g_s.view == kViewRanked && g_s.ranked.inviteOpen) {
+			RankedAction(kRkDuoInviteClose);
+			break;
+		}
+		if (g_s.view == kViewRanked && g_s.ranked.detailMatch) {
+			RankedAction(kRkDetailClose);
+			break;
+		}
+		if (g_s.recoverAsk) {
 			DoAction(kRecoverNo, 0);
 			break;
 		}
@@ -64,36 +118,56 @@ void DoAction(int action, int arg)
 			DoAction(kPassCancel, 0);
 			break;
 		}
+		if (g_s.setupDialog) {
+			DoAction(kSetupCancel, 0);
+			break;
+		}
 		if (g_s.syncConfirm) {
 			g_s.syncConfirm = false;
 			break;
 		}
-		if (g_s.game.active) LeaveGameRoom();
+		if (BrowsingRooms(g_s)) {
+			g_s.browseRooms = false;
+			break;
+		}
+		// Under a cup match's page its room stays: back moves within the tournaments' screens, the room is left only from itself.
+		if (g_s.game.active && TourneyRoomHiddenHeld(g_s)) TourneyBack();
+		else if (g_s.game.active && RankedRoomLocked(g_s)) {
+			// A ranked match's room is not left: it starts, or the match is called off and closes it.
+		}
+		else if (g_s.game.active) LeaveGameRoom();
 		else if (g_s.connecting || (g_s.room.id && !g_s.game.active)) {
 			DoAction(kLeave, 0);
 		}
-		else if (g_s.view != kViewList) g_s.view = kViewList;
+		else if (g_s.view != kViewList) {
+			if (g_s.view != kViewTournaments || !TourneyBack()) g_s.view = kViewList;
+		}
 		else {
 			g_s.open = false;
 			LogI("lobby", "menu closed (Back)");
+			MainMenuUiOpenMultiplayerGroup();
 			if (g_s.room.id) SteamLeaveLobby();
 			g_s.autoHost = false;
 			g_flow.backToMain = true;
 		}
 		break;
-	case kFilter:
-		g_s.filter = arg;
-		g_s.detail.scroll = 0;
-		g_s.selected = 0;
+	case kBackToRoom: g_s.browseRooms = false; break;
+	case kBrowseRooms:
+		if (!g_s.game.active || !g_s.game.host || !g_s.game.online || RankedRoomLocked(g_s)) break;
+		g_s.browseRooms = true;
+		g_s.dropOpen = false;
+		[[fallthrough]];
+	case kRefresh:
+		g_s.lastRefresh = GetTickCount();
+		SteamRefreshLobbies();
 		break;
-	case kRefresh: SteamRefreshLobbies(); break;
 	case kSort:
 		if (g_s.sortCol == arg) g_s.sortDesc = !g_s.sortDesc;
 		else {
 			g_s.sortCol = arg;
 			g_s.sortDesc = arg == 2;
 		}
-		g_s.selected = 0;
+		SelectRoom(0);
 		break;
 	case kColResize:
 		g_s.resizeCol = arg;
@@ -101,7 +175,7 @@ void DoAction(int action, int arg)
 		g_s.resizeStartW = g_s.colW[arg & 3];
 		break;
 	case kSelect:
-		g_s.selected = arg;
+		SelectRoom(arg);
 		g_s.detail.scroll = 0;
 		g_s.joinPassInput.clear();
 		break;
@@ -122,10 +196,61 @@ void DoAction(int action, int arg)
 		g_s.joinPassInput.clear();
 		g_s.focus = kNoField;
 		break;
+	case kSetupOpenSave: {
+		const int current = MatchRoomSetup(g_s);
+		g_s.setupInput = current >= 0 ? g_s.setups[current].name : std::string();
+		g_s.setupDialog = kSetupOpenSave;
+		FocusField(kSetupNameField);
+		break;
+	}
+	case kSetupOpenLoad:
+		g_s.setupDialog = kSetupOpenLoad;
+		g_s.setupScroll = 0;
+		g_s.setupDeleteAsk = -1;
+		break;
+	case kFieldSetupName: FocusField(kSetupNameField); break;
+	case kSetupSave: {
+		const std::string name = SetupName(g_s.setupInput);
+		if (name.empty()) {
+			FocusField(kSetupNameField);
+			break;
+		}
+		SaveRoomSetup(g_s, name);
+		g_s.setupDialog = 0;
+		g_s.setupInput.clear();
+		g_s.focus = kNoField;
+		break;
+	}
+	case kSetupLoad:
+		if (arg >= 0 && arg < static_cast<int>(g_s.setups.size())) StartRoomSetup(g_s, g_s.setups[arg]);
+		g_s.setupDialog = 0;
+		break;
+	// The first click asks again on the same button.
+	case kSetupDelete:
+		if (g_s.setupDeleteAsk != arg) {
+			g_s.setupDeleteAsk = arg;
+			break;
+		}
+		g_s.setupDeleteAsk = -1;
+		if (arg >= 0 && arg < static_cast<int>(g_s.setups.size())) DeleteRoomSetup(g_s, g_s.setups[arg].name);
+		g_s.setupScroll = std::max(0, std::min(g_s.setupScroll, static_cast<int>(g_s.setups.size()) - kSetupRows));
+		if (g_s.setups.empty()) g_s.setupDialog = 0;
+		break;
+	case kSetupCancel:
+		g_s.setupDialog = 0;
+		g_s.setupDeleteAsk = -1;
+		g_s.setupInput.clear();
+		if (g_s.focus == kSetupNameField) g_s.focus = kNoField;
+		break;
+	// Not blocked by the room: the drag is the slider's (mpui_input).
+	case kGSpeedSlider: g_s.speedDrag = true; break;
 	case kJoin: {
+		if (BrowsingRooms(g_s)) break;
 		const std::vector<int> vis = Visible(g_s);
 		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
-			TryJoin(g_s.lobbies[vis[g_s.selected]], g_s.joinPassInput);
+			const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];
+			if (g.lan) LanJoin(g);
+			else TryJoin(g, g_s.joinPassInput);
 		}
 		break;
 	}
@@ -153,6 +278,10 @@ void DoAction(int action, int arg)
 			SteamSendChat(g_s.chatInput);
 			g_s.chatInput.clear();
 		}
+		else if (!g_s.chatInput.empty() && g_s.lan && GameRoomActive()) {
+			GameRoomSendChat(g_s.player, g_s.chatInput);
+			g_s.chatInput.clear();
+		}
 		break;
 	case kInvite:
 		if (RoomHasNoSeat(g_s)) {
@@ -162,18 +291,33 @@ void DoAction(int action, int arg)
 		SteamInviteFriends();
 		break;
 	case kLeave:
-		SteamLeaveLobby();
+		if (g_s.changingHost && GameRoomActive()) LeaveGameRoom();
+		else SteamLeaveLobby();
 		AbortJoin();
+		break;
+	case kTransferOpen:
+		if (!CanTransferHost(g_s)) break;
+		g_s.hostCandidates.clear();
+		for (const OnlineMember &m : g_s.room.members) {
+			if (!m.me && m.number) g_s.hostCandidates.push_back(m.id);
+		}
+		g_s.setupDialog = kTransferOpen;
+		break;
+	case kTransferRetry:
+		if (g_s.room.transfer.retry && g_s.room.owner) SteamRetryHostTransfer(g_s.room.id, g_s.room.transfer.key);
+		break;
+	case kTransferChoose:
+		ChooseHost(g_s, arg);
 		break;
 	case kHostGame:
 		g_s.connecting = true;
 		g_s.connectStart = GetTickCount();
-		g_s.classicPending = true;
+		g_s.classicPending = !g_s.changingHost || GetTickCount() - g_flow.lastLobbyUpdate >= 1000;
 		g_s.classicPendingAt = GetTickCount();
 		g_flow.backToMain = false;
 		g_flow.hostPending = true;
 		g_flow.nameSwapPending = true;
-		SteamSetHosting(true);
+		if (!g_s.changingHost) SteamSetHosting(true);
 		break;
 	case kEnterGame:
 		g_s.connecting = true;
@@ -210,24 +354,28 @@ void DoAction(int action, int arg)
 			g_s.pickSort = std::max(0, std::min(2, arg));
 			g_s.pick.scroll = 0;
 		}
-		else if (g_s.dropKind == kDropFilter) {
-			g_s.filter = arg;
-			g_s.selected = 0;
-		}
 		else if (g_s.dropKind == kDropSaveGame) {
 			g_s.createSave = arg - 1;
 		}
 		else if (g_s.dropKind == kDropVisibility) {
-			g_s.createVisibility = std::max(0, std::min(2, arg));
+			g_s.createVisibility = std::max(0, std::min(3, arg));
+		}
+		else if (g_s.dropKind == kDropTourney) {
+			TourneyDropPick(idx, arg);
+		}
+		else if (g_s.dropKind == kDropRankedSeason) {
+			RankedSeasonPick(arg);
 		}
 		else if (g_s.dropKind == kDropPlayers) {
 			g_s.createPlayers = std::max(2, std::min(8, arg + 2));
 		}
 		else if (g_s.dropKind == kDropSpectators) {
-			g_s.createSpec = std::max(0, std::min(4, arg));
+			// The list shows 300 s before Live; the stored index keeps Live at 4, as before 300 s came.
+			static const int kStoredOfRow[] = {0, 1, 2, 3, 5, 4};
+			g_s.createSpec = kStoredOfRow[std::max(0, std::min(5, arg))];
 			GameRoomSaveSetting("Spectators", g_s.createSpec);
 			if (g_s.room.id && g_s.room.owner) {
-				static const int kDelays[] = {0, 30, 60, 120, 0};
+				static const int kDelays[] = {0, 30, 60, 120, 0, 300};
 				SteamSetSpectators(g_s.createSpec != 0, kDelays[g_s.createSpec]);
 			}
 		}
@@ -248,9 +396,11 @@ void DoAction(int action, int arg)
 			}
 		}
 		else if (g_s.dropKind == kDropColor) {
+			if (arg < 0 || arg >= 12 || IsReservedPlayerColor(g_s.game.colors[arg])) break;
 			g_s.game.slots[idx & 7].color = arg;
 			Predict(kPredColor, idx & 7, arg);
 			GameRoomSetColor(idx & 7, arg);
+			ClearCustomColor(g_s, idx & 7);
 		}
 		else if (g_s.dropKind == kDropTeam) {
 			if (arg >= 0 && arg <= kRoomTeams) {
@@ -269,12 +419,6 @@ void DoAction(int action, int arg)
 			s.race = real;
 			Predict(kPredRace, idx & 7, real);
 			GameRoomSetRace(idx & 7, real);
-		}
-		else if (g_s.dropKind == kDropAi) {
-			GameRoomSlot &s = g_s.game.slots[idx & 7];
-			s.nameSel = arg;
-			Predict(kPredAi, idx & 7, arg);
-			GameRoomSetSlotItem(idx & 7, arg);
 		}
 		else if (g_s.dropKind == kDropSites) {
 			if (arg >= 0 && arg < static_cast<int>(sizeof(kSiteChoices) / sizeof(kSiteChoices[0]))) {
@@ -298,7 +442,7 @@ void DoAction(int action, int arg)
 				GameRoomSetSiteFlags(pr.sites);
 				GameRoomSetRules(g_s.game.rules);
 				if (pr.game) {
-					auto setCombo = [&](int id, const char *text) {
+					auto setCombo = [&](int id, const std::string &text) {
 						for (GameRoomOption &o : g_s.game.options) {
 							if (o.id != id) continue;
 							for (size_t k = 0; k < o.items.size(); k++) {
@@ -317,11 +461,12 @@ void DoAction(int action, int arg)
 							GameRoomToggleOption(o.id);
 						}
 					};
-					setCombo(0x1005, pr.gold);
-					setCombo(0x1004, pr.pop);
+					setCombo(0x1005, PresetChoice(pr.gold));
+					setCombo(0x1004, PresetChoice(pr.pop));
 					setCheck(0x1007, !pr.fog);
 					setCheck(0x1008, pr.explored);
 					setCheck(0x10a7, !pr.bonuses);
+					setCheck(0x100a, pr.sharedControl);
 				}
 				LogI("room", "preset %s", pr.name);
 			}
@@ -354,18 +499,12 @@ void DoAction(int action, int arg)
 		}
 		break;
 	}
-	case kGTeam: {
-		GameRoomSlot &s = g_s.game.slots[arg & 7];
-		s.team = (s.team < 0 || s.team > 4 ? 0 : s.team + 1) % 5;
-		Predict(kPredTeam, arg & 7, s.team);
-		GameRoomCycleTeam(arg & 7);
-		break;
-	}
 	case kGReady: {
 		GameRoomSlot &me = g_s.game.slots[g_s.game.localSlot & 7];
 		me.ready = !me.ready;
 		Predict(kPredReady, g_s.game.localSlot & 7, me.ready);
-		GameRoomToggleReady();
+		GameRoomToggleReady("the room screen");
+		RankedReadyPressed();
 		break;
 	}
 	case kGStart: {
@@ -422,6 +561,16 @@ void DoAction(int action, int arg)
 		GameRoomCancel();
 		SteamLeaveForContent(true);
 		break;
+	case kRoomFilter:
+		g_s.filter = arg;
+		SelectRoom(0);
+		g_s.detail.scroll = 0;
+		g_s.scrolls.pos.erase(kPaneLobbyRooms);
+		break;
+	case kGTeamColors:
+		g_s.teamColors = !g_s.teamColors;
+		LogI("room", "team colours %s", g_s.teamColors ? "on" : "off");
+		break;
 	case kGRuleToggle:
 		g_s.game.rules ^= static_cast<unsigned>(arg);
 		GameRoomSetRules(g_s.game.rules);
@@ -438,7 +587,24 @@ void DoAction(int action, int arg)
 		}
 		GameRoomToggleOption(arg);
 		break;
-	case kGColor: DoAction(kGDropOpen, DropArg(kDropColor, arg & 7)); break;
+	case kGColor:
+		g_s.colorWheel = false;
+		DoAction(kGDropOpen, DropArg(kDropColor, arg & 7));
+		break;
+	case kGColorCustom: {
+		const int slot = g_s.dropIndex & 7;
+		const COLORREF now = SlotColor(g_s, g_s.game, slot);
+		g_s.colorTry = static_cast<uint32_t>(GetRValue(now)) << 16 | static_cast<uint32_t>(GetGValue(now)) << 8 | GetBValue(now);
+		g_s.colorWheel = true;
+		break;
+	}
+	case kGColorBack: g_s.colorWheel = false; break;
+	case kGColorUse:
+		if (UseCustomColor(g_s, g_s.dropIndex & 7, g_s.colorTry)) {
+			g_s.colorWheel = false;
+			g_s.dropOpen = false;
+		}
+		break;
 	case kGKickJoining:
 		if (arg >= 0 && arg < 8 && g_flow.arrivingIds[arg]) SteamKick(g_flow.arrivingIds[arg]);
 		break;
@@ -516,6 +682,7 @@ void DoAction(int action, int arg)
 		}
 		break;
 	}
+	case kSteamProfile: SteamOpenProfile(0x0110000100000000ULL | static_cast<uint32_t>(arg)); break;
 	case kPatronLink:
 		OpenPatronPage();
 		break;
@@ -551,38 +718,24 @@ void DoAction(int action, int arg)
 		const RecoverInfo r = g_s.recover;
 		g_s.recoverAsk = false;
 		ClearOnlineGame();
-		if (r.host && r.saveIndex >= 0 && r.saveIndex < static_cast<int>(g_s.saves.size())) {
-			int players = 1;
-			if (!r.others.empty()) players += 1 + static_cast<int>(std::count(r.others.begin(), r.others.end(), ','));
-			g_s.createSave = r.saveIndex;
-			g_s.createPlayers = std::max(2, std::min(8, players));
-			g_s.createVisibility = 0;
-			g_s.passInput.clear();
-			g_s.nameInput = Tr("Game of ") + g_s.player;
-			g_s.createProfile = ModsMountedProfile().name;
-			g_s.createRuleset = ModsMountedChoice();
-			DoAction(kCreateOk, 0);
+		RecordOnlineGameRaw(r);
+		std::vector<std::pair<uint64_t, std::string>> others;
+		std::vector<std::string> names;
+		for (size_t p = 0; !r.others.empty();) {
+			const size_t q = r.others.find(", ", p);
+			names.push_back(r.others.substr(p, q == std::string::npos ? std::string::npos : q - p));
+			if (q == std::string::npos) break;
+			p = q + 2;
 		}
-		else if (!r.host) {
-			RecordOnlineGameRaw(r);
-			std::vector<std::pair<uint64_t, std::string>> others;
-			std::vector<std::string> names;
-			for (size_t p = 0; !r.others.empty();) {
-				const size_t q = r.others.find(", ", p);
-				names.push_back(r.others.substr(p, q == std::string::npos ? std::string::npos : q - p));
-				if (q == std::string::npos) break;
-				p = q + 2;
-			}
-			size_t k = 0;
-			for (size_t p = 0; !r.otherIds.empty(); k++) {
-				const size_t q = r.otherIds.find(',', p);
-				const uint64_t id = _strtoui64(r.otherIds.substr(p, q == std::string::npos ? std::string::npos : q - p).c_str(), nullptr, 10);
-				if (id) others.push_back({id, k < names.size() ? names[k] : std::string("another player")});
-				if (q == std::string::npos) break;
-				p = q + 1;
-			}
-			RejoinRequest(r.hostId, r.hostName, others);
+		size_t k = 0;
+		for (size_t p = 0; !r.otherIds.empty(); k++) {
+			const size_t q = r.otherIds.find(',', p);
+			const uint64_t id = _strtoui64(r.otherIds.substr(p, q == std::string::npos ? std::string::npos : q - p).c_str(), nullptr, 10);
+			if (id) others.push_back({id, k < names.size() ? names[k] : std::string("another player")});
+			if (q == std::string::npos) break;
+			p = q + 1;
 		}
+		RejoinRequest(r.hostId, r.hostName, others);
 		break;
 	}
 	case kReturnGame: {
@@ -609,33 +762,36 @@ void DoAction(int action, int arg)
 		break;
 	case kRecoverNo:
 		g_s.recoverAsk = false;
-		g_s.recoverWaitHost = 0;
 		ClearOnlineGame();
 		break;
 	case kPickRow: {
 		const DWORD now = GetTickCount();
 		const bool twice = arg == g_s.pickLastIndex && now - g_s.pickLastClick < 450;
 		g_s.pickSel = arg;
-		GameRoomPickerSelect(arg);
 		g_s.pickLastIndex = arg;
 		g_s.pickLastClick = now;
 		g_s.focus = kNoField;
-		if (twice) GameRoomPickerAccept();
+		if (twice) {
+			const std::vector<CupScenario> list = PickScenarios();
+			if (arg >= 0 && arg < static_cast<int>(list.size())) GameRoomPickerOffer(list[arg].path, true);
+		}
 		break;
 	}
 	case kFieldPickSearch: FocusField(kPickSearchField); break;
 	case kPickDelete:
-		if (g_s.pickSel >= 0 && g_s.pickSel < static_cast<int>(g_s.game.pickerPaths.size()) && !PickInUse(g_s, g_s.pickSel)) g_s.pickDelete = g_s.pickSel;
+		if (g_s.pickSel >= 0 && g_s.pickSel < static_cast<int>(PickScenarios().size()) && !PickInUse(g_s, g_s.pickSel)) g_s.pickDelete = g_s.pickSel;
 		break;
 	case kPickDeleteNo: g_s.pickDelete = -1; break;
 	case kPickDeleteYes: {
 		const int index = g_s.pickDelete;
 		g_s.pickDelete = -1;
-		if (index < 0 || index >= static_cast<int>(g_s.game.pickerPaths.size())) break;
+		const std::vector<CupScenario> list = PickScenarios();
+		if (index < 0 || index >= static_cast<int>(list.size())) break;
 		std::string message;
-		const bool ok = ModsDeleteMap(g_s.game.pickerPaths[index], message);
+		const bool ok = ModsDeleteMap(list[index].path, message);
 		if (ok) {
-			std::string key = g_s.game.pickerPaths[index];
+			CupScenariosRescan();
+			std::string key = list[index].path;
 			for (char &c : key) c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
 			if (key.size() > 5 && key.compare(key.size() - 5, 5, ".bfhp") == 0) key.resize(key.size() - 5);
 			g_s.pickGone.insert(key);
@@ -646,9 +802,11 @@ void DoAction(int action, int arg)
 		g_s.pickNoteUntil = GetTickCount() + 6000;
 		break;
 	}
-	case kPickOk:
-		if (g_s.pickSel >= 0) GameRoomPickerAccept();
+	case kPickOk: {
+		const std::vector<CupScenario> list = PickScenarios();
+		if (g_s.pickSel >= 0 && g_s.pickSel < static_cast<int>(list.size())) GameRoomPickerOffer(list[g_s.pickSel].path, true);
 		break;
+	}
 	case kPickCancel: GameRoomPickerCancel(); break;
 	case kSyncAccept:
 	case kSyncUpdate:
@@ -668,23 +826,6 @@ void DoAction(int action, int arg)
 		g_s.syncConfirm = false;
 		g_s.syncPhase = 0;
 		break;
-	case kCancelSearch: g_s.searching = false; break;
-	case kAccept:
-		g_s.searching = false;
-		g_s.found = false;
-		ModUiToast("Preview: ranked matches will arrive with the league server");
-		break;
-	case kDecline:
-		g_s.found = false;
-		g_s.searching = false;
-		break;
-	case kQueue1v1:
-	case kQueue2v2:
-		g_s.searching = true;
-		g_s.searchMode = action == kQueue1v1 ? "ranked 1v1" : "ranked 2v2";
-		g_s.searchStart = GetTickCount();
-		g_s.found = false;
-		break;
 	case kCivSetToggle: {
 		const std::vector<CivSet> sets = CivsSets();
 		if (arg < 0 || arg >= static_cast<int>(sets.size())) break;
@@ -701,11 +842,9 @@ void DoAction(int action, int arg)
 		break;
 	}
 	case kCivSetsEdit: g_s.civEdit = !g_s.civEdit; break;
-	case kPlayersPrev: g_s.createPlayers = std::max(2, g_s.createPlayers - 1); break;
-	case kPlayersNext: g_s.createPlayers = std::min(8, g_s.createPlayers + 1); break;
-	case kMapPrev: g_s.createMap = (g_s.createMap + 4) % 5; break;
-	case kMapNext: g_s.createMap = (g_s.createMap + 1) % 5; break;
 	case kCreateOk: {
+		// A room of the local network is a new game: a saved one goes through Steam.
+		if (g_s.createVisibility == 3) g_s.createSave = -1;
 		if (g_s.createSave >= 0 && g_s.createSave < static_cast<int>(g_s.saves.size())) {
 			const SaveEntry &save = g_s.saves[g_s.createSave];
 			ModNeeds needs = ModsNeededFor(save.vfsPath, g_s.createProfile);
@@ -777,10 +916,30 @@ void DoAction(int action, int arg)
 				break;
 			}
 		}
+		// The game's own local network: no Steam room. Its old screen hosts behind the mod's, as it does for a Steam room once the lobby exists.
+		if (g_s.createVisibility == 3) {
+			g_s.lan = true;
+			g_s.lanRoomName = g_s.nameInput.empty() ? Tr("Game of ") + g_s.player : g_s.nameInput;
+			g_s.lanAnnouncedAt = 0;
+			g_s.hostSave = SaveEntry();
+			g_s.hostSavePublished = false;
+			g_s.roomLimit = g_s.createPlayers;
+			g_s.view = kViewList;
+			g_s.connecting = true;
+			g_s.connectStart = GetTickCount();
+			g_s.classicPending = GetTickCount() - g_flow.lastLobbyUpdate >= 1000;
+			g_s.classicPendingAt = GetTickCount();
+			g_flow.backToMain = false;
+			g_flow.hostPending = true;
+			CivRoomSetsSet(DefaultCivSets(g_s.createRuleset));
+			LogI("lobby", "creating a room of the local network: \"%s\" for %d players", g_s.lanRoomName.c_str(), g_s.createPlayers);
+			break;
+		}
 		if (!g_s.ready) {
 			ModUiToast(Tr("Online is not available: ") + g_s.status);
 			break;
 		}
+		g_s.lan = false;
 		OnlineCreateSettings s;
 		s.name = g_s.nameInput.empty() ? Tr("Game of ") + g_s.player : g_s.nameInput;
 		s.map = "Chosen in the room";
@@ -799,9 +958,9 @@ void DoAction(int action, int arg)
 		s.maxPlayers = g_s.createPlayers;
 		s.visibility = g_s.createVisibility == 2 ? 1 : 0;
 		{
-			static const int kSpecDelays[] = {0, 30, 60, 120, 0};
+			static const int kSpecDelays[] = {0, 30, 60, 120, 0, 300};
 			s.spectators = g_s.createSpec != 0;
-			s.specDelay = kSpecDelays[std::max(0, std::min(4, g_s.createSpec))];
+			s.specDelay = kSpecDelays[std::max(0, std::min(5, g_s.createSpec))];
 		}
 		g_s.hostSave = g_s.createSave >= 0 && g_s.createSave < static_cast<int>(g_s.saves.size()) ? g_s.saves[g_s.createSave] : SaveEntry();
 		g_s.hostSavePublished = false;
@@ -818,6 +977,35 @@ void DoAction(int action, int arg)
 		break;
 	}
 	}
+}
+
+void SelectRoom(int row)
+{
+	const std::vector<int> vis = Visible(g_s);
+	g_s.selected = std::max(0, std::min(row, static_cast<int>(vis.size()) - 1));
+	const uint64_t id = vis.empty() ? 0 : g_s.lobbies[vis[g_s.selected]].id;
+	if (id != g_s.selectedId) g_s.detail.scroll = 0;
+	g_s.selectedId = id;
+}
+
+void FollowSelectedRoom()
+{
+	const std::vector<int> vis = Visible(g_s);
+	for (size_t r = 0; r < vis.size(); r++) {
+		if (g_s.lobbies[vis[r]].id != g_s.selectedId) continue;
+		g_s.selected = static_cast<int>(r);
+		return;
+	}
+	SelectRoom(g_s.selected);
+}
+
+void OfferLink()
+{
+	const LeagueLinkPhase phase = LeagueLinkState().phase;
+	const bool linking = phase == LeagueLinkPhase::Starting || phase == LeagueLinkPhase::Waiting || phase == LeagueLinkPhase::Unlinking;
+	if (!LeagueOfferLinkNow(phase == LeagueLinkPhase::Linked, linking, SteamOwnId() != 0, g_s.linkOffered, LeagueLinkOfferDeclined())) return;
+	g_s.linkOffered = true;
+	g_s.linkOffer = true;
 }
 
 // Item 0 is the game's own rules; item k is the k-th ruleset of the list shown. In a room that is being created it only
@@ -864,6 +1052,15 @@ std::string &FocusedText()
 	case kSearchField: return g_s.searchInput;
 	case kPickSearchField: return g_s.pickSearch;
 	case kRoomNameField: return g_s.roomNameInput;
+	case kSetupNameField: return g_s.setupInput;
+	case kTourneyField:
+	case kCupNameField:
+	case kCupDescriptionField:
+	case kCupCodeField:
+	case kTeamNameField:
+	case kTeamSearchField:
+	case kCupTimeField: return TourneyFieldText(g_s.focus);
+	case kRankedField: return RankedFieldText();
 	default: return g_s.passInput;
 	}
 }
@@ -872,14 +1069,20 @@ int FieldOfAction(int action)
 {
 	return action == kChatFocus ? kChatField : action == kFieldName ? kNameField : action == kFieldPass ? kPassField
 		: action == kFieldJoinPass ? kJoinPassField : action == kFieldSearch ? kSearchField
-		: action == kFieldPickSearch ? kPickSearchField : action == kFieldRoomName ? kRoomNameField : kNoField;
+		: action == kFieldPickSearch ? kPickSearchField : action == kFieldRoomName ? kRoomNameField : action == kFieldTourney ? kTourneyField : action == kFieldCupName ? kCupNameField
+		: action == kFieldCupDescription ? kCupDescriptionField : action == kFieldCupCode ? kCupCodeField : action == kFieldRanked ? kRankedField
+		: action == kFieldTeamName ? kTeamNameField : action == kFieldTeamSearch ? kTeamSearchField : action == kFieldCupTime ? kCupTimeField
+		: action == kFieldSetupName ? kSetupNameField : kNoField;
 }
 
 int ActionOfField(int field)
 {
 	return field == kChatField ? kChatFocus : field == kNameField ? kFieldName : field == kPassField ? kFieldPass
 		: field == kJoinPassField ? kFieldJoinPass : field == kSearchField ? kFieldSearch
-		: field == kPickSearchField ? kFieldPickSearch : field == kRoomNameField ? kFieldRoomName : -1;
+		: field == kPickSearchField ? kFieldPickSearch : field == kRoomNameField ? kFieldRoomName : field == kTourneyField ? kFieldTourney : field == kCupNameField ? kFieldCupName
+		: field == kCupDescriptionField ? kFieldCupDescription : field == kCupCodeField ? kFieldCupCode : field == kRankedField ? kFieldRanked
+		: field == kTeamNameField ? kFieldTeamName : field == kTeamSearchField ? kFieldTeamSearch : field == kCupTimeField ? kFieldCupTime
+		: field == kSetupNameField ? kFieldSetupName : -1;
 }
 
 void FocusField(int field)
@@ -892,6 +1095,13 @@ void FocusField(int field)
 
 namespace mpui_impl {
 namespace {
+// Another search shows other rooms: the selection goes back to the first one.
+void SearchChanged()
+{
+	SelectRoom(0);
+	g_s.detail.scroll = 0;
+}
+
 bool TabSkip(int a)
 {
 	return a == kNone || a == kSelect || a == kPickRow || a == kColResize ||
@@ -920,16 +1130,26 @@ void TabStep(bool back)
 void FieldKey(UINT msg, WPARAM wp)
 {
 	std::string &text = FocusedText();
+	const int field = g_s.focus;
+	const size_t limit = TourneyOwnsField(field) ? TourneyFieldBytes(field) : field == kSetupNameField ? 48 : 200;
 	if (msg == WM_CHAR) {
-		if (EditChar(text, g_s.edit, wp, 200) && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
+		const bool typed = EditChar(text, g_s.edit, wp, limit);
+		if (typed && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
+		if (typed && g_s.focus == kSearchField) SearchChanged();
+		if (typed && TourneyOwnsField(field)) TourneyFieldEdited(field);
 	}
 	else if (g_s.focus == kPickSearchField && (wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR || wp == VK_NEXT)) {
-		PickMove(wp);
+		// The cup's map chooser shares the field: the room selector's list is not on screen.
+		if (!TourneyChooserOpen()) PickMove(wp);
 	}
 	else if (wp == VK_RETURN) {
-		if (g_s.focus == kPickSearchField) DoAction(kPickOk, 0);
+		if (g_s.focus == kPickSearchField && TourneyChooserOpen()) g_s.focus = kNoField;
+		else if (g_s.focus == kPickSearchField) DoAction(kPickOk, 0);
 		else if (g_s.focus == kChatField) DoAction(kChatSend, 0);
 		else if (g_s.focus == kJoinPassField) DoAction(kPassOk, 0);
+		else if (g_s.focus == kSetupNameField) DoAction(kSetupSave, 0);
+		else if (TourneyOwnsField(g_s.focus)) TourneyFieldEnter(g_s.focus);
+		else if (g_s.focus == kRankedField) RankedFieldEnter();
 		else if (g_s.focus == kRoomNameField) {
 			if (!g_s.roomNameInput.empty() && g_s.roomNameInput != g_s.room.info.name) RenameRoom(g_s.roomNameInput);
 			g_s.focus = kNoField;
@@ -937,7 +1157,8 @@ void FieldKey(UINT msg, WPARAM wp)
 		else g_s.focus = kNoField;
 	}
 	else if (wp == VK_ESCAPE) {
-		if (g_s.focus == kPickSearchField && !g_s.pickSearch.empty()) {
+		if (g_s.focus == kSetupNameField) DoAction(kSetupCancel, 0);
+		else if (g_s.focus == kPickSearchField && !g_s.pickSearch.empty()) {
 			g_s.pickSearch.clear();
 			g_s.edit = EditState();
 		}
@@ -946,13 +1167,18 @@ void FieldKey(UINT msg, WPARAM wp)
 		}
 	}
 	else {
-		if (EditKey(text, g_s.edit, wp, 200) == 2 && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
+		const int edited = EditKey(text, g_s.edit, wp, limit);
+		if (edited == 2 && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
+		if (edited == 2 && g_s.focus == kSearchField) SearchChanged();
+		if (edited == 2 && TourneyOwnsField(field)) TourneyFieldEdited(field);
 	}
 }
 
 void OpenMpMenu(bool checkRecover)
 {
 	g_s.open = true;
+	g_s.lan = false;
+	VnetSetLanTarget(0);
 	g_s.skirmishCivs = false;
 	g_s.view = kViewList;
 	g_s.mods = ModsList();
@@ -962,10 +1188,15 @@ void OpenMpMenu(bool checkRecover)
 	g_s.createProfileInfo = ProfileSummaryFor(g_s.createProfile), g_s.createModsList = ListState();
 	g_s.saves = ListSaves();
 	g_s.createSave = -1;
-	g_s.createSpec = std::max(0, std::min(4, GameRoomLoadSetting("Spectators", g_s.createSpec)));
+	g_s.createSpec = std::max(0, std::min(5, GameRoomLoadSetting("Spectators", g_s.createSpec)));
 	if (checkRecover) CheckRecover();
 	g_s.ownKey = SteamOwnGameplayKey();
 	g_s.lastRefresh = 0;
 	LogI("lobby", "new menu open");
 }
+}
+
+void MpUiOpenSection(MpSection section)
+{
+	g_openSection = static_cast<int>(section);
 }

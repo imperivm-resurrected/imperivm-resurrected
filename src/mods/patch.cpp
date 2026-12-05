@@ -21,6 +21,8 @@
 #include <mutex>
 #include <set>
 #include "core/uiport.h"
+#include "mods/modpaths.h"
+#include "mods/modtext.h"
 
 namespace {
 
@@ -71,14 +73,8 @@ std::vector<BuiltinPatch> UsableBuiltinPatches(bool log)
 	return out;
 }
 
-std::string GameDirPath()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using modpaths::GameDir;
+using modtext::Lower;
 
 void AddFound(const std::string &dir, const std::string &folder, bool addOnly, std::map<std::string, std::vector<Source>> &out)
 {
@@ -142,7 +138,7 @@ void PatchRebuild()
 		}
 		AddFound(*it + "\\patches", pack, addOnly, found);
 	}
-	AddFound(GameDirPath() + "\\imperivm-resurrected\\patches", "", false, found);
+	AddFound(GameDir() + "\\imperivm-resurrected\\patches", "", false, found);
 	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
 	unsigned files = 0;
 	for (const auto &kv : found) files += static_cast<unsigned>(kv.second.size());

@@ -9,17 +9,83 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <emmintrin.h>
+#include <map>
+#include <set>
+#include <mutex>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "core/log.h"
 #include "i18n/tr.h"
+#include "ui/ornaments.h"
 
 namespace ui {
+
+// A scroll in the caller's own units, rows or pixels: `pos` is the first one shown, `max` the furthest `pos` goes and `page` how many fit
+// at once.
+struct ScrollSpan {
+	int pos = 0, max = 0, page = 1;
+};
+
+// A thumb inside its track: its top below the track's top and its length, in pixels.
+struct ThumbSpan {
+	int top = 0, len = 0;
+};
+
+inline int ScrollClamp(int pos, int max) { return std::max(0, std::min(pos, max)); }
+
+// The thumb is as long as the share of the content in view, and never shorter than `minLen`.
+inline ThumbSpan ScrollThumb(const ScrollSpan &s, int trackLen, int minLen)
+{
+	if (trackLen <= 0) return {};
+	if (s.max <= 0) return {0, trackLen};
+	const long long page = std::max(1, s.page);
+	const int len = std::min(trackLen, std::max(std::min(minLen, trackLen), static_cast<int>(trackLen * page / (s.max + page))));
+	return {static_cast<int>(static_cast<long long>(trackLen - len) * ScrollClamp(s.pos, s.max) / s.max), len};
+}
+
+// The scroll that puts the thumb's top `thumbTop` pixels below the track's top: where a drag takes the content.
+inline int ScrollAtThumb(int max, int trackLen, int thumbLen, int thumbTop)
+{
+	const int travel = trackLen - thumbLen;
+	if (max <= 0 || travel <= 0) return 0;
+	const long long top = std::max(0, std::min(thumbTop, travel));
+	return static_cast<int>((top * max + travel / 2) / travel);
+}
+
+// One page up (dir < 0) or down from where the scroll is.
+inline int ScrollPaged(const ScrollSpan &s, int dir) { return ScrollClamp(s.pos + (dir < 0 ? -1 : 1) * std::max(1, s.page), s.max); }
+
+// The notches of a WM_MOUSEWHEEL delta. Touchpads and free-spinning wheels send steps smaller than WHEEL_DELTA, which a plain division
+// drops: they add up in `rest` until they make a notch, and a turn the other way starts again from nothing.
+inline int WheelSteps(int &rest, int delta)
+{
+	if ((rest > 0 && delta < 0) || (rest < 0 && delta > 0)) rest = 0;
+	rest += delta;
+	const int steps = rest / WHEEL_DELTA;
+	rest -= steps * WHEEL_DELTA;
+	return steps;
+}
+
+// A hit with this action is a scroll bar: `arg` is the id its screen gave it, `r` its track and the rest where its thumb was painted.
+constexpr int kHitScrollbar = -0x5c0;
 
 struct Hit {
 	RECT r;
 	int action;
 	int arg;
+	ScrollSpan span = {};
+	int thumbTop = 0, thumbLen = 0;
+};
+
+// A part of a screen whose content scrolls (ScrollPane): where it showed in the last frame, in the screen's pixels, and how far it goes,
+// in design units. The screen keeps them with its hits, so the wheel and the bar know which pane is under the mouse.
+struct PaneArea {
+	RECT r = {};
+	int id = -1;
+	int max = 0, page = 0;
 };
 
 inline std::wstring W(const std::string &s)
@@ -34,7 +100,141 @@ inline std::wstring W(const std::string &s)
 	return w;
 }
 
+// The one place that defines the colours of the interface.
+namespace pal {
+constexpr COLORREF bg = RGB(0x12, 0x11, 0x10), panel = RGB(0x18, 0x15, 0x13), raised = RGB(0x1c, 0x19, 0x17), selected = RGB(0x21, 0x1c, 0x1a),
+				   field = RGB(0x1f, 0x1b, 0x19), button = RGB(0x2a, 0x26, 0x24), buttonHover = RGB(0x38, 0x33, 0x2f),
+				   shadow = RGB(0x08, 0x08, 0x07);
+constexpr COLORREF hairline = RGB(0x2a, 0x27, 0x25), edge = RGB(0x33, 0x30, 0x2d), lineStrong = RGB(0x3a, 0x35, 0x32), edgeHot = RGB(0x5a, 0x55, 0x50);
+constexpr COLORREF text = RGB(0xf1, 0xee, 0xe8), body = RGB(0xd9, 0xd6, 0xcf), textDim = RGB(0xbd, 0xbb, 0xb4), caption = RGB(0x9e, 0x9b, 0x94),
+				   disabled = RGB(0x6f, 0x6b, 0x66), onRed = RGB(0xff, 0xff, 0xff), onLight = RGB(0x12, 0x11, 0x10);
+// red fills things; redText is the red that reads on dark backgrounds, the brand red fails contrast for small text.
+constexpr COLORREF red = RGB(0xc4, 0x16, 0x1c), redPressed = RGB(0x9c, 0x10, 0x16), redText = RGB(0xe3, 0x47, 0x4c);
+// A switch that is on but can't be changed (a guest of a room, a locked option): its red, darker.
+constexpr COLORREF redLocked = RGB(0x6e, 0x16, 0x1a);
+constexpr COLORREF ok = RGB(0x8c, 0xc8, 0x78), bad = redText, warn = RGB(0xe6, 0xbe, 0x5a);
+// The secondary buttons, tabs and segments: a dark block with no border, lighter under the mouse and when chosen.
+constexpr COLORREF well = RGB(0x22, 0x1e, 0x1b), wellHover = RGB(0x2e, 0x29, 0x25), wellOn = RGB(0x3a, 0x33, 0x2e);
+// Every typeface of the interface; a different family only needs to change here. The brand's ship in
+// imperivm-resurrected\typefaces (LoadBrandFonts); the second of each pair is Windows' own, for when they are missing.
+// Archivo's static SemiBold is a family of its own for GDI ("Archivo SemiBold", regular weight).
+constexpr const wchar_t *kFontBody = L"Archivo", *kFontUi = L"Archivo", *kFontUiStrong = L"Archivo SemiBold", *kFontDisplay = L"League Gothic";
+constexpr const wchar_t *kFontBodyFallback = L"Georgia", *kFontUiFallback = L"Segoe UI", *kFontDisplayFallback = L"Georgia";
+constexpr const wchar_t *kBrandFontFiles[] = {L"LeagueGothic.ttf", L"Archivo-Regular.ttf", L"Archivo-Medium.ttf", L"Archivo-SemiBold.ttf", L"Archivo-Bold.ttf"};
+}
+
+// A token as a pixel of the frame buffers (0xRRGGBB), for screens that paint them directly.
+constexpr uint32_t PixelOf(COLORREF c) { return ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff); }
+
 constexpr int kFontCount = 6;
+
+inline bool InUnitEllipse(double x, double y) { return (x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5) <= 0.25; }
+inline bool InUnitDiamond(double x, double y) { return std::fabs(x - 0.5) + std::fabs(y - 0.5) <= 0.5; }
+
+// The coverage of a shape at a size in pixels, kept: the same few circles and lozenges are drawn on every frame.
+inline std::vector<uint8_t> CachedShapeMask(bool (*inside)(double, double), int w, int h)
+{
+	static std::mutex lock;
+	static std::map<std::tuple<bool (*)(double, double), int, int>, std::vector<uint8_t>> cache;
+	std::lock_guard<std::mutex> guard(lock);
+	const auto key = std::make_tuple(inside, w, h);
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	if (cache.size() > 512) cache.clear();
+	return cache[key] = ShapeMask(w, h, inside);
+}
+
+// Lays a colour over what the DC holds, in the share of each pixel the mask gives, as GDI's own shapes have no smooth edges. It goes
+// through GdiAlphaBlend, which keeps to the DC's clip and to however its bitmap is laid out.
+inline bool BlendCoverage(HDC dc, const RECT &r, const std::vector<uint8_t> &mask, COLORREF c)
+{
+	const int w = r.right - r.left, h = r.bottom - r.top;
+	if (w <= 0 || h <= 0 || mask.size() != static_cast<size_t>(w) * h) return true;
+	BITMAPINFO bi = {};
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biHeight = -h;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	void *bits = nullptr;
+	HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (!bmp || !bits) {
+		if (bmp) DeleteObject(bmp);
+		return false;
+	}
+	uint32_t *px = static_cast<uint32_t *>(bits);
+	const uint32_t cr = GetRValue(c), cg = GetGValue(c), cb = GetBValue(c);
+	for (size_t i = 0; i < mask.size(); i++) {
+		const uint32_t a = mask[i];
+		px[i] = (a << 24) | (((cr * a + 127) / 255) << 16) | (((cg * a + 127) / 255) << 8) | ((cb * a + 127) / 255);
+	}
+	HDC mem = CreateCompatibleDC(dc);
+	HGDIOBJ old = SelectObject(mem, bmp);
+	BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+	const bool ok = GdiAlphaBlend(dc, r.left, r.top, w, h, mem, 0, 0, w, h, blend) != FALSE;
+	SelectObject(mem, old);
+	DeleteDC(mem);
+	DeleteObject(bmp);
+	return ok;
+}
+
+// Antialiased, which GDI lines are not: the canvas is a DIB and each pixel near the line takes its share of the colour.
+struct Surface {
+	uint32_t *bits = nullptr;
+	int w = 0, h = 0, stride = 0;
+	bool Open(HDC dc)
+	{
+		GdiFlush();
+		DIBSECTION section = {};
+		if (GetObject(GetCurrentObject(dc, OBJ_BITMAP), sizeof(section), &section) != sizeof(section) || !section.dsBm.bmBits) return false;
+		w = section.dsBm.bmWidth;
+		h = section.dsBm.bmHeight;
+		stride = section.dsBm.bmWidthBytes / 4;
+		// Every Canvas is top-down; GetObject reports a positive height for those too, so it cannot say.
+		bits = static_cast<uint32_t *>(section.dsBm.bmBits);
+		return true;
+	}
+	void Blend(int x, int y, COLORREF c, float a)
+	{
+		if (x < 0 || y < 0 || x >= w || y >= h) return;
+		uint32_t &px = bits[static_cast<ptrdiff_t>(y) * stride + x];
+		const int k = static_cast<int>(a * 255);
+		const int b = px & 255, g = px >> 8 & 255, r = px >> 16 & 255;
+		px = (px & 0xff000000u) | ((r + (GetRValue(c) - r) * k / 255) << 16) | ((g + (GetGValue(c) - g) * k / 255) << 8) | (b + (GetBValue(c) - b) * k / 255);
+	}
+	void Segment(float x0, float y0, float x1, float y1, float width, COLORREF c)
+	{
+		const float half = width / 2, reach = half + 1;
+		const int left = static_cast<int>(std::floor(std::min(x0, x1) - reach)), right = static_cast<int>(std::ceil(std::max(x0, x1) + reach));
+		const int top = static_cast<int>(std::floor(std::min(y0, y1) - reach)), bottom = static_cast<int>(std::ceil(std::max(y0, y1) + reach));
+		const float dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
+		for (int y = top; y <= bottom; y++) {
+			for (int x = left; x <= right; x++) {
+				const float px = x + 0.5f - x0, py = y + 0.5f - y0;
+				const float t = length2 > 0 ? std::max(0.0f, std::min(1.0f, (px * dx + py * dy) / length2)) : 0.0f;
+				const float ex = px - t * dx, ey = py - t * dy;
+				const float cover = half + 0.5f - std::sqrt(ex * ex + ey * ey);
+				if (cover > 0) Blend(x, y, c, std::min(1.0f, cover));
+			}
+		}
+	}
+};
+
+// The size of a line as DrawTextW draws it. GetTextExtentPoint32W gives each letter the width of the selected font, but a letter the
+// font lacks (the Greek, Cyrillic or symbols of a player's name) is drawn from another font, wider: what was placed after the text by
+// that measure, a badge after a name, went over its last letters.
+inline SIZE TextExtent(HDC dc, const wchar_t *s, int n)
+{
+	SIZE sz = {};
+	GetTextExtentPoint32W(dc, s, n, &sz);
+	if (n <= 0) return sz;
+	RECT r = {0, 0, 0, 0};
+	DrawTextW(dc, s, n, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+	sz.cx = std::max(sz.cx, r.right - r.left);
+	return sz;
+}
+inline SIZE TextExtent(HDC dc, const std::wstring &s) { return TextExtent(dc, s.c_str(), static_cast<int>(s.size())); }
 
 struct Painter {
 	HDC dc;
@@ -47,6 +247,11 @@ struct Painter {
 	bool noHover = false;
 	// Names of players and texts the game already translated are drawn as they are: a player called "Spartacus" stays so.
 	bool raw = false;
+	// Inside a scroll pane, the canvas pixels the painting is kept to: Clip only narrows it, Unclip goes back to it, and the mouse is not
+	// over anything outside it.
+	bool bounded = false;
+	RECT bounds = {};
+	std::vector<PaneArea> *panes = nullptr;
 
 	int S(int v) const { return static_cast<int>(v * s + 0.5f); }
 	RECT R(int x, int y, int w, int h) const { return {S(x), S(y), S(x + w), S(y + h)}; }
@@ -58,80 +263,50 @@ struct Painter {
 		// Below scale 1 a thin line can round to no width at all, and frames lose a side.
 		if (w > 0 && r.right <= r.left) r.right = r.left + 1;
 		if (h > 0 && r.bottom <= r.top) r.bottom = r.top + 1;
-		HBRUSH b = CreateSolidBrush(c);
-		FillRect(dc, &r, b);
-		DeleteObject(b);
+		// The DC's own brush, recoloured: the same fill without a brush made and deleted in the kernel each time.
+		SetDCBrushColor(dc, c);
+		FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 	}
-	void FillGradient(int x, int y, int w, int h, COLORREF from, COLORREF to, ULONG mode)
+	// A shape outlined and filled in one colour with the DC's own pen and brush, which draw as a 1 px CreatePen and a CreateSolidBrush would.
+	template <class Draw> void Solid(COLORREF c, const Draw &draw)
 	{
-		const RECT r = R(x, y, w, h);
-		TRIVERTEX v[2] = {};
-		v[0].x = r.left;
-		v[0].y = r.top;
-		v[0].Red = static_cast<COLOR16>(GetRValue(from) << 8);
-		v[0].Green = static_cast<COLOR16>(GetGValue(from) << 8);
-		v[0].Blue = static_cast<COLOR16>(GetBValue(from) << 8);
-		v[1].x = r.right;
-		v[1].y = r.bottom;
-		v[1].Red = static_cast<COLOR16>(GetRValue(to) << 8);
-		v[1].Green = static_cast<COLOR16>(GetGValue(to) << 8);
-		v[1].Blue = static_cast<COLOR16>(GetBValue(to) << 8);
-		GRADIENT_RECT rect = {0, 1};
-		GdiGradientFill(dc, v, 2, &rect, 1, mode);
+		const HGDIOBJ ob = SelectObject(dc, GetStockObject(DC_BRUSH)), op = SelectObject(dc, GetStockObject(DC_PEN));
+		SetDCBrushColor(dc, c);
+		SetDCPenColor(dc, c);
+		draw();
+		SelectObject(dc, ob);
+		SelectObject(dc, op);
 	}
-	void FillV(int x, int y, int w, int h, COLORREF top, COLORREF bottom) { FillGradient(x, y, w, h, top, bottom, GRADIENT_FILL_RECT_V); }
-	void FillH(int x, int y, int w, int h, COLORREF left, COLORREF right) { FillGradient(x, y, w, h, left, right, GRADIENT_FILL_RECT_H); }
+	// A shape over a box in pixels, with smooth edges.
+	bool ShapeAt(const RECT &r, bool (*inside)(double, double), COLORREF c)
+	{
+		return BlendCoverage(dc, r, CachedShapeMask(inside, r.right - r.left, r.bottom - r.top), c);
+	}
+	void Shape(int x, int y, int w, int h, bool (*inside)(double, double), COLORREF c) { ShapeAt(R(x, y, w, h), inside, c); }
 	void Diamond(int cx, int cy, int radius, COLORREF c)
 	{
 		const int x = S(cx), y = S(cy), r = S(radius);
+		if (ShapeAt({x - r, y - r, x + r + 1, y + r + 1}, InUnitDiamond, c)) return;
 		POINT pts[4] = {{x, y - r}, {x + r, y}, {x, y + r}, {x - r, y}};
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-		Polygon(dc, pts, 4);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { Polygon(dc, pts, 4); });
 	}
 	void ArrowUp(int x, int y, int w, int h, COLORREF c)
 	{
 		const RECT r = R(x, y, w, h);
 		POINT pts[3] = {{r.left, r.bottom}, {r.right, r.bottom}, {(r.left + r.right) / 2, r.top}};
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-		Polygon(dc, pts, 3);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { Polygon(dc, pts, 3); });
 	}
 	void ArrowRight(int x, int y, int w, int h, COLORREF c)
 	{
 		const RECT r = R(x, y, w, h);
 		POINT pts[3] = {{r.left, r.top}, {r.left, r.bottom}, {r.right, (r.top + r.bottom) / 2}};
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-		Polygon(dc, pts, 3);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { Polygon(dc, pts, 3); });
 	}
 	void ArrowLeft(int x, int y, int w, int h, COLORREF c)
 	{
 		const RECT r = R(x, y, w, h);
 		POINT pts[3] = {{r.right, r.top}, {r.right, r.bottom}, {r.left, (r.top + r.bottom) / 2}};
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-		Polygon(dc, pts, 3);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { Polygon(dc, pts, 3); });
 	}
 	void Spinner(int cx, int cy, int radius, int dot, DWORD tick)
 	{
@@ -141,21 +316,14 @@ struct Painter {
 			const double a = i * 6.283185307 / n - 1.570796327;
 			const int px = cx + static_cast<int>(std::lround(std::cos(a) * radius)), py = cy + static_cast<int>(std::lround(std::sin(a) * radius));
 			const int k = std::max(0, 255 - ((head - i + n) % n) * 22);
-			Ellipse(px - dot / 2, py - dot / 2, dot, dot, RGB(43 + (214 - 43) * k / 255, 34 + (170 - 34) * k / 255, 20 + (84 - 20) * k / 255));
+			Ellipse(px - dot / 2, py - dot / 2, dot, dot, RGB(42 + (227 - 42) * k / 255, 39 + (71 - 39) * k / 255, 37 + (76 - 37) * k / 255));
 		}
 	}
 	void ArrowDown(int x, int y, int w, int h, COLORREF c)
 	{
 		const RECT r = R(x, y, w, h);
 		POINT pts[3] = {{r.left, r.top}, {r.right, r.top}, {(r.left + r.right) / 2, r.bottom}};
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
-		Polygon(dc, pts, 3);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { Polygon(dc, pts, 3); });
 	}
 	void Line(int x1, int y1, int x2, int y2, COLORREF c, int width = 1)
 	{
@@ -169,27 +337,14 @@ struct Painter {
 	}
 	void Ellipse(int x, int y, int w, int h, COLORREF c)
 	{
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
+		if (ShapeAt(R(x, y, w, h), InUnitEllipse, c)) return;
 		const RECT r = R(x, y, w, h);
-		::Ellipse(dc, r.left, r.top, r.right, r.bottom);
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { ::Ellipse(dc, r.left, r.top, r.right, r.bottom); });
 	}
 	void RoundRect(int x, int y, int w, int h, int radius, COLORREF c)
 	{
-		HBRUSH b = CreateSolidBrush(c);
-		HPEN pen = CreatePen(PS_SOLID, 1, c);
-		HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
 		const RECT r = R(x, y, w, h);
-		::RoundRect(dc, r.left, r.top, r.right, r.bottom, S(radius), S(radius));
-		SelectObject(dc, ob);
-		SelectObject(dc, op);
-		DeleteObject(b);
-		DeleteObject(pen);
+		Solid(c, [&] { ::RoundRect(dc, r.left, r.top, r.right, r.bottom, S(radius), S(radius)); });
 	}
 	void Frame(int x, int y, int w, int h, COLORREF c)
 	{
@@ -214,12 +369,189 @@ struct Painter {
 		StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, iw, ih, bgra, &bi, DIB_RGB_COLORS, SRCCOPY);
 		SetStretchBltMode(dc, old);
 	}
+	// The picture filling the box without stretching: what does not fit its shape is cut evenly from both sides (or top and bottom).
+	void ImageCover(int x, int y, int w, int h, const uint32_t *bgra, int iw, int ih)
+	{
+		if (!bgra || iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
+		int sx = 0, sy = 0, sw = iw, sh = ih;
+		if (static_cast<int64_t>(iw) * h > static_cast<int64_t>(ih) * w) {
+			sw = std::max(1, static_cast<int>(static_cast<int64_t>(ih) * w / h));
+			sx = (iw - sw) / 2;
+		}
+		else {
+			sh = std::max(1, static_cast<int>(static_cast<int64_t>(iw) * h / w));
+			sy = (ih - sh) / 2;
+		}
+		const RECT r = R(x, y, w, h);
+		BITMAPINFO bi = {};
+		bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+		bi.bmiHeader.biWidth = iw;
+		// The rows kept start the bitmap: a top-down DIB's source y is not counted from its top by StretchDIBits.
+		bi.bmiHeader.biHeight = -sh;
+		bi.bmiHeader.biPlanes = 1;
+		bi.bmiHeader.biBitCount = 32;
+		bi.bmiHeader.biCompression = BI_RGB;
+		const int old = SetStretchBltMode(dc, HALFTONE);
+		SetBrushOrgEx(dc, 0, 0, nullptr);
+		StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, sx, 0, sw, sh, bgra + static_cast<size_t>(sy) * iw, &bi, DIB_RGB_COLORS,
+			SRCCOPY);
+		SetStretchBltMode(dc, old);
+	}
+	// The picture over what is already there at `alpha` (0-255), for one picture fading into another.
+	void ImageBlend(int x, int y, int w, int h, const uint32_t *bgra, int iw, int ih, int alpha)
+	{
+		if (alpha >= 255) {
+			Image(x, y, w, h, bgra, iw, ih);
+			return;
+		}
+		const RECT r = R(x, y, w, h);
+		const int dw = r.right - r.left, dh = r.bottom - r.top;
+		if (!bgra || iw <= 0 || ih <= 0 || alpha <= 0 || dw <= 0 || dh <= 0) return;
+		HDC mem = CreateCompatibleDC(dc);
+		HBITMAP bmp = CreateCompatibleBitmap(dc, dw, dh);
+		HGDIOBJ prev = SelectObject(mem, bmp);
+		BITMAPINFO bi = {};
+		bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+		bi.bmiHeader.biWidth = iw;
+		bi.bmiHeader.biHeight = -ih;
+		bi.bmiHeader.biPlanes = 1;
+		bi.bmiHeader.biBitCount = 32;
+		bi.bmiHeader.biCompression = BI_RGB;
+		SetStretchBltMode(mem, HALFTONE);
+		SetBrushOrgEx(mem, 0, 0, nullptr);
+		StretchDIBits(mem, 0, 0, dw, dh, 0, 0, iw, ih, bgra, &bi, DIB_RGB_COLORS, SRCCOPY);
+		const BLENDFUNCTION blend = {AC_SRC_OVER, 0, static_cast<BYTE>(alpha), 0};
+		GdiAlphaBlend(dc, r.left, r.top, dw, dh, mem, 0, 0, dw, dh, blend);
+		SelectObject(mem, prev);
+		DeleteObject(bmp);
+		DeleteDC(mem);
+	}
+	// The selected font at `ratio` of its height while it is in scope (1 or more leaves it as it is): for a text that does not fit its box,
+	// which a smaller letter shows whole instead of cut with "...".
+	struct ShrunkFont {
+		HDC dc;
+		HFONT font = nullptr;
+		HGDIOBJ old = nullptr;
+		ShrunkFont(HDC d, float ratio) : dc(d)
+		{
+			LOGFONTW lf = {};
+			if (ratio >= 1.0f || !GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(lf), &lf) || !lf.lfHeight) return;
+			const LONG h = static_cast<LONG>(std::abs(lf.lfHeight) * ratio);
+			lf.lfHeight = lf.lfHeight < 0 ? -std::max<LONG>(h, 1) : std::max<LONG>(h, 1);
+			lf.lfWidth = 0;
+			if ((font = CreateFontIndirectW(&lf)) != nullptr) old = SelectObject(dc, font);
+		}
+		~ShrunkFont()
+		{
+			if (!font) return;
+			SelectObject(dc, old);
+			DeleteObject(font);
+		}
+		ShrunkFont(const ShrunkFont &) = delete;
+		ShrunkFont &operator=(const ShrunkFont &) = delete;
+	};
+	// How small a text may get to fit its box before it is cut.
+	static constexpr float kMinShrink = 0.72f;
+	static float FitRatio(LONG need, LONG avail) { return need > avail && need > 0 ? std::max(kMinShrink, static_cast<float>(avail) / need * 0.98f) : 1.0f; }
+	// A text still cut with "..." in its smallest letter, once per text: the place that needs a wider or taller box.
+	static void ReportCut(const std::wstring &ws, LONG need, LONG avail)
+	{
+		static std::mutex mx;
+		static std::set<std::wstring> seen;
+		{
+			std::lock_guard<std::mutex> lock(mx);
+			if (seen.size() >= 500 || !seen.insert(ws).second) return;
+		}
+		char text[512];
+		const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), static_cast<int>(std::min<size_t>(ws.size(), 160)), text, sizeof(text) - 1, nullptr, nullptr);
+		text[n > 0 ? n : 0] = 0;
+		LogW("ui", "text cut: \"%s\" needs %ld px and has %ld", text, static_cast<long>(need), static_cast<long>(avail));
+	}
+
 	void Text(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE)
 	{
 		RECT r = R(x, y, w, h);
 		SetTextColor(dc, c);
 		std::wstring ws = W(raw ? t : Tr(t));
+		// A line too long for its box: on the lines it needs if the box has room for more, placed as the single line would have been;
+		// otherwise in a smaller letter. Only what does not fit either way is cut with "...".
+		if ((fmt & DT_SINGLELINE) && !ws.empty()) {
+			SIZE sz = {};
+			TEXTMETRICW tm = {};
+			sz = TextExtent(dc, ws);
+			GetTextMetricsW(dc, &tm);
+			const LONG avail = r.right - r.left, boxH = r.bottom - r.top;
+			if (sz.cx > avail) {
+				const auto wrapped = [&]() {
+					TEXTMETRICW now = {};
+					GetTextMetricsW(dc, &now);
+					if (now.tmHeight <= 0 || boxH < 2 * now.tmHeight) return false;
+					const UINT wrap = (fmt & ~(DT_SINGLELINE | DT_VCENTER | DT_BOTTOM)) | DT_WORDBREAK | DT_NOPREFIX;
+					RECT calc = r;
+					DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, wrap | DT_CALCRECT);
+					if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
+					const LONG th = std::min(calc.bottom - calc.top, boxH);
+					RECT at = r;
+					if (fmt & DT_VCENTER) at.top += (boxH - th) / 2;
+					else if (fmt & DT_BOTTOM) at.top = r.bottom - th;
+					DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &at, wrap | DT_END_ELLIPSIS);
+					return true;
+				};
+				if (wrapped()) return;
+				ShrunkFont shrunk(dc, FitRatio(sz.cx, avail));
+				sz = TextExtent(dc, ws);
+				if (sz.cx > avail && wrapped()) return;
+				if (sz.cx > avail) ReportCut(ws, sz.cx, avail);
+				DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, fmt | DT_NOPREFIX | DT_END_ELLIPSIS);
+				return;
+			}
+		}
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, fmt | DT_NOPREFIX | DT_END_ELLIPSIS);
+	}
+	// Uppercase, with the letter spacing a plain DrawText cannot align on its own.
+	void TextCaps(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE, int spacing = 1)
+	{
+		std::wstring ws = W(raw ? t : Tr(t));
+		if (!ws.empty()) CharUpperBuffW(&ws[0], static_cast<DWORD>(ws.size()));
+		SetTextColor(dc, c);
+		const int old = SetTextCharacterExtra(dc, S(spacing));
+		RECT r = R(x, y, w, h);
+		SIZE sz = {};
+		sz = TextExtent(dc, ws);
+		const int avail = r.right - r.left;
+		// Too long for its box: a smaller letter first, then cut.
+		ShrunkFont shrunk(dc, (fmt & DT_SINGLELINE) ? FitRatio(sz.cx, avail) : 1.0f);
+		if (shrunk.font) sz = TextExtent(dc, ws);
+		// DrawText's own ellipsis leaves out the letter spacing, so a spaced label was cut mid-letter: trim it here instead.
+		if (sz.cx > avail && (fmt & DT_SINGLELINE) && ws.size() > 1) {
+			ReportCut(ws, sz.cx, avail);
+			const std::wstring dots = L"\x2026";
+			std::wstring cut = ws;
+			while (cut.size() > 1) {
+				cut.pop_back();
+				while (!cut.empty() && cut.back() == L' ') cut.pop_back();
+				const std::wstring tryText = cut + dots;
+				sz = TextExtent(dc, tryText);
+				if (sz.cx <= avail) break;
+			}
+			ws = cut + dots;
+		}
+		if (sz.cx < avail) {
+			if (fmt & DT_CENTER) r.left += (avail - sz.cx) / 2;
+			else if (fmt & DT_RIGHT) r.left = r.right - sz.cx;
+		}
+		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, ((fmt & ~(DT_CENTER | DT_RIGHT)) | DT_LEFT) | DT_NOPREFIX | DT_END_ELLIPSIS);
+		SetTextCharacterExtra(dc, old);
+	}
+	int CapsWidth(const std::string &t, int spacing = 1)
+	{
+		std::wstring ws = W(raw ? t : Tr(t));
+		if (!ws.empty()) CharUpperBuffW(&ws[0], static_cast<DWORD>(ws.size()));
+		const int old = SetTextCharacterExtra(dc, S(spacing));
+		SIZE sz = {};
+		sz = TextExtent(dc, ws);
+		SetTextCharacterExtra(dc, old);
+		return static_cast<int>(sz.cx / s + 0.99f);
 	}
 	int TextWrapped(int x, int y, int w, int h, const std::string &t, COLORREF c)
 	{
@@ -228,6 +560,15 @@ struct Painter {
 		std::wstring ws = W(raw ? t : Tr(t));
 		RECT calc = r;
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+		// Taller than its box: a smaller letter (its lines shrink with its width, so by the square root) before cutting the last line.
+		const LONG need = calc.bottom - calc.top, boxH = r.bottom - r.top;
+		const float ratio = need > boxH && need > 0 ? std::max(kMinShrink, std::sqrt(static_cast<float>(boxH) / need) * 0.97f) : 1.0f;
+		ShrunkFont shrunk(dc, ratio);
+		if (shrunk.font) {
+			calc = r;
+			DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+		}
+		if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return static_cast<int>((std::min(calc.bottom, r.bottom) - r.top) / s);
 	}
@@ -242,14 +583,14 @@ struct Painter {
 	{
 		const std::wstring ws = W(raw ? t : Tr(t));
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		return static_cast<int>(sz.cx / s + 0.99f);
 	}
 	float TextWidthExact(const std::string &t)
 	{
 		const std::wstring ws = W(raw ? t : Tr(t));
 		SIZE sz = {};
-		GetTextExtentPoint32W(dc, ws.c_str(), static_cast<int>(ws.size()), &sz);
+		sz = TextExtent(dc, ws);
 		return static_cast<float>(sz.cx) / s;
 	}
 	std::vector<std::wstring> WrapLines(const std::string &t, int firstIndent, int width)
@@ -259,7 +600,7 @@ struct Painter {
 		std::wstring cur;
 		auto fits = [&](const std::wstring &text, int limit) {
 			SIZE sz = {};
-			GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &sz);
+			sz = TextExtent(dc, text);
 			return sz.cx <= S(limit);
 		};
 		auto limit = [&]() { return lines.empty() ? width - firstIndent : width; };
@@ -301,65 +642,79 @@ struct Painter {
 		SetTextColor(dc, c);
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
 	}
-	void Clip(int x, int y, int w, int h)
+	// Keeps the painting inside `r` (canvas pixels), or inside the pane's bounds without one.
+	void ClipPixels(const RECT *r)
 	{
-		const RECT r = R(x, y, w, h);
-		HRGN g = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+		if (!r && !bounded) {
+			SelectClipRgn(dc, nullptr);
+			return;
+		}
+		RECT c = r ? *r : bounds;
+		if (r && bounded && !IntersectRect(&c, r, &bounds)) c = {0, 0, 0, 0};
+		HRGN g = CreateRectRgn(c.left, c.top, c.right, c.bottom);
 		SelectClipRgn(dc, g);
 		DeleteObject(g);
 	}
-	void Unclip() { SelectClipRgn(dc, nullptr); }
+	void Clip(int x, int y, int w, int h)
+	{
+		const RECT r = R(x, y, w, h);
+		ClipPixels(&r);
+	}
+	void Unclip() { ClipPixels(nullptr); }
 	void AddHit(int x, int y, int w, int h, int action, int arg = 0)
 	{
 		RECT r = R(x, y, w, h);
+		if (bounded && !IntersectRect(&r, &r, &bounds)) return;
 		OffsetRect(&r, ox, oy);
 		hits->push_back({r, action, arg});
 		if (action >= 0 && action == focusAction && arg == focusArg) {
-			Frame(x, y, w, h, RGB(255, 236, 170));
-			Frame(x + 1, y + 1, w - 2, h - 2, RGB(255, 236, 170));
+			Frame(x, y, w, h, pal::text);
+			Frame(x + 1, y + 1, w - 2, h - 2, pal::text);
 		}
 	}
 	bool Hover(int x, int y, int w, int h, int mx, int my) const
 	{
 		if (noHover) return false;
-		RECT r = R(x, y, w, h);
-		OffsetRect(&r, ox, oy);
-		POINT p = {mx, my};
-		return PtInRect(&r, p) != 0;
+		const POINT inCanvas = {mx - ox, my - oy};
+		if (bounded && !PtInRect(&bounds, inCanvas)) return false;
+		const RECT r = R(x, y, w, h);
+		return PtInRect(&r, inCanvas) != 0;
 	}
 	static const int kToggleW = 26, kToggleH = 13;
 	void Toggle(int x, int y, bool on, bool enabled, bool hover)
 	{
-		const COLORREF edge = !enabled ? RGB(90, 76, 56) : hover ? RGB(255, 236, 170) : on ? RGB(212, 169, 78) : RGB(120, 96, 60);
-		if (on && enabled) FillV(x, y, kToggleW, kToggleH, RGB(84, 50, 17), RGB(124, 80, 28));
-		else Fill(x, y, kToggleW, kToggleH, on ? RGB(70, 56, 34) : RGB(12, 8, 5));
-		Frame(x, y, kToggleW, kToggleH, edge);
+		Fill(x, y, kToggleW, kToggleH, !enabled ? (on ? pal::redLocked : pal::field) : on ? (hover ? pal::redPressed : pal::red) : pal::field);
+		Frame(x, y, kToggleW, kToggleH, !enabled ? (on ? pal::redLocked : pal::hairline) : on ? (hover ? pal::redPressed : pal::red) : hover ? pal::edgeHot : pal::edge);
 		const int kx = on ? x + kToggleW - kToggleH + 2 : x + 2, knob = kToggleH - 4;
-		if (on && enabled) FillV(kx, y + 2, knob, knob, RGB(250, 226, 160), RGB(205, 160, 72));
-		else Fill(kx, y + 2, knob, knob, on ? RGB(190, 170, 130) : RGB(140, 122, 94));
+		Fill(kx, y + 2, knob, knob, !enabled ? (on ? pal::caption : pal::disabled) : on ? pal::onRed : pal::caption);
+	}
+	// How wide a Button must be for its label to show whole in `font`, and never narrower than `minW`.
+	int ButtonWidth(const std::string &label, int minW, int font = 4)
+	{
+		Font(font);
+		return std::max(minW, CapsWidth(label, 1) + 24);
 	}
 	void Button(int x, int y, int w, int h, const std::string &label, int action, int arg, int mx, int my,
 		bool enabled = true, bool strong = false, int font = 1)
 	{
 		const bool hov = enabled && Hover(x, y, w, h, mx, my);
 		const bool down = enabled && action == pressAction && arg == pressArg;
-		if (!enabled) {
-			Fill(x, y, w, h, RGB(44, 37, 29));
-		}
-		else if (down) {
-			FillV(x, y, w, h, strong ? RGB(84, 56, 18) : RGB(26, 19, 11), strong ? RGB(112, 76, 26) : RGB(44, 34, 21));
-		}
-		else if (strong) {
-			FillV(x, y, w, h, hov ? RGB(190, 138, 56) : RGB(168, 119, 44), hov ? RGB(134, 94, 34) : RGB(112, 77, 26));
-		}
-		else {
-			FillV(x, y, w, h, hov ? RGB(82, 63, 38) : RGB(62, 47, 28), hov ? RGB(54, 41, 24) : RGB(36, 27, 16));
-		}
-		Frame(x, y, w, h, !enabled ? RGB(90, 76, 56) : down || hov ? RGB(250, 226, 160) : strong ? RGB(226, 184, 96) : RGB(150, 116, 60));
-		if (enabled) Fill(x + 1, y + 1, w - 2, 1, down ? RGB(16, 11, 7) : strong ? RGB(226, 186, 104) : RGB(92, 73, 46));
+		const COLORREF fill = !enabled ? pal::field : strong ? (hov || down ? pal::redPressed : pal::red) : (hov || down ? pal::buttonHover : pal::button);
+		Fill(x, y, w, h, fill);
 		Font(font);
-		Text(x, y + (down ? 1 : 0), w, h, label, enabled ? RGB(240, 226, 180) : RGB(130, 118, 96), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		// A label too long for a narrow button takes the small type before it is shortened.
+		if ((font == 0 || font == 1) && CapsWidth(label, 1) > w - 16) Font(4);
+		TextCaps(x, y, w, h, label, !enabled ? pal::disabled : strong ? pal::onRed : pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 		if (enabled) AddHit(x, y, w, h, action, arg);
+	}
+	// A secondary button's block: lit whole under the mouse or while pressed.
+	void Well(int x, int y, int w, int h, bool hot) { Fill(x, y, w, h, hot ? pal::wellHover : pal::well); }
+	// A tab or segment's block: the chosen one, and the one under the mouse, lit inside it, so a row of them reads as one bar.
+	void WellSegment(int x, int y, int w, int h, bool on, bool hot)
+	{
+		Fill(x, y, w, h, pal::well);
+		const int in = h >= 36 ? 4 : 2;
+		if (on || hot) Fill(x + in, y + in, w - 2 * in, h - 2 * in, on ? pal::wellOn : pal::wellHover);
 	}
 };
 
@@ -392,17 +747,112 @@ inline std::string TransferText(uint64_t done, uint64_t total, double perSecond)
 	return out;
 }
 
-const COLORREF kText = RGB(232, 216, 160), kDim = RGB(160, 146, 116), kGold = RGB(214, 170, 84),
-			   kBad = RGB(236, 110, 90), kOk = RGB(140, 200, 120);
+// The bar a screen is dragging, kept between messages: the id it painted it with and how far below the thumb's top it was taken.
+struct ScrollDrag {
+	int id = -1;
+	int grab = 0;
+};
 
-namespace pal {
-constexpr COLORREF goldLight = RGB(243, 217, 143), bronze = RGB(127, 98, 48), panelTop = RGB(42, 31, 18), dialogTop = RGB(46, 34, 20);
-constexpr COLORREF panel = RGB(24, 18, 12), dialog = RGB(27, 21, 14), well = RGB(14, 10, 7), wellRaised = RGB(22, 17, 12),
-				   shadow = RGB(8, 6, 4), line = RGB(110, 84, 44), lineDim = RGB(70, 54, 34), divider = RGB(90, 70, 40),
-				   edge = RGB(150, 116, 60), edgeHot = RGB(230, 196, 120), edgeStrong = RGB(200, 160, 80), focus = RGB(255, 236, 170),
-				   field = RGB(34, 27, 19), fieldHover = RGB(58, 46, 32), fieldOpen = RGB(46, 36, 24), rowHover = RGB(66, 52, 36),
-				   rowSelected = RGB(96, 70, 30), track = RGB(36, 28, 18), thumb = RGB(150, 116, 60), thumbHot = RGB(230, 196, 120),
-				   disabledEdge = RGB(90, 76, 56), disabledText = RGB(130, 118, 96), section = RGB(176, 140, 76);
+// Where a bar asks its screen to scroll: none when `id` is below 0.
+struct ScrollTo {
+	int id = -1;
+	int pos = 0;
+};
+
+struct ScrollbarLook {
+	int width = 6;
+	// The track is centred under the thumb: -1 makes it as wide as the thumb, 0 leaves it out.
+	int trackWidth = -1;
+	int minThumb = 20;
+	// How far to each side of the thumb the mouse still takes the bar.
+	int grip = 4;
+	COLORREF track = pal::field, thumb = pal::lineStrong;
+};
+
+// Draws the track and the thumb, lit while the mouse is over the bar or drags it, and returns where the thumb went.
+inline ThumbSpan DrawScrollbar(Painter &p, int x, int y, int h, const ScrollSpan &span, bool dragged, int mx, int my, const ScrollbarLook &look = {})
+{
+	if (span.max <= 0 || h <= 0) return {};
+	const ThumbSpan t = ScrollThumb(span, h, look.minThumb);
+	const int trackW = look.trackWidth < 0 ? look.width : look.trackWidth;
+	if (trackW > 0) p.Fill(x + (look.width - trackW) / 2, y, trackW, h, look.track);
+	const bool hot = dragged || p.Hover(x - look.grip, y, look.width + 2 * look.grip, h, mx, my);
+	p.Fill(x, y + t.top, look.width, t.len, hot ? pal::edgeHot : look.thumb);
+	return t;
+}
+
+// A vertical bar whose thumb's left edge is at x. It goes into the hits with the screen's `id`, so ScrollbarMouse can drag and page it.
+inline ThumbSpan PaintScrollbar(Painter &p, int id, int x, int y, int h, const ScrollSpan &span, const ScrollDrag &drag, int mx, int my,
+	const ScrollbarLook &look = {})
+{
+	const ThumbSpan t = DrawScrollbar(p, x, y, h, span, id >= 0 && drag.id == id, mx, my, look);
+	if (span.max <= 0 || h <= 0 || !p.hits) return t;
+	// Whole, not cut to a pane around it: the drag maps the mouse along the full track.
+	RECT r = p.R(x - look.grip, y, look.width + 2 * look.grip, h), shown;
+	if (p.bounded && !IntersectRect(&shown, &r, &p.bounds)) return t;
+	OffsetRect(&r, p.ox, p.oy);
+	p.hits->push_back({r, kHitScrollbar, id});
+	Hit &hit = p.hits->back();
+	hit.span = {ScrollClamp(span.pos, span.max), span.max, std::max(1, span.page)};
+	hit.thumbTop = p.oy + p.S(y + t.top);
+	hit.thumbLen = p.S(y + t.top + t.len) - p.S(y + t.top);
+	return t;
+}
+
+inline const Hit *TopHitAt(const std::vector<Hit> &hits, POINT at)
+{
+	for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+		if (PtInRect(&it->r, at)) return &*it;
+	}
+	return nullptr;
+}
+
+// Gives a mouse message to the bars of the last frame's hits. A press on a thumb drags it until the button is let go, even outside the bar,
+// and keeps the point where it was taken under the mouse; a press on the track pages towards the click. True when a bar took the message,
+// and then `to` says which bar scrolls and to where.
+inline bool ScrollbarMouse(ScrollDrag &drag, const std::vector<Hit> &hits, UINT msg, WPARAM wp, POINT at, ScrollTo &to)
+{
+	to = ScrollTo();
+	switch (msg) {
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK: {
+		const Hit *bar = TopHitAt(hits, at);
+		if (!bar || bar->action != kHitScrollbar) return false;
+		if (at.y >= bar->thumbTop && at.y < bar->thumbTop + bar->thumbLen) {
+			drag.id = bar->arg;
+			drag.grab = at.y - bar->thumbTop;
+		}
+		else {
+			to.id = bar->arg;
+			to.pos = ScrollPaged(bar->span, at.y < bar->thumbTop ? -1 : 1);
+		}
+		return true;
+	}
+	case WM_MOUSEMOVE: {
+		if (drag.id < 0) return false;
+		// The release can happen where the window doesn't hear it.
+		if (!(wp & MK_LBUTTON)) {
+			drag = ScrollDrag();
+			return false;
+		}
+		const Hit *bar = nullptr;
+		for (auto it = hits.rbegin(); it != hits.rend() && !bar; ++it) {
+			if (it->action == kHitScrollbar && it->arg == drag.id) bar = &*it;
+		}
+		if (!bar) {
+			drag = ScrollDrag();
+			return false;
+		}
+		to.id = drag.id;
+		to.pos = ScrollAtThumb(bar->span.max, bar->r.bottom - bar->r.top, bar->thumbLen, at.y - drag.grab - bar->r.top);
+		return true;
+	}
+	case WM_LBUTTONUP:
+		if (drag.id < 0) return false;
+		drag = ScrollDrag();
+		return true;
+	default: return false;
+	}
 }
 
 struct Canvas {
@@ -448,39 +898,154 @@ struct Canvas {
 inline HFONT g_fonts[kFontCount] = {};
 inline float g_fontScale = 0;
 
+// The brand's typefaces, for this process only (nothing is installed in Windows): true when all of them loaded.
+inline bool LoadBrandFonts()
+{
+	static int loaded = -1;
+	if (loaded >= 0) return loaded != 0;
+	wchar_t exe[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	std::wstring dir(exe);
+	// Not "fonts", where up to 1.2.1 they were: Windows holds the files of the fonts a game has loaded, and the in-game updater of those
+	// versions could not overwrite them, so a new folder lets it update.
+	dir = dir.substr(0, dir.find_last_of(L'\\') + 1) + L"imperivm-resurrected\\typefaces\\";
+	int ok = 0;
+	for (const wchar_t *file : pal::kBrandFontFiles) ok += AddFontResourceExW((dir + file).c_str(), FR_PRIVATE, nullptr) > 0 ? 1 : 0;
+	loaded = ok == static_cast<int>(sizeof(pal::kBrandFontFiles) / sizeof(pal::kBrandFontFiles[0])) ? 1 : 0;
+	return loaded != 0;
+}
+
+// The text and interface families for screens that make their own fonts.
+inline const wchar_t *BodyFace()
+{
+	return LoadBrandFonts() ? pal::kFontBody : pal::kFontBodyFallback;
+}
+inline const wchar_t *UiFace()
+{
+	return LoadBrandFonts() ? pal::kFontUi : pal::kFontUiFallback;
+}
+
+enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display };
+
+// A brand face at a size the shared set doesn't have, for the screens laid out on the whole screen. Made once per size in pixels and
+// never deleted: a frame's DC may still hold the last one, and only a change of resolution adds new ones.
+inline HFONT BrandFont(BrandFace face, int size, float s)
+{
+	static std::mutex lock;
+	static std::map<std::pair<int, int>, HFONT> cache;
+	const int px = std::max(1, static_cast<int>(size * s + 0.5f));
+	std::lock_guard<std::mutex> guard(lock);
+	const auto key = std::make_pair(static_cast<int>(face), px);
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	const bool brand = LoadBrandFonts();
+	const wchar_t *name = pal::kFontBodyFallback;
+	int weight = FW_NORMAL;
+	switch (face) {
+	case BrandFace::Body: name = brand ? pal::kFontBody : pal::kFontBodyFallback; break;
+	case BrandFace::BodyBold:
+		name = brand ? pal::kFontBody : pal::kFontBodyFallback;
+		weight = FW_BOLD;
+		break;
+	case BrandFace::Ui: name = brand ? pal::kFontUi : pal::kFontUiFallback; break;
+	case BrandFace::UiStrong:
+		name = brand ? pal::kFontUiStrong : pal::kFontUiFallback;
+		weight = brand ? FW_NORMAL : FW_SEMIBOLD;
+		break;
+	// League Gothic has one weight: asking it bold would make Windows smear a fake one.
+	case BrandFace::Display: name = brand ? pal::kFontDisplay : pal::kFontDisplayFallback; break;
+	}
+	return cache[key] = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+			   DEFAULT_PITCH, name);
+}
+
+// One set of fonts per scale, kept for good as BrandFont keeps its own: screens of different scales can draw in the same frame, and a
+// font deleted while a canvas still has it selected is never freed, so swapping one set for another leaked a set each time.
 inline void EnsureFonts(float s)
 {
 	if (g_fonts[0] && g_fontScale == s) return;
-	for (HFONT &f : g_fonts) {
-		if (f) DeleteObject(f);
+	static std::map<int, std::vector<HFONT>> sets;
+	std::vector<HFONT> &set = sets[static_cast<int>(s * 1000 + 0.5f)];
+	if (set.size() == kFontCount) {
+		std::copy(set.begin(), set.end(), g_fonts);
+		g_fontScale = s;
+		return;
 	}
 	auto make = [s](int size, int weight, const wchar_t *face) {
 		return CreateFontW(-static_cast<int>(size * s + 0.5f), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
 			OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
 	};
-	g_fonts[0] = make(15, FW_NORMAL, L"Georgia");
-	g_fonts[1] = make(15, FW_BOLD, L"Georgia");
-	g_fonts[2] = make(22, FW_BOLD, L"Georgia");
-	g_fonts[3] = make(13, FW_NORMAL, L"Segoe UI");
-	g_fonts[4] = make(13, FW_SEMIBOLD, L"Segoe UI");
-	g_fonts[5] = make(30, FW_NORMAL, L"Georgia");
+	if (LoadBrandFonts()) {
+		// League Gothic has one weight: asking it bold would make Windows smear a fake one.
+		g_fonts[0] = make(15, FW_NORMAL, pal::kFontBody);
+		g_fonts[1] = make(15, FW_BOLD, pal::kFontBody);
+		g_fonts[2] = make(22, FW_NORMAL, pal::kFontDisplay);
+		g_fonts[3] = make(13, FW_NORMAL, pal::kFontUi);
+		g_fonts[4] = make(13, FW_NORMAL, pal::kFontUiStrong);
+		g_fonts[5] = make(30, FW_NORMAL, pal::kFontDisplay);
+	}
+	else {
+		g_fonts[0] = make(15, FW_NORMAL, pal::kFontBodyFallback);
+		g_fonts[1] = make(15, FW_BOLD, pal::kFontBodyFallback);
+		g_fonts[2] = make(22, FW_BOLD, pal::kFontDisplayFallback);
+		g_fonts[3] = make(13, FW_NORMAL, pal::kFontUiFallback);
+		g_fonts[4] = make(13, FW_SEMIBOLD, pal::kFontUiFallback);
+		g_fonts[5] = make(30, FW_NORMAL, pal::kFontDisplayFallback);
+	}
+	set.assign(g_fonts, g_fonts + kFontCount);
 	g_fontScale = s;
 }
 
 inline void Blend(uint32_t *buf, int w, int h, const Canvas &c, int ox, int oy, int alpha)
 {
-	for (int y = 0; y < c.h; y++) {
-		const int ty = oy + y;
-		if (ty < 0 || ty >= h) continue;
-		for (int x = 0; x < c.w; x++) {
-			const int tx = ox + x;
-			if (tx < 0 || tx >= w) continue;
-			uint32_t src = c.bits[static_cast<size_t>(y) * c.w + x], &dst = buf[static_cast<size_t>(ty) * w + tx];
+	// The rows and columns of the canvas that land on the frame, worked out once instead of for each pixel.
+	const int x0 = std::max(0, -ox), x1 = std::min(c.w, w - ox), y0 = std::max(0, -oy), y1 = std::min(c.h, h - oy);
+	if (x0 >= x1 || y0 >= y1) return;
+	for (int y = y0; y < y1; y++) {
+		const uint32_t *srow = c.bits + static_cast<size_t>(y) * c.w;
+		uint32_t *drow = buf + static_cast<size_t>(oy + y) * w;
+		if (alpha == 255) {
+			// Opaque: the frame under it drops out, and (v * 255) >> 8 is v - 1 with 0 kept at 0 for every channel, which is a saturating
+			// subtraction of 1 per byte, 4 pixels at a time. Same pixels as the general formula below.
+			const __m128i one = _mm_set1_epi32(0x00010101), opaque = _mm_set1_epi32(static_cast<int>(0xff000000u));
+			int x = x0;
+			for (; x + 4 <= x1; x += 4) {
+				const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i *>(srow + x));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(drow + (ox + x)), _mm_or_si128(_mm_subs_epu8(s, one), opaque));
+			}
+			for (; x < x1; x++) {
+				const uint32_t src = srow[x];
+				const uint32_t rb = ((src & 0xff00ff) * 255) >> 8, g = ((src & 0x00ff00) * 255) >> 8;
+				drow[ox + x] = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
+			}
+			continue;
+		}
+		for (int x = x0; x < x1; x++) {
+			const uint32_t src = srow[x];
+			uint32_t &dst = drow[ox + x];
 			uint32_t rb = ((src & 0xff00ff) * alpha + (dst & 0xff00ff) * (255 - alpha)) >> 8;
 			uint32_t g = ((src & 0x00ff00) * alpha + (dst & 0x00ff00) * (255 - alpha)) >> 8;
 			dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
 		}
 	}
+}
+
+// The action of the topmost hit under `at`, with its argument in `arg`; `none` when nothing is there, and then `arg` is left as it was.
+inline int HitActionAt(const std::vector<Hit> &hits, POINT at, int &arg, int none)
+{
+	const Hit *hit = TopHitAt(hits, at);
+	if (!hit) return none;
+	arg = hit->arg;
+	return hit->action;
+}
+
+// Names, numbers and texts already in the player's language, drawn as they are: Text would look each one up as a key. The painter is
+// left translating, whatever it was doing before.
+inline void TextAsIs(Painter &p, int x, int y, int w, int h, const std::string &t, COLORREF c, UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+{
+	p.raw = true;
+	p.Text(x, y, w, h, t, c, fmt);
+	p.raw = false;
 }
 
 }

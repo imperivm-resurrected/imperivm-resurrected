@@ -12,6 +12,7 @@
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
 #include "game/options.h"
+#include "ui/fullscreen.h"
 #include "ui/gamemenuui_view.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
@@ -162,13 +163,11 @@ void ReadEndMenu(void *dlg, View &v)
 
 int HitAt(const State &st, POINT at, int &arg, RECT *rect = nullptr)
 {
-	for (auto it = st.hits.rbegin(); it != st.hits.rend(); ++it) {
-		if (!PtInRect(&it->r, at)) continue;
-		arg = it->arg;
-		if (rect) *rect = it->r;
-		return it->action;
-	}
-	return kActNone;
+	const Hit *hit = TopHitAt(st.hits, at);
+	if (!hit) return kActNone;
+	arg = hit->arg;
+	if (rect) *rect = hit->r;
+	return hit->action;
 }
 
 int EscapeButton(Screen screen, void *dlg)
@@ -239,7 +238,7 @@ void GameMenuUiDraw(uint32_t *buf, int w, int h)
 	const int designW = screen == kScreenConfirm ? kConfirmW : screen == kScreenStats ? kStatsW : kMenuW;
 	const int designH = screen == kScreenConfirm ? kConfirmH : screen == kScreenStats ? kStatsH : MenuHeight(view);
 	PanelRender r(g_canvas, buf, w, h);
-	if (!r.Begin(designW, designH, 16)) return;
+	if (!BeginWindow(r, designW, designH, 16)) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	if (screen == kScreenConfirm) PaintConfirm(r.p, view);
 	else if (screen == kScreenStats) PaintStatistics(r.p, view);
@@ -259,6 +258,8 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		FinishChartDrag(g_s.view, static_cast<short>(LOWORD(lp)));
 		return true;
 	}
+	// A release another screen took leaves the flag up: it must not eat the release of a later click.
+	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_swallowUp = false;
 	void *dlg = nullptr;
 	const Screen screen = CurrentScreen(dlg);
 	if (screen == kScreenNone) {
