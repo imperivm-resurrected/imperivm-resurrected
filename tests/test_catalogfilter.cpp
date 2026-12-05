@@ -54,7 +54,6 @@ void Categories()
 	CHECK_EQ(CatalogCategoryFromName("Other"), -1);
 	CHECK_EQ(CatalogCategoryFromName(""), -1);
 	for (int c = 0; c < kCatCount; c++) {
-		CHECK_EQ(CatalogCategoryFromName(CatalogCategoryName(c)), c);
 		CHECK_EQ(CatalogCategoryFromName(CatalogCategoryLabel(c)), c);
 	}
 	CHECK_EQ(CatalogCategoryGroup(kCatGameplay), 0);

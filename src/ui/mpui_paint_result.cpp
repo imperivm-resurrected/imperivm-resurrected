@@ -370,7 +370,6 @@ int PaintMasteryUp(Painter &p, const LeagueMasteryChange &mc, int x, int y, int 
 	const int h = 72, badge = 56;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, m.Top() ? ink : pal::hairline);
-	p.Fill(x, y, 3, h, ink);
 	DrawMasteryBadge(p, x + 14, y + (h - badge) / 2, badge, m.level);
 	const int tx = x + 14 + badge + 14, tw = w - (tx - x) - 14;
 	Caps(p, tx, y + 8, tw, 18, m.Top() ? "Mastery: the highest level" : "New level of mastery", pal::redText);

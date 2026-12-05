@@ -236,14 +236,6 @@ LeagueTier LeagueTierFromJson(const Json *v)
 	return LeagueTier::None;
 }
 
-const char *LeagueTierId(LeagueTier t)
-{
-	for (const TierRow &r : kTiers) {
-		if (r.tier == t) return r.id;
-	}
-	return "";
-}
-
 const char *LeagueTierServerId(LeagueTier t)
 {
 	for (const TierRow &r : kTiers) {
@@ -425,20 +417,6 @@ LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points)
 	return a;
 }
 
-std::vector<LeagueChartDot> LeagueGloryDots(const std::vector<LeagueGloryPoint> &points, const LeagueGloryAxis &axis, int x, int y, int w, int h)
-{
-	std::vector<LeagueChartDot> out;
-	const int n = static_cast<int>(points.size()), span = std::max(1, axis.high - axis.low);
-	for (int i = 0; i < n; i++) {
-		LeagueChartDot d;
-		d.x = n == 1 ? x + w / 2 : x + static_cast<int>(static_cast<int64_t>(w) * i / (n - 1));
-		const int v = std::max(axis.low, std::min(axis.high, points[i].glory));
-		d.y = y + h - static_cast<int>(static_cast<int64_t>(h) * (v - axis.low) / span);
-		out.push_back(d);
-	}
-	return out;
-}
-
 bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntry> &out)
 {
 	const Json *list = &j;
@@ -475,7 +453,7 @@ LeagueMastery LeagueMasteryFromJson(const Json *v)
 
 const char *LeagueMasteryName(int level)
 {
-	static const char *const kNames[kLeagueMasteryTop + 1] = {"Tiro", "Legionary", "Veteran", "Evocatus", "Master"};
+	static const char *const kNames[kLeagueMasteryTop + 1] = {"Novice", "Apprentice", "Veteran", "Expert", "Master"};
 	return kNames[std::max(0, std::min(kLeagueMasteryTop, level))];
 }
 

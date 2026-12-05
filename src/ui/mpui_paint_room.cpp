@@ -22,6 +22,7 @@
 #include "net/spectator.h"
 
 #include "ui/fullscreen.h"
+#include "ui/leaguemapthumb.h"
 #include "ui/leagueui.h"
 #include "ui/leaguerewards.h"
 #include "ui/mpui_internal.h"
@@ -840,14 +841,15 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const GameRoomSnapshot &g = st.game;
-	const std::string title = !g.online ? Tr("Skirmish") : st.room.id ? st.room.info.name : Tr("Local network game");
+	const std::string title = !g.online ? Tr("Single player") : st.room.id ? st.room.info.name : Tr("Local network game");
 
 	std::vector<GhostButton> buttons;
 	if (CanTransferHost(st)) buttons.push_back({"Transfer host", kTransferOpen, false, true});
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
-	// A ranked match's room has no way out: it starts, or its minute runs out and the match is called off, which closes it.
-	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
 	if (g.online && g.host && !RankedRoomLocked(st)) buttons.push_back({Tr("Browse rooms"), kBrowseRooms});
+	// Leaving goes last, at the right end. A ranked match's room has no way out: it starts, or its minute runs out and the match is
+	// called off, which closes it.
+	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
 	std::string tourneyNote;
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
@@ -877,23 +879,6 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	PaintScreenInfo(p, l, info);
 }
 
-}
-
-void PaintSquareStrokes(Painter &p, int x, int y, int w, int h, const std::vector<std::array<float, 4>> &segments, float width, COLORREF c)
-{
-	const float half = width / 2;
-	PaintShape(p, x, y, w, h, c, c, 255, [&](float px, float py) {
-		px -= static_cast<float>(x);
-		py -= static_cast<float>(y);
-		float best = -1e9f;
-		for (const std::array<float, 4> &s : segments) {
-			// The stroke's box, half a width past each end: corners meet square, as an SVG path's do.
-			const float left = std::min(s[0], s[2]) - half, right = std::max(s[0], s[2]) + half;
-			const float top = std::min(s[1], s[3]) - half, bottom = std::max(s[1], s[3]) + half;
-			best = std::max(best, std::min(std::min(px - left, right - px), std::min(py - top, bottom - py)));
-		}
-		return best;
-	});
 }
 
 void PaintSearchRing(Painter &p, float cx, float cy, float radius, float width, COLORREF c, DWORD tick)
@@ -943,8 +928,8 @@ void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool mar
 			PaintDisc(p, cx, cy, 5.0f, c, c);
 		}
 	}
-	// A random map: the die the cups' map chooser shows for one.
-	else if (g.randomMap) PaintScenarioThumb(p, std::string(), x, y, size, false);
+	// A random map: the land of its type's template, as the game's generator shapes it.
+	else if (g.randomMap) PaintLeagueMapThumb(p, x, y, size, RoomRandomMapType(st));
 	else {
 		p.Fill(x + 1, y + 1, size - 2, size - 2, pal::raised);
 		p.Diamond(x + size / 2, y + size / 2 - 4, 4, pal::caption);
@@ -1024,25 +1009,41 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 		if (l.kind == kChoice || (v != "yes" && v != "no")) return v;
 		return (v == "yes") == (l.kind == kYes) ? "Yes" : "No";
 	};
-	const int lineCount = static_cast<int>(sizeof(kLines) / sizeof(kLines[0])), colGap = 20, cellMaxH = 52, cellMinH = 46;
+	const int allLines = static_cast<int>(sizeof(kLines) / sizeof(kLines[0])), colGap = 20, cellMaxH = 52, cellMinH = 46, nameH = 26;
 	// Three across when the rows of pairs don't fit.
-	auto columnsFor = [&](int width) { return width >= 420 && (lineCount + 1) / 2 * cellMinH - 2 > bottom - top ? 3 : 2; };
-	auto linesFit = [&](int width) {
-		const int columns = columnsFor(width), rows = (lineCount + columns - 1) / columns;
+	auto columnsFor = [&](int width, int count) { return width >= 420 && (count + 1) / 2 * cellMinH - 2 > bottom - top ? 3 : 2; };
+	auto linesFit = [&](int width, int count) {
+		const int columns = columnsFor(width, count), rows = (count + columns - 1) / columns;
 		return rows * cellMinH - 2 <= bottom - top;
 	};
 	int thumb = std::max(0, std::min({156, bottom - top, w / 3}));
-	if (thumb >= 48 && !linesFit(w - thumb - 24) && linesFit(w)) thumb = 0;
+	// The map's name under its picture when the other lines fit beside it only without it.
+	bool nameUnder = false;
+	if (thumb >= 48 && !linesFit(w - thumb - 24, allLines)) {
+		const int compact = std::max(0, std::min({156, bottom - top - nameH, w / 3}));
+		if (compact >= 96 && linesFit(w - compact - 24, allLines - 1)) {
+			thumb = compact;
+			nameUnder = true;
+		}
+		else if (linesFit(w, allLines)) thumb = 0;
+	}
+	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	if (thumb >= 48) {
 		PaintMapThumb(p, st, x, top, thumb, false);
 		if (hot) p.Frame(x, top, thumb, thumb, pal::edgeHot);
+		if (nameUnder) {
+			const std::string name = RoomMapLabel(st);
+			p.Font(0);
+			p.Text(x, top + thumb + 4, thumb, nameH - 4, name.empty() ? std::string("—") : name, pal::text, line);
+		}
 	}
+	const int lineCount = nameUnder ? allLines - 1 : allLines;
 	const int gx = thumb >= 48 ? x + thumb + 24 : x, gw = x + w - gx;
-	const int columns = columnsFor(gw), colW = (gw - (columns - 1) * colGap) / columns;
+	const int columns = columnsFor(gw, lineCount), colW = (gw - (columns - 1) * colGap) / columns;
 	const int cellH = FitRowHeight(bottom - top + 2, 0, (lineCount + columns - 1) / columns, cellMaxH, cellMinH);
-	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	int shown = 0;
 	for (const Line &l : kLines) {
+		if (nameUnder && !l.published && l.kind == kChoice) continue;
 		const int lx = gx + (shown % columns) * (colW + colGap), ly = top + (shown / columns) * cellH;
 		if (ly + cellH - 2 > bottom) break;
 		const std::string v = valueOf(l);

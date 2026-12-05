@@ -260,7 +260,7 @@ void PaintRankedDuo(Painter &p, const State &st, const LeagueDuoView &duo, int x
 		const std::string label = Tr("Invite a friend");
 		const int bw = std::min(iw / 2, CapsWidth(p, label, 2) + 40);
 		FitGhost(p, ix + iw - bw, ry + 8, bw, 40, label, kRkDuoInviteOpen, !duo.busy && !searching, mx, my);
-		const std::string text = duo.missing ? Tr("The league server does not have duos yet: you search alone.") : Tr("Search alone, or invite a Steam friend to search together.");
+		const std::string text = duo.missing ? Tr("The league server does not have duos yet: you search alone.") : std::string();
 		const int tw = iw - bw - 16;
 		p.Font(3);
 		p.raw = true;

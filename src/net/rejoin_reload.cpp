@@ -50,8 +50,7 @@ const DWORD kGoneMs = 3000;
 // leave notice either.
 void ExitForReload()
 {
-	void *game = Game();
-	reinterpret_cast<void(__fastcall *)(void *, void *)>(Vt(game)[kSlotExitToMenu])(game, nullptr);
+	RejoinExitToMenu(Game());
 }
 
 void Arm(int phase, DWORD ms)

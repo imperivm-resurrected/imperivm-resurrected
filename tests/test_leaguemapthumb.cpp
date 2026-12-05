@@ -80,10 +80,11 @@ void Kinds()
 {
 	const std::vector<uint32_t> island = LeagueMapThumbPixels("island", 100), continent = LeagueMapThumbPixels("continent", 100);
 	const std::vector<uint32_t> passes = LeagueMapThumbPixels("mountain_passes", 100), sea = LeagueMapThumbPixels("mediterranean", 100);
-	// An island has more sea around it than a continent; the passes have none; the inland sea is in the middle.
-	CHECK(WaterPercent(island) > WaterPercent(continent));
-	CHECK(WaterPercent(continent) > 10);
+	// An island has sea around it; a continent, the passes and the tournament map have none; the inland sea is in the middle.
+	CHECK(WaterPercent(island) > 10);
+	CHECK_EQ(WaterPercent(continent), 0);
 	CHECK_EQ(WaterPercent(passes), 0);
+	CHECK_EQ(WaterPercent(LeagueMapThumbPixels("tournament", 100)), 0);
 	CHECK_EQ(At(sea, 100, 0.5, 0.5), kWater);
 	CHECK(At(continent, 100, 0.5, 0.5) != kWater);
 	CHECK_EQ(At(island, 100, 0.03, 0.03), kWater);

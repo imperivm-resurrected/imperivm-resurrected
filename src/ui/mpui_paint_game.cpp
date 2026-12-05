@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/leaguemaps.h"
 #include "game/civs.h"
 #include "game/gamemodes.h"
 #include "game/mappreview.h"
@@ -49,6 +50,22 @@ std::string RoomMapLabel(const State &st)
 		return name;
 	}
 	return MapTypeLabel(RoomOptionText(st, 0x1000, "Map type"));
+}
+
+std::string RoomRandomMapType(const State &st)
+{
+	const GameRoomSnapshot &g = st.game;
+	if (g.host || !g.online) {
+		for (const GameRoomOption &o : g.options) {
+			if (o.id == 0x1000 && o.sel >= 0 && o.sel < static_cast<int>(o.keys.size()) && !o.keys[o.sel].empty()) return o.keys[o.sel];
+		}
+	}
+	const std::string text = RoomOptionText(st, 0x1000, "Map type");
+	if (text.empty()) return "";
+	for (const std::string &id : LeagueMapTypes()) {
+		if (LeagueMapTextMatches(text, id)) return id;
+	}
+	return "";
 }
 }
 

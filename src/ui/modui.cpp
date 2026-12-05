@@ -108,11 +108,6 @@ CatalogFacts ModFactsOf(const ModInfo &m)
 	return facts;
 }
 
-uint32_t ModCategoriesOf(const ModInfo &m)
-{
-	return CatalogCategoriesOf(ModFactsOf(m));
-}
-
 int ModMainCategory(const ModInfo &m)
 {
 	const CatalogFacts f = ModFactsOf(m);
@@ -180,10 +175,7 @@ std::string OrderReasonText(const State &st, const ModOrderEntry &e)
 	case kOrderAuthor: return TrFmt("Its author asks for it to load next to %s.", {names});
 	default: break;
 	}
-	const std::string kind = e.kind == kModCosmetic ? Tr("Cosmetic: it goes above maps and gameplay.")
-		: e.kind == kModContent						? Tr("Maps and campaigns: below the cosmetic packs, above gameplay.")
-													: Tr("Gameplay: it goes at the end, below everything else.");
-	return e.reason == kOrderByName ? kind + " " + Tr("Within its group, by name.") : kind;
+	return std::string();
 }
 
 bool RowInState(const State &st, const Row &r, int state)

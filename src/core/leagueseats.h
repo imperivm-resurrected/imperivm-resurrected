@@ -6,13 +6,13 @@
 #include <string>
 #include <vector>
 
-// The room number k of a slot's address 127.77.0.k, in either byte order the game keeps it; 0 for any other address.
+// The room number in the last two octets of a 127.77.x.y address in either byte order; 0 for any other address.
 int RoomNumberOfAddress(uint32_t ip);
 
 struct SeatMember {
 	uint64_t id = 0;
 	std::string name;
-	// Their number in the Steam room (the k of 127.77.0.k); 0 when not known.
+	// Their number in the Steam room; 0 when not known.
 	int number = 0;
 };
 

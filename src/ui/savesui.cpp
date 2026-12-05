@@ -1228,13 +1228,6 @@ void PaintList(Painter &p, State &st, const View &v)
 		const bool filtered = !st.search.empty();
 		const std::string text = filtered ? "No games match the search." : "There are no saved games.";
 		p.Text(lx + 10, ly + 14, lw - 20, l.full ? 30 : 24, text, pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		bool hiddenAutos = false;
-		for (const SaveRec &r : st.recs) hiddenAutos = hiddenAutos || (r.autosave && TabMatches(r, st.tab));
-		if (!st.showAuto && !filtered && hiddenAutos) {
-			p.Font(3);
-			p.Text(lx + 10, ly + (l.full ? 48 : 40), lw - 20, l.full ? 24 : 20, "Check \"Show autosaves\" to see the automatic ones too.", pal::textDim,
-				DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		}
 		st.listGeom = ListGeom();
 		return;
 	}

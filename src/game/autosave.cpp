@@ -5,7 +5,6 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
 #include <string>
 
 #include "game/autosave.h"
@@ -37,18 +36,6 @@ BuildPath_t g_origBuildPath = nullptr;
 int g_inSession = 0;
 DWORD g_lastTick = 0;
 DWORD g_playedMs = 0;
-// The file of the last autosave asked of the game, lowercase with forward slashes: the save written there is an autosave whatever
-// its name, which the player's language decides.
-std::mutex g_autosavePathLock;
-std::string g_autosavePath;
-
-std::string SavePathKey(const std::string &path)
-{
-	std::string key = path;
-	for (char &c : key) c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return key;
-}
-
 void *__cdecl HookProcessRequests()
 {
 	g_inSession++;
@@ -150,10 +137,6 @@ void RequestAutosave()
 		}
 	}
 	const std::string path = dir + name + suffix;
-	{
-		std::lock_guard<std::mutex> lock(g_autosavePathLock);
-		g_autosavePath = SavePathKey(path);
-	}
 	RequestSave(path);
 	LogI("autosave", "saving to %s", path.c_str());
 }
@@ -168,18 +151,6 @@ std::string AutosaveRequestNamed(const std::string &name)
 	RequestSave(path);
 	LogI("saves", "quick save requested: %s", path.c_str());
 	return path;
-}
-
-bool AutosaveIsAutosaveFile(const std::string &gamePath)
-{
-	const std::string key = SavePathKey(gamePath);
-	std::lock_guard<std::mutex> lock(g_autosavePathLock);
-	const std::string &own = g_autosavePath;
-	if (key.empty() || own.empty()) return false;
-	// One of the two may carry a folder prefix the other lacks: the shorter must be the tail of the longer, at a folder boundary.
-	const std::string &longer = key.size() >= own.size() ? key : own, &shorter = key.size() >= own.size() ? own : key;
-	const size_t at = longer.size() - shorter.size();
-	return longer.compare(at, std::string::npos, shorter) == 0 && (at == 0 || longer[at - 1] == '/' || shorter[0] == '/');
 }
 
 bool AutosavePending()
