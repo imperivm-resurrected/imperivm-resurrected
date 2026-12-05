@@ -9,8 +9,8 @@
 
 int RoomNumberOfAddress(uint32_t ip)
 {
-	if ((ip & 0xffffff00u) == 0x7f4d0000u) return static_cast<int>(ip & 0xff);
-	if ((ip & 0x00ffffffu) == 0x00004d7fu) return static_cast<int>(ip >> 24);
+	if ((ip >> 16) == 0x7f4du) return static_cast<int>(ip & 0xffffu);
+	if ((ip & 0xffffu) == 0x4d7fu) return static_cast<int>(((ip >> 8) & 0xff00u) | (ip >> 24));
 	return 0;
 }
 

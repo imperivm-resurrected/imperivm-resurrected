@@ -396,6 +396,10 @@ void Community()
 	CHECK_EQ(r.code, std::string("not_enough"));
 	CHECK_EQ(r.checkedIn, 3);
 	CHECK_EQ(r.needed, 4);
+	r = TourneyParseRefusal(Parse(R"({"outdated":true,"version":"1.2.1","latest":"1.2.2","error":"unofficial_build","message":"x"})"));
+	CHECK_EQ(r.code, std::string("outdated_build"));
+	r = TourneyParseRefusal(Parse(R"({"error":"unofficial_build","message":"x"})"));
+	CHECK_EQ(r.code, std::string("unofficial_build"));
 	r = TourneyParseRefusal(Parse(R"({"error":"rate_limited","message":"Too many","retryAfter":3600})"));
 	CHECK_EQ(r.retryAfter, 3600);
 	for (const char *code : {"invite_required", "own_match", "not_organizer"}) {

@@ -38,7 +38,7 @@ const DWORD kRecentKeepMs = 60 * 1000, kRecentRetryMs = 20 * 1000, kStatsKeepMs 
 // The most the queue and the match wait between polls after failures in a row; the start of a game and the room are told again up to
 // these; the record of two players, after a failure, is asked again from a minute up to this.
 const DWORD kPollCapMs = 60 * 1000, kResultCapMs = 5 * 60 * 1000, kStartedCapMs = 5 * 60 * 1000, kRegisterCapMs = 60 * 1000, kHeadToHeadCapMs = 30 * 60 * 1000;
-const int kHubRows = 10, kAroundRows = 5;
+const int kHubRows = kLeagueHubRows, kAroundRows = 5;
 // A game only one side reported is settled by the server 15 minutes after the report; the screen stops asking a little later.
 const int64_t kAwaitMaxMs = 20 * 60 * 1000;
 // How far ahead of this computer's clock the server's is, from the last answer that said its time.

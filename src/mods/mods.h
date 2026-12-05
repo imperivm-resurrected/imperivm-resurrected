@@ -311,7 +311,6 @@ int ModsCompareVersions(const std::string &a, const std::string &b);
 void ModsQueueSwap(const std::string &newFolder, const std::string &oldFolder);
 void ModsApplyPendingSwaps();
 
-std::vector<std::string> ModsProblems(const ModProfile &p);
 std::string ModsProfileGameplayHash(const ModProfile &p);
 std::string ModsRulesLevel();
 
@@ -489,7 +488,6 @@ struct ModIssues {
 	std::vector<ModOverlapFile> files;
 	std::vector<ModOverlapValue> values;
 };
-ModIssues ModsIssuesFor(const ModProfile &p, const std::string &folder);
 std::map<std::string, ModIssues> ModsIssuesForAll(const ModProfile &p);
 std::vector<std::string> ModsProblemsFrom(const ModProfile &p, const std::map<std::string, ModIssues> &issues);
 void ModsReadPatchedFiles();

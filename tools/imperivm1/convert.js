@@ -184,7 +184,7 @@ function main() {
 		report,
 		i1Classes: plan,
 	});
-	const modFiles = i1ClassFiles(plan, gbr, source, result.classLiterals, report, M.AI_PROFILE);
+	const modFiles = i1ClassFiles(plan, gbr, source, result.classLiterals, report, M.AI_PROFILE, result.itemBonuses);
 	if (movies) {
 		for (const [k, v] of movies) {
 			if (!report.lines('Movies').some((l) => l.includes(v.name))) movies.delete(k);

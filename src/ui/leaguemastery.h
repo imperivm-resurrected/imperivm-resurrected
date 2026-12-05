@@ -15,7 +15,7 @@
 std::string LeagueCivName(const std::string &id);
 // The level's name, translated.
 std::string LeagueMasteryLabel(int level);
-// The metal of a level: Tiro iron, Legionario bronze, Veterano silver, Evocato and Maestro gold.
+// The metal of a level: Novice iron, Apprentice bronze, Veteran silver, Expert and Master gold.
 COLORREF LeagueMasteryInk(int level);
 // The level's badge in a square of `size`: a lozenge of its metal; Maestro's smaller, inside the laurel wreath.
 void DrawMasteryBadge(ui::Painter &p, int x, int y, int size, int level);

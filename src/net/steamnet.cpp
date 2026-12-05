@@ -14,6 +14,7 @@
 #include "net/patrons.h"
 
 #include "net/steamnet_internal.h"
+#include "net/steamnet_vote.h"
 #include "core/uiport.h"
 
 using namespace steamnet_impl;
@@ -180,7 +181,8 @@ void ReceiveVnet()
 	SteamNetworkingMessage_t *in[64];
 	const int n = S.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_steam.msgs, kVnetChannel, in, 64);
 	for (int i = 0; i < n; i++) {
-		VnetDeliver(in[i]->m_identityPeer.GetSteamID64(), in[i]->m_pData, in[i]->m_cbSize);
+		const uint64 peer = in[i]->m_identityPeer.GetSteamID64();
+		if (!VoteRemoved(g_lobby, peer)) VnetDeliver(peer, in[i]->m_pData, in[i]->m_cbSize);
 		in[i]->Release();
 	}
 }
@@ -285,6 +287,7 @@ void SteamTick()
 		CheckRoomScenario();
 		CheckRoomSave();
 	}
+	SteamVoteTick();
 	static DWORD lastBeat = 0;
 	static uint64 beatLobby = 0;
 	if (g_lobby && (now - lastBeat > 30000 || beatLobby != g_lobby) && OwnLobby()) {

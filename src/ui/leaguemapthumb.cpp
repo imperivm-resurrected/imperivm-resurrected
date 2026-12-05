@@ -42,9 +42,15 @@ double StartInset(const std::string &type)
 // Inside a blob whose edge wobbles a little, so coasts look drawn and not stamped.
 bool In(const Blob &b, double u, double v, double wobble)
 {
-	const double du = u - b.u, dv = v - b.v, a = std::atan2(dv, du);
+	const double du = u - b.u, dv = v - b.v, d2 = du * du + dv * dv;
+	// The wobble moves the edge by at most 1.6 wobble of the radius: outside or inside that band the trigonometry can be skipped,
+	// which a thumbnail of hundreds of pixels needs (it took seconds and froze the room).
+	const double outer = b.r * (1 + 1.6 * wobble), inner = b.r * (1 - 1.6 * wobble);
+	if (d2 >= outer * outer) return false;
+	if (inner > 0 && d2 < inner * inner) return true;
+	const double a = std::atan2(dv, du);
 	const double r = b.r * (1 + wobble * std::sin(3 * a + b.u * 7) + wobble * 0.6 * std::sin(5 * a + b.v * 5));
-	return du * du + dv * dv < r * r;
+	return d2 < r * r;
 }
 
 bool InAny(const Blob *blobs, size_t n, double u, double v, double wobble)
@@ -68,11 +74,13 @@ double Across(double u, double v)
 
 bool IsWater(const std::string &type, double u, double v)
 {
-	if (type == "continent") return !In({0.5, 0.5, 0.43}, u, v, 0.08);
+	// The game's continents (RandomMap.pak: RandomMap/Continent) are all land, and its tournament map too.
+	if (type == "continent" || type == "tournament") return false;
 	if (type == "island") return !In({0.5, 0.5, 0.37}, u, v, 0.1);
 	if (type == "large_islands") {
-		const Blob islands[] = {{0.29, 0.71, 0.28}, {0.71, 0.29, 0.28}};
-		return !InAny(islands, 2, u, v, 0.1);
+		// Four big islands in the corners, with a channel between them: the shape of most of RandomMap/Large Islands.
+		const Blob islands[] = {{0.25, 0.75, 0.22}, {0.75, 0.25, 0.22}, {0.24, 0.24, 0.17}, {0.76, 0.76, 0.17}};
+		return !InAny(islands, 4, u, v, 0.1);
 	}
 	if (type == "small_islands") {
 		const Blob islands[] = {{0.22, 0.78, 0.15}, {0.78, 0.22, 0.15}, {0.73, 0.73, 0.1}, {0.27, 0.28, 0.1}, {0.5, 0.5, 0.08}};
@@ -84,7 +92,6 @@ bool IsWater(const std::string &type, double u, double v)
 		return x * x + y * y < 1 + 0.12 * std::sin(9 * Along(u, v) + 1);
 	}
 	if (type == "mountain_passes") return false;
-	if (type == "tournament") return In({0.5, 0.5, 0.1}, u, v, 0.06);
 	// Any other type, the plain random map among them: land crossed by two rivers.
 	return std::fabs(v - (0.5 + 0.05 * std::sin(7 * u + 0.4))) < 0.027 || std::fabs(u - (0.53 + 0.05 * std::sin(6 * v + 1.1))) < 0.023;
 }
@@ -107,6 +114,11 @@ uint32_t GroundAt(const std::string &type, double u, double v)
 	if (InAny(woods, 6, u, v, 0.15)) return kForest;
 	const Blob hills[] = {{0.55, 0.86, 0.055}, {0.45, 0.14, 0.055}, {0.86, 0.6, 0.04}, {0.14, 0.4, 0.04}};
 	if (InAny(hills, 4, u, v, 0.15)) return kHill;
+	// A continent's templates have short mountain ranges all over it.
+	if (type == "continent") {
+		const Blob ranges[] = {{0.5, 0.5, 0.07}, {0.3, 0.38, 0.05}, {0.7, 0.62, 0.05}, {0.62, 0.86, 0.04}, {0.38, 0.14, 0.04}};
+		if (InAny(ranges, 5, u, v, 0.25)) return kHill;
+	}
 	return kLand;
 }
 
@@ -216,8 +228,8 @@ std::vector<uint32_t> LeagueMapThumbPixels(const std::string &type, int px)
 		if (!out.empty()) return out;
 	}
 	out.resize(static_cast<size_t>(px) * px);
-	// Three by three samples a pixel: the edges come out smooth at any size.
-	const int n = 3;
+	// Three by three samples a pixel on a small one, two by two on a big one, whose pixels are already fine enough.
+	const int n = px > 128 ? 2 : 3;
 	for (int y = 0; y < px; y++) {
 		for (int x = 0; x < px; x++) {
 			unsigned r = 0, g = 0, b = 0;
@@ -238,7 +250,8 @@ std::vector<uint32_t> LeagueMapThumbPixels(const std::string &type, int px)
 
 void PaintLeagueMapThumb(ui::Painter &p, int x, int y, int size, const std::string &type)
 {
-	const int px = std::max(8, std::min(512, p.S(size)));
+	// At most 256 pixels a side, stretched for a bigger box: the room's big preview stays quick to draw.
+	const int px = std::max(8, std::min(256, p.S(size)));
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		auto it = g_cache.find({type, px});

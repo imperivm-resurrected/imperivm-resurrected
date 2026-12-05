@@ -373,8 +373,6 @@ void PaintEmpty(Painter &p)
 	p.Shape(cx - big / 2, top, big, big, InFlag, pal::edge);
 	p.Font(2);
 	p.Text(kPaneX, top + 80, kPaneW, 32, Tr("No objectives yet"), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	p.Font(0);
-	p.Text(kPaneX + 40, top + 116, kPaneW - 80, 48, Tr("When the mission gives you an objective, it shows here."), pal::textDim, DT_CENTER | DT_TOP | DT_WORDBREAK);
 }
 
 }

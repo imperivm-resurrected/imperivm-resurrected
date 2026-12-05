@@ -430,8 +430,7 @@ std::vector<Page> BuildPages(const Values &v)
 	{
 		Page page;
 		page.title = "Sound";
-		page.blurb = "Turn each kind of sound on or off and set its volume.";
-		page.leftW = 500;
+			page.leftW = 500;
 		// Below 1 nature sounds follow the effects volume.
 		Row nature = ToggleSlider(v, "Nature sounds", kNatureOn, kNatureVolume, 1, 100);
 		if (nature.value < 1) nature.value = std::max(1, Scroll(v, kEffectsVolume));

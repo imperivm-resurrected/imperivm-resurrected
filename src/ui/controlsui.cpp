@@ -1097,7 +1097,6 @@ void PaintHeader(Painter &p, const State &st, const Layout &l, int mx, int my)
 		searchX = right - 16 - searchW;
 		searchY = sl.margin;
 		PaintScreenTitle(p, sl, title, views, searchX - 16, mx, my);
-		PaintScreenInfo(p, sl, keyboard ? "Hover over a key to see what it does; click it to pin it." : "Click a key to change it; right-click it to remove it.");
 	}
 	else {
 		PaintWindowCard(p, kW, kH);

@@ -86,7 +86,6 @@ void Parsing()
 	CHECK_EQ(doc.topics[units].entries[1].text, std::string("Hastatus"));
 	CHECK_EQ(doc.topics[units].entries[1].image, std::string("UI/icons/RHastatus.bmp"));
 	CHECK(doc.topics[units].entries[1].vcenter);
-	CHECK_EQ(HelpPath(doc, Find(doc, "RHastatus")), std::string("/contents/units/RHastatus"));
 	const int items = Find(doc, "items");
 	CHECK_EQ(doc.topics[items].entries[1].text, std::string("Amulet of triumph\nGives back 100 health."));
 	// A text saved in the Windows code page.

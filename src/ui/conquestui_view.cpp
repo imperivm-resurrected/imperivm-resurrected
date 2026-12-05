@@ -250,19 +250,19 @@ void Render(Canvas &c, uint32_t *buf, int w, int h, const RECT &r, int pressActi
 bool Valid(const ConquestSnapshot &g, int index) { return index >= 0 && index < static_cast<int>(g.territories.size()); }
 
 struct Standing {
-	const char *line, *detail;
+	const char *line;
 	COLORREF color;
 };
 
 Standing Describe(const ConquestSnapshot &g, const ConquestTerritory &t)
 {
 	if (g.choosing) {
-		if (t.standing == kStandingOwned) return {"You can start here", "Press Select to begin your conquest here.", pal::text};
-		return {"You cannot start here", "Choose one of the territories marked as yours.", pal::textDim};
+		if (t.standing == kStandingOwned) return {"You can start here", pal::text};
+		return {"You cannot start here", pal::textDim};
 	}
-	if (t.standing == kStandingOwned) return {"Your territory", "It is already part of your empire.", pal::text};
-	if (t.standing == kStandingConquerable) return {"You can conquer it", "It borders your empire.", kConquerText};
-	return {"Out of reach", "Conquer a neighbouring territory first.", pal::textDim};
+	if (t.standing == kStandingOwned) return {"Your territory", pal::text};
+	if (t.standing == kStandingConquerable) return {"You can conquer it", kConquerText};
+	return {"Out of reach", pal::textDim};
 }
 
 RECT CropOf(const ConquestImage &m)
@@ -831,19 +831,6 @@ void PaintLegend(Painter &p, const Layout &L, const View &v)
 	}
 }
 
-void PaintHint(Painter &p, const Box &b, const View &v)
-{
-	if (b.h < 80 || b.w <= 2 * kCardPad) return;
-	const char *text = v.game.choosing ? "Click one of your territories on the map and press Select, or double-click it."
-									   : "Click a territory that borders yours and press Attack, or double-click it.";
-	p.Font(3);
-	const int textW = b.w - 2 * kCardPad, h = std::min(b.h, 46 + p.Measure(textW, text) + kCardPad);
-	PaintGlassCard(p, b.x, b.y, b.w, h);
-	PaintSectionLabel(p, b.x + kCardPad, b.y + kLabelY, textW, 18, "Next step");
-	p.Font(3);
-	p.TextWrapped(b.x + kCardPad, b.y + 46, textW, h - 46 - kCardPad / 2, text, pal::textDim);
-}
-
 void PaintTerritoryCard(Layer &l, const Box &b, const View &v)
 {
 	Painter &p = l.p;
@@ -869,9 +856,6 @@ void PaintTerritoryCard(Layer &l, const Box &b, const View &v)
 		l.images.push_back({ShieldArt(p.S(sx + kShieldW) - p.S(sx), p.S(sy + kShieldH) - p.S(sy), kShieldAhead), sx, sy, kShieldW, kShieldH, 255});
 		p.Font(2);
 		p.Text(tx, sy - 4, tw, 36, "Choose a territory", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Font(3);
-		p.TextWrapped(tx, sy + 38, tw, 52, g.choosing ? "Click a territory on the map to see where you can begin." : "Click a territory on the map to see it here.",
-			pal::textDim);
 		return;
 	}
 	const ConquestTerritory &t = g.territories[g.selected];
@@ -883,8 +867,6 @@ void PaintTerritoryCard(Layer &l, const Box &b, const View &v)
 	p.Diamond(tx + 6, sy + 45, 4, ToColorRef(g.colors[t.standing]));
 	p.Font(4);
 	p.Text(tx + 18, sy + 35, tw - 18, 20, s.line, s.color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	p.Font(3);
-	p.TextWrapped(tx, sy + 58, tw, b.Bottom() - 4 - (sy + 58), s.detail, pal::textDim);
 }
 
 void PaintDescription(Painter &p, const Box &b, const View &v, Painted &out)
@@ -964,17 +946,12 @@ void PaintButtons(Painter &p, const Layout &L, const View &v)
 	const ConquestSnapshot &g = v.game;
 	const bool choose = g.choosing || (g.select.visible && !g.start.visible);
 	const ConquestButton main = choose ? g.select : g.start;
-	p.Button(L.main.x, L.main.y, L.main.w, L.main.h, choose ? "Select" : "Attack", kActNative, choose ? kConquestSelect : kConquestStart, v.mouseX, v.mouseY,
-		main.enabled, true);
+	// Back in the header leaves: the main button takes the second row too, unless there is Save to put in it.
 	const Box &b = L.second;
-	if (g.save.visible) {
-		const int half = (b.w - 12) / 2;
-		p.Button(b.x, b.y, half, b.h, "Save", kActNative, kConquestSave, v.mouseX, v.mouseY, g.save.enabled);
-		PaintGhostButton(p, b.Right() - half, b.y, half, b.h, "Quit", kActNative, false, g.quit.enabled, v.mouseX, v.mouseY, kConquestQuit);
-	}
-	else {
-		PaintGhostButton(p, b.x, b.y, b.w, b.h, "Quit", kActNative, false, g.quit.enabled, v.mouseX, v.mouseY, kConquestQuit);
-	}
+	const int mainH = g.save.visible ? L.main.h : b.Bottom() - L.main.y;
+	p.Button(L.main.x, L.main.y, L.main.w, mainH, choose ? "Select" : "Attack", kActNative, choose ? kConquestSelect : kConquestStart, v.mouseX, v.mouseY,
+		main.enabled, true);
+	if (g.save.visible) p.Button(b.x, b.y, b.w, b.h, "Save", kActNative, kConquestSave, v.mouseX, v.mouseY, g.save.enabled);
 }
 
 void PaintVictory(Layer &l, const View &v)
@@ -1110,7 +1087,6 @@ void PaintWhole(PanelRender &r, const ScreenView &screen, const Layout &L, const
 	PaintPath(layer, L.path, v);
 	PaintMap(layer, r.canvas, L, v, crop, cost);
 	PaintLegend(p, L, v);
-	if (L.legendBeside) PaintHint(p, L.hint, v);
 	PaintTerritoryCard(layer, L.territory, v);
 	PaintDescription(p, L.desc, v, out);
 	PaintBonus(p, L.bonus, v);

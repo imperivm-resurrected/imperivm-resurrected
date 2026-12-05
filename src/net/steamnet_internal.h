@@ -137,6 +137,9 @@ std::string EncodeMods(const std::string &scenModId, int &optional);
 std::string OwnKey();
 std::string OwnHashKey();
 bool IsBanned(uint64 lobby, uint64 id);
+bool VoteRemoved(uint64 lobby, uint64 id);
+void RefreshVoteMatch();
+void VoteMatchStart(uint64 lobby, uint64 match);
 bool StaleLobby(uint64 id);
 OnlineLobby ReadLobby(uint64 id);
 struct PeerStatsState {

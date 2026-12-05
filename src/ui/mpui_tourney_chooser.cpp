@@ -314,9 +314,6 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		if (chosen.Known()) {
 			UseFace(p, BrandFace::UiStrong, 20);
 			p.Text(tx, listY + pad, tw, 28, LeagueMapText(chosen.name), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.Font(0);
-			p.TextWrapped(tx, listY + pad + 36, tw, size - 36,
-				Tr("The game makes a new map from this template for every game, with the size you choose. Nobody has to download anything."), pal::body);
 			const std::vector<std::string> sizes = TourneySizesFor(leagueTypes, chosen.name, u.cup.mode);
 			const int sy = listY + pad + size + 22;
 			PaintCaps(p, dx + pad, sy, dw - 2 * pad, 20, Tr("Size"), pal::caption);
@@ -329,10 +326,6 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 				if (sizes[i] == chosen.size) sel = static_cast<int>(i);
 			}
 			PaintSegments(p, dx + pad, sy + 28, std::min(dw - 2 * pad, 420), 42, labels, sel, args, mx, my);
-			p.Font(3);
-			p.TextWrapped(dx + pad, sy + 82, dw - 2 * pad, 44,
-				Tr(u.cup.mode == TourneyMode::Teams ? "Only the sizes the template has room for four players in." : "Only the sizes the template has room for two players in."),
-				pal::caption);
 		}
 	}
 	else {
@@ -382,10 +375,9 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		}
 		if (!s) {
 			p.Font(0);
-			std::string text = Tr("Choose a scenario from the list to see it here.");
-			if (u.chooserTab == 2) text += "\n\n" + Tr("Own maps are your scenarios that are not the game's own: made with the editor or downloaded. The cup uploads the one you choose, and the players download it when they check in.");
+			std::string text;
 			if (u.chooserTab == 2 && v.fromRules > 0) {
-				text += "\n\n" + TrFmt("%s scenarios of content packs that change the rules are not listed: they go with the cup's content.", {std::to_string(v.fromRules)});
+				text = TrFmt("%s scenarios of content packs that change the rules are not listed: they go with the cup's content.", {std::to_string(v.fromRules)});
 			}
 			p.TextWrapped(dx + pad, listY + pad, dw - 2 * pad, listH - 2 * pad, text, pal::textDim);
 		}
@@ -393,9 +385,7 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 			const bool large = !s->game && s->bytes > static_cast<uint64_t>(kTourneyScenarioMaxBytes);
 			const TourneyScenarioCheck fit = FitOf(*s, u.cup.mode);
 			usable = usable && !large && fit.Usable();
-			std::string note = s->game ? Tr("Every player has it as it is: nothing goes up or down.")
-				: large				  ? Tr("It is larger than 16 MB: the league does not keep files that large.")
-									  : Tr("It goes up to the league when you publish the cup, and each player downloads it on their own when they sign up or open the cup.");
+			std::string note = large ? Tr("It is larger than 16 MB: the league does not keep files that large.") : std::string();
 			// Whether it suits the cup goes first: it is what decides whether it can be chosen.
 			note = FitNote(fit, s->computers) + "\n" + note;
 			PaintScenarioCard(p, *s, dx, listYTop, dw, listHTop, {HumanBytes(s->bytes)}, note, large || !fit.Usable() ? pal::bad : pal::body, ScenarioSeat());

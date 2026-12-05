@@ -529,7 +529,6 @@ void PaintLeagueBadgeTip(Painter &p, int screenW, int screenH)
 	const int y = g_tip.y + h > screenH - 4 ? std::max(4, g_tip.y - h - 40) : g_tip.y;
 	p.Fill(x, y, w, h, pal::panel);
 	p.Frame(x, y, w, h, ink);
-	p.Fill(x, y, 3, h, ink);
 	p.Font(1);
 	p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
 	p.Font(3);
@@ -649,8 +648,7 @@ int PaintLeagueAccount(Painter &p, int x, int y, int w, const LeagueLinkActions 
 		else p.Text(x, cy, w, 26, "Unranked: you have not played ranked yet.", pal::textDim);
 		cy += 34;
 		p.Font(3);
-		cy += Wrapped(p, x, cy, w, "Your online games are reported to the league, which keeps the record of every game.", pal::caption) + 18;
-		if (actions.badge && me.loaded) cy += PaintBadgeChoice(p, x, cy, w, me.me, actions.badge, mx, my) + 12;
+			if (actions.badge && me.loaded) cy += PaintBadgeChoice(p, x, cy, w, me.me, actions.badge, mx, my) + 12;
 		error();
 		PaintGhostButton(p, x, cy, std::min(w, 200), 44, "Unlink", actions.unlink, false, true, mx, my);
 		cy += 44;
