@@ -260,6 +260,8 @@ bool SteamTakeWrongPassword();
 bool SteamTakeCreateFailed();
 // The local player's camera to the room's other members, with the match's clock: for the saved games and for the spectators.
 void SteamBroadcastCamera(int player, int x, int y, uint32_t clock);
+uint64_t SteamPovRoom(uint64_t &host);
+void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire);
 void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
 void SteamPublishSlots(const std::string &text);

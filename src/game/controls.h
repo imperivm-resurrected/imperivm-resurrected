@@ -37,6 +37,9 @@ bool ControlsEatChar(unsigned msg, unsigned wp);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
 bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom);
+uint16_t ControlsPovCommandAt(int x, int y);
+bool ControlsPovCommandRect(uint16_t command, int &left, int &top, int &right, int &bottom);
+std::string ControlsPovCommandName(uint16_t command);
 
 enum : unsigned char { kKeyCtrl = 1, kKeyShift = 2, kKeyAlt = 4 };
 

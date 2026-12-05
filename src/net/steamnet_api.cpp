@@ -916,6 +916,30 @@ void SteamBroadcastCamera(int player, int x, int y, uint32_t clock)
 	});
 }
 
+uint64_t SteamPovRoom(uint64_t &host)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	const OnlineLobby &info = g_room.info;
+	if (!g_room.id || !info.playing || info.spectate || !info.specLobby || info.startedMs <= 0) return 0;
+	for (const auto &member : g_room.members) {
+		if (member.owner) {
+			host = member.id;
+			return info.startedMs;
+		}
+	}
+	return 0;
+}
+
+void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire)
+{
+	if (!host || !SteamOnlineReady()) return;
+	Post([host, match, wire] {
+		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == host &&
+			Data(g_lobby, "t0ms") == std::to_string(match))
+			ShareSend(host, kShPov, wire.data(), wire.size());
+	});
+}
+
 std::vector<NetPeerStat> SteamNetStats()
 {
 	std::lock_guard<std::mutex> lock(g_peerStats.mx);

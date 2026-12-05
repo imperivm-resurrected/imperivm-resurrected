@@ -212,7 +212,8 @@ const int kShareChannel = 2;
 const int kShareChunk = 64 * 1024;
 
 enum : uint8_t { kShReq = 1, kShFile = 2, kShData = 3, kShModEnd = 4, kShDeny = 5, kShDone = 6, kShMapReq = 7, kShMapFile = 8, kShMapEnd = 9, kShCam = 10, kShSeat = 11, kShSwap = 12, kShProgress = 13, kShMapHave = 14, kShColor = 15 };
-static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShMapHave), "content messages out of their range");
+constexpr uint8_t kShPov = 16;
+static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShPov), "content messages out of their range");
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
 enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel };
