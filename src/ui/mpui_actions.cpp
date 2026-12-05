@@ -6,6 +6,7 @@
 
 #include "ui/textedit.h"
 #include "MinHook.h"
+#include "core/teamcolors.h"
 #include "core/log.h"
 #include "core/names.h"
 #include "game/mappreview.h"
@@ -359,6 +360,7 @@ void DoAction(int action, int arg)
 			}
 		}
 		else if (g_s.dropKind == kDropColor) {
+			if (arg < 0 || arg >= 12 || IsReservedPlayerColor(g_s.game.colors[arg])) break;
 			g_s.game.slots[idx & 7].color = arg;
 			Predict(kPredColor, idx & 7, arg);
 			GameRoomSetColor(idx & 7, arg);
