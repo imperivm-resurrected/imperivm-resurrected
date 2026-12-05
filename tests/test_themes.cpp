@@ -259,8 +259,6 @@ void TheRoomKeyIsTheGameplayKeyAlone()
 	CHECK(CompareRoomContent(f) == RoomContent::kSame);
 }
 
-}
-
 void NoThemeIsChosenUntilThePlayerChoosesOne()
 {
 	// Apply (ui/theme.cpp) takes the theme only from [Game] Theme of imperivm-mod.ini, which nothing writes but the options screen (optionsui.cpp
