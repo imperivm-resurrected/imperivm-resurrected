@@ -9,12 +9,11 @@
 #include <cstring>
 #include <vector>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
-
 #include "core/config.h"
 #include "core/log.h"
+#include "game/gamelayout.h"
 #include "game/mapfog.h"
+#include "game/gamehook.h"
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/ui.h"
@@ -51,8 +50,11 @@ struct FogCache {
 FogCache g_cache;
 bool g_overlayFromCache = false;
 
-template <typename T>
-T At(const void *p, size_t off) { return *reinterpret_cast<const T *>(static_cast<const char *>(p) + off); }
+// The index of the player among the game's 16, as the exploration reads it.
+unsigned IndexOfPlayer(const char *game, const char *player)
+{
+	return static_cast<unsigned>((player - layout::PlayerAt(game, 0)) / static_cast<ptrdiff_t>(layout::kPlayerSize));
+}
 
 void PixelToWorld(void *zoom, int px, int py, int *out)
 {
@@ -65,16 +67,50 @@ void PixelToWorld(void *zoom, int px, int py, int *out)
 	reinterpret_cast<ToMap_t>(vt[0x5c / 4])(base, nullptr, out, in);
 }
 
+unsigned short *RowPtr(char *bmp, int y)
+{
+	return reinterpret_cast<unsigned short *>(reinterpret_cast<PixelPtr_t>((*reinterpret_cast<void ***>(bmp))[0x10 / 4])(bmp, nullptr, 0, y));
+}
+
+// Runs work with a bitmap of the game locked. A fault inside is caught further up (SafeDarken and the others), so the lock is given
+// back in a __finally: the bitmap would stay locked for the rest of the game.
+template <class Work> auto WhileLocked(unsigned handle, const Work &work) -> decltype(work())
+{
+	decltype(work()) result{};
+	reinterpret_cast<MemLock_t>(addr::kMemLock)(handle);
+	__try {
+		result = work();
+	}
+	__finally {
+		reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(handle);
+	}
+	return result;
+}
+
+// What a pass of the fog over the zoom map reads before it locks the two bitmaps.
+struct FogPass {
+	void *zoom;
+	char *dst, *src;
+	int w, h;
+	void *exploration;
+	unsigned playerIndex;
+	unsigned char *viewer;
+	bool hasAllies;
+	unsigned short fogColor;
+};
+
+int DarkenLocked(const FogPass &pass);
+
 int Darken(void *zoom)
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
 	char *map = *reinterpret_cast<char **>(addr::kMap);
 	if (!game || !map) return -1;
-	char *player = At<char *>(game, 0x12c8);
+	char *player = layout::LocalPlayer(game);
 	char *vis = At<char *>(game, 0x44d4);
 	if (!player || !vis || At<int>(vis, 0xd4) == 0) return -1;
 	void *exploration = At<void *>(map, 0xb0);
-	const unsigned playerIndex = static_cast<unsigned>((player - game - 0x12cc) / 800);
+	const unsigned playerIndex = IndexOfPlayer(game, player);
 	if (!exploration || playerIndex > 7) return -1;
 	char *dst = At<char *>(zoom, 0x14), *src = At<char *>(zoom, 0x18);
 	if (!dst || !src) return -1;
@@ -89,11 +125,22 @@ int Darken(void *zoom)
 	const unsigned short fogColor = At<unsigned short>(zoom, 0x30);
 
 	const unsigned hd = At<unsigned>(dst, 4), hs = At<unsigned>(src, 4);
-	reinterpret_cast<MemLock_t>(addr::kMemLock)(hd);
-	reinterpret_cast<MemLock_t>(addr::kMemLock)(hs);
+	const FogPass pass = {zoom, dst, src, w, h, exploration, playerIndex, viewer, hasAllies, fogColor};
+	return WhileLocked(hd, [&] { return WhileLocked(hs, [&] { return DarkenLocked(pass); }); });
+}
+
+int DarkenLocked(const FogPass &pass)
+{
+	void *const zoom = pass.zoom;
+	char *const dst = pass.dst, *const src = pass.src;
+	const int w = pass.w, h = pass.h;
+	void *const exploration = pass.exploration;
+	const unsigned playerIndex = pass.playerIndex;
+	unsigned char *const viewer = pass.viewer;
+	const bool hasAllies = pass.hasAllies;
+	const unsigned short fogColor = pass.fogColor;
 	int asked = 0;
 	const int step = 8, gw = (w + step - 1) / step + 1, gh = (h + step - 1) / step + 1;
-	auto rowPtr = [](char *bmp, int y) { return reinterpret_cast<unsigned short *>(reinterpret_cast<PixelPtr_t>((*reinterpret_cast<void ***>(bmp))[0x10 / 4])(bmp, nullptr, 0, y)); };
 
 	static std::vector<unsigned char> explored, seen, nextExplored, nextSeen;
 	static DWORD gridTick = 0;
@@ -158,34 +205,43 @@ int Darken(void *zoom)
 		nextSlice = 0;
 	}
 	static std::vector<int> fogA, seenS, blurA, blurB;
+	// The source bitmap as the fog was last made from it.
+	static std::vector<unsigned short> srcUsed;
+	const auto srcChanged = [&] {
+		if (srcUsed.size() != static_cast<size_t>(w) * h) return true;
+		for (int y = 0; y < h; y++) {
+			const unsigned short *srow = RowPtr(src, y);
+			if (srow && memcmp(srow, &srcUsed[static_cast<size_t>(y) * w], static_cast<size_t>(w) * 2) != 0) return true;
+		}
+		return false;
+	};
 	bool gridsUpdated = false;
-	if (nextSlice == 0 || fogA.size() != explored.size()) {
+	// A full round of slices that found the same cells explored and in view, over the same source bitmap, gives the same fog: the
+	// picture is only made again when one of them changed (or the colour or the cache did, below).
+	if (fogA.size() != explored.size() || (nextSlice == 0 && (nextExplored != explored || nextSeen != seen || srcChanged()))) {
 		gridsUpdated = true;
 		explored = nextExplored;
 		seen = nextSeen;
-		const int radius = 2, taps = radius * 2 + 1;
-		auto soften = [&](const std::vector<unsigned char> &in, std::vector<int> &out) {
-			blurA.resize(in.size());
-			blurB.resize(in.size());
-			for (size_t i = 0; i < in.size(); i++) blurA[i] = in[i] ? 256 : 0;
-			for (int pass = 0; pass < 3; pass++) {
+			// One pass of 1-2-1 over cells of 8 px: an edge of about 12 px. Three passes of a five-cell box (about 48 px) blurred the
+			// fog over what the player had explored, and the players found the narrower one clearer.
+			auto soften = [&](const std::vector<unsigned char> &in, std::vector<int> &out) {
+				blurA.resize(in.size());
+				blurB.resize(in.size());
+				for (size_t i = 0; i < in.size(); i++) blurA[i] = in[i] ? 256 : 0;
 				for (int gy = 0; gy < gh; gy++) {
+					const size_t row = static_cast<size_t>(gy) * gw;
 					for (int gx = 0; gx < gw; gx++) {
-						int sum = 0;
-						for (int d = -radius; d <= radius; d++) sum += blurA[static_cast<size_t>(gy) * gw + std::max(0, std::min(gw - 1, gx + d))];
-						blurB[static_cast<size_t>(gy) * gw + gx] = sum / taps;
+						const int left = blurA[row + std::max(0, gx - 1)], right = blurA[row + std::min(gw - 1, gx + 1)];
+						blurB[row + gx] = (left + 2 * blurA[row + gx] + right) / 4;
 					}
 				}
 				for (int gy = 0; gy < gh; gy++) {
-					for (int gx = 0; gx < gw; gx++) {
-						int sum = 0;
-						for (int d = -radius; d <= radius; d++) sum += blurB[static_cast<size_t>(std::max(0, std::min(gh - 1, gy + d))) * gw + gx];
-						blurA[static_cast<size_t>(gy) * gw + gx] = sum / taps;
-					}
+					const size_t up = static_cast<size_t>(std::max(0, gy - 1)) * gw, row = static_cast<size_t>(gy) * gw;
+					const size_t down = static_cast<size_t>(std::min(gh - 1, gy + 1)) * gw;
+					for (int gx = 0; gx < gw; gx++) blurA[row + gx] = (blurB[up + gx] + 2 * blurB[row + gx] + blurB[down + gx]) / 4;
 				}
-			}
-			out = blurA;
-		};
+				out = blurA;
+			};
 		soften(explored, fogA);
 		for (int &a : fogA) a = std::max(0, std::min(256, a * 2 - 256));
 		soften(seen, seenS);
@@ -207,13 +263,15 @@ int Darken(void *zoom)
 	if (dirty) {
 		const size_t total = static_cast<size_t>(w) * h;
 		g_cache.next.resize(total);
+		srcUsed.resize(total);
 		for (int y = 0; y < h; y++) {
-			const unsigned short *srow = rowPtr(src, y);
+			const unsigned short *srow = RowPtr(src, y);
 			unsigned short *out = &g_cache.next[static_cast<size_t>(y) * w];
 			if (!srow) {
 				std::fill(out, out + w, fogColor);
 				continue;
 			}
+			std::copy(srow, srow + w, &srcUsed[static_cast<size_t>(y) * w]);
 			const int gy = y / step, fy = (y % step) * 256 / step;
 			for (int gx = 0; gx < gw - 1; gx++) {
 				const size_t idx = static_cast<size_t>(gy) * gw + gx;
@@ -248,8 +306,8 @@ int Darken(void *zoom)
 		}
 		const bool fromCache = g_overlayFromCache && sameBitmaps && g_cache.pixels.size() == total;
 		for (int y = 0; y < h; y++) {
-			unsigned short *drow = rowPtr(dst, y);
-			const unsigned short *srow = rowPtr(src, y);
+			unsigned short *drow = RowPtr(dst, y);
+			const unsigned short *srow = RowPtr(src, y);
 			if (!drow || !srow) continue;
 			const unsigned short *was = fromCache ? &g_cache.pixels[static_cast<size_t>(y) * w] : nullptr;
 			const unsigned short *fresh = &g_cache.next[static_cast<size_t>(y) * w];
@@ -266,8 +324,6 @@ int Darken(void *zoom)
 		g_cache.fogColor = fogColor;
 		g_cache.valid = true;
 	}
-	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(hs);
-	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(hd);
 	return asked;
 }
 
@@ -286,11 +342,6 @@ typedef void(__fastcall *FogOverlay_t)(void *self, void *edx, int x0, int y0, in
 FogOverlay_t g_origFogOverlay = nullptr;
 const int kFogOverlayColumns = 0x800;
 
-unsigned short *RowPtr(char *bmp, int y)
-{
-	return reinterpret_cast<unsigned short *>(reinterpret_cast<PixelPtr_t>((*reinterpret_cast<void ***>(bmp))[0x10 / 4])(bmp, nullptr, 0, y));
-}
-
 int FogWideColumns(void *zoom, int x0, int y0, int x1, int y1)
 {
 	char *dst = At<char *>(zoom, 0x14), *src = At<char *>(zoom, 0x18);
@@ -303,36 +354,37 @@ int FogWideColumns(void *zoom, int x0, int y0, int x1, int y1)
 	if (x0 > x1 || y0 > y1) return 0;
 	char *game = *reinterpret_cast<char **>(addr::kGame);
 	char *map = *reinterpret_cast<char **>(addr::kMap);
-	char *player = game ? At<char *>(game, 0x12c8) : nullptr;
+	char *player = game ? layout::LocalPlayer(game) : nullptr;
 	char *vis = game ? At<char *>(game, 0x44d4) : nullptr;
 	void *exploration = map ? At<void *>(map, 0xb0) : nullptr;
-	const unsigned playerIndex = player ? static_cast<unsigned>((player - game - 0x12cc) / 800) : 8;
+	const unsigned playerIndex = player ? IndexOfPlayer(game, player) : 8;
 	const bool fogOn = vis && At<int>(vis, 0xd4) != 0 && exploration && playerIndex <= 7;
 	const unsigned short fogColor = At<unsigned short>(zoom, 0x30);
 	const int step = 8, gw = (x1 - x0) / step + 1;
-	std::vector<unsigned char> fogged(static_cast<size_t>(gw), 0);
+	// Only the game thread draws the fog, on every refresh of a wide zoom map: the buffer keeps its memory between them.
+	static std::vector<unsigned char> fogged;
+	fogged.assign(static_cast<size_t>(gw), 0);
 	const unsigned hd = At<unsigned>(dst, 4), hs = At<unsigned>(src, 4);
-	reinterpret_cast<MemLock_t>(addr::kMemLock)(hd);
-	reinterpret_cast<MemLock_t>(addr::kMemLock)(hs);
-	for (int by = y0; by <= y1; by += step) {
-		const int py = std::min(y1, by + step / 2);
-		for (int gx = 0; gx < gw; gx++) {
-			fogged[gx] = 0;
-			if (!fogOn) continue;
-			int world[2] = {};
-			PixelToWorld(zoom, std::min(x1, x0 + gx * step + step / 2), py, world);
-			fogged[gx] = reinterpret_cast<IsExplored_t>(addr::kIsExplored)(exploration, nullptr, reinterpret_cast<unsigned *>(world), playerIndex) == 0;
+	const auto draw = [&] {
+		for (int by = y0; by <= y1; by += step) {
+			const int py = std::min(y1, by + step / 2);
+			for (int gx = 0; gx < gw; gx++) {
+				fogged[gx] = 0;
+				if (!fogOn) continue;
+				int world[2] = {};
+				PixelToWorld(zoom, std::min(x1, x0 + gx * step + step / 2), py, world);
+				fogged[gx] = reinterpret_cast<IsExplored_t>(addr::kIsExplored)(exploration, nullptr, reinterpret_cast<unsigned *>(world), playerIndex) == 0;
+			}
+			for (int y = by; y <= y1 && y < by + step; y++) {
+				unsigned short *drow = RowPtr(dst, y);
+				const unsigned short *srow = RowPtr(src, y);
+				if (!drow || !srow) continue;
+				for (int x = x0; x <= x1; x++) drow[x] = fogged[(x - x0) / step] ? fogColor : srow[x];
+			}
 		}
-		for (int y = by; y <= y1 && y < by + step; y++) {
-			unsigned short *drow = RowPtr(dst, y);
-			const unsigned short *srow = RowPtr(src, y);
-			if (!drow || !srow) continue;
-			for (int x = x0; x <= x1; x++) drow[x] = fogged[(x - x0) / step] ? fogColor : srow[x];
-		}
-	}
-	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(hs);
-	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(hd);
-	return gw;
+		return gw;
+	};
+	return WhileLocked(hd, [&] { return WhileLocked(hs, draw); });
 }
 
 int SafeFogWideColumns(void *zoom, int x0, int y0, int x1, int y1)
@@ -351,14 +403,13 @@ bool CopyCachedFog(void *zoom, int x0, int y0, int x1, int y1)
 	char *dst = At<char *>(zoom, 0x14), *src = At<char *>(zoom, 0x18);
 	if (!dst || src != g_cache.src || At<int>(dst, 8) != g_cache.w || At<int>(dst, 0xc) != g_cache.h || At<short>(dst, 0x10) != 16) return false;
 	if (x0 < 0 || y0 < 0 || x1 >= g_cache.w || y1 >= g_cache.h || x0 > x1 || y0 > y1) return false;
-	const unsigned hd = At<unsigned>(dst, 4);
-	reinterpret_cast<MemLock_t>(addr::kMemLock)(hd);
-	for (int y = y0; y <= y1; y++) {
-		unsigned short *drow = RowPtr(dst, y);
-		if (drow) memcpy(drow + x0, &g_cache.pixels[static_cast<size_t>(y) * g_cache.w + x0], static_cast<size_t>(x1 - x0 + 1) * 2);
-	}
-	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(hd);
-	return true;
+	return WhileLocked(At<unsigned>(dst, 4), [&] {
+		for (int y = y0; y <= y1; y++) {
+			unsigned short *drow = RowPtr(dst, y);
+			if (drow) memcpy(drow + x0, &g_cache.pixels[static_cast<size_t>(y) * g_cache.w + x0], static_cast<size_t>(x1 - x0 + 1) * 2);
+		}
+		return true;
+	});
 }
 
 bool SafeCopyCachedFog(void *zoom, int x0, int y0, int x1, int y1)
@@ -451,17 +502,17 @@ void *ForceRebuild(void *self)
 	}
 }
 
-}
-
 std::atomic<int> g_images{0};
 
-void InvalidateZoomWindow(void *zoom)
+void InvalidateZoomWindow()
 {
 	char *dlg = *reinterpret_cast<char **>(addr::kZoomDialog);
 	if (!dlg) return;
 	const int *vb = *reinterpret_cast<const int **>(dlg);
 	char *win = dlg + vb[2];
 	reinterpret_cast<void(__fastcall *)(void *, void *, int, int)>(addr::kInvalidateRect)(win, nullptr, 0, 1);
+}
+
 }
 
 void ZoomFogNoteImage() { g_images++; }
@@ -502,7 +553,7 @@ long long ZoomFogGameThreadTick()
 	ForceRebuild(g_zoomThis);
 	if (g_zoomThis) {
 		__try {
-			InvalidateZoomWindow(g_zoomThis);
+			InvalidateZoomWindow();
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER) {
 		}
@@ -518,12 +569,9 @@ long long ZoomFogGameThreadTick()
 void InstallZoomFog(bool knownExe)
 {
 	if (!knownExe) return;
-	const bool ok = HookCreate(reinterpret_cast<void *>(addr::kRebuild), reinterpret_cast<void *>(&HookRebuild), reinterpret_cast<void **>(&g_origRebuild)) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr::kRebuild)) == MH_OK;
-	const bool okCenter = HookCreate(reinterpret_cast<void *>(addr::kCenterOn), reinterpret_cast<void *>(&HookCenterOn), reinterpret_cast<void **>(&g_origCenterOn)) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr::kCenterOn)) == MH_OK;
-	const bool okWide = HookCreate(reinterpret_cast<void *>(addr::kZoomFogOverlay), reinterpret_cast<void *>(&HookFogOverlay), reinterpret_cast<void **>(&g_origFogOverlay)) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr::kZoomFogOverlay)) == MH_OK;
+	const bool ok = HookFunction(addr::kRebuild, &HookRebuild, &g_origRebuild);
+	const bool okCenter = HookFunction(addr::kCenterOn, &HookCenterOn, &g_origCenterOn);
+	const bool okWide = HookFunction(addr::kZoomFogOverlay, &HookFogOverlay, &g_origFogOverlay);
 	LogAt(okCenter ? kLogInfo : kLogError, "game", "camera: CenterOn protection without zoom map %s", okCenter ? "ready" : "NOT available");
 	LogAt(okWide ? kLogInfo : kLogError, "game", "zoom map: screens wider than 2048 px %s", okWide ? "protected" : "NOT protected");
 	LogAt(ok ? kLogInfo : kLogError, "game", "zoom map fog: %s", ok ? (GetConfig().zoomFog ? "ready" : "ready, turned off in the options") : "NOT available");
@@ -539,6 +587,24 @@ bool ZoomBitmapSize(int *width, int *height)
 		*width = At<int>(bitmap, 8);
 		*height = At<int>(bitmap, 0xc);
 		return *width > 0 && *height > 0 && *width < 16384 && *height < 16384;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+bool ZoomProjectedToPixel(int x, int y, int *pixel)
+{
+	void *zoom = g_zoomThis;
+	if (!zoom) return false;
+	__try {
+		const int *vbptr = At<const int *>(zoom, 0);
+		void *base = static_cast<char *>(zoom) + vbptr[3];
+		void **vt = *reinterpret_cast<void ***>(base);
+		// Slot 0x54 is the forward transform; 0x5c (PixelToWorld) is its inverse.
+		int projected[2] = {x, y};
+		reinterpret_cast<ToMap_t>(vt[0x54 / 4])(base, nullptr, pixel, projected);
+		return true;
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return false;

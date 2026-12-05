@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **Texts in a ruleset are switched in place**: `loc\<language>.loc.xml`, the `.xml`, `.txt` and `.ini` files of `local\<language>\` and `patches\currentlang\` no longer restart the game: between two matches the DLL makes the game read its table of texts again (`SetLanguage` clears it and loads `CurrentLang\game.loc.xml`, merged with the mounted `loc\` files) before it reads the commands, items and classes again. The splash screens (`splash.ini`, `endsplash1.ini`, `endsplash2.ini`) are read once, at start and exit, and keep the restart. The `blue` ruleset of the clash example changes the rollover text of the hastatus button. See [Rulesets](rulesets.md#switching-without-a-restart).

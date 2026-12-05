@@ -24,6 +24,7 @@
 #include "mods/mods.h"
 #include "mods/mappack.h"
 #include "mods/catalogfilter.h"
+#include "mods/folderswap.h"
 #include "mods/gbdownload.h"
 #include "mods/gbcache.h"
 #include "mods/gbref.h"
@@ -31,6 +32,8 @@
 #include "mods/looselayout.h"
 #include "i18n/tr.h"
 #include "core/uiport.h"
+#include "mods/modpaths.h"
+#include "mods/modtext.h"
 
 namespace {
 
@@ -65,32 +68,11 @@ std::string IniGet(const char *section, const char *key)
 	return buf;
 }
 
-void MakeDirs(const std::string &path)
-{
-	for (size_t i = 3; i <= path.size(); i++) {
-		if (i == path.size() || path[i] == '\\') {
-			CreateDirectoryA(path.substr(0, i).c_str(), nullptr);
-		}
-	}
-}
-
-bool IsDir(const std::string &p)
-{
-	DWORD a = GetFileAttributesA(p.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-bool IsFile(const std::string &p)
-{
-	DWORD a = GetFileAttributesA(p.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-std::string Lower(std::string s)
-{
-	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
-	return s;
-}
+using modpaths::IsDir;
+using modpaths::IsFile;
+using modpaths::MakeDirs;
+using modpaths::Timestamp;
+using modtext::Lower;
 
 std::wstring Wide(const std::string &s)
 {
@@ -142,15 +124,6 @@ void DeleteTree(const std::string &dir)
 	RemoveDirectoryA(dir.c_str());
 }
 
-std::string Timestamp()
-{
-	SYSTEMTIME t;
-	GetLocalTime(&t);
-	char buf[32];
-	sprintf_s(buf, "%04d%02d%02d-%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-	return buf;
-}
-
 std::string HashFile(const std::string &path, LPCWSTR alg)
 {
 	BCRYPT_ALG_HANDLE a = nullptr;
@@ -190,11 +163,19 @@ std::vector<CatalogEntry> g_catalog;
 bool g_catalogBusy = false;
 
 struct Job {
-	enum Kind { Entry, Archive, RoomPack } kind;
+	enum Kind { Entry, Archive, RoomPack, Bundle } kind;
 	CatalogEntry entry;
 	std::string text;
+	uint64_t id = 0;
+	// Queued by the room's downloads: a cancel of the room takes it out of the queue or stops it.
+	bool room = false;
 };
 std::deque<Job> g_jobs;
+// Under g_lock. One worker takes the jobs in order, so a job is over when the last one done has its id or a later one.
+uint64_t g_nextJobId = 0, g_doneJobId = 0, g_runningJobId = 0;
+bool g_runningRoomJob = false;
+// The GameBanana file of the bundle being installed now, under g_lock; 0 when none.
+uint64_t g_runningBundle = 0;
 std::condition_variable g_cv;
 bool g_workerStarted = false;
 
@@ -562,6 +543,13 @@ std::string GbFileVersion(const Json &file, const std::string &modVersion, size_
 void GbFillDetails(GbMod &r, const Json &p, bool sound)
 {
 	GbFillSummary(r, p, sound);
+	// The author is who the credits name, not who uploaded it, which may be someone sharing another's work.
+	const std::vector<std::string> credited = GbCreditedAuthors(p);
+	if (!credited.empty()) {
+		r.author.clear();
+		for (const std::string &name : credited) r.author += (r.author.empty() ? "" : ", ") + name;
+		r.entry.authors = credited;
+	}
 	r.summary = p.GetString("_sDescription");
 	r.descriptionHtml = p.GetString("_sText");
 	r.description = StripHtml(r.descriptionHtml);
@@ -621,8 +609,9 @@ std::string GbListSection(bool sound, std::vector<GbMod> &out, bool &net)
 	for (const GbMod &m : out) seen.insert(m.id);
 	for (int page = 1; page <= 40; page++) {
 		Json j;
+		// Without a sort, GameBanana's index leaves out the newest mods until it ranks them; the list is sorted here anyway.
 		const std::string url = std::string(GbApiBase()) + (sound ? "/Sound" : "/Mod") + "/Index?_nPerpage=50&_nPage=" + std::to_string(page) +
-			"&_aFilters%5BGeneric_Game%5D=" + GbGame();
+			"&_sSort=Generic_Newest&_aFilters%5BGeneric_Game%5D=" + GbGame();
 		bool usedNet = false;
 		const std::string err = HttpGetJsonCached(url, kListTtl, j, net, &usedNet);
 		if (usedNet) net = true;
@@ -695,7 +684,9 @@ void RefreshCatalogsNow()
 bool IsMarker(const std::string &name)
 {
 	static const char *kMarkers[] = {"mod.json", "packs", "local", "patches", "data", "scenarios", "adventures",
-		"conquests", "conquestmaps", "ui", "units", "sounds", "currentlang", "music", "movies"};
+		"conquests", "conquestmaps", "ui", "units", "sounds", "currentlang", "music", "movies",
+		// The game's art folders: a pack with only one of them (MAPOBJECTS/ZOOM16/...) is still a mod root, not a wrapper to step into.
+		"buildings", "mapobjects", "minimap", "outlines", "terrain", "visuals", "randommap", "fonts", "additionalart", "loc"};
 	const std::string n = Lower(name);
 	for (const char *m : kMarkers) {
 		if (n == m) return true;
@@ -1044,31 +1035,35 @@ bool AcceptMapOnlyPack(const std::string &root, std::string &why)
 	return true;
 }
 
-bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, const Json &sources, std::string &msg,
-	const std::function<bool(const std::string &, std::string &)> &accept = nullptr)
+typedef std::function<bool(const std::string &, std::string &)> AcceptPack;
+
+// Unpacks an archive into a new work folder (tmp), which the caller deletes. The error, or empty.
+std::string UnpackToWork(const std::string &archive, std::string &tmp)
 {
-	const std::string tmp = WorkDir() + "\\tmp-" + Timestamp();
+	tmp = WorkDir() + "\\tmp-" + Timestamp();
 	MakeDirs(tmp);
-	msg = Extract(archive, tmp, [](uint64_t done, uint64_t total) {
+	const std::string err = Extract(archive, tmp, [](uint64_t done, uint64_t total) {
 		SetUnpack(true, done, total);
 		return !g_cancel.load();
 	});
 	SetUnpack(false, 0, 0);
-	if (!msg.empty()) {
-		DeleteTree(tmp);
-		return false;
-	}
-	const std::string root = FindModRoot(tmp);
+	return err;
+}
+
+// Installs one content pack unpacked at root, inside a work folder that the caller deletes. A pack without mod.json is named after
+// the archive.
+// `later` (optional) is set when the pack goes in only when the game restarts, because it was in use.
+bool PlaceModRoot(const std::string &root, const std::string &archive, const CatalogEntry &info, const Json &sources, std::string &msg,
+	const AcceptPack &accept, bool *later = nullptr)
+{
 	std::string bad;
 	unsigned count = 0;
 	CheckFiles(root, "", bad, count);
 	if (count == 0) {
-		DeleteTree(tmp);
 		msg = "the file is empty";
 		return false;
 	}
 	if (!bad.empty()) {
-		DeleteTree(tmp);
 		msg = Tr("not installed: it contains a disallowed file (") + bad + ")";
 		return false;
 	}
@@ -1077,7 +1072,6 @@ bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, con
 	if (accept) {
 		std::string why;
 		if (!accept(root, why)) {
-			DeleteTree(tmp);
 			msg = why;
 			return false;
 		}
@@ -1119,7 +1113,6 @@ bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, con
 		if (!sameMod) continue;
 		if (info.aside) {
 			if (m.version == version && !info.otherCopy) {
-				DeleteTree(tmp);
 				msg = name + " " + version + Tr(" is already installed");
 				return true;
 			}
@@ -1138,31 +1131,30 @@ bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, con
 		}
 	}
 	const std::string target = ModsDir() + "\\" + folder;
+	const bool replacing = IsDir(target);
+	const std::string backup = WorkDir() + "\\backup\\" + folder + "-" + Timestamp();
+	if (replacing) MakeDirs(WorkDir() + "\\backup");
+	unsigned long error = 0;
+	const FolderSwap swap = SwapInFolder(root, target, backup, error);
 	bool pending = false;
-	if (IsDir(target)) {
-		const std::string backup = WorkDir() + "\\backup\\" + folder + "-" + Timestamp();
-		MakeDirs(WorkDir() + "\\backup");
-		if (!MoveFileExA(target.c_str(), backup.c_str(), 0)) {
-			const std::string pend = WorkDir() + "\\pending\\" + folder;
-			MakeDirs(WorkDir() + "\\pending");
-			DeleteTree(pend);
-			if (!MoveFileExA(root.c_str(), pend.c_str(), 0)) {
-				DeleteTree(tmp);
-				msg = Tr("could not prepare the update for ") + name;
-				return false;
-			}
-			pending = true;
+	if (swap == FolderSwap::kTargetBusy) {
+		const std::string pend = WorkDir() + "\\pending\\" + folder;
+		MakeDirs(WorkDir() + "\\pending");
+		DeleteTree(pend);
+		if (!MoveFileExA(root.c_str(), pend.c_str(), 0)) {
+			msg = Tr("could not prepare the update for ") + name;
+			return false;
 		}
-		else {
-			LogI("download", "previous version of %s saved in %s", folder.c_str(), backup.c_str());
-		}
+		pending = true;
 	}
-	if (!pending && !MoveFileExA(root.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED)) {
-		DeleteTree(tmp);
-		msg = Tr("could not copy to the content folder (error ") + std::to_string(GetLastError()) + ")";
+	else if (swap != FolderSwap::kMoved) {
+		if (swap == FolderSwap::kStranded) LogW("download", "could not put back the previous version of %s: it is in %s", folder.c_str(), backup.c_str());
+		msg = Tr("could not copy to the content folder (error ") + std::to_string(error) + ")";
 		return false;
 	}
-	DeleteTree(tmp);
+	else if (replacing) {
+		LogI("download", "previous version of %s saved in %s", folder.c_str(), backup.c_str());
+	}
 	ModsCancelUninstall(folder);
 	SaveInstalledSource(folder, info);
 	ModsScan();
@@ -1171,7 +1163,90 @@ bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, con
 	for (const std::string &f : ModsMountedProfile().mods) inUse = inUse || _stricmp(f.c_str(), folder.c_str()) == 0;
 	inUse = inUse && !ModsLoadsWithoutRestart(folder);
 	msg = pending ? TrFmt("%s downloaded (applied on restart)", {label}) : inUse ? TrFmt("%s installed (applied on restart)", {label}) : TrFmt("%s installed", {label});
+	if (later) *later = pending || inUse;
 	return true;
+}
+
+bool InstallArchiveNow(const std::string &archive, const CatalogEntry &info, const Json &sources, std::string &msg, const AcceptPack &accept = nullptr)
+{
+	std::string tmp;
+	msg = UnpackToWork(archive, tmp);
+	const bool ok = msg.empty() && PlaceModRoot(FindModRoot(tmp), archive, info, sources, msg, accept);
+	DeleteTree(tmp);
+	return ok;
+}
+
+// The content packs of a bundle: the folders with a mod.json under the archive's wrapping folders.
+std::vector<std::string> BundleRoots(const std::string &tmp)
+{
+	const std::string dir = FindModRoot(tmp);
+	if (GetFileAttributesA((dir + "\\mod.json").c_str()) != INVALID_FILE_ATTRIBUTES) return {dir};
+	std::vector<std::string> roots;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) return roots;
+	do {
+		const std::string n = fd.cFileName;
+		if (n == "." || n == ".." || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+		if (GetFileAttributesA((dir + "\\" + n + "\\mod.json").c_str()) != INVALID_FILE_ATTRIBUTES) roots.push_back(dir + "\\" + n);
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	// The data packs go first: an adventure installed without the classes it needs would start broken if a later one failed.
+	const auto data = [](const std::string &p) { return p.size() > 5 && _stricmp(p.c_str() + p.size() - 5, "-data") == 0; };
+	std::sort(roots.begin(), roots.end(), [&](const std::string &a, const std::string &b) { return data(a) != data(b) ? data(a) : a < b; });
+	return roots;
+}
+
+// A bundle (an official campaign) is one archive with several content packs, each installed as its own pack by its mod.json id. They
+// are not GameBanana packs of their own: the bundle's page and file are kept by whoever asked for it.
+bool PlaceBundle(const std::vector<std::string> &roots, const std::string &archive, const CatalogEntry &info, const std::string &label, std::string &msg)
+{
+	if (roots.empty()) {
+		msg = "the file has no content packs";
+		return false;
+	}
+	CatalogEntry one;
+	one.version = info.version;
+	one.authors = info.authors;
+	bool later = false;
+	for (const std::string &root : roots) {
+		std::string part;
+		bool partLater = false;
+		if (!PlaceModRoot(root, archive, one, Json(), part, nullptr, &partLater)) {
+			msg = part;
+			return false;
+		}
+		later = later || partLater;
+		LogI("download", "bundle %s: %s", label.c_str(), TrSource(part).c_str());
+	}
+	msg = later ? TrFmt("%s downloaded (applied on restart)", {label}) : TrFmt("%s installed", {label});
+	return true;
+}
+
+bool InstallBundleNow(const std::string &archive, const CatalogEntry &info, std::string &msg)
+{
+	std::string tmp;
+	msg = UnpackToWork(archive, tmp);
+	const bool ok = msg.empty() && PlaceBundle(BundleRoots(tmp), archive, info, info.name, msg);
+	DeleteTree(tmp);
+	return ok;
+}
+
+// An archive the player picked: several content packs with their mod.json are installed each on its own (an official campaign
+// downloaded by hand); anything else as one pack.
+bool InstallPickedNow(const std::string &archive, std::string &msg)
+{
+	std::string tmp;
+	msg = UnpackToWork(archive, tmp);
+	bool ok = false;
+	if (msg.empty()) {
+		const std::vector<std::string> roots = BundleRoots(tmp);
+		std::string base = archive.substr(archive.find_last_of('\\') + 1);
+		base = base.substr(0, base.find_last_of('.'));
+		ok = roots.size() > 1 ? PlaceBundle(roots, archive, CatalogEntry(), base, msg) : PlaceModRoot(FindModRoot(tmp), archive, CatalogEntry(), Json(), msg, nullptr);
+	}
+	DeleteTree(tmp);
+	return ok;
 }
 
 std::string DownloadToTemp(const std::string &url, uint64_t expectedBytes, const std::string &nameHint, bool allowOtherServers, std::string &file,
@@ -1189,20 +1264,24 @@ std::string DownloadToTemp(const std::string &url, uint64_t expectedBytes, const
 	return DownloadFile(url, expectedBytes, file, GameDir() + "\\imperivm-resurrected\\_cache", allowOtherServers, hooks, usedOtherServers);
 }
 
-void RunInstall(const CatalogEntry &e, const Json &sources)
+void RunInstall(const CatalogEntry &e, const Json &sources, bool bundle = false)
 {
 	std::string file;
 	bool usedOtherServers = false;
 	std::string err = DownloadToTemp(e.url, e.bytes, e.name.empty() ? "mod" : e.name, true, file, usedOtherServers);
-	if (err.empty() && usedOtherServers && !e.md5.empty() && HashFile(file, BCRYPT_MD5_ALGORITHM) != e.md5) {
-		LogW("download", "gamebanana: the MD5 hash does not match after changing server; downloading again from the assigned server only");
-		DeleteFileA(file.c_str());
-		err = DownloadToTemp(e.url, e.bytes, e.name.empty() ? "mod" : e.name, false, file, usedOtherServers);
+	bool md5Matched = false;
+	if (err.empty() && usedOtherServers && !e.md5.empty()) {
+		md5Matched = HashFile(file, BCRYPT_MD5_ALGORITHM) == e.md5;
+		if (!md5Matched) {
+			LogW("download", "gamebanana: the MD5 hash does not match after changing server; downloading again from the assigned server only");
+			DeleteFileA(file.c_str());
+			err = DownloadToTemp(e.url, e.bytes, e.name.empty() ? "mod" : e.name, false, file, usedOtherServers);
+		}
 	}
 	if (err.empty() && !e.sha256.empty() && HashFile(file, BCRYPT_SHA256_ALGORITHM) != e.sha256) {
 		err = "the SHA-256 hash does not match the catalog's (file tampered with or damaged)";
 	}
-	if (err.empty() && !e.md5.empty() && HashFile(file, BCRYPT_MD5_ALGORITHM) != e.md5) {
+	if (err.empty() && !md5Matched && !e.md5.empty() && HashFile(file, BCRYPT_MD5_ALGORITHM) != e.md5) {
 		err = "the MD5 hash does not match (damaged file)";
 	}
 	if (!err.empty()) {
@@ -1211,7 +1290,7 @@ void RunInstall(const CatalogEntry &e, const Json &sources)
 		return;
 	}
 	std::string msg;
-	const bool ok = InstallArchiveNow(file, e, sources, msg);
+	const bool ok = bundle ? InstallBundleNow(file, e, msg) : InstallArchiveNow(file, e, sources, msg);
 	DeleteFileA(file.c_str());
 	Finish(ok, ok ? msg : Tr("Could not install ") + (e.name.empty() ? e.url : e.name) + ": " + msg);
 }
@@ -1230,11 +1309,14 @@ void Worker()
 			g_status.unpacking = false;
 			g_status.unpacked = g_status.unpackTotal = 0;
 			g_status.queued = static_cast<int>(g_jobs.size());
+			g_runningBundle = job.kind == Job::Bundle ? job.entry.fileId : 0;
+			g_runningJobId = job.id;
+			g_runningRoomJob = job.room;
+			g_cancel = false;
 			g_status.what = job.kind != Job::Archive
 				? job.entry.name + (job.entry.version.empty() || job.entry.name.find(job.entry.version) != std::string::npos ? "" : " " + job.entry.version)
 				: job.text;
 		}
-		g_cancel = false;
 		LogI("download", "starting %s", g_status.what.c_str());
 		if (job.kind == Job::Entry) {
 			Json sources = Json::MakeObject();
@@ -1247,6 +1329,9 @@ void Worker()
 			}
 			RunInstall(job.entry, sources);
 		}
+		else if (job.kind == Job::Bundle) {
+			RunInstall(job.entry, Json(), true);
+		}
 		else if (job.kind == Job::RoomPack) {
 			Json sources = Json::MakeObject();
 			GbKeyToJson(sources, job.entry.gbId);
@@ -1258,25 +1343,37 @@ void Worker()
 		}
 		else if (job.kind == Job::Archive) {
 			std::string msg;
-			const bool ok = InstallArchiveNow(job.text, CatalogEntry(), Json(), msg);
+			const bool ok = InstallPickedNow(job.text, msg);
 			Finish(ok, ok ? msg : Tr("Could not install ") + job.text + ": " + msg);
 		}
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_status.active = false;
+		g_runningBundle = 0;
+		g_doneJobId = job.id;
+		g_runningJobId = 0;
+		g_runningRoomJob = false;
 		g_status.queued = static_cast<int>(g_jobs.size());
 	}
 }
 
-void Enqueue(const Job &job)
+// Under g_lock.
+uint64_t EnqueueLocked(Job job)
 {
-	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_workerStarted) {
 		g_workerStarted = true;
 		SafeThread(Worker).detach();
 	}
+	job.id = ++g_nextJobId;
 	g_jobs.push_back(job);
 	g_status.queued = static_cast<int>(g_jobs.size());
 	g_cv.notify_one();
+	return job.id;
+}
+
+uint64_t Enqueue(const Job &job)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return EnqueueLocked(job);
 }
 
 }
@@ -1359,6 +1456,32 @@ void DlInstallEntry(const CatalogEntry &e)
 	Enqueue(j);
 }
 
+void DlInstallBundle(const CatalogEntry &e)
+{
+	if (DlBundleQueued(e.fileId)) {
+		LogI("download", "%s is already on its way", e.name.c_str());
+		return;
+	}
+	Job j{Job::Bundle, e, ""};
+	Enqueue(j);
+}
+
+bool DlBundleQueued(uint64_t fileId)
+{
+	if (!fileId) return false;
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (g_runningBundle == fileId) return true;
+	for (const Job &j : g_jobs) {
+		if (j.kind == Job::Bundle && j.entry.fileId == fileId) return true;
+	}
+	return false;
+}
+
+bool DlPendingFor(const std::string &folder)
+{
+	return !folder.empty() && IsDir(WorkDir() + "\\pending\\" + folder);
+}
+
 void DlInstallArchive(const std::string &path)
 {
 	Job j{Job::Archive, CatalogEntry(), path};
@@ -1410,15 +1533,24 @@ void DlApplyPendingInstalls()
 		std::string n = fd.cFileName;
 		if (n == "." || n == ".." || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
 		const std::string target = ModsDir() + "\\" + n;
+		std::string backup;
 		if (IsDir(target)) {
 			MakeDirs(WorkDir() + "\\backup");
-			MoveFileExA(target.c_str(), (WorkDir() + "\\backup\\" + n + "-" + Timestamp()).c_str(), 0);
+			backup = WorkDir() + "\\backup\\" + n + "-" + Timestamp();
+			if (!MoveFileExA(target.c_str(), backup.c_str(), 0)) {
+				LogW("download", "could not apply the pending update of %s: the installed copy is in use (error %lu); kept it", n.c_str(),
+					GetLastError());
+				continue;
+			}
 		}
 		if (MoveFileExA((pendDir + "\\" + n).c_str(), target.c_str(), 0)) {
 			LogI("download", "applied the pending update of %s", n.c_str());
+			continue;
 		}
-		else {
-			LogW("download", "could not apply the pending update of %s (error %lu)", n.c_str(), GetLastError());
+		LogW("download", "could not apply the pending update of %s (error %lu)", n.c_str(), GetLastError());
+		// Without the old copy back, ModsPruneMissing would drop the pack from every profile at this start.
+		if (!backup.empty() && !MoveFileExA(backup.c_str(), target.c_str(), 0)) {
+			LogE("download", "could not restore %s from %s (error %lu)", n.c_str(), backup.c_str(), GetLastError());
 		}
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
@@ -1652,8 +1784,8 @@ void ImageWorker()
 			LogI("download", "images of GameBanana: %d from the disk, %d downloaded", fromDisk.load(), fromNet.load());
 		}
 		if (!img) {
-			static int logged = 0;
-			if (logged++ < 3) LogW("download", "gamebanana: could not show the image %s", url.c_str());
+			static std::atomic<int> failsLogged{0};
+			if (failsLogged++ < 3) LogW("download", "gamebanana: could not show the image %s", url.c_str());
 			img = std::make_shared<GbImage>();
 		}
 		std::lock_guard<std::mutex> lock(g_ioLock);
@@ -1982,18 +2114,31 @@ std::shared_ptr<const GbMod> GbInfo(uint64_t id)
 namespace {
 std::mutex g_roomLock;
 RoomModStatus g_room;
-std::atomic<bool> g_roomCancel{false};
+// Each request of the room's mods has its own number: a thread of an older request (still in a network call when it was cancelled or
+// replaced) sees it changed, stops and leaves g_room alone.
+std::atomic<unsigned> g_roomGen{0};
+
+bool RoomStale(unsigned gen)
+{
+	return g_roomGen.load() != gen;
+}
 
 bool IsRoomVersion(const ModInfo &m, const RoomModRequest &r)
 {
 	return ((r.gbId && m.gbId == r.gbId) || _stricmp(m.id.c_str(), r.id.c_str()) == 0) && m.version == r.version;
 }
 
+bool IsExactFile(const ModInfo &m, const RoomModRequest &r)
+{
+	return r.gbId && r.gbFile && m.gbId == r.gbId && DlInstalledGbFile(m) == r.gbFile;
+}
+
 bool FindInstalledCopy(const RoomModRequest &r, std::string &folder, const std::set<std::string> &skip = {})
 {
 	for (const ModInfo &m : ModsList()) {
-		if (IsRoomVersion(m, r) && !skip.count(m.folder) && ModsCompareRoomCopy(m, r.copyKey) != RoomCopy::kOther &&
-			ModsCompareRoomLayer(m, r.layer, r.layerKey) != RoomCopy::kOther) {
+		const bool same = r.exactFile ? IsExactFile(m, r)
+			: IsRoomVersion(m, r) && ModsCompareRoomCopy(m, r.copyKey) != RoomCopy::kOther && ModsCompareRoomLayer(m, r.layer, r.layerKey) != RoomCopy::kOther;
+		if (same && !skip.count(m.folder)) {
 			folder = m.folder;
 			return true;
 		}
@@ -2001,36 +2146,43 @@ bool FindInstalledCopy(const RoomModRequest &r, std::string &folder, const std::
 	return false;
 }
 
-void RoomFail(const std::string &id, const std::string &why)
+void RoomFail(unsigned gen, const std::string &id, const std::string &why)
 {
-	LogW("content-share", "room mods: %s could not be downloaded from GameBanana (%s); it will be requested from the host", id.c_str(), why.c_str());
 	std::lock_guard<std::mutex> lock(g_roomLock);
+	if (RoomStale(gen)) return;
+	LogW("content-share", "room mods: %s could not be downloaded from GameBanana (%s); it will be requested from the host", id.c_str(), why.c_str());
 	g_room.failed.push_back(id);
 	g_room.note = why;
 }
 
-void RoomModsThread(std::vector<RoomModRequest> reqs)
+void RoomInstalled(unsigned gen, const std::string &id, const std::string &folder)
+{
+	std::lock_guard<std::mutex> lock(g_roomLock);
+	if (!RoomStale(gen)) g_room.installed[id] = folder;
+}
+
+void RoomModsThread(unsigned gen, std::vector<RoomModRequest> reqs)
 {
 	uint64_t doneBytes = 0;
-	for (size_t i = 0; i < reqs.size() && !g_roomCancel; i++) {
+	for (size_t i = 0; i < reqs.size() && !RoomStale(gen); i++) {
 		const RoomModRequest &r = reqs[i];
 		{
 			std::lock_guard<std::mutex> lock(g_roomLock);
+			if (RoomStale(gen)) break;
 			g_room.index = static_cast<int>(i) + 1;
 			g_room.what = r.id;
 		}
 		std::string folder;
 		if (FindInstalledCopy(r, folder)) {
-			std::lock_guard<std::mutex> lock(g_roomLock);
-			g_room.installed[r.id] = folder;
+			RoomInstalled(gen, r.id, folder);
 			continue;
 		}
 		std::set<std::string> otherCopies;
 		for (const ModInfo &m : ModsList()) {
-			if (IsRoomVersion(m, r)) otherCopies.insert(m.folder);
+			if (r.exactFile ? r.gbId && m.gbId == r.gbId : IsRoomVersion(m, r)) otherCopies.insert(m.folder);
 		}
 		if (!r.gbId) {
-			RoomFail(r.id, "not installed from GameBanana");
+			RoomFail(gen, r.id, "not installed from GameBanana");
 			continue;
 		}
 		const GbFiles files = [&] {
@@ -2043,16 +2195,16 @@ void RoomModsThread(std::vector<RoomModRequest> reqs)
 			if (r.gbFile && f.id == r.gbFile) file = &f;
 		}
 		for (const GbFile &f : files.files) {
-			if (!file && CompareVersions(f.version, r.version) == 0) file = &f;
+			if (!file && !r.exactFile && CompareVersions(f.version, r.version) == 0) file = &f;
 		}
 		if (!file) {
-			RoomFail(r.id, !files.error.empty() ? files.error : "GameBanana does not have version " + r.version);
+			RoomFail(gen, r.id, !files.error.empty() ? files.error : r.exactFile ? std::string(kRoomModFileGone) : "GameBanana does not have version " + r.version);
 			continue;
 		}
 		bool haveThatFile = false;
-		for (const ModInfo &m : ModsList()) haveThatFile = haveThatFile || (otherCopies.count(m.folder) && DlInstalledGbFile(m) == file->id);
+		for (const ModInfo &m : ModsList()) haveThatFile = haveThatFile || (!r.exactFile && otherCopies.count(m.folder) && DlInstalledGbFile(m) == file->id);
 		if (haveThatFile) {
-			RoomFail(r.id, "the file of GameBanana is the copy already installed, not the host's");
+			RoomFail(gen, r.id, "the file of GameBanana is the copy already installed, not the host's");
 			continue;
 		}
 		GbMod mod;
@@ -2062,64 +2214,69 @@ void RoomModsThread(std::vector<RoomModRequest> reqs)
 		e.gbId = r.gbId;
 		e.id = r.id;
 		if (e.name.empty()) e.name = r.id;
-		e.version = r.version;
+		e.version = r.exactFile && !file->version.empty() ? file->version : r.version;
 		e.bytes = file->bytes;
 		e.url = "https://gamebanana.com/dl/" + std::to_string(file->id);
 		e.md5 = file->md5;
 		e.fileId = file->id;
 		e.fileDate = file->date;
 		e.aside = true;
-		e.otherCopy = !otherCopies.empty();
+		// An exact file always goes in a folder of its own: a copy by hand with the same id and version is not that file.
+		e.otherCopy = r.exactFile || !otherCopies.empty();
 		const uint64_t bytes = file->bytes;
-		uint64_t before;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			before = g_status.finished;
-		}
 		LogI("content-share", "room mods: %s %s is downloaded from GameBanana (%.1f MB)", e.name.c_str(), r.version.c_str(), bytes / 1048576.0);
-		DlInstallEntry(e);
+		uint64_t job = 0;
+		{
+			Job j{Job::Entry, e, ""};
+			j.room = true;
+			// Checked under the queue's lock: RoomModsCancel changes the number before it empties the queue under that lock, so a
+			// cancel during the network calls above leaves nothing queued for a room left behind.
+			std::lock_guard<std::mutex> lock(g_lock);
+			if (!RoomStale(gen)) job = EnqueueLocked(j);
+		}
+		if (!job) break;
 		const DWORD t0 = GetTickCount();
 		for (;;) {
 			Sleep(120);
 			bool finished;
 			{
+				// The queue is shared with the player's own installs: only this job's end and progress count.
 				std::lock_guard<std::mutex> lock(g_lock);
-				finished = g_status.finished > before;
+				finished = g_doneJobId >= job;
+				const bool running = g_runningJobId == job;
 				std::lock_guard<std::mutex> lock2(g_roomLock);
-				g_room.got = doneBytes + g_status.done;
-				g_room.total = std::max(doneBytes + (g_status.total ? g_status.total : bytes), g_room.got);
-				g_room.unpacking = g_status.unpacking;
-				g_room.unpacked = g_status.unpacked;
-				g_room.unpackTotal = g_status.unpackTotal;
+				if (RoomStale(gen)) break;
+				g_room.got = doneBytes + (running ? g_status.done : 0);
+				g_room.total = std::max(doneBytes + (running && g_status.total ? g_status.total : bytes), g_room.got);
+				g_room.unpacking = running && g_status.unpacking;
+				g_room.unpacked = running ? g_status.unpacked : 0;
+				g_room.unpackTotal = running ? g_status.unpackTotal : 0;
 			}
-			if (finished || g_roomCancel || GetTickCount() - t0 > 20 * 60 * 1000) break;
+			if (finished || RoomStale(gen) || GetTickCount() - t0 > 20 * 60 * 1000) break;
 		}
 		doneBytes += bytes;
-		if (g_roomCancel) break;
-		if (FindInstalledCopy(r, folder, otherCopies)) {
-			std::lock_guard<std::mutex> lock(g_roomLock);
-			g_room.installed[r.id] = folder;
-		}
-		else {
-			RoomFail(r.id, "installation failed for version " + r.version);
-		}
+		if (RoomStale(gen)) break;
+		if (FindInstalledCopy(r, folder, otherCopies)) RoomInstalled(gen, r.id, folder);
+		else RoomFail(gen, r.id, "installation failed for version " + r.version);
 	}
 	std::lock_guard<std::mutex> lock(g_roomLock);
+	if (RoomStale(gen)) return;
 	g_room.active = false;
-	g_room.done = !g_roomCancel;
+	g_room.done = true;
 }
 }
 
 void RoomModsFromGb(const std::vector<RoomModRequest> &mods)
 {
-	g_roomCancel = false;
+	unsigned gen;
 	{
 		std::lock_guard<std::mutex> lock(g_roomLock);
+		gen = ++g_roomGen;
 		g_room = RoomModStatus();
 		g_room.active = true;
 		g_room.count = static_cast<int>(mods.size());
 	}
-	SafeThread(RoomModsThread, mods).detach();
+	SafeThread(RoomModsThread, gen, mods).detach();
 }
 
 RoomModStatus RoomModsStatus()
@@ -2130,10 +2287,17 @@ RoomModStatus RoomModsStatus()
 
 void RoomModsCancel()
 {
-	g_roomCancel = true;
-	DlCancel();
-	std::lock_guard<std::mutex> lock(g_roomLock);
-	g_room.active = false;
+	{
+		std::lock_guard<std::mutex> lock(g_roomLock);
+		++g_roomGen;
+		g_room.active = false;
+	}
+	// Only the room's own downloads: an install the player started stays in the queue and goes on. Under the lock, so the worker cannot
+	// move on to the player's next job before the cancel lands.
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_jobs.erase(std::remove_if(g_jobs.begin(), g_jobs.end(), [](const Job &j) { return j.room; }), g_jobs.end());
+	g_status.queued = static_cast<int>(g_jobs.size());
+	if (g_runningRoomJob) g_cancel = true;
 }
 
 std::string DlHttpGet(const std::string &url, std::string *toMemory, const std::string &toFile)

@@ -100,31 +100,30 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 	double posX = 0.5, posTop = -1;
 	SpectatorBarPos(posX, posTop, 0);
 	EnsureFonts(s);
-	const COLORREF panel = pal::dialog, frameOuter = kGold, frameInner = pal::line;
-	const COLORREF btn = pal::rowHover, btnHot = RGB(92, 72, 48), strong = RGB(122, 82, 30), strongHot = RGB(150, 104, 40);
-	const COLORREF btnFrame = pal::edgeStrong, label = RGB(240, 226, 180), red = RGB(226, 70, 58);
+	const COLORREF panel = pal::panel, frameOuter = pal::hairline, frameInner = pal::lineStrong;
+	const COLORREF btn = pal::button, btnHot = pal::buttonHover, strong = pal::red, strongHot = pal::redPressed;
+	const COLORREF label = pal::body, red = pal::redText;
 	const float line = std::max(1.0f, s), rad = 2.0f * s;
 	const float pad = 12 * s, gap = 8 * s;
 	const float pillH = 32 * s;
 	const bool collapsed = st.collapsed;
 	const bool pinned = st.broadcast && st.atLive;
 	const unsigned shownCur = pinned ? st.total : st.cur;
-	const float barH = collapsed ? 40 * s : 58 * s;
-	const float barW = collapsed ? 150 * s : std::min(static_cast<float>(W) - 24, (st.broadcast ? 900.0f : 790.0f) * s);
-	float bx = posX * W - barW / 2, by = posTop >= 0 ? static_cast<float>(posTop * H) : static_cast<float>(topY);
-	bx = std::max(4.0f, std::min(static_cast<float>(W) - barW - 4, std::floor(bx)));
-	by = std::max(2.0f, std::min(static_cast<float>(H) - barH - 4, by));
+	const bool following = st.canFollow && st.follow >= 0;
+	const float barH = collapsed ? 34 * s : 58 * s;
+	const float barW = collapsed ? (following ? 188 : 172) * s : std::min(static_cast<float>(W) - 24, (st.broadcast ? 1150.0f : 880.0f) * s);
+	float bx = static_cast<float>(posX * W - barW / 2), by =posTop >= 0 ? static_cast<float>(posTop * H) : static_cast<float>(topY);
+	bx = std::max(0.0f, std::min(static_cast<float>(W) - barW, std::floor(bx)));
+	by = std::max(0.0f, std::min(static_cast<float>(H) - barH, by));
 	const float cy = by + barH / 2;
 
 	const float mx = static_cast<float>(mouse.x), my = static_cast<float>(mouse.y);
 	FillRound(buf, W, H, bx, by, barW, barH, rad, panel, 0.96f);
 	StrokeRound(buf, W, H, bx, by, barW, barH, rad, line, frameOuter, 1.0f);
-	StrokeRound(buf, W, H, bx + 3 * s, by + 3 * s, barW - 6 * s, barH - 6 * s, rad, line, frameInner, 1.0f);
 
 	auto button = [&](const RectF &r, bool isStrong, bool active, bool hot) {
 		const bool useStrong = isStrong || active;
 		FillRound(buf, W, H, r.x, r.y, r.w, r.h, rad, useStrong ? (hot ? strongHot : strong) : (hot ? btnHot : btn), 1.0f);
-		StrokeRound(buf, W, H, r.x, r.y, r.w, r.h, rad, line, btnFrame, 1.0f);
 	};
 	auto chevron = [&](float cx, float cyy, float hgt, int dir, COLORREF c) {
 		const float wd = hgt * 0.62f;
@@ -137,18 +136,50 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 	};
 
 	RectF rCollapse{bx + pad, cy - 13 * s, 26 * s, 26 * s};
-	RectF rBack, rPlay, rFwd, rSpeed, rUi, rLive, rCur, rTotal, rTrack;
+	RectF rBack, rPlay, rFwd, rSpeed, rUi, rLive, rFollow, rCur, rTotal, rTrack;
+	RectF rSpeeds[4];
+	// A slash over an icon: a thin quad of two triangles.
+	auto slash = [&](float x0, float y0, float x1, float y1, float th, COLORREF c) {
+		const float dx = x1 - x0, dy = y1 - y0, l = std::max(0.001f, std::sqrt(dx * dx + dy * dy)), nx = -dy / l * th / 2, ny = dx / l * th / 2;
+		FillTriangle(buf, W, H, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c, 1.0f);
+		FillTriangle(buf, W, H, x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c, 1.0f);
+	};
 	std::string tipFor;
 	std::vector<ControlKey> tipKeys;
 	float tipX = bx;
 
 	if (collapsed) {
-		rCollapse = {bx + pad, cy - 13 * s, barW - pad * 2, 26 * s};
-		const bool h = rCollapse.Has(mx, my);
-		button(rCollapse, false, false, h);
-		arrow(rCollapse.x + 16 * s, cy, 12 * s, false, label);
-		DrawLabel(buf, W, H, ClockText(shownCur), rCollapse.x + 30 * s, rCollapse.y, rCollapse.w - 36 * s, rCollapse.h, DT_LEFT, label, 1.0f);
+		// Play and pause on the left, the chevron that opens the bar on the right; the rest of the pill drags it.
+		// Over the progress line at its foot, the content, centred: the buttons as far from its top as from the line.
+		const float contentH = barH - 3 * s, mid = by + contentH / 2;
+		rPlay = {bx + 4 * s, by + 4 * s, 26 * s, contentH - 8 * s};
+		rCollapse = {bx + barW - 30 * s, by + 4 * s, 26 * s, contentH - 8 * s};
+		const bool h = rCollapse.Has(mx, my), hPlay = rPlay.Has(mx, my);
+		if (h) FillRound(buf, W, H, rCollapse.x, rCollapse.y, rCollapse.w, rCollapse.h, rad, btnHot, 1.0f);
+		if (hPlay) FillRound(buf, W, H, rPlay.x, rPlay.y, rPlay.w, rPlay.h, rad, btnHot, 1.0f);
+		{
+			const float px = rPlay.x + rPlay.w / 2;
+			const float py = rPlay.y + rPlay.h / 2;
+			if (st.paused) FillTriangle(buf, W, H, px - 4 * s, py - 6 * s, px - 4 * s, py + 6 * s, px + 6 * s, py, label, 1.0f);
+			else {
+				FillRound(buf, W, H, px - 4.75f * s, py - 6 * s, 3.5f * s, 12 * s, 1.0f * s, label, 1.0f);
+				FillRound(buf, W, H, px + 1.25f * s, py - 6 * s, 3.5f * s, 12 * s, 1.0f * s, label, 1.0f);
+			}
+		}
+		float x = rPlay.x + rPlay.w + 4 * s;
+		DrawLabel(buf, W, H, ClockText(shownCur), x, by, 42 * s, contentH, DT_RIGHT, pal::text, 1.0f);
+		x += 46 * s;
+		DrawLabel(buf, W, H, L"/ " + ClockText(st.total), x, by, 58 * s, contentH, DT_LEFT, pal::textDim, 1.0f);
+		arrow(rCollapse.x + rCollapse.w / 2, mid, 12 * s, false, label);
+		float rx = rCollapse.x - 6 * s;
+		if (following) FillDisc(buf, W, H, rx - 5 * s, mid, 5 * s, RGB((st.followRgb >> 16) & 0xff, (st.followRgb >> 8) & 0xff, st.followRgb & 0xff), 1.0f);
+		// The progress, a line along the pill's foot.
+		const double frac = st.total ? std::min(1.0, static_cast<double>(shownCur) / st.total) : 0.0;
+		const float lx = bx + rad, lw = barW - 2 * rad, ly = by + contentH;
+		FillRound(buf, W, H, lx, ly, lw, 2 * s, 1.0f * s, pal::bg, 1.0f);
+		if (frac > 0) FillRound(buf, W, H, lx, ly, std::max(2 * s, static_cast<float>(lw * frac)), 2 * s, 1.0f * s, pal::redText, 1.0f);
 		if (h) { tipFor = "Show the bar"; tipKeys = {ControlsModKey(kModKeySpecBar)}; tipX = rCollapse.x; }
+		else if (hPlay) { tipFor = st.paused ? "Resume" : "Pause"; tipKeys = {ControlsModKey(kModKeySpecPause)}; tipX = rPlay.x; }
 	}
 	else {
 		float x = rCollapse.x + rCollapse.w + gap;
@@ -163,9 +194,14 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 			rLive = {rx - 104 * s, cy - pillH / 2, 104 * s, pillH};
 			rx -= rLive.w + gap;
 		}
+		if (st.canFollow) {
+			rFollow = {rx - 170 * s, cy - pillH / 2, 170 * s, pillH};
+			rx -= rFollow.w + gap;
+		}
 		rUi = {rx - 40 * s, cy - pillH / 2, 40 * s, pillH};
 		rx -= rUi.w + gap;
-		rSpeed = {rx - 52 * s, cy - pillH / 2, 52 * s, pillH};
+		rSpeed = {rx - 4 * 36 * s, cy - pillH / 2, 4 * 36 * s, pillH};
+		for (int k = 0; k < 4; k++) rSpeeds[k] = {rSpeed.x + k * 36 * s, rSpeed.y, 36 * s, pillH};
 		rx -= rSpeed.w + gap * 1.5f;
 		const float lab = 50 * s;
 		rCur = {x, cy - 12 * s, lab, 24 * s};
@@ -176,6 +212,7 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 
 		const bool hCollapse = rCollapse.Has(mx, my), hBack = rBack.Has(mx, my), hPlay = rPlay.Has(mx, my), hFwd = rFwd.Has(mx, my);
 		const bool hSpeed = rSpeed.Has(mx, my), hUi = rUi.Has(mx, my), hLive = st.broadcast && rLive.Has(mx, my), hTrack = rTrack.Has(mx, my) || drag;
+		const bool hFollow = st.canFollow && rFollow.Has(mx, my);
 
 		button(rCollapse, false, false, hCollapse);
 		arrow(rCollapse.x + rCollapse.w / 2, cy, 12 * s, true, label);
@@ -204,20 +241,50 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 				FillRound(buf, W, H, cx + 2 * s, cy - 8 * s, 5 * s, 16 * s, 1.0f * s, label, 1.0f);
 			}
 		}
-		button(rSpeed, false, st.speed > 1, hSpeed);
-		{
-			wchar_t text[12];
-			swprintf_s(text, L"×%d", st.speed);
-			DrawLabel(buf, W, H, text, rSpeed.x, rSpeed.y, rSpeed.w, rSpeed.h, DT_CENTER, st.broadcast && st.atLive ? kDim : label, 1.0f);
+		// The speeds side by side, the one in use in red; faster ones are dim at the live edge.
+		FillRound(buf, W, H, rSpeed.x, rSpeed.y, rSpeed.w, rSpeed.h, rad, btn, 1.0f);
+		for (int k = 0; k < 4; k++) {
+			const int v = 1 << k;
+			const bool on = st.speed == v, hot = !on && rSpeeds[k].Has(mx, my);
+			if (on || hot) FillRound(buf, W, H, rSpeeds[k].x, rSpeeds[k].y, rSpeeds[k].w, rSpeeds[k].h, rad, on ? strong : btnHot, 1.0f);
+			wchar_t text[8];
+			swprintf_s(text, L"%d×", v);
+			const bool dim = !on && v > st.speed && st.broadcast && st.atLive;
+			DrawLabel(buf, W, H, text, rSpeeds[k].x, rSpeeds[k].y, rSpeeds[k].w, rSpeeds[k].h, DT_CENTER, on ? pal::onRed : dim ? pal::textDim : label, 1.0f);
 		}
-		button(rUi, false, st.uiHidden, hUi);
-		DrawLabel(buf, W, H, L"UI", rUi.x, rUi.y, rUi.w, rUi.h, DT_CENTER, label, 1.0f);
+		// The game's interface: an eye, struck through while it is hidden.
+		button(rUi, false, false, hUi);
+		{
+			const float eyeW = 20 * s, eyeH = eyeW * 0.5172f, ex = rUi.x + (rUi.w - eyeW) / 2, ey = cy - eyeH / 2;
+			FillShape(buf, W, H, EyeShape(), ex, ey, eyeW, st.uiHidden ? pal::textDim : label, 1.0f);
+			if (st.uiHidden) slash(ex, ey - 2 * s, ex + eyeW, ey + eyeH + 2 * s, 2.0f * s, label);
+		}
+		// Following: the player's colour and name; nobody, a sight and the word.
+		if (st.canFollow) {
+			button(rFollow, false, st.follow >= 0 && !st.followPaused, hFollow);
+			float tx = rFollow.x + 12 * s;
+			std::string text;
+			if (st.follow < 0) {
+				StrokeRound(buf, W, H, tx, cy - 7 * s, 14 * s, 14 * s, 7 * s, 1.5f * s, label, 1.0f);
+				FillDisc(buf, W, H, tx + 7 * s, cy, 2.5f * s, label, 1.0f);
+				tx += 22 * s;
+				text = Tr("Follow");
+			}
+			else {
+				const COLORREF dot = RGB((st.followRgb >> 16) & 0xff, (st.followRgb >> 8) & 0xff, st.followRgb & 0xff);
+				FillDisc(buf, W, H, tx + 6 * s, cy, 6 * s, dot, 1.0f);
+				tx += 20 * s;
+				const std::string name = st.followName.empty() ? Tr("Player") : st.followName;
+				text = st.followPaused ? TrFmt("%s (paused)", {name}) : name;
+			}
+			DrawLabel(buf, W, H, ::W(text), tx, rFollow.y, rFollow.x + rFollow.w - 10 * s - tx, rFollow.h, DT_LEFT | DT_END_ELLIPSIS, label, 1.0f);
+		}
 
 		if (st.broadcast) {
 			button(rLive, st.ended, st.atLive, hLive);
 			const float dx = rLive.x + 16 * s;
 			if (st.atLive && !st.ended) FillDisc(buf, W, H, dx, cy, 6.5f * s, red, 0.3f);
-			if (!st.ended) FillDisc(buf, W, H, dx, cy, 4 * s, st.atLive ? red : RGB(150, 130, 100), 1.0f);
+			if (!st.ended) FillDisc(buf, W, H, dx, cy, 4 * s, st.atLive ? red : pal::caption, 1.0f);
 			std::wstring text = ::W(Tr(st.ended ? "Leave" : "Go live"));
 			CharUpperBuffW(&text[0], static_cast<DWORD>(text.size()));
 			DrawLabel(buf, W, H, text, st.ended ? rLive.x : rLive.x + 28 * s, rLive.y, st.ended ? rLive.w : rLive.w - 34 * s, rLive.h, st.ended ? DT_CENTER : (DT_LEFT | DT_END_ELLIPSIS), label, 1.0f);
@@ -227,15 +294,14 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 		const float trackX0 = rTrack.x + 6 * s, trackX1 = rTrack.x + rTrack.w - 6 * s, trackLen = std::max(1.0f, trackX1 - trackX0);
 		{
 			const float th = (hTrack ? 10.0f : 8.0f) * s;
-			FillRound(buf, W, H, trackX0, cy - th / 2, trackLen, th, 1.0f * s, pal::well, 1.0f);
+			FillRound(buf, W, H, trackX0, cy - th / 2, trackLen, th, 1.0f * s, pal::bg, 1.0f);
 			StrokeRound(buf, W, H, trackX0, cy - th / 2, trackLen, th, 1.0f * s, line, frameInner, 1.0f);
 			const float fillLen = static_cast<float>(trackLen * frac);
-			if (fillLen > 1.0f) FillRound(buf, W, H, trackX0 + line, cy - th / 2 + line, std::max(1.0f, fillLen - line), th - 2 * line, 0.5f * s, st.busy ? RGB(120, 160, 210) : kGold, 1.0f);
+			if (fillLen > 1.0f) FillRound(buf, W, H, trackX0 + line, cy - th / 2 + line, std::max(1.0f, fillLen - line), th - 2 * line, 0.5f * s, st.busy ? RGB(120, 160, 210) : pal::redText, 1.0f);
 			const float hw = (hTrack ? 10.0f : 8.0f) * s, hh = (hTrack ? 22.0f : 18.0f) * s, hx = trackX0 + fillLen;
 			FillRound(buf, W, H, hx - hw / 2, cy - hh / 2, hw, hh, rad, hTrack ? strongHot : strong, 1.0f);
-			StrokeRound(buf, W, H, hx - hw / 2, cy - hh / 2, hw, hh, rad, line, btnFrame, 1.0f);
-			DrawLabel(buf, W, H, ClockText(drag ? static_cast<unsigned>(dragFrac * st.total) : shownCur), rCur.x, rCur.y, rCur.w, rCur.h, DT_RIGHT, kText, 1.0f);
-			DrawLabel(buf, W, H, ClockText(st.total), rTotal.x, rTotal.y, rTotal.w, rTotal.h, DT_LEFT, kDim, 1.0f);
+			DrawLabel(buf, W, H, ClockText(drag ? static_cast<unsigned>(dragFrac * st.total) : shownCur), rCur.x, rCur.y, rCur.w, rCur.h, DT_RIGHT, pal::text, 1.0f);
+			DrawLabel(buf, W, H, ClockText(st.total), rTotal.x, rTotal.y, rTotal.w, rTotal.h, DT_LEFT, pal::textDim, 1.0f);
 			if (hTrack && !drag) {
 				const double f = std::max(0.0, std::min(1.0, static_cast<double>((mx - trackX0) / trackLen)));
 				const std::wstring t = ClockText(static_cast<unsigned>(f * st.total));
@@ -251,29 +317,36 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 			else if (hBack) { tipFor = "Back 10 s"; tipKeys = {ControlsModKey(kModKeySpecBack)}; tipX = rBack.x; }
 			else if (hPlay) { tipFor = st.paused ? "Resume" : "Pause"; tipKeys = {ControlsModKey(kModKeySpecPause)}; tipX = rPlay.x; }
 			else if (hFwd) { tipFor = "Forward 10 s"; tipKeys = {ControlsModKey(kModKeySpecForward)}; tipX = rFwd.x; }
-			else if (hSpeed) { tipFor = "Speed: click, or"; tipKeys = {ControlsModKey(kModKeySpecFaster), ControlsModKey(kModKeySpecSlower)}; tipX = rSpeed.x - 120 * s; }
+			else if (hSpeed) { tipFor = "Speed"; tipKeys = {ControlsModKey(kModKeySpecFaster), ControlsModKey(kModKeySpecSlower)}; tipX = rSpeed.x - 40 * s; }
 			else if (hUi) { tipFor = st.uiHidden ? "Show the game interface" : "Hide the game interface"; tipKeys = {ControlsModKey(kModKeySpecUi)}; tipX = rUi.x - 100 * s; }
 			else if (hLive) { tipFor = st.ended ? "Leave to the menu" : "Jump to live"; tipKeys = {ControlsModKey(kModKeySpecLive)}; tipX = rLive.x - 40 * s; }
+			else if (hFollow) {
+				tipFor = st.followPaused ? "Follow the player again" : "Follow a player's view: each click picks the next one";
+				tipKeys = {};
+				tipX = rFollow.x - 120 * s;
+			}
 		}
 	}
 	if (!tipFor.empty()) {
 		const float tipY = by + barH + 30 * s > H - 40 * s ? by - 30 * s : by + barH + 30 * s;
-		ModUiDrawHoverCard(buf, W, H, tipFor, kGold, static_cast<int>(std::max(4.0f, tipX)), static_cast<int>(tipY), KnownKeys(tipKeys));
+		ModUiDrawHoverCard(buf, W, H, tipFor, pal::redText, static_cast<int>(std::max(4.0f, tipX)), static_cast<int>(tipY), KnownKeys(tipKeys));
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
 	auto store = [&](int i, const RectF &r) { g_spec.btn[i] = {static_cast<LONG>(r.x), static_cast<LONG>(r.y), static_cast<LONG>(r.x + r.w), static_cast<LONG>(r.y + r.h)}; };
-	for (int i = 0; i < 9; i++) g_spec.btn[i] = RECT{};
+	for (int i = 0; i < 13; i++) g_spec.btn[i] = RECT{};
 	if (collapsed) {
+		store(0, rPlay);
 		store(7, rCollapse);
 	}
 	else {
 		store(0, rPlay);
-		store(1, rSpeed);
+		for (int k = 0; k < 4; k++) store(9 + k, rSpeeds[k]);
 		store(2, rBack);
 		store(3, rFwd);
 		if (st.broadcast) store(4, rLive);
 		store(6, rUi);
 		store(7, rCollapse);
+		if (st.canFollow) store(8, rFollow);
 		const float trackX0 = rTrack.x + 6 * s, trackX1 = rTrack.x + rTrack.w - 6 * s;
 		g_spec.btn[5] = {static_cast<LONG>(trackX0), static_cast<LONG>(rTrack.y), static_cast<LONG>(trackX1), static_cast<LONG>(rTrack.y + rTrack.h)};
 	}
@@ -291,7 +364,7 @@ void DrawWatchersBadge(uint32_t *buf, int W, int H)
 	if (SpectatorControls(watching)) return;
 	static HFONT font = CreateFontW(-kBadgeFontPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 		CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-	const COLORREF panel = pal::dialog, frame = kGold, ink = RGB(240, 226, 180);
+	const COLORREF panel = pal::panel, frame = pal::hairline, ink = pal::body;
 	wchar_t text[16];
 	swprintf_s(text, L"%d", watchers);
 	if (!g_spec.text.Ensure(400, 64)) return;

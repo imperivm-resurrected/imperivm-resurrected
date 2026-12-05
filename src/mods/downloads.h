@@ -56,6 +56,12 @@ void DlStartUpdateCheck();
 
 void DlInstallEntry(const CatalogEntry &e);
 void DlInstallArchive(const std::string &path);
+// Downloads an archive with several content packs (one folder with a mod.json each) and installs each one by its id.
+void DlInstallBundle(const CatalogEntry &e);
+// Whether the bundle of that GameBanana file is being installed or waits in the queue.
+bool DlBundleQueued(uint64_t fileId);
+// Whether the update of a content pack's folder waits for the game to restart, because the pack was in use.
+bool DlPendingFor(const std::string &folder);
 std::string DlPickArchive();
 DownloadStatus DlStatus();
 void DlCancel();
@@ -134,7 +140,12 @@ struct RoomModRequest {
 	uint64_t gbFile = 0;
 	std::string copyKey;
 	std::string layer, layerKey;
+	// Only the GameBanana file `gbFile` will do (what the league asks for): a copy counts when it was installed from it, whatever its
+	// version says, and no other file of the mod is taken instead.
+	bool exactFile = false;
 };
+// The note of a RoomModStatus when the exact file asked for is not on GameBanana any more.
+constexpr const char *kRoomModFileGone = "that file is no longer on GameBanana";
 struct RoomModStatus {
 	bool active = false, done = false;
 	int index = 0, count = 0;

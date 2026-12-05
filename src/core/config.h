@@ -3,9 +3,15 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "core/log.h"
+
+// The ally colours' presets, you, allies and enemies: blue, yellow and red; and for colour blindness, which keeps to the blue-yellow
+// axis and lightness that red-green colour blindness still tells apart (a purple would look blue to most of them), blue, light blue
+// and orange.
+constexpr uint32_t kAllyPresets[2][3] = {{0x0000ff, 0xffff00, 0xff0000}, {0x0048ff, 0x28e0ff, 0xff8800}};
 
 struct Config {
 	bool renderEnabled = true;
@@ -19,10 +25,17 @@ struct Config {
 	bool windowed = false;
 	bool trapMouse = true;
 	int monitor = 0;
+	int windowClientW = 0;
+	int windowClientH = 0;
 	int resolutionW = 0;
 	int resolutionH = 0;
 	int resolutionScreenW = 0;
 	int resolutionScreenH = 0;
+	// The window's size and the screen it was chosen on: resolutionW/H is the full screen's.
+	int windowW = 0;
+	int windowH = 0;
+	int windowScreenW = 0;
+	int windowScreenH = 0;
 	bool extendedView = false;
 	int fpsLimit = 0;
 	int imageScaling = 0;
@@ -30,14 +43,27 @@ struct Config {
 	bool showNet = false;
 	int panelX = 1000;
 	int panelY = 0;
-	bool panelCompact = false;
+	bool panelCompact = true;
 	int panelOpacity = 90;
+	// [Perf]: what the performance panel shows (its graphs and its rows), the time its graphs and numbers cover (s), its size (%), how
+	// often its numbers change (ms) and how long a capture of frame times lasts (s).
+	bool perfGraphFrame = true, perfGraphCpu = false, perfGraphMemory = false, perfGraphPing = true;
+	bool perfShowLows = true, perfShowCpu = true, perfShowMemory = true, perfShowSim = true;
+	int perfWindow = 30;
+	int perfScale = 100;
+	int perfRefresh = 500;
+	int perfCapture = 30;
+	// Where the chat sits, in thousandths of the screen: its left edge and its bottom edge. -1 is the default place.
+	int chatX = -1;
+	int chatY = -1;
 	bool dpiAware = true;
 
 	bool muteInBackground = true;
 	bool modernAudio = true;
 	bool fixVoices = true;
 	bool onlineAlerts = true;
+	// [Sound] AlertVolume: how loud the online alerts are (the horn, the chat's and the rooms' tones), 1 to 100.
+	int alertVolume = 100;
 
 	float scrollSpeed = 1.0f;
 	bool autosave = true;
@@ -48,7 +74,14 @@ struct Config {
 	bool smoothScroll = true;
 	int healthBarOwners = 0;
 	bool healthBarHeroesOnly = false;
+	// [Game] AllyColors: on this PC, the player blue, allies yellow and enemies red in the game (game/allycolors.h).
+	bool allyColors = false;
+	// [Game] AllyPalette: 0 classic, 1 for colour blindness, 2 the player's own; AllySelf, AllyAllies, AllyEnemies: the colours (0xRRGGBB).
+	int allyPalette = 0;
+	uint32_t allyRgb[3] = {0x0000ff, 0xffff00, 0xff0000};
 	bool pauseInBackground = false;
+	// [Game] RespawnTimers: the big map marks the item sites seen and the time until their item is back (game/respawnsites.h).
+	bool respawnTimers = true;
 	bool zoomExtras = true;
 	bool zoomFog = true;
 	int zoomRefreshMs = 16;
@@ -70,9 +103,34 @@ struct Config {
 	int natureVolume = -1;
 	int conversationVolume = 100;
 	std::string outputDevice;
+
+	// [League]: the server's address (empty: the public one) and the account linked to this computer. The token is kept encrypted
+	// for this Windows user; here it is plain. Only the league client touches these, under its own lock.
+	std::string leagueUrl;
+	std::string leagueToken, leagueSteamId, leagueName;
+	// [League] OfferLink: Ranked and Tournaments offer to link the account until the player says "Not now".
+	bool leagueOfferLink = true;
+	// [League] ChatBadges: the league badge after each name in the chat; MatchFoundSound: the horn when a ranked match is found or a cup
+	// match is ready; AlertFront: the game's window brought to the front then, and when a room's countdown starts (core/playeralert.h).
+	bool chatBadges = true;
+	bool matchFoundSound = true;
+	bool alertFront = true;
 };
 
 const Config &GetConfig();
+// The size saved for full screen or for a window, and the screen it was chosen on; 0 when none was.
+struct SavedSize {
+	int w = 0, h = 0, screenW = 0, screenH = 0;
+};
+SavedSize ConfigSavedSize(const Config &c, bool windowed);
+void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s);
 Config &MutableConfig();
 void SaveConfig();
+void SaveWindowClient(int width, int height);
 void LoadConfig();
+// Writes only the league account ([League] Token, SteamId and Name), or removes it when the token is empty.
+void SaveLeagueAccount();
+// Writes only [Game] HealthBarOwners, which the health bars key changes during a match.
+void SaveHealthBarOwners();
+// Writes only [League] OfferLink.
+void SaveLeagueOffer();

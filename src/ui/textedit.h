@@ -275,8 +275,9 @@ inline int EditIndexAt(const FieldGeom &g, const std::string &t, int mouseX)
 inline void PaintEditField(Painter &p, int x, int y, int w, int h, const std::string &text, const std::string &placeholder,
 	bool focused, bool secret, const EditState &es, int action)
 {
-	p.Fill(x, y, w, h, focused ? RGB(30, 24, 16) : pal::well);
-	p.Frame(x, y, w, h, focused ? kGold : pal::line);
+	// A block like the buttons beside it, with no border until it takes the keyboard.
+	p.Fill(x, y, w, h, pal::well);
+	if (focused) p.Frame(x, y, w, h, pal::redText);
 	p.Font(0);
 	std::vector<int> bytes;
 	for (int i = 0;; i = NextCp(text, i)) {
@@ -315,34 +316,54 @@ inline void PaintEditField(Painter &p, int x, int y, int w, int h, const std::st
 		if (caretPx - scroll < 0) scroll = caretPx;
 		scroll = std::max(0, std::min(scroll, std::max(0, totalW - innerW + 2)));
 	}
-	p.Clip(x + 6, y + 1, w - 12, h - 2);
+	// Inside the clip already set (a scrolling form): the text must not show where the form hides the field.
+	HRGN outer = CreateRectRgn(0, 0, 0, 0);
+	if (GetClipRgn(p.dc, outer) != 1) {
+		DeleteObject(outer);
+		outer = nullptr;
+	}
+	{
+		const RECT cr = p.R(x + 6, y + 1, w - 12, h - 2);
+		HRGN own = CreateRectRgn(cr.left, cr.top, cr.right, cr.bottom);
+		if (outer) CombineRgn(own, own, outer, RGN_AND);
+		SelectClipRgn(p.dc, own);
+		DeleteObject(own);
+	}
 	const int origin = px0 - scroll;
 	if (focused && es.caret != es.anchor) {
 		const size_t a = indexOf(SelLo(es)), b = indexOf(SelHi(es));
 		RECT sr = {origin + edges[a], p.S(y + 4), origin + edges[b], p.S(y + h - 4)};
-		HBRUSH br = CreateSolidBrush(RGB(120, 92, 36));
+		HBRUSH br = CreateSolidBrush(pal::red);
 		FillRect(p.dc, &sr, br);
 		DeleteObject(br);
 	}
 	if (text.empty() && !focused) {
-		p.Text(x + 8, y, w - 16, h, placeholder, kDim);
+		p.Text(x + 8, y, w - 16, h, placeholder, pal::textDim);
 	}
 	else if (!ws.empty()) {
-		SetTextColor(p.dc, kText);
+		SetTextColor(p.dc, pal::text);
 		RECT tr = {origin, p.S(y), origin + totalW + p.S(40), p.S(y + h)};
 		DrawTextW(p.dc, ws.c_str(), static_cast<int>(ws.size()), &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 	}
 	if (focused && (GetTickCount() / 530) % 2 == 0 && es.caret == es.anchor) {
 		RECT cr = {origin + edges[indexOf(es.caret)], p.S(y + 5), origin + edges[indexOf(es.caret)] + std::max(1, p.S(1)), p.S(y + h - 5)};
-		HBRUSH br = CreateSolidBrush(RGB(240, 226, 180));
+		HBRUSH br = CreateSolidBrush(pal::body);
 		FillRect(p.dc, &cr, br);
 		DeleteObject(br);
 	}
-	p.Unclip();
+	// Only what the outer clip shows of the field takes clicks.
+	RECT shown = p.R(x, y, w, h);
+	if (outer) {
+		RECT box = {};
+		GetRgnBox(outer, &box);
+		if (!IntersectRect(&shown, &shown, &box)) shown = RECT{};
+	}
+	SelectClipRgn(p.dc, outer);
+	if (outer) DeleteObject(outer);
 	{
 		std::lock_guard<std::mutex> lock(g_fieldMx);
 		FieldGeom &g = g_fields[action];
-		g.r = p.R(x, y, w, h);
+		g.r = shown;
 		OffsetRect(&g.r, p.ox, p.oy);
 		g.textX = p.ox + px0;
 		g.scroll = scroll;

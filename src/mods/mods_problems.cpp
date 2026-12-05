@@ -5,7 +5,10 @@
 #include <algorithm>
 #include "MinHook.h"
 #include "i18n/tr.h"
+#include "hooks/movemark.h"
+#include "hooks/movestart.h"
 #include "mods/mappack.h"
+#include "mods/profilehash.h"
 
 #include "mods/mods_internal.h"
 
@@ -96,14 +99,13 @@ bool ModsMountedHasExact(const std::string &id, const std::string &version)
 	return false;
 }
 
-const ModProfile &ModsMountedProfile()
+ModProfile ModsMountedProfile()
 {
-	static ModProfile original;
-	if (original.name.empty()) {
-		original.name = kOriginal;
-	}
 	std::lock_guard<std::mutex> lock(g_lock);
-	return g_mount.known ? g_mount.profile : original;
+	if (g_mount.known) return g_mount.profile;
+	ModProfile original;
+	original.name = kOriginal;
+	return original;
 }
 
 bool ModsLoadsWithoutRestart(const std::string &folder)
@@ -126,7 +128,7 @@ bool ModsRestartNeeded()
 		ModInfo m;
 		return !ModsFind(f, m);
 	}), active.mods.end());
-	const ModProfile &mounted = ModsMountedProfile();
+	const ModProfile mounted = ModsMountedProfile();
 	if (!ModsSameSet(active.mods, mounted.mods)) return true;
 	if (!ModsSameMount(ModsEffectiveRuleset(active), mounted.ruleset)) return true;
 	std::map<std::string, std::string> signatures;
@@ -140,7 +142,7 @@ bool ModsRestartNeeded()
 		if (IsDir(ModsDir() + "\\_downloads\\pending\\" + mountedPack.first)) return true;
 	}
 	std::map<std::string, std::string> chosen;
-	if (!active.choices.empty()) chosen = ChosenFolders(active, ModsList());
+	if (!active.choices.empty() || !active.files.empty()) chosen = ChosenFolders(active, ModsList());
 	std::lock_guard<std::mutex> lock(g_lock);
 	return chosen != g_mount.chosen;
 }
@@ -263,23 +265,13 @@ std::vector<std::string> ModsProblemsFrom(const ModProfile &p, const std::map<st
 
 std::string ModsProfileGameplayHash(const ModProfile &p)
 {
-	std::vector<RulesPart> parts;
 	std::lock_guard<std::mutex> lock(g_lock);
-	for (const std::string &folder : p.mods) {
-		for (const ModInfo &m : g_mods) {
-			if (m.folder != folder) continue;
-			// "." marks a package whose root files that replace the game's are mounted (its own ruleset is in use): the key of a room has to say so,
-			// or two computers with the same files would play with different ones (mods/rootrules.h). Packages that have no such files are unchanged.
-			if (m.gameplay) parts.push_back({m.id, m.gameplayHash, ModsHasGlobalRoot(m) && RootGlobalApplies(m.folder, p.ruleset.pack) ? "." : ""});
-			// The ruleset the profile mounts is part of what the players share, hashed apart from the package's root.
-			const ModLayer *layer = ModsActiveLayer(p, m);
-			if (layer && layer->gameplay) parts.push_back({m.id, layer->gameplayHash, layer->id});
-		}
-	}
-	return RulesFingerprint(parts);
+	return ProfileGameplayHash(p, g_mods);
 }
 
 std::string ModsRulesLevel()
 {
-	return std::string(kGameId) + "/sim" + std::to_string(kSimLevel) + "/esq" + std::to_string(kRulesSchema) + "/api" + std::to_string(kScriptApiVersion);
+	// The movement patch is a simulation of its own: a room of it and one without it must not meet.
+	return std::string(kGameId) + "/sim" + std::to_string(kSimLevel) + MoveMarkFor(MoveStartActive()).rules + "/esq" + std::to_string(kRulesSchema) + "/api" +
+		std::to_string(kScriptApiVersion);
 }

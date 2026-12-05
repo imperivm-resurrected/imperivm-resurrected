@@ -13,25 +13,18 @@
 #include "core/log.h"
 #include "mods/mods.h"
 #include "mods/savelib.h"
+#include "mods/savename.h"
+#include "mods/saveside.h"
 #include "i18n/tr.h"
 #include "addr/state.h"
+#include "mods/modpaths.h"
+#include "mods/modtext.h"
 
 namespace {
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
-
-std::string Lower(std::string s)
-{
-	for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return s;
-}
+using modpaths::GameDir;
+using modpaths::IsFile;
+using modtext::Lower;
 
 bool EndsWith(const std::string &s, const char *suffix)
 {
@@ -39,16 +32,8 @@ bool EndsWith(const std::string &s, const char *suffix)
 	return s.size() >= n && _stricmp(s.c_str() + s.size() - n, suffix) == 0;
 }
 
-bool FileExists(const std::string &path)
-{
-	const DWORD a = GetFileAttributesA(path.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
 std::string ProfileDir(const std::string &profile) { return GameDir() + "\\Profiles\\" + profile + "\\"; }
 std::string OnlineDir(const std::string &profile) { return ProfileDir(profile) + kSaveOnlineFolder + "\\"; }
-
-const char *const kAuxSuffixes[] = {".bmp", ".cameras", ".mods.json", ".stats"};
 
 }
 
@@ -100,16 +85,13 @@ bool MoveToOnlineFolder(SaveRec &r)
 	const std::string dir = OnlineDir(r.profile);
 	const std::string ext = r.diskPath.substr(r.diskPath.size() - 4);
 	std::string base = r.baseName;
-	for (int n = 2; FileExists(dir + base + ext) && n < 100; n++) base = r.baseName + " (" + std::to_string(n) + ")";
+	for (int n = 2; IsFile(dir + base + ext) && n < 100; n++) base = r.baseName + " (" + std::to_string(n) + ")";
 	const std::string target = dir + base + ext;
-	if (FileExists(target) || !MoveFileA(r.diskPath.c_str(), target.c_str())) {
+	if (IsFile(target) || !MoveFileA(r.diskPath.c_str(), target.c_str())) {
 		LogW("saves", "could not move \"%s\" to the folder %s (error %lu)", r.vfsPath.c_str(), kSaveOnlineFolder, GetLastError());
 		return false;
 	}
-	for (const char *suffix : kAuxSuffixes) {
-		if (FileExists(r.diskPath + suffix)) MoveFileExA((r.diskPath + suffix).c_str(), (target + suffix).c_str(), MOVEFILE_REPLACE_EXISTING);
-		else DeleteFileA((target + suffix).c_str());
-	}
+	if (!MoveSaveSideFiles(r.diskPath, target)) LogW("saves", "some files beside \"%s\" could not follow it to the folder %s", r.vfsPath.c_str(), kSaveOnlineFolder);
 	const std::string oldVfs = r.vfsPath;
 	r.vfsPath = "Profiles/" + r.profile + "/" + kSaveOnlineFolder + "/" + base + ext;
 	r.diskPath = target;
@@ -127,14 +109,15 @@ bool MoveToOnlineFolder(SaveRec &r)
 	return true;
 }
 
-void ScanDir(const std::string &profile, bool onlineFolder, std::vector<SaveRec> &out)
+// Returns the indexes in `out` of the online games found outside the online folder.
+std::vector<size_t> ScanDir(const std::string &profile, bool onlineFolder, std::vector<SaveRec> &out)
 {
 	const std::string dir = onlineFolder ? OnlineDir(profile) : ProfileDir(profile);
 	const std::string vfsDir = "Profiles/" + profile + "/" + (onlineFolder ? std::string(kSaveOnlineFolder) + "/" : "");
 	std::vector<size_t> toMove;
 	WIN32_FIND_DATAA fd;
 	HANDLE h = FindFirstFileA((dir + "*").c_str(), &fd);
-	if (h == INVALID_HANDLE_VALUE) return;
+	if (h == INVALID_HANDLE_VALUE) return toMove;
 	do {
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
 		const std::string file = fd.cFileName;
@@ -150,17 +133,15 @@ void ScanDir(const std::string &profile, bool onlineFolder, std::vector<SaveRec>
 		r.baseName = file.substr(0, file.size() - 4);
 		r.name = r.baseName;
 		if (kind == kSaveAdventure || kind == kSaveConquest) {
-			const size_t dash = r.baseName.find_last_of('-');
-			if (dash != std::string::npos && dash > 0) {
-				r.name = r.baseName.substr(0, dash);
-				r.campaign = r.baseName.substr(dash + 1);
-			}
+			SaveNameParts parts = SaveNameSplit(r.baseName);
+			r.name = std::move(parts.name);
+			r.campaign = std::move(parts.campaign);
 		}
 		r.vfsPath = vfsDir + file;
 		r.diskPath = dir + file;
 		r.time = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
 		r.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-		r.hasThumb = FileExists(r.diskPath + ".bmp");
+		r.hasThumb = IsFile(r.diskPath + ".bmp");
 		Json j;
 		if (ReadJsonFile(r.diskPath + ".mods.json", j)) {
 			r.online = j.GetBool("online", false);
@@ -172,6 +153,15 @@ void ScanDir(const std::string &profile, bool onlineFolder, std::vector<SaveRec>
 			r.playSeconds = static_cast<int>(j.GetNumber("seconds", -1));
 			if (const Json *states = j.Get("states")) {
 				for (const Json &e : states->arr) r.playerStates.push_back(static_cast<int>(e.num));
+			}
+			if (const Json *players = j.Get("players")) {
+				for (const Json &e : players->arr) {
+					SavePlayer p;
+					p.name = e.GetString("name");
+					p.color555 = static_cast<int>(e.GetNumber("color", 0));
+					p.ai = e.GetBool("ai", false);
+					if (!p.name.empty()) r.players.push_back(p);
+				}
 			}
 			if (const Json *mods = j.Get("mods")) {
 				for (const Json &e : mods->arr) {
@@ -197,7 +187,7 @@ void ScanDir(const std::string &profile, bool onlineFolder, std::vector<SaveRec>
 		out.push_back(std::move(r));
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
-	for (size_t i : toMove) MoveToOnlineFolder(out[i]);
+	return toMove;
 }
 
 }
@@ -207,8 +197,10 @@ std::vector<SaveRec> SaveLibScan(const std::string &profileArg)
 	std::vector<SaveRec> out;
 	const std::string profile = profileArg.empty() ? SaveLibActiveProfile() : profileArg;
 	if (profile.empty()) return out;
-	ScanDir(profile, false, out);
+	const std::vector<size_t> toMove = ScanDir(profile, false, out);
 	ScanDir(profile, true, out);
+	// Moved after the online folder was read, which would list them a second time.
+	for (size_t i : toMove) MoveToOnlineFolder(out[i]);
 	std::sort(out.begin(), out.end(), [](const SaveRec &a, const SaveRec &b) { return a.time > b.time; });
 	return out;
 }
@@ -278,8 +270,8 @@ bool SaveLibDelete(const SaveRec &rec)
 {
 	std::string list = rec.diskPath;
 	list.push_back('\0');
-	for (const char *suffix : kAuxSuffixes) {
-		if (FileExists(rec.diskPath + suffix)) {
+	for (const char *suffix : kSaveSideSuffixes) {
+		if (IsFile(rec.diskPath + suffix)) {
 			list += rec.diskPath + suffix;
 			list.push_back('\0');
 		}
@@ -291,7 +283,7 @@ bool SaveLibDelete(const SaveRec &rec)
 	op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
 	const int rc = SHFileOperationA(&op);
 	LogI("saves", "deleted \"%s\" (%s)", rec.vfsPath.c_str(), rc == 0 && !op.fAnyOperationsAborted ? "to the recycle bin" : "ERROR");
-	return rc == 0 && !op.fAnyOperationsAborted && !FileExists(rec.diskPath);
+	return rc == 0 && !op.fAnyOperationsAborted && !IsFile(rec.diskPath);
 }
 
 namespace {
@@ -319,7 +311,7 @@ bool SaveLibExists(const SaveRec &rec, const std::string &newName)
 	const std::string dir = rec.diskPath.substr(0, rec.diskPath.find_last_of('\\') + 1);
 	const std::string ext = rec.diskPath.substr(rec.diskPath.size() - 4);
 	const std::string target = dir + NewBase(rec, newName) + ext;
-	return _stricmp(target.c_str(), rec.diskPath.c_str()) != 0 && FileExists(target);
+	return _stricmp(target.c_str(), rec.diskPath.c_str()) != 0 && IsFile(target);
 }
 
 std::string SaveLibRename(const SaveRec &rec, const std::string &newName)
@@ -332,10 +324,7 @@ std::string SaveLibRename(const SaveRec &rec, const std::string &newName)
 	if (SaveLibIsAutosaveName(newName)) return "That name is reserved for autosaves";
 	if (SaveLibExists(rec, newName)) return "A game with that name already exists";
 	if (!MoveFileA(rec.diskPath.c_str(), target.c_str())) return "Couldn't change the name";
-	for (const char *suffix : kAuxSuffixes) {
-		if (FileExists(rec.diskPath + suffix)) MoveFileExA((rec.diskPath + suffix).c_str(), (target + suffix).c_str(), MOVEFILE_REPLACE_EXISTING);
-		else DeleteFileA((target + suffix).c_str());
-	}
+	if (!MoveSaveSideFiles(rec.diskPath, target)) LogW("saves", "some files beside \"%s\" could not follow it to its new name", rec.vfsPath.c_str());
 	if (rec.autosave) {
 		Json j;
 		if (ReadJsonFile(target + ".mods.json", j)) {
@@ -365,7 +354,7 @@ void CleanOrphansIn(const std::string &dirA)
 	std::vector<std::wstring> orphans;
 	do {
 		const std::wstring name = fd.cFileName;
-		const wchar_t *suffix = endsWith(name, L".mods.json") ? L".mods.json" : endsWith(name, L".cameras") ? L".cameras" : endsWith(name, L".bmp") ? L".bmp" : endsWith(name, L".stats") ? L".stats" : nullptr;
+		const wchar_t *suffix = endsWith(name, L".mods.json") ? L".mods.json" : endsWith(name, L".cameras") ? L".cameras" : endsWith(name, L".bmp") ? L".bmp" : endsWith(name, L".stats") ? L".stats" : endsWith(name, L".objectives") ? L".objectives" : nullptr;
 		if (!suffix) continue;
 		const std::wstring main = name.substr(0, name.size() - wcslen(suffix));
 		if (!(endsWith(main, L".snr") || endsWith(main, L".adv") || endsWith(main, L".con") || endsWith(main, L".dmo"))) continue;
@@ -473,6 +462,50 @@ int SaveLibGameSeconds()
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return -1;
 	}
+}
+
+namespace {
+struct RawPlayer {
+	char name[65];
+	int color555;
+	bool ai;
+};
+
+// The players that play among the first 8, read under __try: CVXPlayer (game/gamelayout.h) +0x64 plays, +0x88 its AI, +0x90 its name (a
+// std::string), +0x314 its colour (RGB555).
+int ReadRawPlayers(RawPlayer out[8])
+{
+	int n = 0;
+	__try {
+		const char *game = *reinterpret_cast<char *const *>(addr::kGame);
+		if (!game) return 0;
+		for (int i = 0; i < 8; i++) {
+			const char *pl = game + 0x12cc + i * 800;
+			if (!*reinterpret_cast<const int *>(pl + 0x64)) continue;
+			const unsigned size = *reinterpret_cast<const unsigned *>(pl + 0xa4), capacity = *reinterpret_cast<const unsigned *>(pl + 0xa8);
+			if (size == 0 || size > 64) continue;
+			const char *text = capacity >= 16 ? *reinterpret_cast<const char *const *>(pl + 0x94) : pl + 0x94;
+			memcpy(out[n].name, text, size);
+			out[n].name[size] = 0;
+			out[n].color555 = static_cast<int>(*reinterpret_cast<const unsigned *>(pl + 0x314) & 0x7fff);
+			out[n].ai = *reinterpret_cast<void *const *>(pl + 0x88) != nullptr;
+			n++;
+		}
+		return n;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0;
+	}
+}
+}
+
+bool SaveLibPlayers(std::vector<SavePlayer> &out)
+{
+	out.clear();
+	RawPlayer raw[8] = {};
+	const int n = ReadRawPlayers(raw);
+	for (int i = 0; i < n; i++) out.push_back({raw[i].name, raw[i].color555, raw[i].ai});
+	return !out.empty();
 }
 
 bool SaveLibPlayerStates(int out[8])

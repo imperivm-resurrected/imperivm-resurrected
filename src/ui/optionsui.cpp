@@ -2,14 +2,17 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/optionsui.h"
+#include "ui/chatui.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "addr/state.h"
 #include "core/config.h"
 #include "core/log.h"
 #include "core/uiport.h"
@@ -21,6 +24,7 @@
 #include "mods/updater.h"
 #include "ui/modui.h"
 #include "ui/optionsui_view.h"
+#include "ui/fullscreen.h"
 #include "ui/report.h"
 #include "ui/widgets.h"
 
@@ -40,6 +44,7 @@ struct State {
 	View view;
 	Values baseline;
 	std::vector<Hit> hits;
+	std::vector<PaneArea> panes;
 	float scale = 1.0f;
 	bool mouseDown = false, escArmed = false, enterArmed = false;
 	DWORD lastRead = 0, closedAt = 0;
@@ -48,6 +53,31 @@ struct State {
 std::mutex g_lock;
 State g_s;
 Canvas g_canvas;
+
+Values ViewValues()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.view.values;
+}
+
+bool CheckOr(const Values &v, int id, bool fallback)
+{
+	const auto it = v.checks.find(id);
+	return it == v.checks.end() ? fallback : it->second;
+}
+
+int ScrollOr(const Values &v, int id, int fallback)
+{
+	const auto it = v.scrolls.find(id);
+	return it == v.scrolls.end() ? fallback : it->second;
+}
+
+template <typename T>
+void CopyId(std::map<int, T> &to, const std::map<int, T> &from, int id)
+{
+	const auto it = from.find(id);
+	if (it != from.end()) to[id] = it->second;
+}
 
 const int kFpsLimits[] = {0, 30, 60, 120, 144, 240};
 const char *const kFpsLabels[] = {"No limit", "30", "60", "120", "144", "240"};
@@ -67,6 +97,56 @@ int ComboIndex(const Values &v, int id, int count)
 	return it != v.combos.end() && it->second >= 0 && it->second < count ? it->second : -1;
 }
 
+const char *const kCornerLabels[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+const int kPerfWindows[] = {10, 30, 60};
+const char *const kPerfWindowLabels[] = {"10 s", "30 s", "60 s"};
+
+// The corner the panel is nearest to: one dragged elsewhere keeps its place until another corner is picked.
+int NearestCorner(const Config &c)
+{
+	return (c.panelX >= 500 ? 1 : 0) + (c.panelY >= 500 ? 2 : 0);
+}
+
+int PerfWindowIndex(int seconds)
+{
+	int best = 0;
+	for (int i = 0; i < 3; i++) {
+		if (abs(kPerfWindows[i] - seconds) < abs(kPerfWindows[best] - seconds)) best = i;
+	}
+	return best;
+}
+
+void SetPanelValues(Values &v, const Config &c)
+{
+	v.checks[kPanelCompact] = c.panelCompact;
+	v.scrolls[kPanelOpacity] = c.panelOpacity;
+	v.scrolls[kPanelScale] = c.perfScale;
+	v.combos[kPanelCorner] = NearestCorner(c);
+	v.combos[kPerfWindow] = PerfWindowIndex(c.perfWindow);
+}
+
+void SetPanelExtras(Values &v, const Config &c)
+{
+	v.items[kPanelCorner] = std::vector<std::string>(std::begin(kCornerLabels), std::end(kCornerLabels));
+	v.items[kPerfWindow] = std::vector<std::string>(std::begin(kPerfWindowLabels), std::end(kPerfWindowLabels));
+	SetPanelValues(v, c);
+}
+
+// The panel's settings that its own menu also changes.
+void ApplyPanelSettings(Config &c, const Values &v)
+{
+	c.panelCompact = CheckOr(v, kPanelCompact, c.panelCompact);
+	c.panelOpacity = ScrollOr(v, kPanelOpacity, c.panelOpacity);
+	c.perfScale = ScrollOr(v, kPanelScale, c.perfScale);
+	const int corner = ComboIndex(v, kPanelCorner, 4);
+	if (corner >= 0 && corner != NearestCorner(c)) {
+		c.panelX = (corner % 2) * 1000;
+		c.panelY = (corner / 2) * 1000;
+	}
+	const int window = ComboIndex(v, kPerfWindow, 3);
+	if (window >= 0) c.perfWindow = kPerfWindows[window];
+}
+
 void SetDisplayExtras(Values &v, const Config &c)
 {
 	v.items[kFpsLimit] = std::vector<std::string>(std::begin(kFpsLabels), std::end(kFpsLabels));
@@ -75,12 +155,8 @@ void SetDisplayExtras(Values &v, const Config &c)
 
 void CopyDisplayExtras(Values &to, const Values &from)
 {
-	for (int id : {kFpsLimit}) {
-		const auto sel = from.combos.find(id);
-		if (sel != from.combos.end()) to.combos[id] = sel->second;
-		const auto items = from.items.find(id);
-		if (items != from.items.end()) to.items[id] = items->second;
-	}
+	CopyId(to.combos, from.combos, kFpsLimit);
+	CopyId(to.items, from.items, kFpsLimit);
 }
 
 void ApplyDisplayLive(const Values &v)
@@ -95,17 +171,7 @@ void CommitDisplayExtras(Config &c, const Values &v)
 	if (fps >= 0) c.fpsLimit = kFpsLimits[fps];
 }
 
-void ApplyDisplayFromView()
-{
-	Values values;
-	{
-		std::lock_guard<std::mutex> lock(g_lock);
-		values = g_s.view.values;
-	}
-	ApplyDisplayLive(values);
-}
-
-const int kSoundScrolls[] = {kMasterVolume, kNatureVolume, kConversationVolume};
+const int kSoundScrolls[] = {kMasterVolume, kNatureVolume, kConversationVolume, kAlertVolume};
 const char *const kDefaultDevice = "Default device";
 
 void SetDevices(Values &v, const std::string &wanted)
@@ -126,12 +192,8 @@ void SetSystemExtras(Values &v, const Config &c)
 
 void CopySystemExtras(Values &to, const Values &from)
 {
-	for (int id : {kLogLevel}) {
-		const auto combo = from.combos.find(id);
-		if (combo != from.combos.end()) to.combos[id] = combo->second;
-		const auto items = from.items.find(id);
-		if (items != from.items.end()) to.items[id] = items->second;
-	}
+	CopyId(to.combos, from.combos, kLogLevel);
+	CopyId(to.items, from.items, kLogLevel);
 }
 
 // "Normal" and "Detailed" keep a level set by hand in the ini (trace, warn) until they are changed.
@@ -149,14 +211,23 @@ void SetExtras(Values &v, const Config &c)
 {
 	SetSystemExtras(v, c);
 	SetDisplayExtras(v, c);
-	v.checks[kPanelCompact] = c.panelCompact;
+	SetPanelExtras(v, c);
 	v.checks[kSmoothCamera] = c.smoothScroll;
-	v.scrolls[kPanelOpacity] = c.panelOpacity;
 	v.combos[kHealthBars] = c.healthBarOwners;
+	v.combos[kAllyPalette] = c.allyPalette;
+	v.combos[kAllySelf] = static_cast<int>(c.allyRgb[0]);
+	v.combos[kAllyAllies] = static_cast<int>(c.allyRgb[1]);
+	v.combos[kAllyEnemies] = static_cast<int>(c.allyRgb[2]);
 	v.checks[kHealthBarHeroes] = c.healthBarHeroesOnly;
+	v.checks[kRespawnTimers] = c.respawnTimers;
 	v.checks[kPauseInBackground] = c.pauseInBackground;
+	v.checks[kChatBadges] = c.chatBadges;
+	v.checks[kMatchFoundSound] = c.matchFoundSound;
+	v.checks[kAlertFront] = c.alertFront;
+	v.checks[kAllyColors] = c.allyColors;
 	v.scrolls[kMasterVolume] = c.masterVolume;
 	v.scrolls[kNatureVolume] = c.natureVolume;
+	v.scrolls[kAlertVolume] = c.alertVolume;
 	v.scrolls[kConversationVolume] = c.conversationVolume;
 	SetDevices(v, c.outputDevice);
 }
@@ -172,6 +243,7 @@ Values ReadNative()
 		v.scrolls[id] = OptionsReadScroll(id, 0);
 		v.disabled[id] = !OptionsControlEnabled(id);
 	}
+	if (OptionsSpeedFixed()) v.disabled[kGameSpeed] = true;
 	for (int id : kNativeCombos) {
 		v.combos[id] = OptionsReadCombo(id);
 		v.items[id] = OptionsComboItems(id);
@@ -197,83 +269,46 @@ void SetUpdateStatus(Values &v)
 		break;
 	}
 	v.texts[kCheckUpdates] = text;
+	v.disabled[kResetChatPlace] = !ChatUiPositionMoved();
 	v.disabled[kCheckUpdates] = info.check == UpdaterInfo::kChecking || info.state == UpdaterInfo::kDownloading || info.state == UpdaterInfo::kReady;
 }
 
 void CopyExtras(Values &to, const Values &from)
 {
 	CopySystemExtras(to, from);
-	for (int id : {kSmoothCamera, kPauseInBackground, kHealthBarHeroes}) {
-		const auto it = from.checks.find(id);
-		if (it != from.checks.end()) to.checks[id] = it->second;
-	}
-	for (int id : {kHealthBars}) {
-		const auto it = from.combos.find(id);
-		if (it != from.combos.end()) to.combos[id] = it->second;
-	}
+	for (int id : {kSmoothCamera, kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers}) CopyId(to.checks, from.checks, id);
+	CopyId(to.combos, from.combos, kHealthBars);
+	CopyId(to.combos, from.combos, kAllyPalette);
+	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
 	CopyDisplayExtras(to, from);
-	for (int id : kSoundScrolls) {
-		const auto it = from.scrolls.find(id);
-		if (it != from.scrolls.end()) to.scrolls[id] = it->second;
-	}
-	const auto combo = from.combos.find(kOutputDevice);
-	if (combo != from.combos.end()) to.combos[kOutputDevice] = combo->second;
-	const auto items = from.items.find(kOutputDevice);
-	if (items != from.items.end()) to.items[kOutputDevice] = items->second;
-	const auto disabled = from.disabled.find(kOutputDevice);
-	if (disabled != from.disabled.end()) to.disabled[kOutputDevice] = disabled->second;
-	// The panel changes as it is edited, so the setting is the truth; its own mouse controls change it too.
-	to.checks[kPanelCompact] = GetConfig().panelCompact;
-	to.scrolls[kPanelOpacity] = GetConfig().panelOpacity;
+	for (int id : kSoundScrolls) CopyId(to.scrolls, from.scrolls, id);
+	CopyId(to.combos, from.combos, kOutputDevice);
+	CopyId(to.items, from.items, kOutputDevice);
+	CopyId(to.disabled, from.disabled, kOutputDevice);
+	CopyId(to.items, from.items, kPanelCorner);
+	CopyId(to.items, from.items, kPerfWindow);
+	// The panel changes as it is edited, so the setting is the truth; its own menu and keys change it too.
+	SetPanelValues(to, GetConfig());
 }
 
 void ApplyPanelLive(const Values &v)
 {
 	Config &c = MutableConfig();
-	const auto check = [&](int id, bool fallback) {
-		const auto it = v.checks.find(id);
-		return it == v.checks.end() ? fallback : it->second;
-	};
-	c.showPerf = check(kShowPerf, c.showPerf);
-	c.showNet = check(kShowNet, c.showNet);
-	c.panelCompact = check(kPanelCompact, c.panelCompact);
-	const auto opacity = v.scrolls.find(kPanelOpacity);
-	if (opacity != v.scrolls.end()) c.panelOpacity = opacity->second;
+	c.showPerf = CheckOr(v, kShowPerf, c.showPerf);
+	c.showNet = CheckOr(v, kShowNet, c.showNet);
+	ApplyPanelSettings(c, v);
 }
 
 // The volumes are heard while they are dragged; Cancel puts back the ones of the baseline.
 void ApplySoundLive(const Values &v)
 {
 	Config &c = MutableConfig();
-	const auto scroll = [&](int id, int fallback) {
-		const auto it = v.scrolls.find(id);
-		return it == v.scrolls.end() ? fallback : it->second;
-	};
-	c.masterVolume = SoundMasterPercent(scroll(kMasterVolume, c.masterVolume));
-	c.natureVolume = scroll(kNatureVolume, c.natureVolume);
-	c.conversationVolume = SoundTypeVolume(scroll(kConversationVolume, c.conversationVolume), c.conversationVolume);
+	c.masterVolume = SoundMasterPercent(ScrollOr(v, kMasterVolume, c.masterVolume));
+	c.natureVolume = ScrollOr(v, kNatureVolume, c.natureVolume);
+	c.alertVolume = std::max(1, std::min(100, ScrollOr(v, kAlertVolume, c.alertVolume)));
+	c.conversationVolume = SoundTypeVolume(ScrollOr(v, kConversationVolume, c.conversationVolume), c.conversationVolume);
 	DmShimSetMasterVolume(c.masterVolume);
 	SoundLevelsApply();
-}
-
-void ApplySoundFromView()
-{
-	Values values;
-	{
-		std::lock_guard<std::mutex> lock(g_lock);
-		values = g_s.view.values;
-	}
-	ApplySoundLive(values);
-}
-
-void ApplyPanelFromView()
-{
-	Values values;
-	{
-		std::lock_guard<std::mutex> lock(g_lock);
-		values = g_s.view.values;
-	}
-	ApplyPanelLive(values);
 }
 
 void Refresh(bool setBaseline = false)
@@ -321,18 +356,26 @@ void CommitDevice(const Values &v)
 void CommitExtras(const Values &v)
 {
 	Config &c = MutableConfig();
-	const auto check = [&](int id, bool fallback) {
-		const auto it = v.checks.find(id);
-		return it == v.checks.end() ? fallback : it->second;
-	};
-	c.panelCompact = check(kPanelCompact, c.panelCompact);
-	c.smoothScroll = check(kSmoothCamera, c.smoothScroll);
-	const auto opacity = v.scrolls.find(kPanelOpacity);
-	if (opacity != v.scrolls.end()) c.panelOpacity = opacity->second;
+	ApplyPanelSettings(c, v);
+	c.smoothScroll = CheckOr(v, kSmoothCamera, c.smoothScroll);
 	const auto bars = v.combos.find(kHealthBars);
 	if (bars != v.combos.end()) c.healthBarOwners = bars->second;
-	c.healthBarHeroesOnly = check(kHealthBarHeroes, c.healthBarHeroesOnly);
-	c.pauseInBackground = check(kPauseInBackground, c.pauseInBackground);
+	const auto palette = v.combos.find(kAllyPalette);
+	if (palette != v.combos.end()) c.allyPalette = palette->second >= 0 && palette->second <= 2 ? palette->second : 0;
+	{
+		const int ids[3] = {kAllySelf, kAllyAllies, kAllyEnemies};
+		for (int i = 0; i < 3; i++) {
+			const auto color = v.combos.find(ids[i]);
+			if (color != v.combos.end()) c.allyRgb[i] = static_cast<uint32_t>(color->second) & 0xffffff;
+		}
+	}
+	c.healthBarHeroesOnly = CheckOr(v, kHealthBarHeroes, c.healthBarHeroesOnly);
+	c.respawnTimers = CheckOr(v, kRespawnTimers, c.respawnTimers);
+	c.pauseInBackground = CheckOr(v, kPauseInBackground, c.pauseInBackground);
+	c.chatBadges = CheckOr(v, kChatBadges, c.chatBadges);
+	c.matchFoundSound = CheckOr(v, kMatchFoundSound, c.matchFoundSound);
+	c.alertFront = CheckOr(v, kAlertFront, c.alertFront);
+	c.allyColors = CheckOr(v, kAllyColors, c.allyColors);
 	CommitDisplayExtras(c, v);
 	ApplySoundLive(v);
 	CommitDevice(v);
@@ -386,6 +429,17 @@ int SliderValue(const State &st, int id, const RECT &hit, int mouseX)
 }
 
 RECT g_dragRect = {};
+RECT g_colorRect = {};
+
+// A click or a drag in the colour picker: the colour changes and the palette becomes the player's own. Under the lock.
+void PickColor(View &v, int part, const RECT &hit, POINT at)
+{
+	if (!v.colorId) return;
+	int &value = v.values.combos[v.colorId];
+	value = static_cast<int>(PickedColor(part, hit, at.x, at.y, static_cast<uint32_t>(value)));
+	v.values.combos[kAllyPalette] = 2;
+	v.dirty = !(v.values == g_s.baseline);
+}
 
 // The resolution list follows the monitor and mode picked here before they are applied.
 void PreviewResolutions()
@@ -397,11 +451,7 @@ void PreviewResolutions()
 		const Values &v = g_s.view.values;
 		const auto combo = v.combos.find(kMonitor);
 		monitor = combo == v.combos.end() ? GetConfig().monitor : combo->second;
-		const auto check = [&](int id, bool fallback) {
-			const auto it = v.checks.find(id);
-			return it == v.checks.end() ? fallback : it->second;
-		};
-		windowed = check(kWindowed, GetConfig().windowed);
+		windowed = CheckOr(v, kWindowed, GetConfig().windowed);
 		extended = GetConfig().extendedView;
 	}
 	OptionsPreviewResolutions(monitor, windowed, extended);
@@ -436,12 +486,12 @@ void Execute(const Command &cmd)
 			OptionsWriteCheck(cmd.arg, !OptionsReadCheck(cmd.arg, false));
 			Refresh();
 		}
-		ApplyPanelFromView();
+		ApplyPanelLive(ViewValues());
 		break;
 	case kActSlider:
 		SetSlider(cmd.arg, cmd.value);
-		ApplyPanelFromView();
-		if (IsExtra(cmd.arg)) ApplySoundFromView();
+		ApplyPanelLive(ViewValues());
+		if (IsExtra(cmd.arg)) ApplySoundLive(ViewValues());
 		break;
 	case kActSegment:
 		OptionsWriteCheck(cmd.arg >> 4, (cmd.arg & 15) != 0);
@@ -453,9 +503,15 @@ void Execute(const Command &cmd)
 			{
 				std::lock_guard<std::mutex> lock(g_lock);
 				g_s.view.values.combos[cmd.value] = cmd.arg;
+				// A preset fills the three colours; the player's own keeps them.
+				if (cmd.value == kAllyPalette && cmd.arg >= 0 && cmd.arg < 2) {
+					const int ids[3] = {kAllySelf, kAllyAllies, kAllyEnemies};
+					for (int i = 0; i < 3; i++) g_s.view.values.combos[ids[i]] = static_cast<int>(kAllyPresets[cmd.arg][i]);
+				}
 				g_s.view.dirty = !(g_s.view.values == g_s.baseline);
 			}
-			ApplyDisplayFromView();
+			ApplyDisplayLive(ViewValues());
+			ApplyPanelLive(ViewValues());
 			break;
 		}
 		OptionsWriteCombo(cmd.value, cmd.arg);
@@ -465,6 +521,10 @@ void Execute(const Command &cmd)
 	case kActRow:
 		if (cmd.arg == kOpenLogs) ReportOpenLogsFolder();
 		else if (cmd.arg == kCreateReport) ReportStart();
+		else if (cmd.arg == kResetChatPlace) {
+			ChatUiResetPosition();
+			Refresh();
+		}
 		else if (cmd.arg == kCheckUpdates) {
 			UpdaterCheckNow();
 			Refresh();
@@ -478,12 +538,12 @@ void Execute(const Command &cmd)
 			SetExtras(g_s.view.values, Config());
 			ApplyPanelLive(g_s.view.values);
 		}
-		ApplyDisplayFromView();
+		ApplyDisplayLive(ViewValues());
 		OptionsWriteScroll(kBrightness, OptionsReadScroll(kBrightness, 100));
 		Refresh();
 		PreviewResolutions();
-		ApplyPanelFromView();
-		ApplySoundFromView();
+		ApplyPanelLive(ViewValues());
+		ApplySoundLive(ViewValues());
 		break;
 	}
 	case kActApply: {
@@ -527,6 +587,10 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 	if (!g_s.dlg) return false;
 	View &v = g_s.view;
 	const POINT at = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+	ScrollTo to;
+	const bool onBar = ScrollbarMouse(v.dropBar, g_s.hits, msg, wp, at, to);
+	if (to.id == kDropMenuBar) v.dropScroll = to.pos;
+	else v.scroll.Apply(g_s.panes, to);
 	switch (msg) {
 	case WM_MOUSEMOVE:
 		v.mouseX = at.x;
@@ -536,9 +600,11 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 			cmd.arg = v.dragId;
 			cmd.value = SliderValue(g_s, v.dragId, g_dragRect, at.x);
 		}
+		if (v.colorDrag) PickColor(v, v.colorDrag, g_colorRect, at);
 		return false;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK: {
+		if (onBar) return true;
 		g_s.mouseDown = true;
 		int arg = 0;
 		RECT rect = {};
@@ -547,12 +613,24 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 		case kActPage:
 			v.page = arg;
 			v.dropId = 0;
+			v.scroll.Reset();
 			break;
 		case kActCombo:
 			v.dropId = v.dropId == arg ? 0 : arg;
 			v.dropScroll = 0;
 			break;
 		case kActDropClose: v.dropId = 0; break;
+		case kActColor:
+			v.colorId = v.colorId == arg ? 0 : arg;
+			v.dropId = 0;
+			break;
+		case kActColorClose: v.colorId = 0; break;
+		case kActColorWheel:
+		case kActColorValue:
+			v.colorDrag = action;
+			g_colorRect = rect;
+			PickColor(v, action, rect, at);
+			break;
 		case kActPick:
 			cmd.action = action;
 			cmd.arg = arg;
@@ -582,6 +660,7 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 	case WM_LBUTTONUP:
 		g_s.mouseDown = false;
 		v.dragId = 0;
+		v.colorDrag = 0;
 		return true;
 	case WM_MOUSEWHEEL:
 		if (v.dropId) {
@@ -590,10 +669,13 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 			const int max = DropMaxScroll(count, std::min(count, kMenuMaxRows));
 			v.dropScroll = std::max(0, std::min(max, v.dropScroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA));
 		}
+		// The wheel's message carries where the mouse is on the screen, not in the window.
+		else if (!v.dragId && !v.colorId) v.scroll.Wheel(g_s.panes, {v.mouseX, v.mouseY}, GET_WHEEL_DELTA_WPARAM(wp));
 		return true;
 	case WM_KEYDOWN:
 		if (wp == VK_ESCAPE) {
 			if (v.dropId) v.dropId = 0;
+			else if (v.colorId) v.colorId = 0;
 			else g_s.escArmed = true;
 		}
 		else if (wp == VK_RETURN && !v.dropId) g_s.enterArmed = true;
@@ -634,11 +716,40 @@ void OptionsUiGameTick()
 	if (due) Refresh();
 }
 
+std::vector<std::string> OptionsUiPageTitles()
+{
+	std::vector<std::string> titles;
+	for (const Page &page : BuildPages(ViewValues())) titles.push_back(page.title);
+	return titles;
+}
+
+void OptionsUiShowPage(int page)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.dlg || g_s.closedAt) return;
+	g_s.view.page = page;
+	g_s.view.dropId = 0;
+	g_s.view.scroll.Reset();
+}
+
+void OptionsUiBack()
+{
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_s.dlg || g_s.closedAt) return;
+	}
+	Command cmd;
+	cmd.action = kActCancel;
+	Execute(cmd);
+}
+
 bool OptionsUiNeedsDraw()
 {
 	void *dlg = OptionsDialogOpen();
 	std::lock_guard<std::mutex> lock(g_lock);
-	if (!dlg || g_s.dlg != dlg) return false;
+	if (!dlg) return false;
+	// The game's dialog is open but not read yet: the screen's backdrop already covers it, so it never shows for a frame.
+	if (g_s.dlg != dlg) return true;
 	return !g_s.closedAt || GetTickCount() - g_s.closedAt < kCloseTimeoutMs;
 }
 
@@ -649,23 +760,51 @@ void OptionsUiDraw(uint32_t *buf, int w, int h)
 	bool mouseDown = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (!g_s.dlg || OptionsDialogOpen() != g_s.dlg) return;
+		if (!g_s.dlg || OptionsDialogOpen() != g_s.dlg) {
+			if (OptionsDialogOpen()) {
+				PanelRender shell(g_canvas, buf, w, h);
+				if (*reinterpret_cast<void **>(addr::kGame) == nullptr) {
+					if (BeginFullScreen(shell, ScreenViewFor(w, h))) shell.End();
+				}
+				else if (BeginWindow(shell, kScreenW, kScreenH, 16)) {
+					PaintWindowCard(shell.p, kScreenW, kScreenH);
+					shell.End();
+				}
+			}
+			return;
+		}
 		view = g_s.view;
 		previous = g_s.hits;
 		mouseDown = g_s.mouseDown;
 	}
+	// Over a running game the screen stays a window, so the map shows around it.
+	view.fullScreen = *reinterpret_cast<void **>(addr::kGame) == nullptr;
 	PanelRender r(g_canvas, buf, w, h);
-	if (!r.Begin(kScreenW, kScreenH, 16)) return;
+	if (view.fullScreen) {
+		const ScreenView screen = ScreenViewFor(w, h);
+		view.screenW = screen.w;
+		view.screenH = screen.h;
+		if (!BeginFullScreen(r, screen)) return;
+	}
+	else if (!BeginWindow(r, kScreenW, kScreenH, 16)) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	PaintOptionsScreen(r.p, view);
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.hits = std::move(r.hits);
+	g_s.panes = std::move(r.panes);
 	g_s.scale = r.s;
 }
 
 bool OptionsUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
+	// OK/Cancel/Apply close on the press: its release would reach the game's main menu under them, which acts on releases.
+	static bool swallowRelease = false;
+	if (msg == WM_LBUTTONUP && swallowRelease) {
+		swallowRelease = false;
+		return true;
+	}
+	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) swallowRelease = false;
 	void *dlg = OptionsDialogOpen();
 	if (!dlg || ModUiIsOpen()) return false;
 	{
@@ -680,5 +819,9 @@ bool OptionsUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	Command cmd;
 	const bool consumed = Handle(msg, wp, lp, cmd);
 	if (cmd.action != kActNone) Execute(cmd);
+	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.closedAt) swallowRelease = true;
+	}
 	return consumed;
 }

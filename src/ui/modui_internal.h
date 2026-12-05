@@ -14,56 +14,84 @@
 #include <cstdint>
 #include "core/transferrate.h"
 #include "mods/downloads.h"
+#include "ui/fullscreen.h"
 #include "ui/widgets.h"
 #include "ui/keycaps.h"
 #include "ui/modui.h"
 #include "ui/richtext.h"
+#include "ui/scrollpane.h"
+#include "mods/modorder.h"
 #include "mods/mods.h"
 
 namespace modui_impl {
+
+// The notice at the bottom has a lock of its own: raised while this screen's lock was held (a control of the replay, a cheat), it took
+// that lock a second time on the same thread, which threw and lost the click.
+struct ToastNow {
+	std::string text;
+	DWORD until = 0, len = 6000;
+	bool error = false;
+};
+void SetToast(const std::string &text, bool error, DWORD len);
+ToastNow CurrentToast();
 using namespace ui;
 
+// The size the toasts, cards and restart questions are scaled for; the content screen itself fills the whole screen (PanelLayout).
 const int kDesignW = 1000;
 
 const int kDesignH = 640;
 
-const int kRowH = 28;
+const int kRowH = 40;
 
-const int kListX = 16;
+// The rows of the installed list and of the load order: a name over a line of detail.
+const int kModRowH = 54;
 
-const int kContentY = 100;
+// The band that names a group of the load order (cosmetic, maps and campaigns, gameplay, disabled) above its first row.
+const int kGroupH = 30;
 
-const int kListY = 130;
+// The height of the fields and buttons in the bars of the content screen, and of its row of actions at the bottom.
+const int kBarH = 40;
 
-const int kListW = 520;
+const int kFootH = 44;
 
-const int kListH = 422;
-const int kInstalledListH = kListH + 32;
-const int kSelectionBarY = 554;
+// The tabs of the content screen.
+// Explore keeps the 2 of the time Load order was a tab between the two.
+enum Tab { kTabListInstalled = 0, kTabListExplore = 2 };
 
-const int kDetailX = kListX + kListW + 16;
-
-const int kFootY = 592;
+// The tabs of the card beside the installed list.
+enum CardTab { kCardDetails = 0, kCardConflicts = 1, kCardFiles = 2 };
 
 const char kOriginalName[] = "Original";
 
 const char kNoProfileName[] = "No profile";
 
 enum Action {
-	kNone, kDelProfile, kToggle, kSelect,
-	kOpenMods, kOpenMod, kRescan, kApply, kClose, kConfirmYes, kConfirmNo,
+	kNone, kDelProfile, kToggle,
+	kOpenMod, kApply, kClose, kConfirmYes, kConfirmNo, kConfirmAlt,
 	kTabInstalled, kPickArchive, kUpdateMod,
 	kDropOpen, kDropClose, kDropPick, kSaveAs, kFocusName, kNameOk, kNameCancel, kFocusSearch,
-	kUninstall,
 	kTabExplore, kIoFocusSearch, kIoPrev, kIoNext, kIoOpen, kIoBack, kIoInstall, kIoPage, kIoRetry, kIoRefresh, kOpenSource,
 	kIoShotOpen, kIoShotClose, kIoShotStep,
 	kRichLink, kShowProblems, kUpdateAll,
 	kIoFilterOpen, kIoFilterClose, kIoFilterToggle, kIoFilterClear,
 	kUseFiles,
 	kRowClick, kMark, kStateFilter, kCatChip, kCatPanel, kCatClear, kBulkOn, kBulkOff, kBulkUninstall, kClearMarks, kSetActive, kForget, kReinstall,
+	kShareOpen, kShareClose, kCardTab, kUseFile, kDisableOther, kClearChoices, kCopyCode, kPasteCode, kFocusImport, kImportCode, kImportClear,
 };
 
-enum Field { kNoField, kSearchField, kNameField, kIoSearchField };
+// kUseFile packs which shared pair, which file of the card and whose copy into one number. The pairs set the stride, so any number of
+// files fits (two packs can share many thousands).
+inline int UseFileArg(int overlap, int overlaps, int file, bool mine) { return (file * (overlaps > 0 ? overlaps : 1) + overlap) * 2 + (mine ? 1 : 0); }
+inline bool UseFileFromArg(int arg, int overlaps, int &overlap, int &file, bool &mine)
+{
+	if (arg < 0 || overlaps <= 0) return false;
+	mine = arg % 2 == 1;
+	overlap = arg / 2 % overlaps;
+	file = arg / 2 / overlaps;
+	return true;
+}
+
+enum Field { kNoField, kSearchField, kNameField, kIoSearchField, kImportField };
 
 enum Drop { kDropNone, kDropProfile, kDropMenu, kDropSort, kDropIoSort, kDropVersions, kDropClashFiles, kDropModMenu, kDropRowMenu };
 
@@ -81,9 +109,19 @@ enum NameMode { kNameNone, kNameSaveAs, kNameRename, kNameNew };
 
 enum Confirm { kConfirmRestart, kConfirmUninstall, kConfirmDelete, kConfirmNotice, kConfirmAction };
 
-const char *const kSortNames[] = {"Name", "Active first", "Recently installed", "Size"};
-const int kSortCount = 4;
-enum StateFilter { kStateAll, kStateActive, kStateDisabled, kStateProblems, kStateCount };
+// Priority is the load order: the active packs as they load, then the rest by name.
+const char *const kSortNames[] = {"Priority", "Name", "Active first", "Recently installed", "Size"};
+const int kSortCount = 5;
+enum Sort { kSortPriority = 0, kSortName, kSortActiveFirst, kSortRecent, kSortSize };
+enum StateFilter { kStateAll, kStateActive, kStateDisabled, kStateConflicts, kStateProblems, kStateCount };
+
+// What a pack shares with the others of the profile: the files it wins and loses, the pairs and values it shares, and whether
+// sharing them is a problem (gameplay files that the order cannot settle).
+struct ClashSummary {
+	int wins = 0, loses = 0, pairs = 0, values = 0;
+	bool problem = false;
+	std::string problemWith;
+};
 
 struct Row {
 	std::string folder;
@@ -111,10 +149,16 @@ struct State {
 	ListState list;
 	ListGeom listGeom;
 	int dropScroll = 0;
+	ScrollDrag dropBar;
+	// The parts of the screen that scroll (ScrollPane) and where they were in the last frame.
+	PaneScrolls scroll;
+	std::vector<PaneArea> panes;
+	static constexpr int kPaneImport = kPaneIdBase;
 	bool mouseDown = false;
 	bool busy = false;
 	int mouseX = -1, mouseY = -1;
 	std::vector<Hit> hits;
+	// The notice at the bottom as the frame draws it, copied from CurrentToast: it is kept apart, under its own lock.
 	std::string toast;
 	DWORD toastUntil = 0;
 	DWORD toastLen = 6000;
@@ -137,7 +181,16 @@ struct State {
 	int menuX = 0, menuY = 0;
 	uint64_t listSerial = 0;
 
-	int tab = 0;
+	int tab = kTabListInstalled;
+	int cardTab = kCardDetails;
+	// The active packs as they load, with why each one is where it is.
+	std::vector<ModOrderEntry> order;
+	// Installed shows the profile's code to share beside the list, in place of the pack's card.
+	bool shareOpen = false;
+	// The code being imported, and the profile it made while the packs it lacks download.
+	std::string importText;
+	std::string importProfile;
+	std::vector<uint64_t> importWant, importLoading;
 	int focus = kNoField;
 	DownloadStatus dl;
 	bool catalogRequested = false;
@@ -152,6 +205,8 @@ struct State {
 	int ioDetail = -1;
 	int ioShot = -1;
 	bool ioRequested = false;
+	// Refresh keeps the cards on screen while the same page loads again; any other search shows the shape of the cards.
+	bool ioRefreshing = false;
 	GbResults io;
 	GbMod verMod;
 	bool verHas = false;
@@ -162,16 +217,57 @@ struct State {
 	std::string noticeTitle, noticeText;
 	std::string actionYes;
 	std::function<void()> action;
+	// A second answer beside yes (ModUiChoose); Esc and the third button only close.
+	std::string actionAlt;
+	std::function<void()> alt;
+	// A question that takes `alt` by itself at this time (GetTickCount), and on Esc; 0 for the others.
+	unsigned confirmDeadline = 0;
+	// The size of the frame being painted, in its own design units: the whole screen while the content screen is open.
+	int viewW = kDesignW, viewH = kDesignH;
 };
+
+// Where the parts of the content screen go, in the units of ScreenView: under the header of the full screens, the list and the detail of
+// the Installed tab or the grid of Browse content, down to the row of actions at the bottom.
+struct PanelLayout : ScreenLayout {
+	int x = 0, inner = 0;
+	// The tools over the list and the card, and where the list and the card start: they reach the foot of the screen, which only
+	// Browse content keeps for its pages.
+	int toolsY = 0, cardTop = 0;
+	// On a narrow screen the search, the filters and the order go on a second row under the profile.
+	bool toolsWrap = false;
+	int searchY = 0;
+	int footY = 0, cardBottom = 0;
+	int listW = 0, detailX = 0, detailW = 0;
+};
+PanelLayout PanelLayoutFor(const State &st);
 
 extern std::mutex g_lock;
 extern State g_s;
 extern ListGeom g_listGeomOut;
 extern std::atomic<int> g_installedRows;
+struct RichPos {
+	int y, h, indent;
+};
+// What the blocks' places were measured for: measuring every block on every frame is slow, so they are measured again only when one
+// of these, or the text, changes.
+struct RichMeasure {
+	int width = -1, baseFont = -1;
+	float scale = 0;
+	bool raw = false;
+	HFONT fonts[3] = {};
+	bool operator==(const RichMeasure &o) const
+	{
+		return width == o.width && baseFont == o.baseFont && scale == o.scale && raw == o.raw && fonts[0] == o.fonts[0] && fonts[1] == o.fonts[1] &&
+			fonts[2] == o.fonts[2];
+	}
+};
 struct RichTextState {
 	std::mutex mx;
 	std::string src;
 	std::vector<RichBlock> blocks;
+	std::vector<RichPos> pos;
+	int total = 0;
+	RichMeasure measured;
 	int view = 0;
 	ListState list;
 	ListGeom geom;
@@ -185,14 +281,38 @@ const COLORREF kLink = RGB(130, 182, 238);
 const ModInfo *FindModIn(const std::vector<ModInfo> &mods, const std::string &folder);
 const ModInfo *FindMod(const std::string &folder);
 std::string OverlapText(const ModOverlap &ov);
+const Row *SelectedRow(const State &st);
 const ModIssues *SelectedIssues(const State &st);
 bool Pending(const State &st, const std::string &folder);
 std::vector<int> VisibleRows(const State &st);
 std::vector<int> VisibleRows(const State &st, int state, const CatalogFilter &filter);
+// How many rows each state filter would show under the search and `filter`, counted in one pass.
+void CountStates(const State &st, const CatalogFilter &filter, int counts[kStateCount]);
 CatalogFacts ModFactsOf(const ModInfo &m);
 uint32_t ModCategoriesOf(const ModInfo &m);
 int ModMainCategory(const ModInfo &m);
 bool RowHasProblems(const State &st, const Row &r);
+ClashSummary ClashSummaryOf(const State &st, const std::string &folder);
+// Where the pack loads (position 1 is the first and wins), or null when it does not load.
+const ModOrderEntry *OrderEntryOf(const State &st, const std::string &folder);
+// Why the pack is where it is in the load order, as a sentence.
+std::string OrderReasonText(const State &st, const ModOrderEntry &e);
+// The name of a group of the load order, 0-2 by kind and 3 for what does not load.
+const char *OrderGroupName(int group);
+void ImportTick();
+// The profile as a code to share, and the field to import one, in place of the selected pack's card.
+void PaintShareCard(Painter &p, const State &st, const PanelLayout &l);
+// A bolt `h` tall at (x, y), the mark of the files two packs share.
+void PaintBolt(Painter &p, int x, int y, int h, COLORREF c);
+// A padlock `h` tall at (x, y), for what the load order decides and cannot be chosen.
+void PaintPadlock(Painter &p, int x, int y, int h, COLORREF c);
+// One half of a choice of two: the one in use has the lighter fill and the red rule under it, and only the other can be clicked.
+void PaintSeg(Painter &p, int x, int y, int w, int h, const std::string &label, bool on, bool enabled, int action, int arg, int mx, int my);
+// What a pack shares, in the Conflicts column of the installed list and of the load order.
+void PaintClashCell(Painter &p, const State &st, const Row &r, int x, int y, int w, int h);
+// The band that names a group of the load order and counts its packs.
+void PaintGroupBand(Painter &p, int x, int y, int w, int group, int count);
+void SetTipText(const std::string &text, int x, int y);
 bool IsMarked(const State &st, const std::string &folder);
 std::vector<std::string> Targets(const State &st);
 CatalogCounts InstalledCounts(const State &st);
@@ -227,7 +347,7 @@ struct DropListState {
 };
 extern DropListState g_drop;
 int DropCurrent(const State &st);
-void PaintFacetPanel(Painter &p, const CatalogFilter &f, const CatalogCounts &counts, int toggleAction, int clearAction, int closeAction, int mx, int my);
+void PaintFacetPanel(Painter &p, const PanelLayout &l, const CatalogFilter &f, const CatalogCounts &counts, int toggleAction, int clearAction, int closeAction, int mx, int my);
 void PaintFilterPanel(Painter &p, const State &st);
 void PaintInstalledFilterPanel(Painter &p, const State &st);
 void PaintPanel(Painter &p, const State &st);
@@ -262,7 +382,7 @@ struct Card {
 	std::string text;
 	std::string sub;
 	float progress = -1;
-	COLORREF accent = kGold;
+	COLORREF accent = pal::redText;
 	bool close = false;
 	bool corner = false;
 	int fixedW = 0;
@@ -290,7 +410,8 @@ struct DiscordIconState {
 };
 extern DiscordIconState g_icon;
 struct SpectatorBarState {
-	RECT btn[9] = {};
+	// The bar's controls; 9 to 12 are the four speeds.
+	RECT btn[13] = {};
 	RECT bar = {};
 	bool barShown = false;
 	bool swallowUp = false;
@@ -368,6 +489,7 @@ bool ChIsValue(int verb);
 bool ChEditing();
 std::string &ChText();
 int ChSlot();
+bool CheatsBarPress(POINT pt);
 void CheatsScrollToMouse(int mouseY);
 void ChSetFocus(int verb);
 void ChClearFocus();
