@@ -603,9 +603,8 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	if (moving && i == st.moveFrom) p.Frame(t.x + 2, rowY + 1, t.w - 4, rowH - 1, pal::redText);
 
 	const bool compact = !s.used && arrival.Empty();
-	const bool seatInPlayerColumn = moving || !compact;
 	const int playerRight = c.player + c.playerW;
-	const int seatW = 92, seatH = 32, seatX = seatInPlayerColumn ? playerRight - seatW : c.civ;
+	const int seatW = 92, seatH = 32, seatX = playerRight - seatW;
 	std::string seatLabel;
 	int seatAction = 0;
 	bool seatStrong = false, seatAlways = false;
@@ -652,7 +651,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 			p.Button(seatX, cy - seatH / 2, seatW, seatH, seatLabel, seatAction, i, mx, my, true, seatStrong, 4);
 		}
 	};
-	const int nameRight = seatShown && seatInPlayerColumn ? seatX - 12 : compact ? c.civ - 16 : playerRight;
+	const int nameRight = seatShown ? seatX - 12 : compact ? c.civ - 16 : playerRight;
 	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	auto waiting = [&]() {
 		if (!c.statusOn) return;
