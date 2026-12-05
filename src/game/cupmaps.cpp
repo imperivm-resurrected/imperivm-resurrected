@@ -198,15 +198,6 @@ bool CupScenarioRead(const std::string &file, std::string &bytes)
 	return ReadDisk(ScenariosFolder() + "\\" + file, bytes);
 }
 
-bool CupScenarioLocal(const std::string &file, std::string &sha256, uint64_t &bytes)
-{
-	std::string data;
-	if (!CupScenarioRead(file, data)) return false;
-	sha256 = Sha256Of(data);
-	bytes = data.size();
-	return true;
-}
-
 bool CupScenarioStore(const std::string &file, const std::string &bytes, std::string &error)
 {
 	if (!TourneyScenarioFileValid(file)) {

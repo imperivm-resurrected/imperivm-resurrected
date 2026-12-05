@@ -41,6 +41,7 @@
 #include "ui/objectivesui.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
+#include "net/matchvote.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
@@ -591,8 +592,9 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.credits) CreditsUiDraw(buf, w, h);
 		if (n.help) HelpUiDraw(buf, w, h);
 		if (n.objectives) ObjectivesUiDraw(buf, w, h);
-		if (n.search) LeagueSearchUiDraw(buf, w, h);
 		ModUiDraw(buf, w, h);
+		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content too.
+		if (n.search) LeagueSearchUiDraw(buf, w, h);
 		ControlsUiDraw(buf, w, h);
 	});
 }
@@ -671,7 +673,7 @@ DWORD WINAPI RenderThread(LPVOID)
 				secondStart = now;
 				overlayTick = true;
 			}
-			const bool overlay = GetConfig().showPerf || GetConfig().showNet;
+			const bool overlay = GetConfig().showPerf || GetConfig().showNet || MatchVoteVisible();
 			const UiNeeds needs = QueryUiNeeds();
 			if (newFrame && !needs.mp) MpUiObserveFrame(local.data(), fw, fh);
 			const bool covered = !video && CoversGameScreen(needs);

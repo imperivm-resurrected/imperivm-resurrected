@@ -139,17 +139,23 @@ void OpenPlayerRow(uint64_t id)
 
 }
 
-int RankedBoardRowsFor(int viewW, int viewH)
+int RankedBoardRowsFor(const State &st)
 {
-	// Under the tool bar: the heading, the rows, the Imperator line and the player's own row pinned at the bottom.
-	const ScreenLayout l = ScreenLayoutFor(viewW, viewH, false);
-	const int h = l.h - l.margin - (l.top + 72 + RankedBoardFrameFor(viewW, viewH).secondRow);
-	return std::max(5, std::min(kRankedBoardRows, (h - 44 - 28 - 53) / 46));
+	// Under the tool bar: the heading and the rows, with room for the Imperator line when the first ten have an Imperator and for the
+	// player's own row pinned at the bottom when they have a place on the season's board (both kept until the hub's board says).
+	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
+	const int h = l.h - l.margin - (l.top + 72 + RankedBoardFrameFor(st.viewW, st.viewH).secondRow);
+	const LeagueRankedView &v = st.ranked.view;
+	bool imperator = !v.boardLoaded;
+	for (const LeagueBoardRow &r : v.top.rows) imperator = imperator || r.tier == LeagueTier::Imperator;
+	const bool seasonBoard = st.ranked.boardSeason < 0 && !st.ranked.boardFriends && st.ranked.boardAsked.empty();
+	const bool pinned = seasonBoard && (!v.boardLoaded || v.around.me > 0);
+	return std::max(5, std::min(kRankedBoardRows, (h - 44 - (imperator ? 28 : 0) - (pinned ? 53 : 0)) / 46));
 }
 
 int RankedBoardRows()
 {
-	return RankedBoardRowsFor(g_s.viewW, g_s.viewH);
+	return RankedBoardRowsFor(g_s);
 }
 
 void RankedBoardAsk(int offset, bool aroundMe)

@@ -1818,7 +1818,6 @@ int SpectatorDelaySec()
 bool SpectatorWantsWake() { return g_watching && (!g_viewing || g_v.flow == kFlowWaiting); }
 bool SpectatorViewing() { return g_viewing; }
 bool SpectatorCovering() { return g_covering; }
-int SpectatorCount() { return g_clientCount; }
 
 std::string SpectatorStatusText()
 {

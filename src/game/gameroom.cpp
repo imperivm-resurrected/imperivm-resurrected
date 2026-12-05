@@ -2011,11 +2011,6 @@ void GameRoomSetSlotType(int slot, int type)
 	});
 }
 
-void GameRoomCycleTeam(int slot)
-{
-	Queue([slot] { Click(Button(g_dlg, ((slot + 1) << 12) | 0x32)); });
-}
-
 // The native team button of a row (id row<<12 | 0x32) is a CUIButton whose frame is the team: CUIButton::SetFrame
 // (vtable +0x70, 00661020, ret 8) keeps frame % rows (+0x7c) in +0x7e. Its click handler in
 // CVXUIMultiplayerGame::OnMessage (006dd6f0) stores that frame in the row (+0x2c of the local array, or +0x68 of the
@@ -2530,4 +2525,9 @@ void GameRoomPlayerLeft(const std::string &name)
 			}
 		}
 	});
+}
+
+int GameRoomNormalSpeed()
+{
+	return NormalSpeed();
 }

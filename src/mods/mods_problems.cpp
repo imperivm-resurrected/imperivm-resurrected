@@ -233,11 +233,6 @@ bool ModsSameSet(std::vector<std::string> a, std::vector<std::string> b)
 	return a == b;
 }
 
-std::vector<std::string> ModsProblems(const ModProfile &p)
-{
-	return ModsProblemsFrom(p, ModsIssuesForAll(p));
-}
-
 std::vector<std::string> ModsProblemsFrom(const ModProfile &p, const std::map<std::string, ModIssues> &issues)
 {
 	std::vector<std::string> out;

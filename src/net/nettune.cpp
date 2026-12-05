@@ -23,6 +23,7 @@
 #include "net/nettune.h"
 #include "net/netdrop.h"
 #include "net/rejoin.h"
+#include "net/spectator.h"
 #include "net/steamnet.h"
 #include "addr/net.h"
 #include "addr/state.h"
@@ -51,6 +52,20 @@ Ctor_t g_origCtor = nullptr;
 bool g_patched = false;
 // The transport's constructor is hooked: every online game gets the values above, whether or not the delay's patch went in.
 bool g_forced = false;
+bool g_haveLast = false;
+std::mutex g_arrivalMx;
+PeerDelayWindow g_peerWindow;
+void *g_delayGame = nullptr;
+uint32_t g_delayMembership = 0;
+unsigned g_previousBudget = 0;
+
+void ResetPeerDelaysLocked(uint32_t membership)
+{
+	g_peerWindow = {};
+	g_delayGame = nullptr;
+	g_delayMembership = membership;
+	g_previousBudget = 0;
+}
 
 // Config.ini [system] as the game read it at startup: the game changes none of them later (AIEnabled only from a saved game's AI).
 struct ConfigSim {
@@ -116,6 +131,11 @@ bool PatchDelaySite()
 
 void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigned c, unsigned d)
 {
+	{
+		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		ResetPeerDelaysLocked(SteamMembership());
+	}
+	g_haveLast = false;
 	void *r = g_origCtor(self, edx, a, b, c, d);
 	if (self) {
 		int &tickPercent = *reinterpret_cast<int *>(addr::kTickPercentAddr);
@@ -147,7 +167,6 @@ struct PeerArrival {
 	unsigned samples = 0, late = 0, maxDelay = 0;
 	double sum = 0;
 };
-std::mutex g_arrivalMx;
 std::map<unsigned, PeerArrival> g_arrivals;
 unsigned g_resends = 0;
 // The same for the performance panel, taken by NetTuneTakeSecond: the log's ones are taken every 30 s.
@@ -193,8 +212,9 @@ void NoteTransportLine(const char *text)
 	}
 	unsigned tick = 0, a = 0, b = 0, c = 0, d = 0, delay = 0;
 	if (strstr(text, "PEER DELAY") && sscanf_s(text, "%*d - PEER DELAY - tick %u - %u.%u.%u.%u - realtime delay %u", &tick, &a, &b, &c, &d, &delay) == 6) {
-		if (delay > 100000) return;
 		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		if (g_delayGame) g_peerWindow.Note(GetTickCount64(), tick, a, b, c, d, delay);
+		if (delay > 100000) return;
 		PeerArrival &p = g_arrivals[(c << 8) | d];
 		p.samples++;
 		p.sum += delay;
@@ -251,7 +271,6 @@ void LogArrivals()
 LARGE_INTEGER g_freq = {};
 LARGE_INTEGER g_last = {};
 unsigned g_lastTick = 0;
-bool g_haveLast = false;
 
 struct Window {
 	std::vector<unsigned> intervals;
@@ -370,20 +389,58 @@ NetTurnSecond NetTuneTakeSecond()
 	return out;
 }
 
+namespace {
+bool SamePeerDelayGame()
+{
+	return g_delayGame && g_delayGame == *reinterpret_cast<void *const *>(addr::kGame) &&
+		g_delayMembership == SteamMembership() && !SpectatorWatching() && !SpectatorViewing();
+}
+}
+
+std::vector<NetPeerDelay> NetTunePeerDelays()
+{
+	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	return SamePeerDelayGame() ? g_peerWindow.Stats(GetTickCount64()) : std::vector<NetPeerDelay>{};
+}
+
+std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
+{
+	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	if (SamePeerDelayGame()) return g_peerWindow.Evidence(GetTickCount64(), remotePlayers, ambiguous);
+	if (ambiguous) *ambiguous = false;
+	return {};
+}
+
 void NetTuneAfterAdvance(void *transport)
 {
 	if (!transport || !g_freq.QuadPart) return;
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
 	const unsigned tick = At<unsigned>(transport, kOffTick);
-	if (!g_haveLast || tick != g_lastTick + 1) {
+	void *game = *reinterpret_cast<void **>(addr::kGame);
+	const unsigned suggested = At<unsigned>(transport, kOffSuggested), delay = At<unsigned>(transport, kOffDelay);
+	if (!game || *static_cast<const uintptr_t *>(game) != addr::kMultiplayerVtable ||
+		RejoinBusy() || RejoinHosting() || SpectatorWatching() || SpectatorViewing()) game = nullptr;
+	const bool playing = game && !TweaksGamePaused(game);
+	const bool sequential = g_haveLast && tick == g_lastTick + 1;
+	const double elapsed = sequential ? static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart) : 0;
+	const unsigned interval = static_cast<unsigned>(elapsed + 0.5);
+	{
+		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		const uint32_t membership = SteamMembership();
+		if (g_delayGame != game || g_delayMembership != membership || (g_haveLast && !sequential && tick != g_lastTick))
+			ResetPeerDelaysLocked(membership);
+		// AdvanceTick reports PEER DELAY before incrementing its counter. The prior turn budget applied to this interval.
+		if (playing && sequential && tick && g_previousBudget)
+			g_peerWindow.CompleteTurn(GetTickCount64(), tick - 1, interval, g_previousBudget);
+		g_previousBudget = playing && suggested && suggested < 5000 && delay < 5000 ? suggested + delay : 0;
+		g_delayGame = game;
+	}
+	if (!sequential) {
 		FlushWindow();
 		g_win.since = GetTickCount();
 	}
 	else {
-		const double ms = static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart);
-		const unsigned interval = static_cast<unsigned>(ms + 0.5);
-		const unsigned suggested = At<unsigned>(transport, kOffSuggested), delay = At<unsigned>(transport, kOffDelay);
 		if (suggested < 5000 && delay < 5000 && interval < 60000) {
 			g_win.intervals.push_back(interval);
 			{

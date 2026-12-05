@@ -192,6 +192,8 @@ int Problem(Form &c, int x, int y, int w, std::initializer_list<TourneyCupProble
 // A line of help under a field, wrapped; returns its height.
 int Hint(Form &c, int x, int y, int w, const std::string &text, COLORREF ink = pal::caption)
 {
+	// Only warnings: the help lines under the fields are gone, the fields say enough.
+	if (ink == pal::caption) return 0;
 	c.p.Font(3);
 	const int h = c.p.Measure(w, text);
 	if (!c.measure) c.p.TextWrapped(x, y, w, h + 4, text, ink);
@@ -548,9 +550,7 @@ int RulesLeft(Form &c, int x, int y, int w)
 	Segments(c, x, at, w, c.k.fieldH,
 		{{Tr("None"), CupArg(kCupSpectators, 0), delay == 0}, {"30 s", CupArg(kCupSpectators, 30), delay == 30}, {"60 s", CupArg(kCupSpectators, 60), delay == 60}, {"120 s", CupArg(kCupSpectators, 120), delay == 120},
 			{"300 s", CupArg(kCupSpectators, 300), delay == 300}});
-	at += c.k.fieldH + 8;
-	at += Hint(c, x, at, w, delay ? TrFmt("Anyone can watch the games %s s behind, so nobody can tell the players what they see.", {std::to_string(delay)})
-								 : Tr("Nobody can watch the games."));
+	at += c.k.fieldH;
 	return at - y;
 }
 
@@ -573,10 +573,6 @@ int RulesRight(Form &c, int x, int y, int w)
 			{{SeriesText(1), CupArg(kCupFinal, 1), f.finalBestOf == 1}, {SeriesText(3), CupArg(kCupFinal, 3), f.finalBestOf == 3},
 				{SeriesText(5), CupArg(kCupFinal, 5), f.finalBestOf == 5}});
 		at += c.k.fieldH;
-		if (f.format == TourneyFormat::Double) {
-			at += 8;
-			at += Hint(c, x, at, w, Tr("If whoever comes from the losers' bracket wins it, a second final is played, with as many games."));
-		}
 	}
 	at += Problem(c, x, at, w, {TourneyCupProblem::Series}) + c.k.rowGap;
 	at += Label(c, x, at, w, Tr("Pairings"));
@@ -843,7 +839,6 @@ int CalendarRight(Form &c, int x, int y, int w)
 			   "deadline ends."));
 		at += Problem(c, x, at, w, {TourneyCupProblem::Pace});
 	}
-	else at += Hint(c, x, at, w, Tr("Each match is ready as soon as its players are known, from the start to the final."));
 	at += c.k.rowGap;
 	at += Label(c, x, at, w, Tr("Check-in"));
 	Segments(c, x, at, w, c.k.fieldH,
@@ -898,7 +893,6 @@ int AccessBlock(Form &c, int x, int y, int w)
 	at += c.k.optionH + c.k.rowGap;
 	if (f.mode == TourneyMode::Teams && !f.teamDraw) {
 		// The organizer's team needs a partner: it signs up from the cup's page, as any other.
-		at += Hint(c, x, at, w, Tr("To play your own cup, sign your team up from its page once it is published, with your partner."));
 		return at - y;
 	}
 	if (!c.measure) {
@@ -1598,11 +1592,7 @@ bool PaintCreateHeader(Painter &p, const State &st, const HeaderUi &u)
 	const int right = PaintHeaderActions(p, l, {{Tr(editing ? "Back to the cup" : "Tournaments"), kBack, true, true}}, mx, my);
 	p.raw = true;
 	PaintScreenTitle(p, l, Tr(editing ? "Edit the cup" : "Create a cup"), {}, right, mx, my);
-	PaintScreenInfo(p, l,
-		Tr(editing ? (u.cupLocked ? "Other players have signed up: only the description can change now."
-								  : "Everything can change until another player signs up; after that, only the description.")
-				   : "It is published as soon as you create it, in Multiplayer, Tournaments. Until another player signs up you can change everything."),
-		editing && u.cupLocked ? pal::warn : pal::caption);
+	if (editing && u.cupLocked) PaintScreenInfo(p, l, Tr("Other players have signed up: only the description can change now."), pal::warn);
 	p.raw = false;
 	return true;
 }

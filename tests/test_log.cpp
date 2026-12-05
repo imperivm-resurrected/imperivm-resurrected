@@ -301,22 +301,6 @@ void Legacy()
 	CHECK_EQ(none.channel, "log");
 }
 
-void Helpers()
-{
-	Harness h;
-	int key = 0;
-	CHECK(h.core.Due(&key, 1000));
-	CHECK(!h.core.Due(&key, 1000));
-	h.now.ms += 500;
-	CHECK(!h.core.Due(&key, 1000));
-	h.now.second += 1;
-	CHECK(h.core.Due(&key, 1000));
-	CHECK(h.core.FirstTime(&key));
-	CHECK(!h.core.FirstTime(&key));
-	int other = 0;
-	CHECK(h.core.FirstTime(&other));
-}
-
 void Midnight()
 {
 	Harness h;
@@ -357,7 +341,6 @@ int main()
 	Limits();
 	Fatal();
 	Legacy();
-	Helpers();
 	Midnight();
 	Counts();
 	return test::Summary("log");

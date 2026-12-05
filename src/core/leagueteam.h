@@ -83,8 +83,6 @@ std::vector<LeagueMatchTeam> LeagueTicketTeams(const LeagueMatchTicket &t);
 int LeagueSideOf(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 // The player of the ticket with that SteamID, with what the ticket's players say of it (accepted, in the room); null when absent.
 const LeaguePlayerCard *LeagueTicketCard(const LeagueMatchTicket &t, const std::string &steamId);
-// How many of the ticket's players accepted.
-int LeagueAcceptedCount(const LeagueMatchTicket &t);
 // The first player of `steamId`'s side who is not them, from the teams; null when there is none.
 const LeaguePlayerCard *LeagueTeamPartner(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 // The players of the other side.

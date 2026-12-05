@@ -538,6 +538,10 @@ void ReceiveShare()
 	const int n = S.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_steam.msgs, kShareChannel, in, 32);
 	for (int i = 0; i < n; i++) {
 		const uint64 peer = in[i]->m_identityPeer.GetSteamID64();
+		if (VoteRemoved(g_lobby, peer)) {
+			in[i]->Release();
+			continue;
+		}
 		const uint8_t *data = static_cast<const uint8_t *>(in[i]->m_pData);
 		const size_t len = static_cast<size_t>(in[i]->m_cbSize);
 		if (len && data[0] == kShReq) {

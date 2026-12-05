@@ -8,7 +8,6 @@
 #include <functional>
 #include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -62,8 +61,6 @@ public:
 
 	void Write(LogLevel level, const char *channel, const void *key, const char *fmt, va_list args);
 	void WriteLegacy(const char *fmt, va_list args);
-	bool Due(const void *key, unsigned intervalMs);
-	bool FirstTime(const void *key);
 	void DumpContext(const char *reason);
 	void Finish(const char *channel, const char *message);
 
@@ -113,6 +110,4 @@ private:
 	std::string lastKind_;
 	int repeat_ = 0;
 	std::vector<Flood> flood_;
-	std::map<const void *, int64_t> every_;
-	std::set<const void *> once_;
 };

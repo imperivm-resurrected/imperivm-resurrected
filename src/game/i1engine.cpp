@@ -21,9 +21,11 @@
 #include "game/gamelayout.h"
 #include "game/i1engine.h"
 #include "game/gamehook.h"
+#include "game/gameroom.h"
 #include "addr/state.h"
 #include "addr/script.h"
 #include "addr/world.h"
+#include "addr/media.h"
 
 // What differs from Great Battles of Rome is in imperivm-re/analisis/i1-vs-gbr (combate.md, propiedades.md).
 namespace {
@@ -83,6 +85,10 @@ struct Rules {
 	int healthPerLevel = 5, heroHealthPerLevel = 20, ghostMinHealth = 10, expFromArmyDivider = 10, levelExpDivider = 8;
 	// Imperivm II only.
 	int rage = 50, bleeding = 10, fullArmor = 8, minDamage = 2, coverOfMercy = 50;
+	// The pace of a game at its normal speed (1000 is real time); 0 keeps the game's.
+	int normalSpeed = 0;
+	// How long the stonehenge's bloodlust lasts, in seconds (Imperivm I 360; gbr.exe's script, StonehengeBloodlustTime 60 s).
+	int bloodlustSeconds = 0;
 	std::vector<int> expTable;
 };
 
@@ -129,9 +135,29 @@ int g_trimmedClasses = 0;
 
 // The older games whose classes a campaign brings (tools/imperivm1, tools/imperivm2): [1] Imperivm I (I1*), [2] Imperivm II
 // (I2*), each with the combat values and rules its converter writes.
+// An item's combat bonus in Imperivm I (Imperivm.exe 0050d340): minattack += attack, maxattack += maxattack + attack, and the
+// defences as they are. stats.ini's [item:<id>] sections, written by the converter from the campaign's items.
+struct ItemBonus {
+	int attack = 0, maxAttack = 0, defenseSlash = 0, defensePierce = 0;
+};
+
+// A formation's bonus to the units of a hero that stand their ground (Imperivm.exe CVXUnit::RecalcStats 0050d000): attack to
+// the attacker's rating, the defences in percent. stats.ini's [formation:<name>] sections; the range is formations.xml's
+// BonusRange, which gbr.exe applies the same way.
+struct FormationBonus {
+	int attack = 0, defenseSlash = 0, defensePierce = 0;
+};
+
 struct Game {
 	const char *name, *statsFile;
 	std::map<std::string, Stats> stats;
+	std::map<std::string, ItemBonus> items;
+	std::map<std::string, FormationBonus> formations;
+	// The formation a hero of the campaign starts in ([Formations] Default), instead of formations.xml's default.
+	std::string defaultFormation;
+	// The formations' classes in the game's formation table (FormationClasses).
+	std::unordered_map<const void *, FormationBonus> formationClasses;
+	const void *formationDb = nullptr;
 	Rules rules;
 };
 Game g_games[] = {{"", ""}, {"Imperivm I", "data/mod/imperivm1/stats.ini"}, {"Imperivm II", "data/mod/imperivm2/stats.ini"}};
@@ -204,12 +230,31 @@ void Parse(const std::string &text, Game &game, bool imperivm2)
 		if (section == "GamePlay") {
 			int *const fields[] = {&r.expA, &r.expB, &r.expT, &r.deathBlow, &r.berserk, &r.spread, &r.chargeTime, &r.chargeBonus, &r.spike, &r.trample, &r.vampire,
 				&r.sacrificing, &r.healthPerLevel, &r.heroHealthPerLevel, &r.ghostMinHealth, &r.expFromArmyDivider, &r.levelExpDivider, &r.rage, &r.bleeding, &r.fullArmor,
-				&r.minDamage, &r.coverOfMercy};
+				&r.minDamage, &r.coverOfMercy, &r.normalSpeed, &r.bloodlustSeconds};
 			const char *const names[] = {"ExpA", "ExpB", "ExpT", "DeathBlowPerc", "BerserkPerc", "SpreadPerc", "ChargeTime", "ChargeBonusPerc", "SpikePerc",
 				"TramplePerc", "VampireBlowPerc", "SacraficeBlowPerc", "HealthPerLevel", "HeroHealthPerLevel", "GhostMinHealthPercent", "ExpFromArmyDivider", "LevelExpDivider",
-				"RagePerc", "BleedingPerc", "FullArmor", "MinDamage", "CoverOfMercy"};
+				"RagePerc", "BleedingPerc", "FullArmor", "MinDamage", "CoverOfMercy", "NormalSpeed", "StonehengeDurationBloodlust"};
 			for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
 				if (key == names[i]) *fields[i] = ToInt(value, *fields[i]);
+			continue;
+		}
+		if (section.compare(0, 10, "formation:") == 0) {
+			FormationBonus &b = game.formations[section.substr(10)];
+			if (key == "attack") b.attack = ToInt(value, 0);
+			else if (key == "defense_slash") b.defenseSlash = ToInt(value, 0);
+			else if (key == "defense_pierce") b.defensePierce = ToInt(value, 0);
+			continue;
+		}
+		if (section == "Formations") {
+			if (key == "Default") game.defaultFormation = value;
+			continue;
+		}
+		if (section.compare(0, 5, "item:") == 0) {
+			ItemBonus &b = game.items[section.substr(5)];
+			if (key == "attack") b.attack = ToInt(value, 0);
+			else if (key == "maxattack") b.maxAttack = ToInt(value, 0);
+			else if (key == "defense_slash") b.defenseSlash = ToInt(value, 0);
+			else if (key == "defense_pierce") b.defensePierce = ToInt(value, 0);
 			continue;
 		}
 		Stats &s = game.stats[section];
@@ -245,11 +290,16 @@ void LoadStats()
 	for (int g = 1; g < kGames; g++) {
 		Game &game = g_games[g];
 		game.stats.clear();
+		game.items.clear();
+		game.formations.clear();
+		game.formationClasses.clear();
+		game.defaultFormation.clear();
 		game.rules = Rules();
 		std::vector<char> bytes;
 		if (ReadGameFile(game.statsFile, kReadMode, bytes) && !bytes.empty()) Parse(std::string(bytes.begin(), bytes.end()), game, g == kImperivm2);
 		BuildExpTable(game.rules);
-		if (!game.stats.empty()) LogI("game", "%s's combat for %d classes of its campaigns", game.name, static_cast<int>(game.stats.size()));
+		if (!game.stats.empty())
+			LogI("game", "%s's combat for %d classes and %d items of its campaigns", game.name, static_cast<int>(game.stats.size()), static_cast<int>(game.items.size()));
 	}
 }
 
@@ -305,6 +355,12 @@ const Rules &RulesOf(const void *obj)
 const int kExpLevels = 1001;
 int g_gameExp[kExpLevels];
 bool g_gameExpSaved = false;
+// The game time each settlement's loyalty was last looked at, and when the first was after a saved game was loaded (-1 until
+// then).
+std::unordered_map<const void *, int> g_loyaltySeen;
+int g_loyaltyLoadedAt = 0;
+// The game time the stonehenge's bloodlust of a campaign ends (HookSetGlobalBloodlust).
+int g_bloodlustUntil = 0;
 int g_tableGame = 0;
 int g_lastGameTime = 0;
 
@@ -325,6 +381,24 @@ void UseTable(int g)
 	LogD("game", "levels: %s experience table", g ? g_games[g].name : "the game's");
 }
 
+// A game of a campaign left at the normal speed (each new map's too) goes at its campaign's (Imperivm I's NormalSpeed 1000, real time; gbr.exe
+// 1400): CVXGame::CreateWorldCore (00526833) puts GamePlay/NormalSpeed in game+0x1244 and the options' speed slider at its
+// percent (g_gameOptions +0x20, (pace - 700) * 100 / 0x8fd). A speed the player chose is kept.
+const size_t kGamePace = 0x1244, kOptionsSpeedSlot = 8;
+const int kPaceMin = 700, kPaceSpan = 0x8fd;
+
+void CampaignSpeed(int g)
+{
+	char *game = *reinterpret_cast<char **>(addr::kGame);
+	const int pace = g_games[g].rules.normalSpeed;
+	if (!game || GameRoomActive() || pace < kPaceMin || pace > kPaceMin + kPaceSpan) return;
+	int &now = *reinterpret_cast<int *>(game + kGamePace);
+	if (now != GameRoomNormalSpeed() || now == pace) return;
+	now = pace;
+	reinterpret_cast<int *>(addr::kGameOptions)[kOptionsSpeedSlot] = (pace - kPaceMin) * 100 / kPaceSpan;
+	LogI("game", "%s: the game goes at its normal speed, %d (the game's is %d)", g_games[g].name, pace, GameRoomNormalSpeed());
+}
+
 // A unit of a campaign's classes means a game of that campaign; the clock going back means a new game.
 void WatchGame(const void *unit)
 {
@@ -334,10 +408,14 @@ void WatchGame(const void *unit)
 	g_lastGameTime = now;
 	const int g = GameOf(unit);
 	if (g && g != g_tableGame) UseTable(g);
+	if (g) CampaignSpeed(g);
 }
 
 void OnLoading()
 {
+	g_bloodlustUntil = 0;
+	g_loyaltySeen.clear();
+	g_loyaltyLoadedAt = -1;
 	UseTable(0);
 	g_lastGameTime = 0;
 }
@@ -458,23 +536,75 @@ void __fastcall HookRegenTick(char *unit, void *edx, int fed)
 
 // An Imperivm I settlement's towers fire at sqrt(every unit in its garrison) x BaseFireRate / 100 (Imperivm.exe
 // 005044c0); gbr.exe and Imperivm II count at most 10 that are not soldiers.
-int __fastcall HookCalcFireRate(char *settlement)
+// Calls f(unit) for each unit in a settlement's garrison.
+template <typename F>
+void ForGarrison(const char *settlement, F f)
 {
-	if (SettlementGame(settlement) != kImperivm1) return g_origCalcFireRate(settlement);
 	const char *holder = reinterpret_cast<char **>(addr::kHandleTable)[At<unsigned short>(settlement, kSettlementHolder)];
-	if (!holder) return 0;
+	if (!holder) return;
 	// The garrison's handles: a deque of shorts (map +0x34, map size +0x38, first +0x3c, count +0x40), as gbr.exe walks it.
 	const unsigned short *const *map = At<unsigned short **>(holder, 0x34);
 	const unsigned mapSize = At<unsigned>(holder, 0x38), first = At<unsigned>(holder, 0x3c), count = At<unsigned>(holder, 0x40);
-	int units = 0;
 	for (unsigned i = first; i < first + count; i++) {
 		unsigned block = i >> 3;
 		if (block >= mapSize) block -= mapSize;
-		if (map && map[block] && reinterpret_cast<char **>(addr::kHandleTable)[map[block][i & 7]]) units++;
+		if (!map || !map[block]) continue;
+		if (char *unit = reinterpret_cast<char **>(addr::kHandleTable)[map[block][i & 7]]) f(unit);
 	}
+}
+
+int __fastcall HookCalcFireRate(char *settlement)
+{
+	if (SettlementGame(settlement) != kImperivm1) return g_origCalcFireRate(settlement);
+	int units = 0;
+	ForGarrison(settlement, [&](char *) { units++; });
 	int root = 0;
 	while ((root + 1) * (root + 1) <= units) root++;
 	return static_cast<int>(static_cast<long long>(root) * *reinterpret_cast<const int *>(addr::kBaseFireRate) / 100);
+}
+
+// CVXSettlement: its loyalty (+0x54, 0 to 1000) and the change the next UpdateLoyalty applies (+0x58).
+const int kLoyalty = 0x54, kLoyaltyChange = 0x58;
+const size_t kVtIsDead = 0x50;
+typedef void(__fastcall *UpdateLoyaltyByGarrison_t)(char *settlement, void *edx, int thread);
+typedef int(__fastcall *IsDead_t)(const void *obj, void *edx);
+typedef int(__fastcall *IsMilitary_t)(const void *obj);
+UpdateLoyaltyByGarrison_t g_origUpdateLoyaltyByGarrison = nullptr;
+// A settlement not looked at for this many LoyaltyIntervals (or the clock went back) is a new one at the same address: a new
+// map's (ChangeMap keeps the clock going) or a new game's.
+const int kLoyaltyStaleIntervals = 3;
+
+// Whether a settlement's loyalty is looked at for the first time since it was made: its first garrison update comes
+// LoyaltyInterval after that. The settlements of a loaded game are not new for two intervals.
+bool NewSettlement(const char *settlement)
+{
+	const char *game = *reinterpret_cast<char *const *>(addr::kGame);
+	if (!game) return false;
+	const int now = Field<int>(game, layout::kGameClock), interval = (std::max)(1000, *reinterpret_cast<const int *>(addr::kLoyaltyInterval));
+	if (g_loyaltyLoadedAt < 0) g_loyaltyLoadedAt = now;
+	else if (g_loyaltyLoadedAt && now + interval < g_loyaltyLoadedAt) g_loyaltyLoadedAt = 0;
+	const auto it = g_loyaltySeen.find(settlement);
+	const bool fresh = it == g_loyaltySeen.end() || now < it->second || now - it->second > kLoyaltyStaleIntervals * interval;
+	g_loyaltySeen[settlement] = now;
+	return fresh && !(g_loyaltyLoadedAt && now < g_loyaltyLoadedAt + 2 * interval);
+}
+
+// An Imperivm I settlement's garrison gives LoyaltyIncreasePerUnit for each unit in it (Imperivm.exe 00503250); gbr.exe
+// counts only its living soldiers. Both add the soldiers around it and 3. A settlement starts at loyalty 0 in Imperivm I
+// (its ctors 00501d90 and 005022d0), at LoyaltySettlementsInitial (10 %) in gbr.exe.
+void __fastcall HookUpdateLoyaltyByGarrison(char *settlement, void *edx, int thread)
+{
+	if (SettlementGame(settlement) != kImperivm1) return g_origUpdateLoyaltyByGarrison(settlement, edx, thread);
+	if (NewSettlement(settlement) && At<int>(settlement, kLoyalty) == *reinterpret_cast<const int *>(addr::kLoyaltySettlementsInitial) * 10)
+		At<int>(settlement, kLoyalty) = 0;
+	int others = 0;
+	ForGarrison(settlement, [&](char *unit) {
+		void **vt = *reinterpret_cast<void ***>(unit);
+		const bool soldier = !reinterpret_cast<IsDead_t>(vt[kVtIsDead / sizeof(void *)])(unit, nullptr) && reinterpret_cast<IsMilitary_t>(addr::kIsMilitary)(unit);
+		if (!soldier) others++;
+	});
+	g_origUpdateLoyaltyByGarrison(settlement, edx, thread);
+	At<int>(settlement, kLoyaltyChange) += *reinterpret_cast<const int *>(addr::kLoyaltyIncreasePerUnit) * others;
 }
 
 // An Imperivm I or II village or house is repaired however few live in it (Imperivm.exe 004d6390; Imperivm II.exe reads
@@ -597,6 +727,9 @@ int LevelOf(const void *unit)
 	return At<int>(unit, kLevel);
 }
 
+int GameNow();
+void UndoBonusStamina(char *unit);
+
 // Imperivm I's levels (Imperivm.exe 0050d000): the game's level, with Imperivm I's experience table already in place
 // (WatchGame runs before it), and HealthPerLevel (5) more life a level, HeroHealthPerLevel (20) for a hero, which Great
 // Battles of Rome does not give.
@@ -606,6 +739,7 @@ void __fastcall HookRecalcStats(char *unit)
 	WatchGame(unit);
 	g_origRecalcStats(unit);
 	if (!unit || !StatsOf(unit)) return;
+	UndoBonusStamina(unit);
 	const int level = At<int>(unit, kLevel);
 	const Rules &rules = RulesOf(unit);
 	const int perLevel = (At<unsigned>(unit, kObjFlags) & kFlagHero) ? rules.heroHealthPerLevel : rules.healthPerLevel;
@@ -617,19 +751,215 @@ void __fastcall HookRecalcStats(char *unit)
 	}
 }
 
-// The defence of `defender` against attacks of `damageType`: Imperivm I's own, or the game's armour of a class of the game.
+// CVXUnit's items (gbr.exe CVXUnit::RecalcStats 005d9df0): its slot 0x104 how many, 0xf4 the one at an index; an item's
+// definition at +0x24, which starts with its id (CItemDef::GetId 00535d60).
+const size_t kVtItemCount = 0x104, kVtItemAt = 0xf4, kItemDef = 0x24;
+const int kMaxItems = 16;
+typedef int(__fastcall *ItemCount_t)(const void *unit, void *edx);
+typedef void *(__fastcall *ItemAt_t)(const void *unit, void *edx, int index);
+
+// The bonuses of the items a unit of a campaign's class carries, one of each item as both games count them.
+ItemBonus ItemsOf(const void *unit)
+{
+	ItemBonus sum;
+	const int g = GameOf(unit);
+	if (!g || g_games[g].items.empty()) return sum;
+	void **vt = *reinterpret_cast<void **const *>(unit);
+	const int count = (std::min)(reinterpret_cast<ItemCount_t>(vt[kVtItemCount / sizeof(void *)])(unit, nullptr), kMaxItems);
+	std::string seen[kMaxItems];
+	for (int i = 0; i < count; i++) {
+		const void *item = reinterpret_cast<ItemAt_t>(vt[kVtItemAt / sizeof(void *)])(unit, nullptr, i);
+		const void *def = item ? At<void *>(item, kItemDef) : nullptr;
+		if (!def) continue;
+		seen[i] = GameStringAt(def);
+		if (std::find(seen, seen + i, seen[i]) != seen + i) continue;
+		const auto it = g_games[g].items.find(seen[i]);
+		if (it == g_games[g].items.end()) continue;
+		sum.attack += it->second.attack;
+		sum.maxAttack += it->second.maxAttack;
+		sum.defenseSlash += it->second.defenseSlash;
+		sum.defensePierce += it->second.defensePierce;
+	}
+	return sum;
+}
+
+// What a script gave the unit with Unit::AddBonus: Imperivm I's (minattack, maxattack, defences, life) became the game's
+// (damage, armours, life, stamina) as (minattack, defences, life, maxattack - minattack) (the converter's bonusArguments):
+// both attacks get the damage, the maxattack the stamina's field, which a unit of a campaign's class does not get as
+// stamina (HookRecalcStats).
+typedef char *(__fastcall *BonusFind_t)(void *table, void *edx, unsigned handle);
+const size_t kBonusDamage = 0x08, kBonusMaxHealth = 0x0c, kBonusMaxStamina = 0x10, kBonusArmorSlash = 0x14, kBonusArmorPierce = 0x18, kObjHandle = 0x08;
+// CVXUnit: its max stamina (+0xcc), which RecalcStats raises by the bonus's.
+const int kMaxStamina = 0xcc;
+
+char *ScriptBonusRecord(const void *unit)
+{
+	void *table = *reinterpret_cast<void **>(addr::kUnitBonuses);
+	return table ? reinterpret_cast<BonusFind_t>(addr::kUnitBonusesFind)(table, nullptr, At<unsigned short>(unit, kObjHandle)) : nullptr;
+}
+
+ItemBonus ScriptBonusOf(const void *unit)
+{
+	ItemBonus b;
+	const char *bonus = ScriptBonusRecord(unit);
+	if (!bonus) return b;
+	b.attack = At<int>(bonus, kBonusDamage);
+	b.maxAttack = At<int>(bonus, kBonusMaxStamina);
+	b.defenseSlash = At<int>(bonus, kBonusArmorSlash);
+	b.defensePierce = At<int>(bonus, kBonusArmorPierce);
+	return b;
+}
+
+// A unit of a campaign's class: the stamina's field of its script bonus is not stamina (ScriptBonusOf).
+void UndoBonusStamina(char *unit)
+{
+	if (const char *bonus = ScriptBonusRecord(unit)) At<int>(unit, kMaxStamina) = (std::max)(0, At<int>(unit, kMaxStamina) - At<int>(bonus, kBonusMaxStamina));
+}
+
+// Unit::AddBonus gives its 4th argument (maxhealth) to maxstamina too and never reads the 5th (gbr.exe 005e0ce0: it pops
+// both at once); RemoveBonus reads all five. The stamina's field gets the 5th, as RemoveBonus takes it back. No script of
+// the game calls AddBonus.
+ScriptNative_t g_origAddBonus = nullptr;
+const size_t kVtRecalcStats = 0xc4;
+typedef void(__fastcall *Recalc_t)(void *unit, void *edx);
+
+int __cdecl HookAddBonus(int *sp)
+{
+	const char *top = reinterpret_cast<const char *>(*sp);
+	const int maxHealth = *reinterpret_cast<const int *>(top - 8), maxStamina = *reinterpret_cast<const int *>(top - 4);
+	const unsigned handle = *reinterpret_cast<const unsigned *>(top - 0x1c) & 0xffff;
+	const int offset = *reinterpret_cast<const int *>(top - 0x18);
+	const int result = g_origAddBonus(sp);
+	char *obj = reinterpret_cast<char **>(addr::kHandleTable)[handle];
+	if (!obj || maxStamina == maxHealth) return result;
+	char *unit = obj + offset;
+	if (char *bonus = ScriptBonusRecord(unit)) {
+		At<int>(bonus, kBonusMaxStamina) += maxStamina - maxHealth;
+		void **vt = *reinterpret_cast<void ***>(unit);
+		reinterpret_cast<Recalc_t>(vt[kVtRecalcStats / sizeof(void *)])(unit, nullptr);
+	}
+	return result;
+}
+
+// The stonehenge's bloodlust: every blow of a campaign's unit hits its maxattack while it lasts (Imperivm.exe 005a35a0 sets
+// DAT_008ab548 for StonehengeDurationBloodlust seconds, read by the hit 004fcba0). gbr.exe's script sets SetGlobalBloodlust
+// for 60 s, which gives every blow free penetration instead (CalcAttackOutcome 0050ff30).
+ScriptNative_t g_origSetGlobalBloodlust = nullptr;
+
+int __cdecl HookSetGlobalBloodlust(int *sp)
+{
+	const bool on = *reinterpret_cast<const unsigned char *>(*sp - 1) != 0;
+	if (on && g_tableGame && g_games[g_tableGame].rules.bloodlustSeconds > 0) {
+		g_bloodlustUntil = GameNow() + g_games[g_tableGame].rules.bloodlustSeconds * 1000;
+		LogI("game", "%s: bloodlust for %d s", g_games[g_tableGame].name, g_games[g_tableGame].rules.bloodlustSeconds);
+	}
+	return g_origSetGlobalBloodlust(sp);
+}
+
+bool Bloodlust()
+{
+	return g_bloodlustUntil && GameNow() < g_bloodlustUntil;
+}
+
+// CVXUnit: its order (std::string +0x110); a hero's formation (CVXFormObj +0x2b0), whose class is at +0x18.
+const size_t kOrder = 0x110, kHeroFormation = 0x2b0, kFormationClass = 0x18;
+typedef const void *(__fastcall *FindFormationClass_t)(const void *db, void *edx, const char *name);
+
+const void *FormationDb()
+{
+	return *reinterpret_cast<const void *const *>(addr::kFormationDB);
+}
+
+// The formation classes of a game's formations, found once in the game's table (which data/formations.xml fills at start).
+const std::unordered_map<const void *, FormationBonus> &FormationClasses(int g)
+{
+	Game &game = g_games[g];
+	const void *db = FormationDb();
+	if (db && db != game.formationDb) {
+		game.formationDb = db;
+		game.formationClasses.clear();
+		for (const auto &f : game.formations) {
+			if (const void *cls = reinterpret_cast<FindFormationClass_t>(addr::kFormationFindClass)(db, nullptr, f.first.c_str()))
+				game.formationClasses[cls] = f.second;
+			else
+				LogW("game", "%s: no formation %s in data/formations.xml", game.name, f.first.c_str());
+		}
+	}
+	return game.formationClasses;
+}
+
+// The formation bonus of a unit of a campaign's class that stands its ground with its hero (or is a hero that does).
+FormationBonus FormationOf(const void *unit)
+{
+	const int g = GameOf(unit);
+	if (!g || g_games[g].formations.empty() || GameStringAt(static_cast<const char *>(unit) + kOrder) != "stand_position") return {};
+	const char *hero = static_cast<const char *>(unit);
+	if (!(At<unsigned>(unit, kObjFlags) & kFlagHero)) {
+		const unsigned short handle = At<unsigned short>(unit, kLeaderHandle);
+		hero = handle != 0xffff ? reinterpret_cast<char **>(addr::kHandleTable)[handle] : nullptr;
+	}
+	const void *form = hero ? At<void *>(hero, kHeroFormation) : nullptr;
+	if (!form) return {};
+	const auto &classes = FormationClasses(g);
+	const auto it = classes.find(At<void *>(form, kFormationClass));
+	return it != classes.end() ? it->second : FormationBonus();
+}
+
+// A hero of a campaign's class starts in its campaign's default formation (Imperivm I's Horse Wings) where gbr.exe gives
+// formations.xml's (Front): its CVXHero ctor and PostLoad build the formation with the table's default name.
+typedef void *(__fastcall *FormObjCtor_t)(void *self, void *edx, void *hero, const char *name, int a, int b, int vbase);
+FormObjCtor_t g_origFormObjCtor = nullptr;
+
+void *__fastcall HookFormObjCtor(void *self, void *edx, void *hero, const char *name, int a, int b, int vbase)
+{
+	LoadStats();
+	const int g = hero ? GameOf(hero) : 0;
+	const void *db = FormationDb();
+	if (g && name && db && !g_games[g].defaultFormation.empty() && GameStringAt(static_cast<const char *>(db) + 8) == name &&
+		reinterpret_cast<FindFormationClass_t>(addr::kFormationFindClass)(db, nullptr, g_games[g].defaultFormation.c_str()))
+		name = g_games[g].defaultFormation.c_str();
+	return g_origFormObjCtor(self, edx, hero, name, a, b, vbase);
+}
+
+// An attacker's attack with its items and its script bonus: the class's minattack and maxattack, Imperivm I's bonus of each
+// item, and the bonus's damage on both.
+Stats WithItems(const Stats &a, const void *attacker)
+{
+	Stats s = a;
+	if (!IsUnit(attacker)) return s;
+	const ItemBonus b = ItemsOf(attacker), script = ScriptBonusOf(attacker);
+	s.minAttack += b.attack + script.attack;
+	s.maxAttack += b.maxAttack + b.attack + script.attack + script.maxAttack;
+	return s;
+}
+
+// The defence of `defender` against attacks of `damageType`: Imperivm I's own with its items', or the game's armour of a class
+// of the game. The formation's percent raises the class's defence only, before the script bonus and the items add theirs
+// (Imperivm.exe CVXUnit::RecalcStats 0050d000).
 int DefenseOf(const void *defender, int damageType)
 {
-	if (const Stats *d = StatsOf(defender)) return damageType == 0 ? d->defenseSlash : damageType == 1 ? d->defensePierce : 0;
+	if (const Stats *d = StatsOf(defender)) {
+		ItemBonus b;
+		if (IsUnit(defender)) {
+			const ItemBonus items = ItemsOf(defender), script = ScriptBonusOf(defender);
+			b.defenseSlash = items.defenseSlash + script.defenseSlash;
+			b.defensePierce = items.defensePierce + script.defensePierce;
+		}
+		const FormationBonus form = IsUnit(defender) ? FormationOf(defender) : FormationBonus();
+		const int slash = d->defenseSlash + d->defenseSlash * form.defenseSlash / 100 + b.defenseSlash;
+		const int pierce = d->defensePierce + d->defensePierce * form.defensePierce / 100 + b.defensePierce;
+		return damageType == 0 ? slash : damageType == 1 ? pierce : 0;
+	}
 	return damageType == 0 ? At<int>(defender, kArmorSlash) : damageType == 1 ? At<int>(defender, kArmorPierce) : 0;
 }
 
 // Imperivm I's hit (Imperivm.exe 004fcba0): no dice; each point of (level + rating) over the defender's (level + defence)
 // moves the hit 1/20 of the way from minattack to maxattack.
-int Hit(const Stats &a, const void *attacker, const void *defender, bool withSkills)
+int Hit(const Stats &classStats, const void *attacker, const void *defender, bool withSkills)
 {
+	const Stats a = WithItems(classStats, attacker);
 	const bool unitA = IsUnit(attacker), unitD = IsUnit(defender);
-	int ratA = unitA ? LevelOf(attacker) : 1;
+	int ratA = unitA ? LevelOf(attacker) + FormationOf(attacker).attack : 1;
 	int ratD = unitD ? LevelOf(defender) + DefenseOf(defender, a.damageType) : 1;
 	if (withSkills && unitA && unitD) {
 		const int inRow = At<int>(attacker, kHitsInRow);
@@ -638,7 +968,7 @@ int Hit(const Stats &a, const void *attacker, const void *defender, bool withSki
 		if (a.specials & kAttackSkill) ratA += inRow;
 	}
 	const int bonus = !unitD ? a.bonusBuilding : 100;
-	const int t = (std::max)(0, (std::min)(20, 20 + ratA - ratD));
+	const int t = Bloodlust() ? 20 : (std::max)(0, (std::min)(20, 20 + ratA - ratD));
 	return (a.minAttack + (a.maxAttack - a.minAttack) * t / 20) * bonus / 100;
 }
 
@@ -666,18 +996,19 @@ void Mercy(const void *unit, int &delta, const Rules &r)
 // interpolation, a cursed attacker hits its minattack, then the specialities in Imperivm II's order, with MinDamage before
 // the death blow and the caps of life at the end. Trample is this same hit given back without specialities. Shallow water
 // and Bloodlust, which hit the maxattack, are left to the game.
-void Hit2(const Stats &a, const Rules &r, const void *attacker, const void *defender, bool noSpecials, bool cursed, int &da, int &dd)
+void Hit2(const Stats &classStats, const Rules &r, const void *attacker, const void *defender, bool noSpecials, bool cursed, int &da, int &dd)
 {
+	const Stats a = WithItems(classStats, attacker);
 	const bool unitA = IsUnit(attacker), unitD = IsUnit(defender);
 	const Stats *d = StatsOf(defender);
 	da = dd = 0;
 	const int def = unitA && (a.specials & kPenetrating) ? 0 : DefenseOf(defender, a.damageType);
-	int ratA = unitA ? LevelOf(attacker) : 1;
+	int ratA = unitA ? LevelOf(attacker) + FormationOf(attacker).attack : 1;
 	int ratD = unitD ? LevelOf(defender) + def : 1;
 	if (unitD && d && (d->specials & kCombatSkill)) ratD += At<int>(defender, kHitsInRow);
 	if (unitA && (a.specials & kCombatSkill)) ratA += At<int>(attacker, kHitsInRow);
 	const int bonus = unitD ? 100 : a.bonusBuilding;
-	const int t = (std::max)(0, (std::min)(20, 20 + ratA - ratD));
+	const int t = Bloodlust() ? 20 : (std::max)(0, (std::min)(20, 20 + ratA - ratD));
 	dd = -(cursed ? a.minAttack : a.minAttack + (a.maxAttack - a.minAttack) * t / 20) * bonus / 100;
 	if (!unitA || !unitD) return;
 	const int lifeA = At<int>(attacker, kLife), maxLifeA = (std::max)(1, At<int>(attacker, kMaxLife));
@@ -779,6 +1110,12 @@ void InstallI1Engine(bool knownExe)
 		LogE("game", "could not hook the kills: Imperivm I units gain Great Battles of Rome's experience");
 	if (!HookFunction(addr::kGetBonus, &HookGetBonus, &g_origGetBonus))
 		LogE("game", "could not hook the attack bonuses: the Imperivm I catapult does Great Battles of Rome's damage to buildings");
+	if (!HookFunction(addr::kScriptFnUnitAddBonus, &HookAddBonus, &g_origAddBonus))
+		LogE("game", "could not hook Unit::AddBonus: its maxstamina stays its maxhealth and Imperivm I bonuses lose their maxattack");
+	if (!HookFunction(addr::kScriptFnSetGlobalBloodlust, &HookSetGlobalBloodlust, &g_origSetGlobalBloodlust))
+		LogE("game", "could not hook the bloodlust: in an Imperivm I campaign it lasts 60 s and lets blows through the armour");
+	if (!HookFunction(addr::kFormObjCtor, &HookFormObjCtor, &g_origFormObjCtor))
+		LogE("game", "could not hook the formations: Imperivm I heroes start in Great Battles of Rome's default formation");
 	if (InstallGameLoadHook(true)) OnGameLoading(&OnLoading);
 
 	const struct {
@@ -790,6 +1127,7 @@ void InstallI1Engine(bool knownExe)
 		{addr::kRegenTick, reinterpret_cast<void *>(&HookRegenTick), reinterpret_cast<void **>(&g_origRegenTick), "units in a building heal as fast as Great Battles of Rome's"},
 		{addr::kCalcFireRate, reinterpret_cast<void *>(&HookCalcFireRate), reinterpret_cast<void **>(&g_origCalcFireRate), "towers count at most 10 peasants of the garrison"},
 		{addr::kBuildingRepair, reinterpret_cast<void *>(&HookBuildingRepair), reinterpret_cast<void **>(&g_origBuildingRepair), "villages and houses with few people are not repaired"},
+		{addr::kUpdateLoyaltyByGarrison, reinterpret_cast<void *>(&HookUpdateLoyaltyByGarrison), reinterpret_cast<void **>(&g_origUpdateLoyaltyByGarrison), "settlements start at 10 % loyalty and only soldiers in them raise it"},
 		{addr::kUpdateProduction, reinterpret_cast<void *>(&HookUpdateProduction), reinterpret_cast<void **>(&g_origUpdateProduction), "settlements produce Great Battles of Rome's food"},
 		{addr::kScriptDruidFindUnitToHeal, reinterpret_cast<void *>(&HookFindUnitToHeal), reinterpret_cast<void **>(&g_origFindUnitToHeal), "druids stop healing near a ritual"},
 	};
