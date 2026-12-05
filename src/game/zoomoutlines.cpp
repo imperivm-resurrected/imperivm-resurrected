@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -128,7 +129,8 @@ struct Contour {
 	std::vector<float> line, shade;
 	std::vector<unsigned char> inside;
 };
-std::map<void *, Contour> g_contours;
+// Rounding both edges gives two neighbouring widths and heights per sprite at one scale. Keep all four without retaining old window sizes.
+std::map<const void *, std::array<Contour, 4>> g_contours;
 
 // The building's picture, softened by a pixel and cut at half, and the distance of each pixel to its edge: the line sits on the edge
 // itself (its last pixel inside and the first outside), the shadow fades outside after it.
@@ -188,26 +190,20 @@ void BuildContour(Contour &c, const std::vector<float> &shape)
 
 // The outline against the settlement's building: the shape of its picture on the big map (the same the game blended there), a thin
 // line of the owner's colour just outside it and a soft shadow beyond. False when the shape is not known.
-bool DrawAgainstBuilding(void *self, void *dst, char *settlement, const Rgb &own, const Rgb &edgeColor, float edgeStrength)
+bool DrawAgainstBuilding(void *dst, const int *clip, char *settlement, const Rgb &own, const Rgb &edgeColor, float edgeStrength)
 {
 	const unsigned short handle = At<unsigned short>(settlement, 0x8c);
-	const char *building = reinterpret_cast<const char *const *>(addr::kHandleTable)[handle];
-	if (!building) return false;
-	void *cls = At<void *>(building, 0x3c);
-	std::vector<float> shape;
-	int sw = 0, sh = 0;
-	if (!ZoomViewSilhouette(cls, shape, sw, sh)) return false;
-	Contour &c = g_contours[cls];
-	if (c.sw != sw || c.sh != sh || c.line.empty()) {
-		c.sw = sw;
-		c.sh = sh;
-		BuildContour(c, shape);
+	char *building = reinterpret_cast<char *const *>(addr::kHandleTable)[handle];
+	ZoomBuildingPicture picture;
+	if (!ZoomViewBuildingPicture(building, picture)) return false;
+	Contour &c = g_contours[picture.source][2 * (picture.w % 2) + picture.h % 2];
+	if (c.sw != picture.w || c.sh != picture.h || c.line.empty()) {
+		c.sw = picture.w;
+		c.sh = picture.h;
+		BuildContour(c, picture.alpha);
 	}
 	const int W = c.w, H = c.h;
-	const int dw = At<int>(dst, kBitmapWidth), dh = At<int>(dst, kBitmapHeight);
-	int clip[4] = {0, 0, dw, dh};
-	if (ZoomViewBitmap(clip)) clip[0] = std::max(clip[0], 0), clip[1] = std::max(clip[1], 0), clip[2] = std::min(clip[2], dw), clip[3] = std::min(clip[3], dh);
-	const int x0 = At<int>(self, kIconX) - W / 2, y0 = At<int>(self, kIconY) - H / 2;
+	const int x0 = picture.x - (W - c.sw) / 2, y0 = picture.y - (H - c.sh) / 2;
 	for (int y = 0; y < H; y++) {
 		const int sy = y0 + y;
 		if (sy < clip[1] || sy >= clip[3]) continue;
@@ -228,10 +224,17 @@ bool DrawAgainstBuilding(void *self, void *dst, char *settlement, const Rgb &own
 	return true;
 }
 
-Drawn DrawOutline(void *self, void *dst)
+Drawn DrawOutline(void *self, void *dst, const int *dirty)
 {
 	const int dw = At<int>(dst, kBitmapWidth), dh = At<int>(dst, kBitmapHeight);
 	if (At<short>(dst, kBitmapBits) != 16 || dw <= 0 || dh <= 0) return kError;
+	int clip[4] = {0, 0, dw, dh};
+	ZoomViewBitmap(clip);
+	// The native blitter receives the context's inclusive dirty rectangle, also on hover-only repaints.
+	clip[0] = std::max({0, clip[0], dirty[0]});
+	clip[1] = std::max({0, clip[1], dirty[1]});
+	clip[2] = std::min({dw - 1, clip[2] - 1, dirty[2]}) + 1;
+	clip[3] = std::min({dh - 1, clip[3] - 1, dirty[3]}) + 1;
 	Mask a, b;
 	const bool hasA = ReadMask(At<void *>(self, kIconMaskA), a), hasB = ReadMask(At<void *>(self, kIconMaskB), b);
 	if (!hasA && !hasB) return kGame;
@@ -257,7 +260,7 @@ Drawn DrawOutline(void *self, void *dst)
 	const Rgb edgeColor = hover ? Rgb{255, 255, 255} : pressed ? Rgb{160, 160, 160} : Rgb{0, 0, 0};
 	// Caves, ruins, inns and teleports have no colour mask: their line is their owner's colour when they have one, else light stone.
 	const Rgb lineColor = single && !owned ? Rgb{208, 200, 184} : own;
-	if (settlement && DrawAgainstBuilding(self, dst, settlement, lineColor, edgeColor, hover || pressed ? 0.9f : 0.45f)) return kDrawn;
+	if (settlement && DrawAgainstBuilding(dst, clip, settlement, lineColor, edgeColor, hover || pressed ? 0.9f : 0.45f)) return kDrawn;
 	// The dark edge's mask is the larger of the two (it rings the colour's from outside).
 	Mask &ring = single ? (hasA ? a : b) : (a.w * a.h <= b.w * b.h ? a : b);
 	Mask *edge = single ? nullptr : (&ring == &a ? &b : &a);
@@ -306,8 +309,6 @@ Drawn DrawOutline(void *self, void *dst)
 	// A lone dark mask (caves, ruins, inns) is drawn as its line in the edge's colour.
 	const Rgb lit = single ? edgeColor : own;
 	const float edgeStrength = single ? 0.0f : hover || pressed ? 0.9f : 0.45f;
-	int clip[4] = {0, 0, dw, dh};
-	if (ZoomViewBitmap(clip)) clip[0] = std::max(clip[0], 0), clip[1] = std::max(clip[1], 0), clip[2] = std::min(clip[2], dw), clip[3] = std::min(clip[3], dh);
 	for (int y = 0; y < H; y++) {
 		const int sy = y0 + y;
 		if (sy < clip[1] || sy >= clip[3]) continue;
@@ -334,7 +335,7 @@ Drawn DrawGuarded(void *self, int *context)
 		// The screen's picture is locked while the game draws on it: never locked or unlocked here.
 		void *dst = reinterpret_cast<ContextBitmap_t>((*reinterpret_cast<void ***>(context))[0x5c / 4])(context, nullptr);
 		if (!dst || !reinterpret_cast<LockedPtr_t>(addr::kMemLockedPtr)(At<unsigned>(dst, kBitmapHandle))) return kError;
-		return DrawOutline(self, dst);
+		return DrawOutline(self, dst, context + 1);
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return kError;

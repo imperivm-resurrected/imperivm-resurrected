@@ -44,9 +44,13 @@ bool ZoomViewScreenPoint(int x, int y, int *point);
 bool ZoomViewPointOnScreen(int px, int py, int *x, int *y);
 bool ZoomViewOpen();
 bool ZoomViewContains(int x, int y);
-// The shape of a class's picture on the big map at the screen's size (w x h, its alpha from 0 to 1), centred on where the game blends it:
-// the place's projected position. False when it is not known yet. On the game thread, while the big map draws.
-bool ZoomViewSilhouette(void *cls, std::vector<float> &inside, int &w, int &h);
+struct ZoomBuildingPicture {
+	int x = 0, y = 0, w = 0, h = 0;
+	const void *source = nullptr;
+	std::vector<float> alpha;
+};
+// The building as it was blended onto the base map, scaled and positioned on the open map's picture.
+bool ZoomViewBuildingPicture(char *building, ZoomBuildingPicture &picture);
 // The big map's picture on screen: left, top, right, bottom (exclusive).
 bool ZoomViewBitmap(int *rect);
 // The box selection is on and held with this key.

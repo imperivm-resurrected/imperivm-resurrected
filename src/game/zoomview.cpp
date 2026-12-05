@@ -28,6 +28,7 @@
 #include "game/respawnsites.h"
 #include "game/zoomview.h"
 #include "game/zoomoutlines.h"
+#include "game/zoomsprite.h"
 #include "game/gamehook.h"
 #include "hooks/displaymode.h"
 
@@ -191,13 +192,12 @@ std::vector<ZoomRoute> g_routes;
 // The mouse over the game's window, in its client coordinates (those of the big map's picture).
 int g_mouseX = 0, g_mouseY = 0;
 
-// A map object's position in the world: its slot 0x3c, as the game's own route drawing asks it, called only when its table and the
-// function are the game's.
-bool ObjectPosition(char *object, int &x, int &y)
+// The game's route drawing asks for the logical position at slot 0x3c; its base-map painter uses the visual position at 0x40.
+bool ObjectPosition(char *object, int &x, int &y, unsigned slot = 0x3c)
 {
 	const uintptr_t vtable = *reinterpret_cast<uintptr_t *>(object);
 	if (vtable < addr::kGameRdataBegin || vtable >= addr::kGameRdataEnd) return false;
-	const uintptr_t fn = reinterpret_cast<uintptr_t *>(vtable)[0x3c / 4];
+	const uintptr_t fn = reinterpret_cast<uintptr_t *>(vtable)[slot / 4];
 	if (fn < addr::kGameTextBegin || fn >= addr::kGameTextEnd) return false;
 	int out[4] = {};
 	const int *p = reinterpret_cast<ObjectPos_t>(fn)(object, nullptr, out);
@@ -271,30 +271,27 @@ typedef void *(__fastcall *EntityBitmap_t)(void *cache, void *edx, void *entity)
 
 // The shape of a place's picture on the big map (its alpha, 0 to 1), as the game reduced it for the zoom it is read at.
 struct Silhouette {
-	int w = 0, h = 0, zoom = 0;
+	int w = 0, h = 0;
 	std::vector<float> a;
 };
 std::map<void *, Silhouette> g_silhouettes;
 // One cache of the game's per zoom: it keeps the pictures it loads, for as long as the game runs.
-alignas(8) unsigned char g_entityCaches[3][0x90];
-bool g_entityCacheMade[3] = {};
+struct EntityCache {
+	alignas(8) unsigned char data[0x90] = {};
+};
+std::map<int, EntityCache> g_entityCaches;
 
 const Silhouette *SilhouetteOf(void *cls, int zoom)
 {
-	auto found = g_silhouettes.find(cls);
-	if (found != g_silhouettes.end() && found->second.zoom == zoom) return found->second.w ? &found->second : nullptr;
-	Silhouette &s = g_silhouettes[cls];
-	s = Silhouette();
-	s.zoom = zoom;
-	const int slot = zoom == 8 ? 0 : zoom == 16 ? 1 : 2;
-	void *cache = g_entityCaches[slot];
-	if (!g_entityCacheMade[slot]) {
-		reinterpret_cast<MiniMapCacheCtor_t>(addr::kMiniMapCacheCtor)(cache, nullptr, zoom);
-		g_entityCacheMade[slot] = true;
-	}
 	void *entity = reinterpret_cast<ClassEntity_t>(addr::kScriptClassGetEntity)(cls, nullptr);
-	void *bmp = entity ? reinterpret_cast<EntityBitmap_t>(addr::kMiniMapEntityBitmap)(cache, nullptr, entity) : nullptr;
+	if (!entity) return nullptr;
+	auto entry = g_entityCaches.try_emplace(zoom);
+	void *cache = entry.first->second.data;
+	if (entry.second) reinterpret_cast<MiniMapCacheCtor_t>(addr::kMiniMapCacheCtor)(cache, nullptr, zoom);
+	void *bmp = reinterpret_cast<EntityBitmap_t>(addr::kMiniMapEntityBitmap)(cache, nullptr, entity);
 	if (!bmp || At<short>(bmp, 0x10) != 32) return nullptr;
+	auto found = g_silhouettes.find(bmp);
+	if (found != g_silhouettes.end()) return &found->second;
 	const int w = At<int>(bmp, 8), h = At<int>(bmp, 0xc);
 	if (w <= 0 || h <= 0 || w > 256 || h > 256 || !reinterpret_cast<LockedPtr_t>(addr::kMemLockedPtr)(At<unsigned>(bmp, 4))) return nullptr;
 	std::vector<float> a(static_cast<size_t>(w) * h, 0.0f);
@@ -303,38 +300,11 @@ const Silhouette *SilhouetteOf(void *cls, int zoom)
 		if (!row) return nullptr;
 		for (int x = 0; x < w; x++) a[static_cast<size_t>(y) * w + x] = row[x * 4 + 3] / 255.0f;
 	}
+	Silhouette &s = g_silhouettes[bmp];
 	s.a = std::move(a);
 	s.w = w;
 	s.h = h;
 	return &s;
-}
-
-// The screen's pixels per pixel of the game's view on the big map, taken when it is drawn (0 while unknown): across, and down. The
-// big map squashes the view's height (its projected y) more than its width, so a building's picture is lower there than wide.
-float g_perWorld = 0, g_perProjectedY = 0;
-
-void MeasureScale()
-{
-	g_perWorld = 0;
-	char *map = *reinterpret_cast<char **>(addr::kMap);
-	int w = 0, h = 0;
-	if (!map || !g_geo.valid || !ZoomBitmapSize(&w, &h)) return;
-	// CVXMap +0xb4..+0xc0: the world's rectangle.
-	const int l = At<int>(map, 0xb4), top = At<int>(map, 0xb8), r = At<int>(map, 0xbc), b = At<int>(map, 0xc0);
-	if (r - l < 64 || b - top < 64) return;
-	const int y = (top + b) / 2, x0 = l + (r - l) / 4, x1 = r - (r - l) / 4;
-	float ax = 0, ay = 0, bx = 0, by = 0;
-	if (!WorldToPicture(map, x0, y, w, h, ax, ay) || !WorldToPicture(map, x1, y, w, h, bx, by)) return;
-	g_perWorld = std::max(0.0f, (bx - ax) / static_cast<float>(x1 - x0));
-	int pa[2] = {}, pb[2] = {};
-	const int ya = ((top + (b - top) / 4) * 0xb5) >> 8, yb = ((b - (b - top) / 4) * 0xb5) >> 8, xm = (l + r) / 2;
-	int sa = 0, sb = 0;
-	if (!ZoomProjectedToPixel(xm, ya, pa) || !ZoomProjectedToPixel(xm, yb, pb) || !RespawnProjectAxis(pa[1], 0, h - 1, g_geo.top, g_geo.bottom, sa) ||
-		!RespawnProjectAxis(pb[1], 0, h - 1, g_geo.top, g_geo.bottom, sb) || yb <= ya) {
-		g_perWorld = 0;
-		return;
-	}
-	g_perProjectedY = static_cast<float>(sb - sa) / static_cast<float>(yb - ya);
 }
 
 // The game's dotted line gives way to the mod's arc while it can read the routes.
@@ -379,12 +349,18 @@ void DrawRespawnTimers()
 
 void __fastcall HookZoomDraw(void *self, void *edx, void *surface, int unused)
 {
+	if (!g_failed) {
+		__try {
+			// Outlines need this frame's rectangle even on the first paint and when zoom extras are off.
+			CaptureGeometry(self, surface);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			g_geo.valid = false;
+		}
+	}
 	g_origDraw(self, edx, surface, unused);
-	if (g_failed) return;
+	if (g_failed || !g_geo.valid) return;
 	__try {
-		// The chat's map ping reads the geometry too, so it is kept with the extras turned off.
-		CaptureGeometry(self, surface);
-		MeasureScale();
 		DrawRespawnTimers();
 		__try {
 			CollectRoutes();
@@ -596,7 +572,7 @@ void AddCaveLinks(std::vector<ZoomRoute> &routes)
 	char **table = reinterpret_cast<char **>(addr::kHandleTable);
 	auto handle = [table](void *object, size_t offset) { return table[*reinterpret_cast<unsigned short *>(static_cast<char *>(object) + offset)]; };
 	std::vector<std::pair<void *, void *>> drawn;
-	std::vector<float> shape;
+	ZoomBuildingPicture picture;
 	for (const ZoomCave &cave : ZoomOutlinesCaves()) {
 		bool known = false;
 		for (const auto &d : drawn) known = known || (d.first == cave.pair && d.second == cave.settlement);
@@ -609,9 +585,8 @@ void AddCaveLinks(std::vector<ZoomRoute> &routes)
 		// Under the mouse: within the cave's picture on the big map, as its outline is drawn round it.
 		bool pointed = cave.lit;
 		if (!pointed) {
-			int sw = 0, sh = 0;
-			const bool sized = ZoomViewSilhouette(*reinterpret_cast<void **>(a + 0x3c), shape, sw, sh);
-			const float halfW = sized ? std::max(10.0f, sw / 2.0f) : 16.0f, halfH = sized ? std::max(8.0f, sh / 2.0f) : 12.0f;
+			const bool sized = ZoomViewBuildingPicture(a, picture);
+			const float halfW = sized ? std::max(10.0f, picture.w / 2.0f) : 16.0f, halfH = sized ? std::max(8.0f, picture.h / 2.0f) : 12.0f;
 			pointed = std::fabs(g_mouseX - r.ax) <= halfW && std::fabs(g_mouseY - r.ay) <= halfH;
 		}
 		if (!pointed) continue;
@@ -894,7 +869,7 @@ bool ZoomViewContains(int x, int y) { return ZoomViewOpen() && InsideBitmap(x, y
 
 bool ZoomViewBitmap(int *rect)
 {
-	if (!ZoomViewOpen()) return false;
+	if (g_failed || !g_geo.valid || !(ZoomOpen() || ZoomShownNow())) return false;
 	rect[0] = g_geo.left;
 	rect[1] = g_geo.top;
 	rect[2] = g_geo.right + 1;
@@ -971,27 +946,30 @@ void InstallZoomView(bool knownExe)
 	LogAt(ok ? kLogInfo : kLogError, "game", "zoom map extras (group icons and box selection): %s", ok ? (ExtrasEnabled() ? "ready" : "ready, turned off in the options") : "NOT available");
 }
 
-bool ZoomViewSilhouette(void *cls, std::vector<float> &inside, int &w, int &h)
+bool ZoomViewBuildingPicture(char *building, ZoomBuildingPicture &picture)
 {
-	if (!cls || g_perWorld <= 0) return false;
-	const float wanted = 1.0f / g_perWorld;
-	const int zoom = wanted < 11.3f ? 8 : wanted < 22.6f ? 16 : 32;
-	const float scale = g_perWorld * zoom, scaleY = (g_perProjectedY > 0 ? g_perProjectedY : g_perWorld) * zoom;
+	char *map = *reinterpret_cast<char **>(addr::kMap);
+	char *visible = *reinterpret_cast<char **>(addr::kVisibleMgr);
+	if (!building || !map || !visible || !g_geo.valid) return false;
+	void *cls = At<void *>(building, 0x3c);
+	if (!cls) return false;
+	// 00616f10 crops the composed bitmap to CVXVisibleMgr's projected world rectangle divided by the source zoom.
+	const int *bounds = reinterpret_cast<const int *>(visible + 0x628);
+	if (bounds[2] <= bounds[0] || bounds[3] <= bounds[1]) return false;
+	const int zoom = ZoomSpriteLevel(bounds[2] - bounds[0] + 1);
 	const Silhouette *s = SilhouetteOf(cls, zoom);
 	if (!s) return false;
-	w = static_cast<int>(std::ceil(s->w * scale));
-	h = static_cast<int>(std::ceil(s->h * scaleY));
-	if (w <= 0 || h <= 0 || w > 400 || h > 400) return false;
-	auto at = [s](int px, int py) { return px < 0 || py < 0 || px >= s->w || py >= s->h ? 0.0f : s->a[static_cast<size_t>(py) * s->w + px]; };
-	inside.assign(static_cast<size_t>(w) * h, 0.0f);
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			const float u = (x + 0.5f - w / 2.0f) / scale + s->w / 2.0f - 0.5f, v = (y + 0.5f - h / 2.0f) / scaleY + s->h / 2.0f - 0.5f;
-			const int iu = static_cast<int>(std::floor(u)), iv = static_cast<int>(std::floor(v));
-			const float fu = u - iu, fv = v - iv;
-			const float a = (at(iu, iv) * (1 - fu) + at(iu + 1, iv) * fu) * (1 - fv) + (at(iu, iv + 1) * (1 - fu) + at(iu + 1, iv + 1) * fu) * fv;
-			inside[static_cast<size_t>(y) * w + x] = a;
-		}
-	}
+	// The bitmap compositor (00616456) uses the visual position at slot 0x40; the clickable icon uses the logical position at 0x3c.
+	int wx = 0, wy = 0;
+	if (!ObjectPosition(building, wx, wy, 0x40)) return false;
+	unsigned position[] = {static_cast<unsigned>(wx), static_cast<unsigned>(wy)};
+	const int height = static_cast<int>(reinterpret_cast<Height_t>(addr::kGetHeightAt)(map, nullptr, position));
+	const int projectedY = ((wy * 0xb5) >> 8) - height;
+	if (!ZoomSpriteAxis(wx, bounds[0], bounds[2], zoom, s->w, g_geo.left, g_geo.right, picture.x, picture.w) ||
+		!ZoomSpriteAxis(projectedY, bounds[1], bounds[3], zoom, s->h, g_geo.top, g_geo.bottom, picture.y, picture.h)) return false;
+	const int w = picture.w, h = picture.h;
+	if (w > 400 || h > 400) return false;
+	picture.source = s;
+	ZoomSpriteAlpha(s->a, s->w, s->h, picture.alpha, w, h);
 	return true;
 }
