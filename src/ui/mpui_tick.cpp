@@ -58,7 +58,8 @@ void MpUiGameThreadTick()
 	}
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (active) {
+		const bool changingHost = StepHostRoom(g_s, active);
+		if (!changingHost && active) {
 			if (!g_s.gameWasActive) {
 				LogI("lobby", "game room ready");
 				g_s.setups = ReadRoomSetups();
@@ -328,7 +329,7 @@ void MpUiGameThreadTick()
 				SteamPublishScenario(snap.scenario);
 			}
 		}
-		else if (g_s.gameWasActive) {
+		else if (!changingHost && g_s.gameWasActive) {
 			g_s.gameWasActive = false;
 			g_s.setupApply.on = false;
 			if (g_s.focus == kSetupNameField) g_s.focus = kNoField;
@@ -437,7 +438,7 @@ void MpUiGameThreadTick()
 					ownerName = m.name;
 				}
 			}
-			if (g_s.leftByUser) {
+			if (changingHost || g_s.leftByUser) {
 				roomId = gameHost = 0;
 			}
 			else if (active && g_s.game.online && !g_s.inOnlineGame && !g_s.room.id && roomId && !g_s.lan) {

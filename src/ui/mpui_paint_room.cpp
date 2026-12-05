@@ -844,6 +844,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	const std::string title = !g.online ? Tr("Skirmish") : st.room.id ? st.room.info.name : Tr("Local network game");
 
 	std::vector<GhostButton> buttons;
+	if (CanTransferHost(st)) buttons.push_back({"Transfer host", kTransferOpen, false, true});
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
 	// A ranked match's room has no way out: it starts, or its minute runs out and the match is called off, which closes it.
 	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
@@ -1330,6 +1331,20 @@ void PaintSpectate(Painter &p, const State &st)
 namespace mpui_impl {
 void PaintScreen(Painter &p, const State &st)
 {
+	if (st.changingHost) {
+		UseSharedFonts(p);
+		if (st.room.transfer.retry) {
+			const Dialog d = DialogBegin(p, st.viewW, st.viewH, 500, 206, "Transfer host");
+			const bool retry = st.room.owner && st.room.transfer.oldHostClosed;
+			DialogText(p, d, 64, retry ? "The new host could not reopen the game. Retry from this room." : "Waiting for the host...");
+			if (retry) DialogButtons(p, d, {{"Retry", kTransferRetry}, {"Leave", kLeave}}, st.mouseX, st.mouseY);
+			else DialogButtons(p, d, {{"Leave", kLeave}}, st.mouseX, st.mouseY);
+			return;
+		}
+		const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 158, "Transferring host...");
+		PaintBusyBar(p, d.BodyX(), d.BodyTop() + 14, d.BodyW(), 8, GetTickCount());
+		return;
+	}
 	const bool linkOffer = LinkOfferShown(st);
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
 	p.noHover = st.dropOpen || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
@@ -1344,7 +1359,8 @@ void PaintScreen(Painter &p, const State &st)
 		PaintDropList(p, st);
 		if (st.setupDialog) {
 			UseSharedFonts(p);
-			if (st.setupDialog == kSetupOpenSave) PaintSetupPrompt(p, st);
+			if (st.setupDialog == kTransferOpen) PaintHostChoices(p, st);
+			else if (st.setupDialog == kSetupOpenSave) PaintSetupPrompt(p, st);
 			else PaintSetupLoad(p, st);
 		}
 		return;

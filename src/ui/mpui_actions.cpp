@@ -36,6 +36,7 @@ void ApplyOpenSection()
 
 void DoAction(int action, int arg)
 {
+	if (g_s.changingHost && action != kHostGame && !(g_s.room.transfer.retry && (action == kTransferRetry || action == kLeave))) return;
 	if (g_s.game.active && RankedRoomAction(action, arg)) {
 		ModUiToast("This is a ranked room: the league sets its options and its players.");
 		return;
@@ -273,18 +274,33 @@ void DoAction(int action, int arg)
 		SteamInviteFriends();
 		break;
 	case kLeave:
-		SteamLeaveLobby();
+		if (g_s.changingHost && GameRoomActive()) LeaveGameRoom();
+		else SteamLeaveLobby();
 		AbortJoin();
+		break;
+	case kTransferOpen:
+		if (!CanTransferHost(g_s)) break;
+		g_s.hostCandidates.clear();
+		for (const OnlineMember &m : g_s.room.members) {
+			if (!m.me && m.number) g_s.hostCandidates.push_back(m.id);
+		}
+		g_s.setupDialog = kTransferOpen;
+		break;
+	case kTransferRetry:
+		if (g_s.room.transfer.retry && g_s.room.owner) SteamRetryHostTransfer(g_s.room.id, g_s.room.transfer.key);
+		break;
+	case kTransferChoose:
+		ChooseHost(g_s, arg);
 		break;
 	case kHostGame:
 		g_s.connecting = true;
 		g_s.connectStart = GetTickCount();
-		g_s.classicPending = true;
+		g_s.classicPending = !g_s.changingHost || GetTickCount() - g_flow.lastLobbyUpdate >= 1000;
 		g_s.classicPendingAt = GetTickCount();
 		g_flow.backToMain = false;
 		g_flow.hostPending = true;
 		g_flow.nameSwapPending = true;
-		SteamSetHosting(true);
+		if (!g_s.changingHost) SteamSetHosting(true);
 		break;
 	case kEnterGame:
 		g_s.connecting = true;

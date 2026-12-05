@@ -251,6 +251,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		if (g_s.focus != kNoField) FieldKey(msg, wp);
 		return true;
 	case WM_KEYDOWN:
+		if (g_s.changingHost && !g_s.room.transfer.retry) return true;
 		// The button the keyboard was on may have left the screen (the cup published, a dialog closed) or be disabled now: Enter must not
 		// run it again from memory.
 		if (g_s.tabAction >= 0 && (wp == VK_RETURN || wp == VK_SPACE)) {
