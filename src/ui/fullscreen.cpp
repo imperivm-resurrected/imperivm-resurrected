@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "ui/brandart.h"
+#include "ui/scrim.h"
 #include "ui/theme.h"
 
 namespace ui {
@@ -243,10 +244,26 @@ const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h)
 	return &g_backdrop.scaled;
 }
 
+// The header (title, tabs, caption line) is text straight on the backdrop, not on a card: over a theme's picture, which may be light, it stands on the
+// scrim (ui/scrim.h) from the top of the screen to the bottom of the caption line, fading out below. The brand's own backdrop is dark and gets none.
+static void ScrimHeader(Canvas &c, const ScreenView &view)
+{
+	const ScreenLayout l = ScreenLayoutFor(view.w, view.h);
+	const int solid = static_cast<int>((l.infoY + l.infoH) * view.s + 0.5f), fade = static_cast<int>(kScrimFadeHeader * view.s + 0.5f);
+	const uint32_t shade = PixelOf(pal::bg);
+	GdiFlush();
+	for (int y = 0; y < std::min(c.h, solid + fade); y++) {
+		const int strength = ScrimStrength(y, solid, fade);
+		uint32_t *row = c.bits + static_cast<size_t>(y) * c.w;
+		for (int x = 0; x < c.w; x++) row[x] = ScrimPixel(row[x], shade, strength);
+	}
+}
+
 bool BeginFullScreen(PanelRender &r, const ScreenView &view)
 {
 	if (!r.Begin(view.w, view.h, 0, false, view.s)) return false;
 	if (!PaintBackdrop(r.canvas)) r.p.Fill(0, 0, view.w, view.h, pal::bg);
+	else if (g_backdrop.themed) ScrimHeader(r.canvas, view);
 	return true;
 }
 

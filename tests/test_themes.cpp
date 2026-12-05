@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/config.h"
 #include "mods/fingerprint.h"
 #include "mods/modrules.h"
 #include "mods/profilehash.h"
@@ -260,8 +261,23 @@ void TheRoomKeyIsTheGameplayKeyAlone()
 
 }
 
+void NoThemeIsChosenUntilThePlayerChoosesOne()
+{
+	// Apply (ui/theme.cpp) takes the theme only from [Game] Theme of imperivm-mod.ini, which nothing writes but the options screen (optionsui.cpp
+	// CommitTheme) and which reads as "" when the key is missing (core/config.cpp). A package that declares a theme, enabled in the profile, does not set it:
+	// the first run with a mod, or a profile that holds a themed one, shows the default look.
+	const Config fresh;
+	CHECK(fresh.theme.empty());
+	const ModInfo themed = Package(true);
+	CHECK(!themed.themes.empty());
+	CHECK(fresh.theme != themed.id + "/" + themed.themes[0].id);
+}
+
+}
+
 int main()
 {
+	NoThemeIsChosenUntilThePlayerChoosesOne();
 	ColoursParse();
 	AnAccentSetsTheRedFamily();
 	ANamedColourWinsOverTheAccent();

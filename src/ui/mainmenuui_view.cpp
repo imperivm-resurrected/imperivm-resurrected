@@ -15,6 +15,7 @@
 #include "ui/brandart.h"
 #include "ui/fullscreen.h"
 #include "ui/screenscale.h"
+#include "ui/scrim.h"
 #include "ui/theme.h"
 
 using namespace ui;
@@ -40,9 +41,8 @@ constexpr ThemeLogo kThemeLogo = ThemeLogo::kReplace;
 constexpr int kMarkGap = 56, kMarkW = 360, kNameGap = 8;
 // Whether a theme's backdrop also covers the main menu, in the place of the game's own menu picture (the full screens show it either way). Off: the
 // menu keeps the game's picture and the theme gives it a logo, a name and the palette. On: the picture is dimmed toward the left, by this share at the
-// edge, so the list reads over any picture.
+// column's width, so the list reads over any picture: the scrim of ui/scrim.h (its strength and its fade are the maintainer's constants there).
 constexpr bool kThemeMenuBackdrop = false;
-constexpr int kBackdropShadePercent = 80;
 
 struct ScaledPicture {
 	HBITMAP bmp = nullptr;
@@ -57,9 +57,9 @@ std::mutex g_artLock;
 Picture g_themeIso, g_themeLogo;
 ScaledPicture g_themeIsoScaled, g_themeLogoScaled;
 unsigned g_themeSerial = 0;
-// The theme's backdrop with that shading, for the size it was made at.
+// The theme's backdrop with that shading, for the size and the column width it was made at.
 std::vector<uint32_t> g_themeBackdrop;
-int g_themeBackdropW = 0, g_themeBackdropH = 0;
+int g_themeBackdropW = 0, g_themeBackdropH = 0, g_themeBackdropSolid = 0;
 unsigned g_themeBackdropSerial = 0;
 
 // Only the render thread touches these.
@@ -167,25 +167,26 @@ void RefreshThemeArt()
 	if (!logo.empty() && !LoadPicture(logo, g_themeLogo)) LogW("ui", "theme logo is unreadable or over 4096 pixels; the brand's is used");
 }
 
-// Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture.
-void PaintThemeBackdrop(uint32_t *buf, int w, int h)
+// Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture. The scrim is
+// solid over the menu's column (`solid` pixels, the widest it gets with its submenu) and fades out to its right, so no picture can put text on a light patch.
+void PaintThemeBackdrop(uint32_t *buf, int w, int h, int solid, int fade)
 {
 	const std::vector<uint32_t> *map = ThemeBackdropPixels(w, h);
 	if (!map || map->size() != static_cast<size_t>(w) * h) return;
-	if (g_themeBackdropW != w || g_themeBackdropH != h || g_themeBackdropSerial != g_themeSerial) {
+	if (g_themeBackdropW != w || g_themeBackdropH != h || g_themeBackdropSolid != solid || g_themeBackdropSerial != g_themeSerial) {
 		g_themeBackdrop = *map;
 		const uint32_t shade = PixelOf(pal::bg);
-		const int reach = std::max(1, w * 6 / 10);
-		for (int x = 0; x < std::min(w, reach); x++) {
-			const uint32_t keep = 256 - 256u * kBackdropShadePercent / 100 * (reach - x) / reach;
+		for (int x = 0; x < w; x++) {
+			const int strength = ScrimStrength(x, solid, fade);
+			if (!strength) break;
 			for (int y = 0; y < h; y++) {
 				uint32_t &px = g_themeBackdrop[static_cast<size_t>(y) * w + x];
-				const uint32_t rb = ((px & 0xff00ff) * keep + (shade & 0xff00ff) * (256 - keep)) >> 8, g = ((px & 0x00ff00) * keep + (shade & 0x00ff00) * (256 - keep)) >> 8;
-				px = (rb & 0xff00ff) | (g & 0x00ff00);
+				px = ScrimPixel(px, shade, strength);
 			}
 		}
 		g_themeBackdropW = w;
 		g_themeBackdropH = h;
+		g_themeBackdropSolid = solid;
 		g_themeBackdropSerial = g_themeSerial;
 	}
 	for (int y = 0; y < h; y++) memcpy(buf + static_cast<size_t>(y) * w, &g_themeBackdrop[static_cast<size_t>(y) * w], static_cast<size_t>(w) * sizeof(uint32_t));
@@ -429,13 +430,13 @@ void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 {
 	if (g_artState.load() <= 0 || w <= 0 || h <= 0 || v.main.empty()) return;
 	RefreshThemeArt();
-	if (kThemeMenuBackdrop) PaintThemeBackdrop(buf, w, h);
 	const float s = std::max(0.5f, std::min(h / 1080.0f, w / 1440.0f));
 	EnsureMenuFonts(s);
 	const unsigned since = v.subChangedAt ? MenuClockMs() - v.subChangedAt : 0x40000000u;
 	const float subShown = v.subOpen ? 1.0f : 1.0f - Clamp01(static_cast<float>(since) / kCloseMs);
 	const Layout l = Measure(v, s);
 	const int regionW = std::min(w, static_cast<int>(l.regionW * s + 0.5f));
+	if (kThemeMenuBackdrop) PaintThemeBackdrop(buf, w, h, regionW, static_cast<int>(kScrimFadeMenu * s + 0.5f));
 	if (regionW <= 0 || !g_canvas.Ensure(regionW, h)) return;
 	for (int y = 0; y < h; y++) memcpy(g_canvas.bits + static_cast<size_t>(y) * regionW, buf + static_cast<size_t>(y) * w, regionW * sizeof(uint32_t));
 	Painter p{g_canvas.dc, s, 0, 0, &hits};
