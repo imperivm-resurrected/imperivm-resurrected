@@ -41,6 +41,7 @@
 #include "ui/objectivesui.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
+#include "net/matchvote.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
@@ -672,7 +673,7 @@ DWORD WINAPI RenderThread(LPVOID)
 				secondStart = now;
 				overlayTick = true;
 			}
-			const bool overlay = GetConfig().showPerf || GetConfig().showNet;
+			const bool overlay = GetConfig().showPerf || GetConfig().showNet || MatchVoteVisible();
 			const UiNeeds needs = QueryUiNeeds();
 			if (newFrame && !needs.mp) MpUiObserveFrame(local.data(), fw, fh);
 			const bool covered = !video && CoversGameScreen(needs);

@@ -17,6 +17,8 @@ void TheAddressGivesTheRoomNumberInBothOrders()
 	CHECK_EQ(RoomNumberOfAddress(0x7f4d0003u), 3);
 	CHECK_EQ(RoomNumberOfAddress(0x03004d7fu), 3);
 	CHECK_EQ(RoomNumberOfAddress(0x7f4d00ffu), 255);
+	CHECK_EQ(RoomNumberOfAddress(0x7f4d0102u), 258);
+	CHECK_EQ(RoomNumberOfAddress(0x02014d7fu), 258);
 	CHECK_EQ(RoomNumberOfAddress(0xc0a80102u), 0);
 	CHECK_EQ(RoomNumberOfAddress(0x0100007fu), 0);
 	CHECK_EQ(RoomNumberOfAddress(0u), 0);

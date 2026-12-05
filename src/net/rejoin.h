@@ -14,6 +14,8 @@ bool RejoinHooksReady();
 void RejoinNetworkStarted();
 
 void RejoinGameThreadTick();
+// Game thread only. The network match's own local exit; ignores a deferred request for a game that already ended.
+bool RejoinExitToMenu(void *expectedGame);
 bool RejoinWantsWake();
 void RejoinMenuTick();
 void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data);

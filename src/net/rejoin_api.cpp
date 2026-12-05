@@ -10,10 +10,12 @@
 #include <string>
 #include "MinHook.h"
 #include "core/config.h"
+#include "hooks/gamestate.h"
 #include "core/log.h"
 #include "core/syncdiag.h"
 #include "mods/modvars.h"
 #include "net/steamnet.h"
+#include "net/steamnet_vote.h"
 #include "i18n/tr.h"
 #include "addr/engine.h"
 #include "addr/net.h"
@@ -84,8 +86,16 @@ void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 
 void RejoinGameThreadTickInner();
 
+bool RejoinExitToMenu(void *expectedGame)
+{
+	if (!expectedGame || Game() != expectedGame || !GameIsMultiplayer()) return false;
+	reinterpret_cast<void(__fastcall *)(void *, void *)>(Vt(expectedGame)[kSlotExitToMenu])(expectedGame, nullptr);
+	return true;
+}
+
 void RejoinGameThreadTick()
 {
+	if (g_hooksReady) SteamVoteGameThreadTick();
 	RejoinGameThreadTickInner();
 	if (g_session.startCrumb) {
 		g_session.startCrumb = false;
@@ -277,6 +287,7 @@ bool RejoinWantsWake()
 void RejoinMenuTick()
 {
 	if ((g_session.role == kBack || g_reload.phase != kRNone) && !Game()) RejoinGameThreadTick();
+	else if (g_hooksReady) SteamVoteGameThreadTick();
 }
 
 void RejoinRequest(uint64_t hostId, const std::string &hostName, const std::vector<std::pair<uint64_t, std::string>> &others)
