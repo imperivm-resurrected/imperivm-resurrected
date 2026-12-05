@@ -136,13 +136,6 @@ const MatchNote *MatchNoteOf(const std::vector<MatchNote> &notes, int64_t record
 	return best;
 }
 
-void MatchApplyNote(MatchFacts &m, const MatchNote &n)
-{
-	m.goldSpent = n.goldSpent;
-	m.scriptKills = n.scriptKills;
-	m.scriptDeaths = n.scriptDeaths;
-}
-
 uint32_t MatchKillsOf(const MatchFacts &m)
 {
 	return m.scriptKills >= 0 && m.scriptDeaths >= 0 ? static_cast<uint32_t>(std::min<int64_t>(m.scriptKills, UINT32_MAX)) : m.kills;

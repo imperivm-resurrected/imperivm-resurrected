@@ -221,12 +221,3 @@ uint64_t GbCachePrune(const std::string &dir, uint64_t maxBytes, int64_t maxIdle
 	}
 	return freed;
 }
-
-void GbCacheClear(const std::string &dir)
-{
-	std::vector<GbCacheEntry> entries;
-	std::vector<std::string> stray;
-	Collect(dir, entries, stray, 0);
-	for (const GbCacheEntry &e : entries) DeleteFileA(e.path.c_str());
-	for (const std::string &p : stray) DeleteFileA(p.c_str());
-}

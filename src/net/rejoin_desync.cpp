@@ -11,6 +11,7 @@
 #include "mods/modoptions.h"
 #include "net/nettune.h"
 #include "net/steamnet.h"
+#include "net/steamnet_vote.h"
 #include "addr/net.h"
 
 #include "net/rejoin_internal.h"
@@ -242,5 +243,6 @@ void NoteLocalTimerTouch(const char *what, void *from)
 
 void RejoinNetworkStarted()
 {
+	SteamVoteNetworkStarted();
 	DesyncSnapshotsReset();
 }
