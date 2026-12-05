@@ -602,10 +602,9 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	p.Fill(t.x + 1, rowY, t.w - 2, 1, pal::hairline);
 	if (moving && i == st.moveFrom) p.Frame(t.x + 2, rowY + 1, t.w - 4, rowH - 1, pal::redText);
 
-	// The seat buttons end the player's column, or sit in the empty part of a free slot's row. On a player's row they show under the
-	// mouse, and always while the host moves a player.
 	const bool compact = !s.used && arrival.Empty();
-	const int seatW = 92, seatH = 32, seatX = compact ? c.civ : c.player + c.playerW - seatW;
+	const int playerRight = c.player + c.playerW;
+	const int seatW = 92, seatH = 32, seatX = playerRight - seatW;
 	std::string seatLabel;
 	int seatAction = 0;
 	bool seatStrong = false, seatAlways = false;
@@ -652,7 +651,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 			p.Button(seatX, cy - seatH / 2, seatW, seatH, seatLabel, seatAction, i, mx, my, true, seatStrong, 4);
 		}
 	};
-	const int nameRight = compact ? c.civ - 16 : seatShown ? seatX - 12 : c.player + c.playerW;
+	const int nameRight = seatShown ? seatX - 12 : compact ? c.civ - 16 : playerRight;
 	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	auto waiting = [&]() {
 		if (!c.statusOn) return;
