@@ -3,9 +3,15 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #define NOMINMAX
 #include <windows.h>
+
+#include <ctime>
+#include <map>
+#include <mutex>
+#include <string>
 #include "MinHook.h"
 #include "core/config.h"
 #include "core/log.h"
+#include "core/syncdiag.h"
 #include "mods/modvars.h"
 #include "net/steamnet.h"
 #include "i18n/tr.h"
@@ -17,6 +23,14 @@
 #include "core/uiport.h"
 
 using namespace rejoin_impl;
+
+namespace {
+void NoteRefusal(uint64_t host, const std::string &why);
+}
+
+namespace {
+bool g_hooksReady = false;
+}
 
 void InstallRejoin(bool knownExe)
 {
@@ -47,12 +61,21 @@ void InstallRejoin(bool knownExe)
 	else {
 		ok = false;
 	}
+	g_hooksReady = ok;
 	LogAt(ok ? kLogInfo : kLogError, "rejoin", "hooks: %s", ok ? "ready" : "NOT available");
+	if (!InstallDesyncSnapshots()) LogE("match", "desync: could not hook the game's sync hash; a desync will not say which counter split");
+}
+
+bool RejoinHooksReady()
+{
+	return g_hooksReady;
 }
 
 void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 {
 	if (type == kRjReport) return;
+	// Here on the Steam thread: the computer that sent it, and maybe this one, has the game thread held by the game's desync box.
+	if (type == kRjDesync) return DesyncOnPeerMessage(peer, data);
 	std::string extra;
 	if (type == kRjReq) extra = std::to_string(SteamLobbyNumberOf(peer));
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -144,6 +167,8 @@ void RejoinGameThreadTickInner()
 					std::string why = m.data;
 					if (why.compare(0, strlen(kDenyBusy), kDenyBusy) == 0) why.erase(0, strlen(kDenyBusy));
 					if (why.compare(0, strlen(kDenyOut), kDenyOut) == 0) why.erase(0, strlen(kDenyOut));
+					// "Left, and the AI has your army" or "away too long": no asking again for that game.
+					if (m.type == kRjDeny) NoteRefusal(m.peer, why);
 					BackFail(why);
 				}
 			}
@@ -309,6 +334,26 @@ void RejoinClientDismiss()
 	}
 }
 
+namespace {
+std::mutex g_refusedMx;
+// Per host, when it last turned this player away for good.
+std::map<uint64_t, long long> g_refused;
+
+void NoteRefusal(uint64_t host, const std::string &why)
+{
+	if (!host || why.find("AI") == std::string::npos) return;
+	std::lock_guard<std::mutex> lock(g_refusedMx);
+	g_refused[host] = static_cast<long long>(time(nullptr));
+}
+}
+
+bool RejoinRefusedSince(uint64_t host, long long started)
+{
+	std::lock_guard<std::mutex> lock(g_refusedMx);
+	const auto it = g_refused.find(host);
+	return it != g_refused.end() && it->second >= started;
+}
+
 bool RejoinBusy()
 {
 	return (g_session.role == kBack && g_session.phase != kBFailed) || g_reload.phase != kRNone;
@@ -317,6 +362,11 @@ bool RejoinBusy()
 bool RejoinReloading()
 {
 	return g_reload.phase != kRNone;
+}
+
+bool RejoinHosting()
+{
+	return g_session.role == kHost;
 }
 
 bool RejoinPendingLoad()
@@ -340,17 +390,22 @@ void RejoinAfterLoad(void *gameIn, bool loaded)
 	}
 	*reinterpret_cast<int *>(addr::kGameEndTick) = g_blobs.wire.gameEnd;
 	uint32_t *sync = reinterpret_cast<uint32_t *>(addr::kSyncState + 8);
-	std::string diff;
-	static const char *const names[8] = {"slots", "threads", "pathfinder", "exploration", "scriptstate", "netcmds", "extra", "ai"};
-	for (int i = 0; i < 8; i++) {
-		if (sync[i] != g_blobs.wire.sync[i]) {
-			char b[96];
-			sprintf_s(b, " %s %08x/%08x", names[i], sync[i], g_blobs.wire.sync[i]);
-			diff += b;
+	// The host's counters replace this computer's, twice: after loading and after the fixes. Whatever they hid is logged first, so a desync
+	// some minutes after a return can be told from the return itself.
+	auto takeHostCounters = [&](const char *when) {
+		std::string diff;
+		for (int i = 0; i < 8; i++) {
+			if (sync[i] != g_blobs.wire.sync[i]) {
+				char b[96];
+				sprintf_s(b, " %s %08x/%08x", SyncCounterName(i), sync[i], g_blobs.wire.sync[i]);
+				diff += b;
+			}
+			sync[i] = g_blobs.wire.sync[i];
 		}
-		sync[i] = g_blobs.wire.sync[i];
-	}
-	LogD("rejoin", "fingerprints after loading %s", diff.empty() ? "equal to the host's" : ("different (mine/host):" + diff).c_str());
+		if (diff.empty()) LogI("rejoin", "fingerprints %s equal to the host's", when);
+		else LogW("rejoin", "fingerprints %s different (mine/host):%s; the host's are taken", when, diff.c_str());
+	};
+	takeHostCounters("after loading");
 	DumpGameState(kDumpBackBefore);
 	if (!g_blobs.hostDump.empty()) DumpObjectsBinary(g_blobs.hostDump, kObjectsBack);
 	if (!g_blobs.threads.empty()) FixThreads();
@@ -366,7 +421,7 @@ void RejoinAfterLoad(void *gameIn, bool loaded)
 	if (!g_blobs.queries.empty()) ApplyQueries();
 	if (!g_blobs.ai.empty()) ApplyAi();
 	if (!g_blobs.squads.empty()) ApplySquads();
-	for (int i = 0; i < 8; i++) sync[i] = g_blobs.wire.sync[i];
+	takeHostCounters("after the fixes");
 	TraceStart(g_blobs.wire.tick);
 	if (!g_blobs.hostDump.empty()) {
 		std::string mine;

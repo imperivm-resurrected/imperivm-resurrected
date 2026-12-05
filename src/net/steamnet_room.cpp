@@ -6,10 +6,13 @@
 #pragma warning(push)
 #pragma warning(disable : 4996 4828)
 #pragma warning(pop)
+#include "core/buildid.h"
 #include "core/log.h"
+#include "core/version.h"
 #include "hooks/dmshim.h"
 #include "game/gameroom.h"
 #include "net/vnet.h"
+#include "net/leaguepresence.h"
 #include "net/patrons.h"
 #include "i18n/tr.h"
 #include "addr/state.h"
@@ -30,28 +33,111 @@ bool InLobby(uint64 lobby, uint64 who)
 	return false;
 }
 
+namespace {
+// What the league says friends should see, as last read on this thread: a ranked search or game; empty for anything else.
+std::string g_rankedPresence;
+
+// The host waits this long for a new member to announce its build: it arrives a moment after the member enters, and a build from
+// before the check never sends one.
+const DWORD kBuildGraceMs = 15000;
+uint64 g_buildRoom = 0;
+ArrivalClock g_buildSeen;
+
+std::string MemberBuild(uint64 member)
+{
+	const char *b = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberData(g_steam.mm, g_lobby, member, "irbuild");
+	return b ? b : "";
+}
+
+// The host turns away a member of another build, or of none: it loses its number, so the game's network does not take it, and it is
+// put on the room's list of other builds ("nobuild"), which makes a build of the check leave with the reason. It is not kicked: once
+// it has the room's build it comes in again. One from before the check stays in the room without a number, and the start waits for
+// the host to kick it.
+void RefuseBuild(uint64 member, const std::string &theirs)
+{
+	const std::string key = "k:" + std::to_string(member);
+	if (!Data(g_lobby, key.c_str()).empty()) S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, key.c_str(), "");
+	const std::string list = Data(g_lobby, "nobuild");
+	if (IdListHas(list, member)) return;
+	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "nobuild", IdListWith(list, member).c_str());
+	DropTransfers(member);
+	LogW("steam", "%s runs %s and this room %s: turned away", Name(member).c_str(),
+		theirs.empty() ? "no announced build (a modified one or from before the check)" : ("the build " + BuildShortId(theirs)).c_str(),
+		BuildShortId(BuildSha256()).c_str());
+}
+
+// Whether the host gives a member a number now: its build is this one, or it is still within the wait and already had one.
+bool AdmitBuild(uint64 member, bool numbered)
+{
+	const std::string theirs = MemberBuild(member);
+	switch (JudgeMemberBuild(BuildSha256(), theirs, g_buildSeen.Waited(member, GetTickCount()), kBuildGraceMs)) {
+	case BuildVerdict::kAdmit: {
+		const std::string list = Data(g_lobby, "nobuild");
+		if (IdListHas(list, member)) S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "nobuild", IdListWithout(list, member).c_str());
+		return true;
+	}
+	case BuildVerdict::kWait: return numbered;
+	default:
+		RefuseBuild(member, theirs);
+		return false;
+	}
+}
+}
+
+void AnnounceOwnBuild()
+{
+	if (g_lobby) S.SteamAPI_ISteamMatchmaking_SetLobbyMemberData(g_steam.mm, g_lobby, "irbuild", BuildSha256().c_str());
+}
+
+void ForgetArrival(uint64 member)
+{
+	g_buildSeen.Forget(member);
+}
+
 void SetPresence()
 {
 	if (g_lobby) {
 		const std::string connect = "+connect_lobby " + std::to_string(g_lobby);
 		S.SteamAPI_ISteamFriends_SetRichPresence(g_steam.friends, "connect", connect.c_str());
-		S.SteamAPI_ISteamFriends_SetRichPresence(g_steam.friends, "status", TrFmt("In room %s", {Data(g_lobby, "name")}).c_str());
+		const std::string status = g_rankedPresence.empty() ? TrFmt("In room %s", {Data(g_lobby, "name")}) : g_rankedPresence;
+		S.SteamAPI_ISteamFriends_SetRichPresence(g_steam.friends, "status", status.c_str());
 	}
 	else {
 		S.SteamAPI_ISteamFriends_ClearRichPresence(g_steam.friends);
+		if (!g_rankedPresence.empty()) S.SteamAPI_ISteamFriends_SetRichPresence(g_steam.friends, "status", g_rankedPresence.c_str());
 	}
+}
+
+void RefreshRankedPresence()
+{
+	const std::string text = LeagueRankedPresence();
+	if (text == g_rankedPresence) return;
+	g_rankedPresence = text;
+	SetPresence();
 }
 
 void AssignNumbers()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+	if (!OwnLobby()) return;
 	const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 	std::vector<uint64> members;
 	const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
 	members.push_back(owner);
+	// Who left is forgotten, so that coming back starts a new wait for its build; another room starts with nobody.
+	{
+		std::vector<unsigned long long> present;
+		for (int i = 0; i < n; i++) present.push_back(S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i));
+		if (g_buildRoom != g_lobby) {
+			g_buildRoom = g_lobby;
+			g_buildSeen.Clear();
+		}
+		g_buildSeen.KeepOnly(present);
+	}
 	for (int i = 0; i < n; i++) {
 		const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
-		if (m != owner && !IsBanned(g_lobby, m)) members.push_back(m);
+		if (m == owner || IsBanned(g_lobby, m)) continue;
+		const bool numbered = !Data(g_lobby, ("k:" + std::to_string(m)).c_str()).empty();
+		if (AdmitBuild(m, numbered)) members.push_back(m);
 	}
 	int maxK = atoi(Data(g_lobby, "kmax").c_str());
 	std::map<int, uint64> holder;
@@ -76,7 +162,7 @@ void AssignNumbers()
 
 void RefreshOwnKey()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+	if (!OwnLobby()) return;
 	const std::string own = OwnKey();
 	if (!own.empty() && Data(g_lobby, "key") != own) S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "key", own.c_str());
 	const std::string plain = OwnHashKey();
@@ -85,10 +171,12 @@ void RefreshOwnKey()
 
 void TakeOverHostData()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+	if (!OwnLobby()) return;
 	const std::string prev = Data(g_lobby, "hostid");
 	if (_strtoui64(prev.c_str(), nullptr, 10) == g_steam.me) return;
-	if (!prev.empty() && *reinterpret_cast<void **>(addr::kGame) == nullptr) {
+	const OnlineHostTransfer transfer = ReadHostTransfer();
+	const bool handedOver = transfer.to == g_steam.me && transfer.from && transfer.from == _strtoui64(prev.c_str(), nullptr, 10);
+	if (!prev.empty() && !handedOver && *reinterpret_cast<void **>(addr::kGame) == nullptr) {
 		const std::string host = Data(g_lobby, "host");
 		LogI("steam", "the host (%s) left before the game started; out of the room", host.c_str());
 		Notice((host.empty() ? std::string("The host") : host) + Tr(" has closed the room."));
@@ -97,12 +185,13 @@ void TakeOverHostData()
 	}
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "hostid", std::to_string(g_steam.me).c_str());
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "host", g_myName.c_str());
-	LogI("steam", "the host left; the room is in my charge");
+	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "irbuild", BuildSha256().c_str());
+	LogI("steam", "the room is in my charge (%s)", handedOver ? "host transfer" : "previous host left");
 }
 
 void PublishPlayerList()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+	if (!OwnLobby()) return;
 	const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 	std::string list = Name(g_steam.me), ids = std::to_string(g_steam.me);
 	for (int i = 0; i < n; i++) {
@@ -180,9 +269,30 @@ void UpdateRoom()
 		g_signal.kickedHandled = false;
 		return;
 	}
+	// A game that comes back with the room's build waits for the host to take it off the list.
+	if (g_lobby && !BuildSha256().empty()) {
+		const char *announced = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberData(g_steam.mm, g_lobby, g_steam.me, "irbuild");
+		if (!announced || BuildSha256() != announced) AnnounceOwnBuild();
+	}
+	if (g_lobby && !g_signal.kickedHandled && IdListHas(Data(g_lobby, "nobuild"), g_steam.me) && CompareBuilds(BuildSha256(), Data(g_lobby, "irbuild")) != BuildMatch::kSame) {
+		g_signal.kickedHandled = true;
+		LogW("steam", "the host turned this game away: its build %s is not the room's %s", BuildShortId(BuildSha256()).c_str(), BuildShortId(Data(g_lobby, "irbuild")).c_str());
+		Notice(TrFmt("That room uses another build of Imperivm Resurrected %s. Both must install the same build.", {ModVersionText()}));
+		g_signal.joinRefused = true;
+		if (DownloadActive()) FailDownload("the room uses another build");
+		Leave();
+		g_signal.kickedHandled = false;
+		return;
+	}
 	if (g_lobby) {
 		room.id = g_lobby;
 		room.info = ReadLobby(g_lobby);
+		room.transfer = ReadHostTransfer();
+		static std::string lastTransfer;
+		if (!room.transfer.key.empty() && room.transfer.key != lastTransfer) {
+			lastTransfer = room.transfer.key;
+			ResetRoomScenario();
+		}
 		const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
 		room.owner = owner == g_steam.me;
 		room.contentSync = g_lobby == g_pendingJoin.syncLobby;
@@ -269,9 +379,20 @@ void UpdateRoom()
 		}
 		before = now;
 	}
+	static uint64 knownLobby = 0;
+	static std::set<uint64> known;
+	if (knownLobby != room.id) {
+		knownLobby = room.id;
+		known.clear();
+	}
+	// Whoever leaves is forgotten: one let back in mid-game is seen arriving again, and the room closes behind them.
+	for (auto it = known.begin(); it != known.end();) {
+		bool present = false;
+		for (const OnlineMember &m : room.members) present = present || m.id == *it;
+		if (present) ++it;
+		else it = known.erase(it);
+	}
 	if (room.owner && room.info.playing) {
-		static std::set<uint64> known;
-		bool reopen = false;
 		for (const OnlineMember &m : room.members) {
 			if (m.me || known.count(m.id)) continue;
 			known.insert(m.id);
@@ -280,7 +401,6 @@ void UpdateRoom()
 				S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, false);
 			}
 			else if (Data(g_lobby, ("k:" + std::to_string(m.id)).c_str()).empty()) {
-				reopen = true;
 				LogW("rejoin", "%s entered the in-game room without permission; out", m.name.c_str());
 				std::string list = Data(g_lobby, "kick");
 				if (list.empty()) list = ";";
@@ -288,7 +408,6 @@ void UpdateRoom()
 				S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "kick", list.c_str());
 			}
 		}
-		(void)reopen;
 	}
 	if (heldPlaying) {
 		const DWORD tick = GetTickCount();
@@ -401,6 +520,7 @@ void Leave()
 	AbortDownload();
 	if (g_spectate.lobby || g_spectate.wanted) CloseSpectators();
 	g_startedAt = 0;
+	g_startedAtMs = 0;
 	if (!g_lobby) {
 		g_leave.at = 0;
 		g_leave.active = false;
@@ -465,7 +585,7 @@ std::map<std::string, std::string> g_mainSent;
 void SpecSet(const char *k, const std::string &v)
 {
 	std::string &old = g_spectate.sent[k];
-	if (old == v && g_spectate.sent.count(k)) return;
+	if (old == v) return;
 	old = v;
 	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_spectate.lobby, k, v.c_str());
 }
@@ -483,10 +603,13 @@ void MainSet(const char *k, const std::string &v)
 namespace steamnet_impl {
 void OpenSpectators(int delay, int visibility)
 {
-	g_spectate.wanted = true;
-	g_spectate.delay = (std::max)(0, (std::min)(600, delay));
+	{
+		std::lock_guard<std::mutex> lock(g_spectate.mx);
+		g_spectate.wanted = true;
+		g_spectate.delay = (std::max)(0, (std::min)(600, delay));
+	}
 	g_spectate.visibility = visibility;
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+	if (!OwnLobby()) return;
 	if (g_spectate.lobby || g_spectate.creating) return;
 	g_spectate.creating = true;
 	g_spectate.creatingSince = GetTickCount();
@@ -496,12 +619,18 @@ void OpenSpectators(int delay, int visibility)
 
 void CloseSpectators()
 {
-	g_spectate.wanted = false;
+	{
+		std::lock_guard<std::mutex> lock(g_spectate.mx);
+		g_spectate.wanted = false;
+	}
 	if (g_spectate.lobby) {
 		S.SteamAPI_ISteamMatchmaking_LeaveLobby(g_steam.mm, g_spectate.lobby);
 		LogI("steam", "spectator room closed");
-		g_spectate.lobby = 0;
-		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+		{
+			std::lock_guard<std::mutex> lock(g_spectate.mx);
+			g_spectate.lobby = 0;
+		}
+		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "sl", "");
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "sd", "");
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0", "");
@@ -521,8 +650,8 @@ void MirrorSpectators()
 	}
 	if (g_spectate.wanted && !g_spectate.lobby && !g_spectate.creating && g_lobby) OpenSpectators(g_spectate.delay, g_spectate.visibility);
 	if (!g_spectate.lobby) return;
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
-	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "hkey", "scen", "pw", "vis", "irver", "mods", "slots", "plist", "pids", "opts", "rules", "civsets", "save", "playing", "modsv", "nopt"};
+	if (!OwnLobby()) return;
+	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "hkey", "scen", "pw", "vis", "irver", "irlvl", "irbuild", "mods", "slots", "plist", "pids", "opts", "rules", "civsets", "save", "playing", "modsv", "nopt", "drop"};
 	for (const char *k : kCopy) SpecSet(k, Data(g_lobby, k));
 	SpecSet("main", std::to_string(g_lobby));
 	SpecSet("delay", std::to_string(g_spectate.delay));
@@ -617,7 +746,7 @@ bool SteamSendRoomCountdown(unsigned seq, int ms)
 	const uint8_t type = ms >= 0 ? kRmCountdown : kRmCountdownCancel;
 	const std::string data = text;
 	Post([type, data] {
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+		if (!OwnLobby()) return;
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
@@ -643,7 +772,7 @@ bool SteamRenameRoom(const std::string &name)
 		if (!g_room.id || !g_room.owner) return false;
 	}
 	Post([name] {
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) {
+		if (!OwnLobby()) {
 			LogW("steam", "the room was not renamed: this PC no longer owns it");
 			return;
 		}

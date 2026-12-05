@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "mods/downloads.h"
 #include "mods/mods.h"
+#include "net/spectator.h"
 #include "mods/civindices.h"
 #include "net/mpsave.h"
 #include "net/rejoin.h"
@@ -166,12 +167,10 @@ struct MapIn {
 	std::string path, part;
 	Json saveMetadata;
 	HANDLE file = INVALID_HANDLE_VALUE;
+	uint64_t written = 0;
 };
 MapIn g_mapIn;
 }
-}
-
-namespace steamnet_impl {
 }
 
 namespace steamnet_impl {
@@ -297,7 +296,7 @@ void BeginPackMapFetch(const ScenValue &sv, const std::string &value, uint64 hos
 namespace steamnet_impl {
 void CheckRoomScenario()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) return;
+	if (!g_lobby || OwnLobby()) return;
 	const std::string value = Data(g_lobby, "scen");
 	if (value == g_mapIn.handled) return;
 	g_mapIn.handled = value;
@@ -339,7 +338,7 @@ void CheckRoomScenario()
 
 void CheckRoomSave()
 {
-	if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) return;
+	if (!g_lobby || OwnLobby()) return;
 	const std::string value = Data(g_lobby, "save");
 	if (value == g_mapIn.handledSave) return;
 	g_mapIn.handledSave = value;
@@ -433,9 +432,8 @@ bool ClientOnMapMessage(uint64 peer, const uint8_t *data, size_t len)
 {
 	if (!len || peer != g_mapIn.host) return false;
 	const uint8_t type = data[0];
-	const std::string text(reinterpret_cast<const char *>(data + 1), len - 1);
 	if (type == kShMapFile) {
-		const std::vector<std::string> f = SplitTabs(text);
+		const std::vector<std::string> f = SplitTabs(std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 		const std::string file = f.empty() ? "" : ScenarioFile(f[0]);
 		if (file.empty()) {
 			MapFailed("the host sent a disallowed path");
@@ -449,12 +447,19 @@ bool ClientOnMapMessage(uint64 peer, const uint8_t *data, size_t len)
 		g_mapIn.isSave = f[0] == kSaveTransferPath;
 		g_mapIn.path = file;
 		g_mapIn.part = file + ".partial";
+		g_mapIn.written = 0;
 		MakeDirs(file.substr(0, file.rfind('\\')));
 		g_mapIn.file = CreateFileA(g_mapIn.part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
 		if (g_mapIn.file == INVALID_HANDLE_VALUE) MapFailed("could not create the file");
 		return true;
 	}
 	if (type == kShData && g_mapIn.file != INVALID_HANDLE_VALUE) {
+		// The host never sends a map or save over kMaxMapBytes (HostOnMapRequest), so more is not one.
+		if (g_mapIn.written + (len - 1) > kMaxMapBytes) {
+			MapFailed("the host sent more data than announced");
+			return true;
+		}
+		g_mapIn.written += len - 1;
 		DWORD wrote = 0;
 		if (!WriteFile(g_mapIn.file, data + 1, static_cast<DWORD>(len - 1), &wrote, nullptr)) {
 			MapFailed("could not write");
@@ -536,15 +541,25 @@ void ReceiveShare()
 		const uint8_t *data = static_cast<const uint8_t *>(in[i]->m_pData);
 		const size_t len = static_cast<size_t>(in[i]->m_cbSize);
 		if (len && data[0] == kShReq) {
-			if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+			if (OwnLobby()) {
 				HostOnRequest(peer, std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 			}
 		}
 		else if (len && data[0] == kShSeat) {
-			if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+			if (OwnLobby()) {
 				const int slot = atoi(std::string(reinterpret_cast<const char *>(data + 1), len - 1).c_str());
 				std::lock_guard<std::mutex> lock(g_seats.mx);
 				if (g_seats.requests.size() < 32) g_seats.requests.push_back({peer, slot});
+			}
+		}
+		else if (len && data[0] == kShColor) {
+			if (OwnLobby()) {
+				int slot = -1;
+				unsigned rgb = 0;
+				if (sscanf_s(std::string(reinterpret_cast<const char *>(data + 1), len - 1).c_str(), "%d %x", &slot, &rgb) == 2 && slot >= 0 && slot < 8) {
+					std::lock_guard<std::mutex> lock(g_seats.mx);
+					if (g_seats.colors.size() < 32) g_seats.colors.push_back({slot, rgb & 0xffffff});
+				}
 			}
 		}
 		else if (len && data[0] == kShSwap) {
@@ -559,13 +574,13 @@ void ReceiveShare()
 			}
 		}
 		else if (len && data[0] == kShMapHave) {
-			if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me && len < 1024) {
+			if (OwnLobby() && len < 1024) {
 				std::lock_guard<std::mutex> lock(g_lock);
 				g_share.mapHave[peer] = std::string(reinterpret_cast<const char *>(data + 1), len - 1);
 			}
 		}
 		else if (len && data[0] == kShProgress) {
-			if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me && len < 64) {
+			if (OwnLobby() && len < 64) {
 				unsigned long long got = 0, total = 0;
 				const std::string t(reinterpret_cast<const char *>(data + 1), len - 1);
 				if (sscanf_s(t.c_str(), "%llu %llu", &got, &total) == 2 && total) {
@@ -576,8 +591,11 @@ void ReceiveShare()
 		}
 		else if (len && data[0] == kShCam) {
 			int player = 0, x = 0, y = 0;
+			unsigned clock = 0;
 			const std::string t(reinterpret_cast<const char *>(data + 1), len - 1);
-			if (sscanf_s(t.c_str(), "%d %d %d", &player, &x, &y) == 3) MpSaveSetPlayerCamera(player, x, y);
+			const int read = sscanf_s(t.c_str(), "%d %d %d %u", &player, &x, &y, &clock);
+			if (read >= 3) MpSaveSetPlayerCamera(player, x, y);
+			if (read == 4) SpectatorNoteCamera(player, x, y, clock);
 		}
 		else if (len && kSpectatorMessages.Has(data[0])) {
 			const bool fromViewer = g_spectate.lobby && InLobby(g_spectate.lobby, peer);
@@ -593,7 +611,7 @@ void ReceiveShare()
 			}
 		}
 		else if (len && data[0] == kShMapReq) {
-			if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+			if (OwnLobby()) {
 				HostOnMapRequest(peer, std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 			}
 		}

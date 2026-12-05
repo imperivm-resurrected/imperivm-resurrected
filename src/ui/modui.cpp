@@ -83,10 +83,16 @@ std::string OverlapText(const ModOverlap &ov)
 	return TrFmt("Same files as %s (%s): %s from this pack and %s from the other are used", {ov.name, files, std::to_string(ov.mine), std::to_string(ov.theirs)}) + choice;
 }
 
+const Row *SelectedRow(const State &st)
+{
+	return st.selected >= 0 && st.selected < static_cast<int>(st.rows.size()) ? &st.rows[st.selected] : nullptr;
+}
+
 const ModIssues *SelectedIssues(const State &st)
 {
-	if (st.selected < 0 || st.selected >= static_cast<int>(st.rows.size())) return nullptr;
-	const auto it = st.issues->find(st.rows[st.selected].folder);
+	const Row *sel = SelectedRow(st);
+	if (!sel) return nullptr;
+	const auto it = st.issues->find(sel->folder);
 	return it == st.issues->end() ? nullptr : &it->second;
 }
 
@@ -125,11 +131,71 @@ bool RowHasProblems(const State &st, const Row &r)
 	return it != st.issues->end() && !it->second.problems.empty();
 }
 
+ClashSummary ClashSummaryOf(const State &st, const std::string &folder)
+{
+	ClashSummary out;
+	const auto it = st.issues->find(folder);
+	if (it == st.issues->end()) return out;
+	for (const ModOverlap &ov : it->second.overlaps) {
+		out.pairs++;
+		out.wins += ov.mine;
+		out.loses += ov.theirs;
+		if (ov.problem && !out.problem) {
+			out.problem = true;
+			out.problemWith = ov.name;
+		}
+	}
+	out.values = static_cast<int>(it->second.values.size());
+	return out;
+}
+
+const ModOrderEntry *OrderEntryOf(const State &st, const std::string &folder)
+{
+	for (const ModOrderEntry &e : st.order) {
+		if (_stricmp(e.folder.c_str(), folder.c_str()) == 0) return &e;
+	}
+	return nullptr;
+}
+
+const char *OrderGroupName(int group)
+{
+	switch (group) {
+	case kModCosmetic: return "Cosmetic";
+	case kModContent: return "Maps and campaigns";
+	case kModRules: return "Gameplay";
+	default: return "Disabled";
+	}
+}
+
+std::string OrderReasonText(const State &st, const ModOrderEntry &e)
+{
+	std::string names;
+	for (size_t i = 0; i < e.related.size(); i++) {
+		const ModInfo *m = FindModIn(st.mods, e.related[i]);
+		names += (i ? ", " : "") + (m ? m->name : e.related[i]);
+	}
+	switch (e.reason) {
+	case kOrderNeeds: return TrFmt("Above %s, which it needs.", {names});
+	case kOrderNeeded: return TrFmt("Below %s, which needs it.", {names});
+	case kOrderAuthor: return TrFmt("Its author asks for it to load next to %s.", {names});
+	default: break;
+	}
+	const std::string kind = e.kind == kModCosmetic ? Tr("Cosmetic: it goes above maps and gameplay.")
+		: e.kind == kModContent						? Tr("Maps and campaigns: below the cosmetic packs, above gameplay.")
+													: Tr("Gameplay: it goes at the end, below everything else.");
+	return e.reason == kOrderByName ? kind + " " + Tr("Within its group, by name.") : kind;
+}
+
 bool RowInState(const State &st, const Row &r, int state)
 {
 	switch (state) {
 	case kStateActive: return r.active;
 	case kStateDisabled: return !r.active;
+	case kStateConflicts: {
+		if (!r.active) return false;
+		const ClashSummary c = ClashSummaryOf(st, r.folder);
+		return c.pairs > 0 || c.values > 0;
+	}
 	case kStateProblems: return RowHasProblems(st, r);
 	default: return true;
 	}
@@ -143,8 +209,35 @@ bool IsMarked(const State &st, const std::string &folder)
 std::vector<std::string> Targets(const State &st)
 {
 	if (!st.marked.empty()) return st.marked;
-	if (st.selected >= 0 && st.selected < static_cast<int>(st.rows.size())) return {st.rows[st.selected].folder};
+	if (const Row *sel = SelectedRow(st)) return {sel->folder};
 	return {};
+}
+
+// The search `q` comes in lower case.
+bool RowMatches(const State &st, const Row &r, const std::string &q, const CatalogFilter &filter)
+{
+	const ModInfo *m = FindModIn(st.mods, r.folder);
+	if (!q.empty()) {
+		std::string hay = r.folder;
+		if (m) {
+			hay += " " + m->name + " " + m->description;
+			for (const std::string &a : m->authors) hay += " " + a;
+		}
+		if (LowerAscii(hay).find(q) == std::string::npos) return false;
+	}
+	return CatalogFilterEmpty(filter) || (m && CatalogMatches(ModFactsOf(*m), filter));
+}
+
+void CountStates(const State &st, const CatalogFilter &filter, int counts[kStateCount])
+{
+	const std::string q = LowerAscii(st.searchText);
+	for (int k = 0; k < kStateCount; k++) counts[k] = 0;
+	for (const Row &r : st.rows) {
+		if (!RowMatches(st, r, q, filter)) continue;
+		for (int k = 0; k < kStateCount; k++) {
+			if (RowInState(st, r, k)) counts[k]++;
+		}
+	}
 }
 
 std::vector<int> VisibleRows(const State &st, int state, const CatalogFilter &filter)
@@ -153,30 +246,26 @@ std::vector<int> VisibleRows(const State &st, int state, const CatalogFilter &fi
 	const std::string q = LowerAscii(st.searchText);
 	for (size_t i = 0; i < st.rows.size(); i++) {
 		const Row &r = st.rows[i];
-		const ModInfo *m = FindModIn(st.mods, r.folder);
-		if (!q.empty()) {
-			std::string hay = r.folder;
-			if (m) {
-				hay += " " + m->name + " " + m->description;
-				for (const std::string &a : m->authors) hay += " " + a;
-			}
-			if (LowerAscii(hay).find(q) == std::string::npos) continue;
-		}
-		if (!RowInState(st, r, state)) continue;
-		if (!CatalogFilterEmpty(filter) && (!m || !CatalogMatches(ModFactsOf(*m), filter))) continue;
-		out.push_back(static_cast<int>(i));
+		if (RowInState(st, r, state) && RowMatches(st, r, q, filter)) out.push_back(static_cast<int>(i));
 	}
 	const auto mod = [&](int i) { return FindModIn(st.mods, st.rows[i].folder); };
-	if (st.sort == 1) {
+	if (st.sort == kSortPriority) {
+		const auto rank = [&](int i) {
+			const ModOrderEntry *e = st.rows[i].active ? OrderEntryOf(st, st.rows[i].folder) : nullptr;
+			return e ? e->position : 1 << 20;
+		};
+		std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return rank(a) < rank(b); });
+	}
+	else if (st.sort == kSortActiveFirst) {
 		std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return st.rows[a].active && !st.rows[b].active; });
 	}
-	else if (st.sort == 2) {
+	else if (st.sort == kSortRecent) {
 		std::stable_sort(out.begin(), out.end(), [&](int a, int b) {
 			const ModInfo *ma = mod(a), *mb = mod(b);
 			return (ma ? ma->installedTime : 0) > (mb ? mb->installedTime : 0);
 		});
 	}
-	else if (st.sort == 3) {
+	else if (st.sort == kSortSize) {
 		std::stable_sort(out.begin(), out.end(), [&](int a, int b) {
 			const ModInfo *ma = mod(a), *mb = mod(b);
 			return (ma ? ma->totalBytes : 0) > (mb ? mb->totalBytes : 0);
@@ -240,6 +329,7 @@ void BuildUsage()
 	}
 	g_s.issues = std::make_shared<const std::map<std::string, ModIssues>>(ModsIssuesForAll(g_s.profile));
 	g_s.problems = ModsProblemsFrom(g_s.profile, *g_s.issues);
+	g_s.order = ModsLoadOrderExplained(g_s.profile);
 }
 
 void Reload()
@@ -256,15 +346,62 @@ void Reload()
 
 int FieldOfAction(int action)
 {
-	return action == kFocusSearch ? kSearchField : action == kIoFocusSearch ? kIoSearchField : action == kFocusName ? kNameField : kNoField;
+	return action == kFocusSearch ? kSearchField
+		: action == kIoFocusSearch ? kIoSearchField
+		: action == kFocusName	   ? kNameField
+		: action == kFocusImport   ? kImportField
+								   : kNoField;
 }
 int ActionOfField(int field)
 {
-	return field == kSearchField ? kFocusSearch : field == kIoSearchField ? kIoFocusSearch : field == kNameField ? kFocusName : -1;
+	return field == kSearchField ? kFocusSearch
+		: field == kIoSearchField ? kIoFocusSearch
+		: field == kNameField	  ? kFocusName
+		: field == kImportField	  ? kFocusImport
+								  : -1;
 }
 std::string &FieldRef(int field)
 {
-	return field == kSearchField ? g_s.searchText : field == kIoSearchField ? g_s.ioSearch : g_s.nameText;
+	return field == kSearchField ? g_s.searchText : field == kIoSearchField ? g_s.ioSearch : field == kImportField ? g_s.importText : g_s.nameText;
+}
+
+void ImportTick()
+{
+	// The packs of an imported profile that were missing: their GameBanana page is asked for first, then they install, and each
+	// one that arrives joins the profile.
+	for (size_t i = 0; i < g_s.importWant.size();) {
+		const std::shared_ptr<const GbMod> info = GbInfo(g_s.importWant[i]);
+		if (!info) {
+			i++;
+			continue;
+		}
+		if (info->hasFile) {
+			GbInstall(*info);
+			g_s.importLoading.push_back(g_s.importWant[i]);
+		}
+		else {
+			SetStatus(TrFmt("%s has no file to download on GameBanana", {info->name}));
+		}
+		g_s.importWant.erase(g_s.importWant.begin() + static_cast<std::ptrdiff_t>(i));
+	}
+	bool added = false;
+	for (size_t i = 0; i < g_s.importLoading.size();) {
+		const auto it = std::find_if(g_s.mods.begin(), g_s.mods.end(), [&](const ModInfo &m) { return m.gbId == g_s.importLoading[i]; });
+		if (it == g_s.mods.end()) {
+			i++;
+			continue;
+		}
+		added = ModsAddToProfile(g_s.importProfile, it->folder) || added;
+		g_s.importLoading.erase(g_s.importLoading.begin() + static_cast<std::ptrdiff_t>(i));
+	}
+	if (added && g_s.profile.name == g_s.importProfile) {
+		g_s.profile = ModsLoadProfile(g_s.importProfile);
+		ModsApplyWithoutRestart();
+		BuildRows();
+		BuildUsage();
+		g_s.restartNeeded = ModsRestartNeeded();
+	}
+	if (g_s.importWant.empty() && g_s.importLoading.empty()) g_s.importProfile.clear();
 }
 void FocusField(int field)
 {
@@ -276,10 +413,7 @@ void FocusField(int field)
 void SetStatus(const std::string &s)
 {
 	if (s.empty()) return;
-	g_s.toast = s;
-	g_s.toastErr = false;
-	g_s.toastLen = 6000;
-	g_s.toastUntil = GetTickCount() + g_s.toastLen;
+	SetToast(s, false, 6000);
 	LogI("ui", "notice: %s", TrSource(s).c_str());
 }
 
@@ -382,6 +516,7 @@ void FinishName()
 	if (mode == kNameSaveAs) {
 		p.mods = g_s.profile.mods;
 		p.choices = g_s.profile.choices;
+		p.files = g_s.profile.files;
 	}
 	ModsSaveProfile(p);
 	SwitchProfile(name);
@@ -574,11 +709,6 @@ Canvas g_toastCanvas;
 }
 
 namespace modui_impl {
-namespace {
-}
-}
-
-namespace modui_impl {
 HoverState g_hover;
 
 SpectatorBarState g_spec;
@@ -587,7 +717,7 @@ SpectatorBarState g_spec;
 void ModUiDrawHoverCard(uint32_t *buf, int w, int h, const std::string &text, COLORREF accent, int atX, int centerY, const std::vector<ControlKey> &keys)
 {
 	static Canvas canvas;
-	const float s = std::max(0.6f, std::min(1.6f, h / 1080.0f * 1.2f));
+	const float s = std::max(kMinScale, std::min(MaxWindowScale(w, h), h / 1080.0f * 1.2f));
 	Card card;
 	card.text = text;
 	card.accent = accent;
@@ -673,6 +803,12 @@ void ModUiNotice(const std::string &title, const std::string &text)
 
 void ModUiAsk(const std::string &title, const std::string &text, const std::string &yes, std::function<void()> onYes)
 {
+	ModUiChoose(title, text, yes, std::move(onYes), std::string(), nullptr);
+}
+
+void ModUiChoose(const std::string &title, const std::string &text, const std::string &yes, std::function<void()> onYes, const std::string &alt,
+	std::function<void()> onAlt)
+{
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_s.open) {
 		g_s.open = true;
@@ -684,7 +820,27 @@ void ModUiAsk(const std::string &title, const std::string &text, const std::stri
 	g_s.noticeText = text;
 	g_s.actionYes = yes;
 	g_s.action = std::move(onYes);
+	g_s.actionAlt = alt;
+	g_s.alt = std::move(onAlt);
+	g_s.confirmDeadline = 0;
 	g_s.confirmItems.clear();
+}
+
+void ModUiChooseTimed(const std::string &title, const std::string &text, const std::string &yes, void (*onYes)(), const std::string &alt, void (*onAlt)(),
+	unsigned deadline)
+{
+	ModUiChoose(title, text, yes, onYes, alt, onAlt);
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_s.confirmDeadline = deadline ? deadline : 1;
+}
+
+void ModUiCancelTimed()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.confirm || !g_s.confirmDeadline) return;
+	g_s.action = nullptr;
+	g_s.alt = nullptr;
+	DoAction(kConfirmNo, 0);
 }
 
 int ModUiUpdatesAvailable()
@@ -703,13 +859,31 @@ bool ModUiIsOpen()
 	return g_s.open;
 }
 
+namespace modui_impl {
+namespace {
+std::mutex g_toastLock;
+ToastNow g_toast;
+}
+
+void SetToast(const std::string &text, bool error, DWORD len)
+{
+	std::lock_guard<std::mutex> lock(g_toastLock);
+	g_toast.text = text;
+	g_toast.error = error;
+	g_toast.len = len;
+	g_toast.until = GetTickCount() + len;
+}
+
+ToastNow CurrentToast()
+{
+	std::lock_guard<std::mutex> lock(g_toastLock);
+	return g_toast;
+}
+}
+
 void ModUiToast(const std::string &text, bool error)
 {
-	std::lock_guard<std::mutex> lock(g_lock);
-	g_s.toast = text;
-	g_s.toastErr = error;
-	g_s.toastLen = error ? 10000 : 6000;
-	g_s.toastUntil = GetTickCount() + g_s.toastLen;
+	modui_impl::SetToast(text, error, error ? 10000 : 6000);
 	LogI("ui", "notice: %s", TrSource(text).c_str());
 }
 
@@ -749,8 +923,9 @@ std::vector<std::pair<std::string, int>> RowMenu(const State &st)
 std::vector<std::pair<std::string, int>> ModMenu(const State &st)
 {
 	std::vector<std::pair<std::string, int>> out;
-	if (st.selected < 0 || st.selected >= static_cast<int>(st.rows.size())) return out;
-	const ModInfo *m = FindModIn(st.mods, st.rows[st.selected].folder);
+	const Row *sel = SelectedRow(st);
+	if (!sel) return out;
+	const ModInfo *m = FindModIn(st.mods, sel->folder);
 	if (m && m->gbId) out.push_back({"Other versions...", kMenuVersions});
 	out.push_back({"Uninstall...", kMenuUninstall});
 	return out;
@@ -793,7 +968,7 @@ void RunRowMenu(int index)
 	std::vector<std::string> targets = MenuTargets(g_s);
 	if (modMenu) {
 		targets.clear();
-		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(g_s.rows.size())) targets.push_back(g_s.rows[g_s.selected].folder);
+		if (const Row *sel = SelectedRow(g_s)) targets.push_back(sel->folder);
 	}
 	g_s.drop = kDropNone;
 	if (index < 0 || index >= static_cast<int>(items.size())) return;

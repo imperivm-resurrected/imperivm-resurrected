@@ -2,15 +2,19 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
-#include <intrin.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
-#include "MinHook.h"
+#include "hooks/codepatch.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
+#include "core/uiport.h"
+#include "i18n/tr.h"
 #include "hooks/displaymode.h"
 #include "hooks/focuspause.h"
 #include "hooks/gamestate.h"
@@ -45,6 +49,8 @@ const uint8_t kCrashFixStub[] = {
 	0xc3,
 };
 
+int g_crashFixSites = 0;
+
 void InstallCrashFix()
 {
 	void *stub = VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -61,15 +67,27 @@ void InstallCrashFix()
 			else LogW("boot", "crash protection: the code at %08x is not the expected one, left as is", static_cast<unsigned>(site));
 			continue;
 		}
-		DWORD old = 0;
-		if (!VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) continue;
-		at[0] = 0xe8;
-		*reinterpret_cast<int32_t *>(at + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (site + 5));
-		VirtualProtect(at, 5, old, &old);
-		FlushInstructionCache(GetCurrentProcess(), at, 5);
-		done++;
+		uint8_t call[5];
+		CallBytes(call, site, reinterpret_cast<uintptr_t>(stub));
+		if (WriteCode(at, call, sizeof(call))) done++;
 	}
 	LogI("boot", "crash protection: %d of %d sites protected", done, static_cast<int>(sizeof(addr::kCrashFixSites) / sizeof(addr::kCrashFixSites[0])));
+	g_crashFixSites = done;
+}
+
+// The room's Leave (button 0x9007 of CVXUIMultiplayerGame::OnMessage) leaves the GameSpy staging room whenever the online service
+// exists, and the service only gets its peer once GameSpy's availability check has answered (COnlineService::Think). A room made
+// straight from the menu and left before that, or with GameSpy unreachable, closed the game reading peer+0x60.
+typedef void(__cdecl *PeerLeaveRoom_t)(void *peer, int roomType, const char *reason);
+PeerLeaveRoom_t g_origPeerLeaveRoom = nullptr;
+
+void __cdecl HookPeerLeaveRoom(void *peer, int roomType, const char *reason)
+{
+	if (!peer) {
+		LogI("net", "GameSpy: no peer to leave the room with, skipped");
+		return;
+	}
+	g_origPeerLeaveRoom(peer, roomType, reason);
 }
 
 void RepaintClosedMenusWhole()
@@ -80,11 +98,8 @@ void RepaintClosedMenusWhole()
 		LogW("display", "menus: the menu switch code is not the expected one, a closed menu may leave its image behind");
 		return;
 	}
-	DWORD old = 0;
-	if (!VirtualProtect(at, 2, PAGE_EXECUTE_READWRITE, &old)) return;
-	at[1] = 0x00;
-	VirtualProtect(at, 2, old, &old);
-	FlushInstructionCache(GetCurrentProcess(), at, 2);
+	const uint8_t push0 = 0x00;
+	if (!WriteCode(at + 1, &push0, 1)) return;
 	LogI("display", "menus: a closed menu is repainted whole, also under its own opaque background");
 }
 
@@ -99,7 +114,7 @@ ChangeDisplayModeTo_t g_origChangeDisplayModeTo = nullptr;
 
 void *__cdecl HookChangeDisplayModeTo(DWORD w, DWORD h, unsigned freq, int testOnly)
 {
-	if (!testOnly && DisplayFakeMode(static_cast<int>(w), static_cast<int>(h), 16, false)) {
+	if (DisplayFakeMode(static_cast<int>(w), static_cast<int>(h), 16, testOnly != 0)) {
 		return nullptr;
 	}
 	return g_origChangeDisplayModeTo(w, h, freq, testOnly);
@@ -148,6 +163,54 @@ ResSize ScreenSize()
 bool g_previewing = false;
 ResolutionChoice g_preview;
 ResSize g_heldSize;
+int g_customWindowSlot = -1;
+
+bool ResizeGameClient(int w, int h)
+{
+	// In a match with other humans a new size builds the match's view again on this computer alone, which desynced a 2v2: the game keeps
+	// its size and the picture is scaled to the window.
+	typedef int(__cdecl *IsMultiHumans_t)();
+	if (*reinterpret_cast<void **>(addr::kGame) && reinterpret_cast<IsMultiHumans_t>(addr::kMultiHumans)() != 0) return false;
+	if (g_previewing || !ResolutionCount() || !FrameSizeSupported({w, h})) return false;
+	auto &begin = *reinterpret_cast<POINT **>(addr::kResolutionList + 4);
+	auto &end = *reinterpret_cast<POINT **>(addr::kResolutionList + 8);
+	auto &current = *reinterpret_cast<int *>(addr::kCurrentResolutionIndex);
+	const int previous = current;
+	int index = ResolutionIndexOf(w, h);
+	const int count = ResolutionCount();
+	const bool replace = index < 0 && g_customWindowSlot >= 0 && g_customWindowSlot == count - 1;
+	const bool append = index < 0 && !replace;
+	const POINT size = {w, h};
+	POINT old = {};
+	if (replace) {
+		index = g_customWindowSlot;
+		old = begin[index];
+		begin[index] = size;
+	} else if (append) {
+		index = count;
+		reinterpret_cast<PushBack_t>(addr::kVectorPointPushBack)(reinterpret_cast<void *>(addr::kResolutionList), nullptr, &size);
+	}
+
+	// Use the same operation as the native Options dialog so the map, camera and UI surfaces resize together.
+	current = index;
+	const uintptr_t resize = addr::kApplyResolutionIndex;
+	int error;
+	__asm {
+		mov eax, index
+		call resize
+		mov error, eax
+	}
+	if (error) {
+		if (replace) begin[index] = old;
+		if (append) end = begin + count;
+		current = previous;
+		LogW("display", "the game could not resize its canvas to %dx%d", w, h);
+		return false;
+	}
+	if (append) g_customWindowSlot = index;
+	g_sizeAtStart = size;
+	return true;
+}
 
 void SetResolutionIndex(int index)
 {
@@ -157,16 +220,137 @@ void SetResolutionIndex(int index)
 	g_sizeAtStart = size;
 }
 
-void UseSavedResolution()
+// Where the size saved for a mode is in the list: that size, else the screen's own, else the first.
+ResPick SavedPick(bool windowed)
 {
 	const Config &c = GetConfig();
+	const SavedSize s = ConfigSavedSize(c, windowed);
 	const ResSize screen = ScreenSize();
-	const ResPick pick = PickStartResolution(ResolutionSizes(), {c.resolutionW, c.resolutionH}, {c.resolutionScreenW, c.resolutionScreenH}, screen,
-		DisplayMonitorHasMode(c.resolutionW, c.resolutionH));
+	if (windowed && DisplayFakesModeChange() && c.windowClientW > 0 && c.windowClientH > 0) {
+		ResSize area;
+		DisplayWindowArea(-1, area.w, area.h);
+		const ResSize canvas = WindowFrameForClient({(std::min)(area.w, c.windowClientW), (std::min)(area.h, c.windowClientH)});
+		if (canvas.w > 0) return PickStartResolution(ResolutionSizes(), canvas, screen, screen);
+	}
+	return PickStartResolution(ResolutionSizes(), {s.w, s.h}, {s.screenW, s.screenH}, screen, DisplayMonitorHasMode(s.w, s.h));
+}
+
+void UseSavedResolution()
+{
+	const bool windowed = DisplayIsWindowed();
+	const SavedSize s = ConfigSavedSize(GetConfig(), windowed);
+	const ResSize screen = ScreenSize();
+	const ResPick pick = SavedPick(windowed);
 	SetResolutionIndex(pick.index);
 	static const char *const kWhy[] = {"the saved size", "the screen's own size", "the first of the list", "none"};
-	LogI("display", "resolution at start: saved %dx%d (chosen on a %dx%d screen), the screen is %dx%d -> %ldx%ld, %s", c.resolutionW, c.resolutionH,
-		c.resolutionScreenW, c.resolutionScreenH, screen.w, screen.h, g_sizeAtStart.x, g_sizeAtStart.y, kWhy[static_cast<int>(pick.why)]);
+	LogI("display", "resolution at start (%s): saved %dx%d (chosen on a %dx%d screen), the screen is %dx%d -> %ldx%ld, %s", windowed ? "window" : "full screen",
+		s.w, s.h, s.screenW, s.screenH, screen.w, screen.h, g_sizeAtStart.x, g_sizeAtStart.y, kWhy[static_cast<int>(pick.why)]);
+}
+
+void SaveSize(bool windowed, ResSize size)
+{
+	const ResSize screen = ScreenSize();
+	SavedSize s;
+	s.w = size.w;
+	s.h = size.h;
+	s.screenW = screen.w;
+	s.screenH = screen.h;
+	ConfigSetSavedSize(MutableConfig(), windowed, s);
+	SaveConfig();
+	LogI("display", "resolution saved for the %s: %dx%d, chosen on a %dx%d screen", windowed ? "window" : "full screen", size.w, size.h, screen.w, screen.h);
+}
+
+// g_gameOptions: 8 the game speed in percent, 13 the resolution (kResolutionSlot). A match's speed is game+0x1244, 700..3000, and
+// ApplyGameOptions sends it as percent * 0x8fd / 100 + 700.
+const int kSpeedSlot = 8, kOptionsCount = 15;
+const size_t kGameSpeed = 0x1244;
+const int kSpeedMin = 700, kSpeedSpan = 0x8fd;
+const unsigned kFlagVisible = 2;
+typedef bool(__fastcall *HasFlags_t)(void *window, void *edx, unsigned flags);
+typedef void(__fastcall *ModifyFlags_t)(void *window, void *edx, unsigned add, unsigned remove, int redraw);
+
+// The game changes its size through ApplyGameOptions, as the options dialog does, with the options it has and another size. That
+// call also sends the options' speed to a running match, so it gets the one the match runs at; and the change of size shows the
+// pause notice at its end, which goes back to hidden if it was.
+// In a match with other humans the change of size stays the game's own, from its options: ApplyGameOptions would send them a speed
+// command.
+bool OthersInMatch()
+{
+	typedef int(__cdecl *IsMultiHumans_t)();
+	return *reinterpret_cast<void **>(addr::kGame) && reinterpret_cast<IsMultiHumans_t>(addr::kMultiHumans)() != 0;
+}
+
+bool ApplySize(ResSize size)
+{
+	const int index = ResolutionIndexOf(size.w, size.h);
+	if (index < 0) {
+		LogW("display", "the size %dx%d is not in the list of this mode: the game keeps its own", size.w, size.h);
+		return false;
+	}
+	int block[kOptionsCount];
+	memcpy(block, reinterpret_cast<const int *>(addr::kGameOptions), sizeof(block));
+	if (block[kResolutionSlot] == index && g_sizeAtStart.x == size.w && g_sizeAtStart.y == size.h) return true;
+	int &current = *reinterpret_cast<int *>(addr::kCurrentResolutionIndex);
+	const int before = ResolutionIndexOf(g_sizeAtStart.x, g_sizeAtStart.y);
+	// The list was built again for another mode: the game's position may already name the new size while it is at another one.
+	if (block[kResolutionSlot] == index) current = -1;
+	block[kResolutionSlot] = index;
+	const char *game = *reinterpret_cast<const char *const *>(addr::kGame);
+	if (game) {
+		const int speed = (std::max)(kSpeedMin, (std::min)(kSpeedMin + kSpeedSpan, *reinterpret_cast<const int *>(game + kGameSpeed)));
+		block[kSpeedSlot] = ((speed - kSpeedMin) * 100 + kSpeedSpan / 2) / kSpeedSpan;
+	}
+	void *notice = *reinterpret_cast<void **>(addr::kPausedMenu);
+	const bool noticeShown = notice && reinterpret_cast<HasFlags_t>(addr::kWindowHasFlags)(notice, nullptr, kFlagVisible);
+	reinterpret_cast<int(__cdecl *)(int *)>(addr::kApplyGameOptions)(block);
+	notice = *reinterpret_cast<void **>(addr::kPausedMenu);
+	if (notice && !noticeShown) reinterpret_cast<ModifyFlags_t>(addr::kModifyFlags)(notice, nullptr, 0, kFlagVisible, 1);
+	// A failed change leaves the game at the size before, and a position the options would not find.
+	if (current != index) {
+		LogW("display", "the game did not take %dx%d (its position is %d, not %d): it stays at %ldx%ld", size.w, size.h, current, index, g_sizeAtStart.x,
+			g_sizeAtStart.y);
+		if (current < 0) current = before;
+		return false;
+	}
+	g_sizeAtStart = {size.w, size.h};
+	return true;
+}
+
+// A full screen's size chosen in the options is tried first: it is saved when the player keeps it, and without an answer in kTrialMs
+// (a black screen, a monitor out of range) the size before comes back. On the game thread, but for the answer.
+const DWORD kTrialMs = 15000;
+struct Trial {
+	bool active = false;
+	ResSize tried, back;
+};
+Trial g_trial;
+enum Answer { kNoAnswer, kKeep, kBack };
+std::atomic<int> g_answer{kNoAnswer};
+bool g_modeSwitched = false;
+bool g_knownExe = false;
+
+void AnswerKeep()
+{
+	g_answer = kKeep;
+	UiWakeGameThread();
+}
+
+void AnswerBack()
+{
+	g_answer = kBack;
+	UiWakeGameThread();
+}
+
+void StartTrial(ResSize tried, ResSize back)
+{
+	g_trial.active = true;
+	g_trial.tried = tried;
+	g_trial.back = back;
+	g_answer = kNoAnswer;
+	const std::string size = std::to_string(tried.w) + " x " + std::to_string(tried.h);
+	LogI("display", "full screen at %dx%d on trial; it goes back to %dx%d without an answer", tried.w, tried.h, back.w, back.h);
+	UiAskTimed(TrFmt("Keep %s?", {size}), "If the screen looks right, keep it. If not, the previous resolution comes back in %s seconds.", "Keep", &AnswerKeep,
+		"Go back", &AnswerBack, GetTickCount() + kTrialMs);
 }
 
 void __fastcall HookSaveOptions(unsigned *block)
@@ -175,14 +359,15 @@ void __fastcall HookSaveOptions(unsigned *block)
 	if (index >= 0 && index < ResolutionCount()) {
 		const POINT size = (*reinterpret_cast<POINT **>(addr::kResolutionList + 4))[index];
 		if (size.x != g_sizeAtStart.x || size.y != g_sizeAtStart.y) {
-			const ResSize screen = ScreenSize();
-			Config &c = MutableConfig();
-			c.resolutionW = size.x;
-			c.resolutionH = size.y;
-			c.resolutionScreenW = screen.w;
-			c.resolutionScreenH = screen.h;
-			SaveConfig();
-			LogI("display", "resolution saved by size: %ldx%ld, chosen on a %dx%d screen", size.x, size.y, screen.w, screen.h);
+			const bool windowed = DisplayIsWindowed();
+			const ResPick back = SavedPick(windowed);
+			const std::vector<ResSize> list = ResolutionSizes();
+			// The size this mode had (after a change of mode in the options) needs no question; a window is seen as it changes.
+			if (!windowed && back.index >= 0 && back.index != index && !OthersInMatch()) StartTrial({size.x, size.y}, list[back.index]);
+			else {
+				SaveSize(windowed, {size.x, size.y});
+				if (windowed) SaveWindowClient(size.x, size.y);
+			}
 			g_sizeAtStart = size;
 		}
 	}
@@ -202,10 +387,17 @@ void ReplaceResolutionList()
 	ResSize screen;
 	DisplayMonitorSize(choice.monitor, screen.w, screen.h);
 	std::vector<ResSize> sizes;
+	g_customWindowSlot = -1;
 	if (DisplayFakesModeChange() && choice.windowed) {
 		ResSize area;
 		DisplayWindowArea(choice.monitor, area.w, area.h);
 		sizes = BuildWindowResolutionList(windows, screen, area);
+		const Config &c = GetConfig();
+		const ResSize saved = WindowFrameForClient({(std::min)(area.w, c.windowClientW), (std::min)(area.h, c.windowClientH)});
+		if (saved.w > 0 && std::none_of(sizes.begin(), sizes.end(), [&](ResSize s) { return s.w == saved.w && s.h == saved.h; })) {
+			g_customWindowSlot = static_cast<int>(sizes.size());
+			sizes.push_back(saved);
+		}
 	}
 	else {
 		sizes = BuildResolutionList(windows, screen, extended, DisplayFakesModeChange());
@@ -349,12 +541,9 @@ void *__cdecl HookLoadConfigIni(void *param)
 	return r;
 }
 
-bool HookAt(uintptr_t addr, void *detour, void **orig, const char *what)
+template <class Fn> bool HookAt(uintptr_t addr, Fn *detour, Fn **orig, const char *what)
 {
-	if (HookCreate(reinterpret_cast<void *>(addr), detour, orig) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr)) == MH_OK) {
-		return true;
-	}
+	if (HookInstall(addr, detour, orig)) return true;
 	LogE("boot", "tweaks: could not hook %s (%08x)", what, static_cast<unsigned>(addr));
 	return false;
 }
@@ -391,6 +580,7 @@ int __cdecl HookGateInside(int *sp)
 }
 
 bool g_quietPause = false;
+std::atomic<bool> g_pauseHeld{false};
 
 typedef void(__fastcall *PauseRequest_t)(void *game, void *edx, int param);
 PauseRequest_t g_origRequestPause = nullptr, g_origRequestUnpause = nullptr, g_origRequestToggle = nullptr;
@@ -428,30 +618,27 @@ void SetPausedNow(char *game, int paused, bool quiet = true)
 	}
 }
 
-void LogPauseRequest(const char *what, char *game, bool only, void *ret)
+std::atomic<bool (*)()> g_pauseGate{nullptr};
+
+// A request of this computer that would pause a game with other players, which the league keeps here.
+bool PauseRefused(char *game)
 {
-	static int logged = 0;
-	if (logged >= 40) return;
-	logged++;
-	typedef int(__cdecl * IsMultiHumans_t)();
-	LogD("game", "diagnostics: %s requested from 0x%08x (paused now: %d, only online human: %d, several humans: %d, +0x22c: %d) -> %s", what,
-		static_cast<unsigned>(reinterpret_cast<uintptr_t>(ret)), game ? *reinterpret_cast<int *>(game + 0x1240) : -1, only ? 1 : 0,
-		reinterpret_cast<IsMultiHumans_t>(addr::kMultiHumans)(), game ? *reinterpret_cast<int *>(game + 0x22c) : -1,
-		only ? "the DLL applies it immediately" : "follows the game (sent over the network)");
+	bool (*gate)() = g_pauseGate;
+	return gate && !GamePaused(game) && !gate();
 }
 
 void __fastcall HookRequestPause(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Pause", static_cast<char *>(game), only, _ReturnAddress());
 	if (only) return SetPausedNow(static_cast<char *>(game), 1);
+	if (PauseRefused(static_cast<char *>(game))) return;
 	g_origRequestPause(game, edx, param);
 }
 
 void __fastcall HookRequestUnpause(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Resume", static_cast<char *>(game), only, _ReturnAddress());
+	if (only && g_pauseHeld) return;
 	if (only) return SetPausedNow(static_cast<char *>(game), 0);
 	g_origRequestUnpause(game, edx, param);
 }
@@ -459,12 +646,12 @@ void __fastcall HookRequestUnpause(void *game, void *edx, int param)
 void __fastcall HookRequestToggle(void *game, void *edx, int param)
 {
 	const bool only = OnlyHumanOnline(static_cast<char *>(game));
-	LogPauseRequest("Alternar", static_cast<char *>(game), only, _ReturnAddress());
 	if (only) {
-		typedef int(__fastcall * IsPaused_t)(void *game);
-		const int paused = reinterpret_cast<IsPaused_t>((*reinterpret_cast<void ***>(game))[22])(game);
+		const bool paused = GamePaused(static_cast<char *>(game));
+		if (paused && g_pauseHeld) return;
 		return SetPausedNow(static_cast<char *>(game), paused ? 0 : 1, false);
 	}
+	if (PauseRefused(static_cast<char *>(game))) return;
 	g_origRequestToggle(game, edx, param);
 }
 
@@ -483,6 +670,7 @@ FocusStep FocusChanged(bool active)
 			return kFocusPaused;
 		}
 		if (!g_focusPause.Return(game, game && GamePaused(game))) return kFocusNothing;
+		if (g_pauseHeld) return kFocusNothing;
 		CallSetPaused(game, 0, true);
 		return kFocusResumed;
 	}
@@ -587,9 +775,40 @@ void TweaksWindowActive(bool active)
 	}
 }
 
+bool TweaksOthersInMatch()
+{
+	return OthersInMatch();
+}
+
 bool TweaksOnlyHumanOnline(void *game)
 {
 	return OnlyHumanOnline(static_cast<char *>(game));
+}
+
+void TweaksSetPausedQuietly(void *game, bool paused)
+{
+	if (game) CallSetPaused(static_cast<char *>(game), paused ? 1 : 0, true);
+}
+
+bool TweaksGamePaused(void *game)
+{
+	return game && GamePaused(static_cast<char *>(game));
+}
+
+void TweaksHoldPause(bool held)
+{
+	g_pauseHeld = held;
+}
+
+void TweaksSetPauseGate(bool (*mayPause)())
+{
+	g_pauseGate = mayPause;
+}
+
+void TweaksRequestUnpause(void *game)
+{
+	// Slot 0x50 is RequestUnpause (CVXGameMultiplayer 0x550400, hooked above), what the game's menu calls when it closes.
+	if (game) reinterpret_cast<PauseRequest_t>((*reinterpret_cast<void ***>(game))[0x50 / 4])(game, nullptr, 0);
 }
 
 namespace {
@@ -616,35 +835,42 @@ int __cdecl HookObjPlayer(int *sp)
 }
 }
 
+bool TweaksKnownExe()
+{
+	return g_knownExe;
+}
+
+int TweaksCrashFixSites()
+{
+	return g_crashFixSites;
+}
+
 void InstallTweaks(bool knownExe)
 {
-	HookAt(addr::kScriptFnGateInside, reinterpret_cast<void *>(&HookGateInside), reinterpret_cast<void **>(&g_origGateInside), "Gate::Inside");
+	g_knownExe = knownExe;
 	if (knownExe) {
+		HookAt(addr::kScriptFnGateInside, &HookGateInside, &g_origGateInside, "Gate::Inside");
 		HookAt(addr::kMapSettlementSite, reinterpret_cast<void *>(&HookTownhallSettlement), &g_townhallCont, "map settlements");
-		HookAt(addr::kScriptFnObjPlayer, reinterpret_cast<void *>(&HookObjPlayer), reinterpret_cast<void **>(&g_origObjPlayer), "Obj::player");
+		HookAt(addr::kScriptFnObjPlayer, &HookObjPlayer, &g_origObjPlayer, "Obj::player");
 	}
 	if (!knownExe) {
 		LogW("boot", "tweaks: unknown executable (patched?) -> address-dependent tweaks are disabled");
 		return;
 	}
 	if (GetConfig().crashFix) InstallCrashFix();
+	HookAt(addr::kPeerLeaveRoomA, &HookPeerLeaveRoom, &g_origPeerLeaveRoom, "peerLeaveRoomA");
 	RepaintClosedMenusWhole();
-	HookAt(addr::kShowPausedMenu, reinterpret_cast<void *>(&HookShowPausedMenu), reinterpret_cast<void **>(&g_origShowPausedMenu), "ShowPausedMenu");
-	HookAt(addr::kRequestPause, reinterpret_cast<void *>(&HookRequestPause), reinterpret_cast<void **>(&g_origRequestPause), "CVXGameMultiplayer::RequestPause");
-	HookAt(addr::kRequestUnpause, reinterpret_cast<void *>(&HookRequestUnpause), reinterpret_cast<void **>(&g_origRequestUnpause),
-		"CVXGameMultiplayer::RequestUnpause");
-	HookAt(addr::kRequestPauseOnline, reinterpret_cast<void *>(&HookRequestToggle), reinterpret_cast<void **>(&g_origRequestToggle),
-		"CVXGameMultiplayer::RequestPauseOnline");
-	HookAt(addr::kChangeDisplayModeTo, reinterpret_cast<void *>(&HookChangeDisplayModeTo), reinterpret_cast<void **>(&g_origChangeDisplayModeTo),
-		"ChangeDisplayModeTo");
-	HookAt(addr::kInitResolutionList, reinterpret_cast<void *>(&HookInitResolutionList),
-		reinterpret_cast<void **>(&g_origInitResolutionList), "InitResolutionList");
-	HookAt(addr::kSaveGameOptionsToIni, reinterpret_cast<void *>(&HookSaveOptions), reinterpret_cast<void **>(&g_origSaveOptions),
-		"SaveGameOptionsToIni");
-	HookAt(addr::kLoadScrollSettings, reinterpret_cast<void *>(&HookLoadScrollSettings),
-		reinterpret_cast<void **>(&g_origLoadScroll), "LoadScrollSettings");
-	HookAt(addr::kLoadConfigIni, reinterpret_cast<void *>(&HookLoadConfigIni), reinterpret_cast<void **>(&g_origLoadConfigIni),
-		"LoadConfigIni");
+	HookAt(addr::kShowPausedMenu, &HookShowPausedMenu, &g_origShowPausedMenu, "ShowPausedMenu");
+	HookAt(addr::kRequestPause, &HookRequestPause, &g_origRequestPause, "CVXGameMultiplayer::RequestPause");
+	HookAt(addr::kRequestUnpause, &HookRequestUnpause, &g_origRequestUnpause, "CVXGameMultiplayer::RequestUnpause");
+	HookAt(addr::kRequestPauseOnline, &HookRequestToggle, &g_origRequestToggle, "CVXGameMultiplayer::RequestPauseOnline");
+	HookAt(addr::kChangeDisplayModeTo, &HookChangeDisplayModeTo, &g_origChangeDisplayModeTo, "ChangeDisplayModeTo");
+	if (HookAt(addr::kInitResolutionList, &HookInitResolutionList, &g_origInitResolutionList, "InitResolutionList")) {
+		DisplaySetResizeHandler(&ResizeGameClient);
+	}
+	HookAt(addr::kSaveGameOptionsToIni, &HookSaveOptions, &g_origSaveOptions, "SaveGameOptionsToIni");
+	HookAt(addr::kLoadScrollSettings, &HookLoadScrollSettings, &g_origLoadScroll, "LoadScrollSettings");
+	HookAt(addr::kLoadConfigIni, &HookLoadConfigIni, &g_origLoadConfigIni, "LoadConfigIni");
 	LogI("boot", "tweaks: installed (ScrollSpeed=%.2f)", GetConfig().scrollSpeed);
 }
 
@@ -685,8 +911,50 @@ void TweaksApplySmoothScroll()
 	ApplySmoothScroll();
 }
 
+void TweaksModeSwitched()
+{
+	g_modeSwitched = true;
+	UiWakeGameThread();
+}
+
+void TweaksResolutionTick()
+{
+	if (!g_knownExe) return;
+	if (g_modeSwitched && !*reinterpret_cast<void **>(addr::kOptionsDialog)) {
+		g_modeSwitched = false;
+		// The trial of a full screen's size ends with the mode it was tried in.
+		if (g_trial.active) {
+			g_trial.active = false;
+			UiCancelTimed();
+		}
+		const bool windowed = DisplayIsWindowed();
+		ReplaceResolutionList();
+		const ResPick pick = SavedPick(windowed);
+		if (OthersInMatch()) {
+			LogI("display", "%s in a match with other players: the size stays as it is", windowed ? "window" : "full screen");
+		}
+		else if (pick.index >= 0) {
+			const ResSize size = ResolutionSizes()[pick.index];
+			LogI("display", "%s: the size of this mode is %dx%d", windowed ? "window" : "full screen", size.w, size.h);
+			ApplySize(size);
+		}
+	}
+	const int answer = g_answer.exchange(kNoAnswer);
+	if (!g_trial.active || answer == kNoAnswer) return;
+	g_trial.active = false;
+	if (answer == kKeep) {
+		SaveSize(false, g_trial.tried);
+		return;
+	}
+	LogI("display", "full screen at %dx%d not kept: back to %dx%d", g_trial.tried.w, g_trial.tried.h, g_trial.back.w, g_trial.back.h);
+	ApplySize(g_trial.back);
+}
+
 void TweaksFrameTick()
 {
+	if (!g_knownExe) return;
+	// The size changes between frames, where the game reads its window's messages, as it does from its options: never inside a frame.
+	if ((g_modeSwitched && !*reinterpret_cast<void **>(addr::kOptionsDialog)) || g_answer != kNoAnswer) UiWakeGameThread();
 	static LARGE_INTEGER freq = {}, last = {}, start = {};
 	static unsigned frames = 0;
 	static double maxGapMs = 0;
