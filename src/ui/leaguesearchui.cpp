@@ -14,6 +14,7 @@
 #include "i18n/tr.h"
 #include "net/leagueclient.h"
 #include "ui/leagueui.h"
+#include "ui/modui.h"
 #include "ui/mpui.h"
 #include "ui/screenscale.h"
 #include "ui/widgets.h"
@@ -68,7 +69,6 @@ void PaintPill(Painter &p, const State &st, int x, int y)
 	const int mx = st.mouseX, my = st.mouseY;
 	p.Fill(x, y, kPillW, kPillH, pal::selected);
 	p.Frame(x, y, kPillW, kPillH, pal::edge);
-	p.Fill(x, y, 3, kPillH, pal::red);
 	p.Spinner(x + 26, y + kPillH / 2, 9, 4, GetTickCount());
 	const bool cross = true;
 	const int textW = kPillW - 46 - (cross ? 44 : 12) - 86;
@@ -159,7 +159,8 @@ bool LeagueSearchUiNeedsDraw()
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (!Shown(g_s)) return false;
 	}
-	return !InGame() && !MpUiIsOpen() && !LoadCurtainUp();
+	// Content opened from the multiplayer screens covers their own pill: this one shows over it.
+	return !InGame() && (!MpUiIsOpen() || ModUiIsOpen()) && !LoadCurtainUp();
 }
 
 void LeagueSearchUiDraw(uint32_t *buf, int w, int h)

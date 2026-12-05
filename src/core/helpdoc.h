@@ -34,8 +34,6 @@ HelpDoc ParseHelpXml(const std::string &xml);
 // As the game resolves a link: a path of ids among the children of the topic, or from the top with a leading '/'. A link the game
 // would not find still leads to the only topic with that id, if there is one.
 int HelpResolve(const HelpDoc &doc, int from, const std::string &link);
-// "/contents/units/RHastatus".
-std::string HelpPath(const HelpDoc &doc, int topic);
 
 // A listing is a topic of headings, each followed by links with pictures: the units and the structures, one section per
 // civilization. Entries [first, end) belong to the section, its heading at first.

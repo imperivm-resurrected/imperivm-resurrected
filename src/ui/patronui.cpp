@@ -289,7 +289,6 @@ void PaintPatronTip(ui::Painter &p, int screenW, int screenH)
 	const int y = g_tip.y + h > screenH - 4 ? std::max(4, g_tip.y - h - 40) : g_tip.y;
 	p.Fill(x, y, w, h, ui::pal::panel);
 	p.Frame(x, y, w, h, c.laurel);
-	p.Fill(x, y, 3, h, c.laurel);
 	p.Font(1);
 	p.Text(x + 12, y + 8, w - 20, 20, title, c.name, DT_LEFT | DT_TOP | DT_SINGLELINE);
 	p.Font(3);

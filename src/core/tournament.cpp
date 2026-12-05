@@ -1597,6 +1597,8 @@ TourneyRefusal TourneyParseRefusal(const Json &j)
 	TourneyRefusal r;
 	if (j.type != Json::Object) return r;
 	r.code = Text(j, "error");
+	// An official build of an older release: the league sends the code of an unofficial one, which the games before 1.2.3 know.
+	if (r.code == "unofficial_build" && j.GetBool("outdated")) r.code = "outdated_build";
 	r.message = Text(j, "message");
 	r.contentName = Text(j, "contentName");
 	r.mods = LeagueParseModsRule(j.Get("mods"));

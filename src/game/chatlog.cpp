@@ -182,11 +182,6 @@ void ChatLog::Clear()
 	next_++;
 }
 
-bool ChatLog::AnyFresh(uint32_t now) const
-{
-	return !lines_.empty() && now - lines_.back().arrivedMs < kChatShowMs;
-}
-
 const char *ChatPingPhrase(int type)
 {
 	switch (type) {

@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "addr/media.h"
@@ -297,6 +298,35 @@ void QueueResize(HWND hwnd)
 		SetTimer(hwnd, kResizeTimer, 140, nullptr);
 }
 
+RECT GameImageOnScreen();
+void TrapCursor(const RECT *asked, bool active);
+
+// At the start the game's window shows on the main monitor, with the cursor shut there, before the mod moves it to its own; and
+// Windows may leave the window the player was in in front of it. As soon as the moved window shows, it comes forward with the
+// cursor in its middle. Its messages don't tell when that is, so a thread looks every 20 ms.
+bool BringCursorToGame()
+{
+	if (!IsWindowVisible(g_gameWnd) || IsIconic(g_gameWnd)) return false;
+	const RECT r = GameImageOnScreen();
+	if (IsRectEmpty(&r)) return false;
+	if (GetForegroundWindow() != g_gameWnd) {
+		// Only the input thread of the window in front may bring another forward: the game's joins it for a moment.
+		const DWORD theirs = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), ours = GetWindowThreadProcessId(g_gameWnd, nullptr);
+		const bool joined = theirs && theirs != ours && AttachThreadInput(ours, theirs, TRUE);
+		BringWindowToTop(g_gameWnd);
+		SetForegroundWindow(g_gameWnd);
+		if (joined) AttachThreadInput(ours, theirs, FALSE);
+	}
+	if (!Windowed() && g_gameClips && GetConfig().trapMouse) TrapCursor(nullptr, true);
+	else g_origClipCursor(nullptr);
+	POINT at = {};
+	if (g_origGetCursorPos(&at) && !PtInRect(&r, at)) {
+		SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+		LogI("display", "the cursor, at %ld,%ld, out of the game at the start: to its middle", at.x, at.y);
+	}
+	return true;
+}
+
 void PlaceWindow()
 {
 	if (!g_gameWnd || !g_faking || g_syncing || g_placing) {
@@ -333,6 +363,13 @@ void PlaceWindow()
 	g_placing = false;
 	QueueResize(g_gameWnd);
 	LogGeometry(Windowed() ? "windowed" : "full screen");
+	static bool started = false;
+	if (!started) {
+		started = true;
+		std::thread([] {
+			for (int i = 0; i < 1000 && !BringCursorToGame(); i++) Sleep(20);
+		}).detach();
+	}
 }
 
 bool MonitorHasMode(int w, int h);
@@ -676,16 +713,19 @@ void TrapCursor(const RECT *asked, bool active)
 	RECT p = image;
 	if (!asked || !IntersectRect(&p, asked, &image)) p = image;
 	POINT at = {};
-	// Out of the game (on another monitor at the start, or before Alt+Tab): from the middle, not stuck at the nearest edge, which scrolls.
-	if (g_origGetCursorPos(&at) && !PtInRect(&p, at)) {
-		SetCursorPos((p.left + p.right) / 2, (p.top + p.bottom) / 2);
-		LogI("display", "the cursor, at %ld,%ld, out of the game in front: to its middle", at.x, at.y);
-	}
+	const bool out = g_origGetCursorPos(&at) && !PtInRect(&p, at);
 	static int logged = 0;
 	if (logged++ < 5) {
 		LogD("display", "mouse limited to %ld,%ld-%ld,%ld (the game asked for %s)", p.left, p.top, p.right, p.bottom, asked ? "an area" : "its window");
 	}
+	// The new area first: moved while the old one (the other monitor's, at the start) still held, the cursor stopped at its edge
+	// and the new one left it on the game's edge, by the other monitor.
 	g_origClipCursor(&p);
+	// Out of the game (on another monitor at the start, or before Alt+Tab): from the middle, not stuck at the nearest edge, which scrolls.
+	if (out) {
+		SetCursorPos((p.left + p.right) / 2, (p.top + p.bottom) / 2);
+		LogI("display", "the cursor, at %ld,%ld, out of the game in front: to its middle", at.x, at.y);
+	}
 }
 
 BOOL WINAPI HookClipCursor(const RECT *rc)
@@ -842,6 +882,15 @@ bool InstallDisplayModeHooks(bool knownExe)
 	RealIfMissing("ClipCursor", &g_origClipCursor);
 	LogAt(ok ? kLogInfo : kLogError, "display", "hooks %s (FakeModeChange=%d, mode %s)", ok ? "installed" : "with errors",
 		GetConfig().fakeModeChange, GetConfig().windowed ? "windowed" : "full screen");
+	// The game's window shows a second or two later: the cursor goes to its monitor now (and into the window then, BringCursorToGame).
+	if (ok && Enabled()) {
+		const RECT target = TargetMonitor();
+		POINT at = {};
+		if (!IsRectEmpty(&target) && g_origGetCursorPos(&at) && !PtInRect(&target, at)) {
+			SetCursorPos((target.left + target.right) / 2, (target.top + target.bottom) / 2);
+			LogI("display", "the cursor, at %ld,%ld, to the middle of the game's monitor as it starts", at.x, at.y);
+		}
+	}
 	return ok;
 }
 
