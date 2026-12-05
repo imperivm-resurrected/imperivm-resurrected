@@ -15,38 +15,24 @@ std::vector<ListLine> ConfirmLines(const State &st)
 {
 	std::vector<ListLine> lines;
 	if (st.confirmItems.empty()) return lines;
-	if (!st.confirmItemsTitle.empty()) lines.push_back({Tr(st.confirmItemsTitle), kGold, true});
+	if (!st.confirmItemsTitle.empty()) lines.push_back({Tr(st.confirmItemsTitle), pal::redText, true});
 	for (const std::string &item : st.confirmItems) {
-		if (item.compare(0, 2, "##") == 0) lines.push_back({Tr(item.substr(2)), kGold, true});
-		else lines.push_back({"•  " + item, kText, false});
+		if (item.compare(0, 2, "##") == 0) lines.push_back({Tr(item.substr(2)), pal::redText, true});
+		else lines.push_back({"•  " + item, pal::text, false});
 	}
 	return lines;
 }
-}
-}
 
-namespace modui_impl {
-void ConfirmSize(const State &st, int &cw, int &ch)
+// What the question says: its title, its text and the word of its yes.
+void ConfirmTexts(const State &st, std::string &title, std::string &text, std::string &yes)
 {
-	cw = kConfirmW;
-	ch = kConfirmH;
-	if (st.confirmItems.empty()) return;
-	const int rows = std::min<int>(kConfirmListRows, static_cast<int>(ConfirmLines(st).size()));
-	cw = 600;
-	ch = kConfirmH + rows * kConfirmRowH + 8;
-}
-
-void PaintConfirm(Painter &p, const State &st)
-{
-	const int mx = st.mouseX, my = st.mouseY;
-	g_confirmGeomOut = ListGeom();
-	if (!st.confirm) return;
-	int cw, ch;
-	ConfirmSize(st, cw, ch);
-	std::string title, text, yes;
 	if (st.confirmKind == kConfirmNotice || st.confirmKind == kConfirmAction) {
 		title = st.noticeTitle;
 		text = Tr(st.noticeText);
+		if (st.confirmDeadline) {
+			const int left = std::max(0, static_cast<int>(st.confirmDeadline - GetTickCount()));
+			text = TrFmt(st.noticeText, {std::to_string((left + 999) / 1000)});
+		}
 		yes = st.actionYes;
 	}
 	else if (st.confirmKind == kConfirmUninstall) {
@@ -82,10 +68,66 @@ void PaintConfirm(Painter &p, const State &st)
 		text = why + (inMatch ? Tr(" Anything you have not saved will be lost.") : std::string());
 		yes = "Restart now";
 	}
-	const Dialog d = DialogBegin(p, st.confirmOnly ? cw : kDesignW, st.confirmOnly ? ch : kDesignH, cw, ch, title);
+}
+
+// How tall the text of the question is in the shared body type, and the room the dialog gives it before growing.
+constexpr int kConfirmTextMost = 330;
+
+int ConfirmTextRoom(const State &st) { return !st.confirmItems.empty() ? 62 : st.confirmKind == kConfirmAction && !st.actionAlt.empty() ? 94 : 70; }
+
+int ConfirmTextHeight(const State &st, int width)
+{
+	std::string title, text, yes;
+	ConfirmTexts(st, title, text, yes);
+	HDC dc = CreateCompatibleDC(nullptr);
+	Painter pm{dc, 1.0f, 0, 0, nullptr};
+	pm.fonts[0] = BrandFont(BrandFace::Body, 15, 1.0f);
+	pm.Font(0);
+	const int h = pm.Measure(width, text);
+	DeleteDC(dc);
+	return h;
+}
+}
+}
+
+namespace modui_impl {
+void ConfirmBaseSize(const State &st, int &cw, int &ch);
+
+void ConfirmSize(const State &st, int &cw, int &ch)
+{
+	ConfirmBaseSize(st, cw, ch);
+	// A long question makes the dialog taller rather than losing its last lines.
+	const int textH = std::min(kConfirmTextMost, ConfirmTextHeight(st, cw - 48) + 4);
+	ch += std::max(0, textH - ConfirmTextRoom(st));
+}
+
+void ConfirmBaseSize(const State &st, int &cw, int &ch)
+{
+	cw = kConfirmW;
+	ch = kConfirmH;
+	if (st.confirmKind == kConfirmAction && !st.actionAlt.empty()) {
+		cw = 600;
+		ch = kConfirmH + 24;
+	}
+	if (st.confirmItems.empty()) return;
+	const int rows = std::min<int>(kConfirmListRows, static_cast<int>(ConfirmLines(st).size()));
+	cw = 600;
+	ch = kConfirmH + rows * kConfirmRowH + 8;
+}
+
+void PaintConfirm(Painter &p, const State &st)
+{
+	const int mx = st.mouseX, my = st.mouseY;
+	g_confirmGeomOut = ListGeom();
+	if (!st.confirm) return;
+	int cw, ch;
+	ConfirmSize(st, cw, ch);
+	std::string title, text, yes;
+	ConfirmTexts(st, title, text, yes);
+	const Dialog d = DialogBegin(p, st.confirmOnly ? cw : st.viewW, st.confirmOnly ? ch : st.viewH, cw, ch, title);
 	p.Font(0);
-	const int textH = st.confirmItems.empty() ? 70 : 62;
-	p.TextWrapped(d.BodyX(), d.BodyTop(), d.BodyW(), textH, text, kText);
+	const int textH = std::max(ConfirmTextRoom(st), std::min(kConfirmTextMost, p.Measure(d.BodyW(), text)));
+	p.TextWrapped(d.BodyX(), d.BodyTop(), d.BodyW(), textH, text, pal::text);
 	if (!st.confirmItems.empty()) {
 		const std::vector<ListLine> lines = ConfirmLines(st);
 		const int rows = std::min<int>(kConfirmListRows, static_cast<int>(lines.size()));
@@ -93,6 +135,8 @@ void PaintConfirm(Painter &p, const State &st)
 		ListPaint(p, d.BodyX(), d.BodyTop() + textH + 4, d.BodyW(), rows * kConfirmRowH + 8, lines, ls, g_confirmGeomOut, 0, kConfirmRowH, mx, my);
 	}
 	if (st.confirmKind == kConfirmNotice) DialogButtons(p, d, {{"OK", kConfirmNo, 0, true}}, mx, my);
+	else if (st.confirmKind == kConfirmAction && st.confirmDeadline) DialogButtons(p, d, {{yes, kConfirmYes, 0, true}, {st.actionAlt, kConfirmAlt}}, mx, my);
+	else if (st.confirmKind == kConfirmAction && !st.actionAlt.empty()) DialogButtons(p, d, {{yes, kConfirmYes, 0, true}, {st.actionAlt, kConfirmAlt}, {"Later", kConfirmNo}}, mx, my);
 	else DialogButtons(p, d, {{yes, kConfirmYes, 0, true}, {st.confirmKind == kConfirmRestart ? "Later" : "Cancel", kConfirmNo}}, mx, my);
 }
 }

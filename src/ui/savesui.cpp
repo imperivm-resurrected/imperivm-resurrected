@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <climits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -23,6 +24,8 @@
 #include "mods/rootrules.h"
 #include "mods/savelib.h"
 #include "ui/savesui.h"
+#include "ui/fullscreen.h"
+#include "ui/scrollpane.h"
 #include "ui/textedit.h"
 #include "ui/widgets.h"
 #include "i18n/tr.h"
@@ -35,10 +38,55 @@ using namespace ui;
 
 namespace {
 const int kDesignW = 1000, kDesignH = 640;
-const int kLX = 16, kLY = 140, kLW = 580, kLH = 436;
-const int kDX = 612, kDY = 140, kDW = 372, kDH = 436;
-const int kRowSingle = 46, kRowHeader = 34, kRowChild = 32;
 const int kTabCount = 5;
+
+// Where the parts of the screen go. Over a running game it stays the window of kDesignW x kDesignH; over the menus it fills the screen,
+// in the units of ScreenView.
+struct Layout {
+	bool full = false;
+	int w = kDesignW, h = kDesignH;
+	ScreenLayout screen;
+	int tabsY = 56, toolY = 100, toolH = 28;
+	int lx = 16, ly = 140, lw = 580, lh = 436;
+	int dx = 612, dy = 140, dw = 372, dh = 436;
+	int rowSingle = 46, rowHeader = 34, rowChild = 32;
+	int buttonY = 590, buttonH = 36, buttonW = 120;
+	// The detail card's thumbnail width, and the step and box of its lines of text.
+	int thumbW = 256, line = 19, lineH = 18;
+};
+
+const int kScreenTabH = 52;
+const int kPaneDetail = kPaneIdBase;
+
+Layout LayoutFor(bool full, int w, int h)
+{
+	Layout l;
+	if (!full) return l;
+	l.full = true;
+	l.w = w;
+	l.h = h;
+	l.screen = ScreenLayoutFor(w, h);
+	const int m = l.screen.margin, inner = w - 2 * m, gap = l.screen.roomy ? 24 : 18;
+	l.tabsY = l.screen.top;
+	l.toolY = l.tabsY + kScreenTabH + gap;
+	l.toolH = 40;
+	l.buttonH = 48;
+	l.buttonW = 170;
+	l.buttonY = h - m - l.buttonH;
+	l.ly = l.dy = l.toolY + l.toolH + gap;
+	l.lh = l.dh = l.buttonY - gap - l.ly;
+	l.dw = std::max(420, std::min(560, inner * 32 / 100));
+	l.lx = m;
+	l.lw = inner - l.dw - 32;
+	l.dx = l.lx + l.lw + 32;
+	l.rowSingle = 62;
+	l.rowHeader = 46;
+	l.rowChild = 42;
+	l.thumbW = std::min({384, l.dw - 48, l.dh * 45 / 100 * 4 / 3});
+	l.line = 25;
+	l.lineH = 24;
+	return l;
+}
 const char *const kTabNames[kTabCount] = {"Single player", "Adventure", "Conquest", "Replays", "Multiplayer"};
 
 typedef void *(__fastcall *GetChild_t)(void *dlg, void *edx, int id, const char *cls);
@@ -110,28 +158,30 @@ struct State {
 	ListState list;
 	ListGeom listGeom;
 	bool mouseDown = false;
-	std::string search, renameText, error;
+	std::string search, renameText;
 	int focus = kFocusNone;
 	EditState edit;
 	bool renaming = false;
 	bool renameGroup = false;
 	std::map<std::string, std::string> gameNames;
+	// Bumped wherever recs or gameNames are read again, so the painted list knows to group them again.
+	unsigned savesGen = 0;
 	int confirm = 0;
 	std::string pendingOnlineRoom;
 	int mode = 0;
 	void *dlg = nullptr;
 	uintptr_t dlgGlobal = 0;
-	int saveKind = kSaveStrategy;
 	std::vector<SaveRec> pendingDelete;
 	bool busy = false;
 	std::string nameText, pendingSave;
 	bool pendingSaveOnline = false;
 	bool escArmed = false, escFire = false;
-	std::string defaultName;
 	bool pendingCancel = false;
 	int mouseX = 0, mouseY = 0;
 	MpSaveInfo info;
 	std::string activeHash, activeProfile;
+	// Each opening of the screen: the checks of a frame are kept only for the one that computed them.
+	unsigned session = 0;
 	mutable std::map<std::string, ModCheck> modChecks;
 	mutable DWORD modChecksTick = 0;
 	int tabAction = -1, tabArg = 0;
@@ -142,11 +192,21 @@ struct State {
 	ListState modList;
 	ListGeom modGeom;
 	std::string modListKey;
+	// The layout of the last frame: the rows and the list's height depend on it.
+	Layout lay;
+	// The detail card scrolls when the save has more to show than the card holds; it starts at the top for each save.
+	PaneScrolls detailScroll;
+	std::string detailKey;
+	ScrollDrag paneDrag;
+	std::vector<PaneArea> panes;
+	// The selection was chosen before a full-screen frame laid the list out: the first frame scrolls to it again with its own rows.
+	bool revealSelection = false;
 };
 
 std::mutex g_lock;
 State g_s;
 Canvas g_canvas;
+unsigned g_sessions = 0;
 
 std::string Lower(std::string s)
 {
@@ -166,7 +226,7 @@ ModCheck ComputeModCheck(const State &st, const SaveRec &r)
 	ModCheck c;
 	const bool sameSchema = r.modSchema == ModsRulesSchema();
 	c.differs = sameSchema && !r.modHash.empty() && !st.activeHash.empty() && r.modHash != st.activeHash;
-	const std::vector<ModInfo> installed = ModsList();
+	const std::vector<ModInfo> installed = ModsSummaries();
 	const ModProfile &mounted = ModsMountedProfile();
 	if (c.differs) {
 		for (const std::string &f : mounted.mods) {
@@ -286,9 +346,20 @@ bool TabMatches(const SaveRec &r, int tab)
 	}
 }
 
-bool ListMatches(const State &, const SaveRec &r, int tab)
+std::string SaveName(const State &st)
 {
-	return TabMatches(r, tab);
+	std::string name = st.nameText;
+	while (!name.empty() && name.back() == ' ') name.pop_back();
+	while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+	return name;
+}
+
+bool SaveExists(const State &st, const std::string &name)
+{
+	for (const SaveRec &r : st.recs) {
+		if (TabMatches(r, st.tab) && _stricmp(r.baseName.c_str(), name.c_str()) == 0) return true;
+	}
+	return false;
 }
 
 const SaveRec *FindRec(const State &st, const std::string &path)
@@ -332,7 +403,7 @@ View BuildView(const State &st)
 	for (const SaveRec &r : st.recs) {
 		if (!st.showAuto && r.autosave) continue;
 		for (int t = 0; t < kTabCount; t++) {
-			if (ListMatches(st, r, t)) v.counts[t]++;
+			if (TabMatches(r, t)) v.counts[t]++;
 		}
 	}
 	struct Group {
@@ -344,7 +415,7 @@ View BuildView(const State &st)
 	const std::string needle = Lower(st.search);
 	for (size_t i = 0; i < st.recs.size(); i++) {
 		const SaveRec &r = st.recs[i];
-		if (!ListMatches(st, r, st.tab) || (!st.showAuto && r.autosave)) continue;
+		if (!TabMatches(r, st.tab) || (!st.showAuto && r.autosave)) continue;
 		if (!needle.empty() && Lower(r.name).find(needle) == std::string::npos && Lower(r.campaign).find(needle) == std::string::npos) continue;
 		const std::string key = SaveLibGroupKey(r);
 		auto it = index.find(key);
@@ -374,25 +445,78 @@ View BuildView(const State &st)
 		if (g.recs.size() == 1 && legacy) {
 			r.kind = 0;
 			r.rec = g.recs[0];
-			add(r, kRowSingle);
+			add(r, st.lay.rowSingle);
 			continue;
 		}
 		r.kind = 1;
 		r.title = g.title;
 		r.rec = g.recs[0];
 		r.collapsed = st.collapsed.count(g.key) != 0;
-		add(r, kRowHeader);
+		add(r, st.lay.rowHeader);
 		if (r.collapsed) continue;
 		for (int i : g.recs) {
 			Row c;
 			c.kind = 2;
 			c.rec = i;
 			c.key = g.key;
-			add(c, kRowChild);
+			add(c, st.lay.rowChild);
 		}
 	}
 	v.total = y;
 	return v;
+}
+
+// Everything BuildView reads: what it starts to read must be added here, or the painted list stays stale.
+struct ViewKey {
+	unsigned session = 0, savesGen = 0;
+	size_t saves = 0;
+	int tab = 0, sort = 0;
+	bool showAuto = false;
+	std::string search;
+	std::set<std::string> collapsed;
+	int rowSingle = 0, rowHeader = 0, rowChild = 0;
+	bool operator==(const ViewKey &o) const
+	{
+		return session == o.session && savesGen == o.savesGen && saves == o.saves && tab == o.tab && sort == o.sort && showAuto == o.showAuto &&
+			search == o.search && collapsed == o.collapsed && rowSingle == o.rowSingle && rowHeader == o.rowHeader && rowChild == o.rowChild;
+	}
+};
+
+ViewKey ViewKeyOf(const State &st)
+{
+	ViewKey k;
+	k.session = st.session;
+	k.savesGen = st.savesGen;
+	k.saves = st.recs.size();
+	k.tab = st.tab;
+	k.sort = st.sort;
+	k.showAuto = st.showAuto;
+	k.search = st.search;
+	k.collapsed = st.collapsed;
+	k.rowSingle = st.lay.rowSingle;
+	k.rowHeader = st.lay.rowHeader;
+	k.rowChild = st.lay.rowChild;
+	return k;
+}
+
+// The list as last painted, kept while nothing it is built from changes: grouping the saves looks up each game's title through all of
+// them, too slow for every frame. Only the drawing uses it, on its own thread.
+struct PaintedView {
+	bool built = false;
+	ViewKey key;
+	View view;
+};
+PaintedView g_painted;
+
+const View &PaintedViewOf(const State &st)
+{
+	const ViewKey key = ViewKeyOf(st);
+	if (!g_painted.built || !(g_painted.key == key)) {
+		g_painted.view = BuildView(st);
+		g_painted.key = key;
+		g_painted.built = true;
+	}
+	return g_painted.view;
 }
 
 std::string RowId(const State &st, const Row &r)
@@ -439,7 +563,6 @@ void FixSelection(State &st)
 	}
 	if (st.anchor.empty()) st.anchor = PrimaryId(st);
 	st.renaming = false;
-	st.error.clear();
 }
 
 void ClearSelection(State &st)
@@ -457,6 +580,18 @@ void UpdatePlayers(State &st)
 	const SaveRec *r = FindRec(st, st.selPath);
 	if (!r || r->kind != kSaveStrategy) return;
 	st.info = MpSaveReadInfo(r->vfsPath);
+	// A replay is no save the game can read: its players are the ones the mod noted beside it when it was written.
+	if ((!st.info.valid || st.info.players.empty()) && !r->players.empty()) {
+		st.info = MpSaveInfo();
+		st.info.valid = true;
+		for (const SavePlayer &sp : r->players) {
+			MpSavePlayer p;
+			p.name = sp.name;
+			p.color555 = sp.color555;
+			p.type = sp.ai ? 1 : 3;
+			st.info.players.push_back(p);
+		}
+	}
 }
 
 void SetPrimary(State &st, const std::string &path, const std::string &group)
@@ -466,7 +601,6 @@ void SetPrimary(State &st, const std::string &path, const std::string &group)
 	if (want == st.selPath) return;
 	st.selPath = want;
 	st.renaming = false;
-	st.error.clear();
 	if (st.focus == kFocusRename) st.focus = kFocusNone;
 	UpdatePlayers(st);
 }
@@ -544,17 +678,6 @@ void ClickRow(State &st, const Row &r, bool ctrl, bool shift)
 	SelectRow(st, r);
 }
 
-void Rescan(State &st)
-{
-	st.recs = SaveLibScan();
-	st.gameNames = SaveLibLoadGameNames(SaveLibActiveProfile());
-	st.activeProfile = ModsMountedProfile().name;
-	st.activeHash = ModsProfileGameplayHash(ModsMountedProfile());
-	const std::string before = st.selPath;
-	FixSelection(st);
-	if (st.selPath != before) UpdatePlayers(st);
-}
-
 void ScrollToSelection(State &st)
 {
 	const View v = BuildView(st);
@@ -562,10 +685,10 @@ void ScrollToSelection(State &st)
 	for (const Row &r : v.rows) {
 		if (RowId(st, r) != prim) continue;
 		if (r.y < st.list.scroll) st.list.scroll = r.y;
-		else if (r.y + r.h > st.list.scroll + kLH - 2) st.list.scroll = r.y + r.h - (kLH - 2);
+		else if (r.y + r.h > st.list.scroll + st.lay.lh - 2) st.list.scroll = r.y + r.h - (st.lay.lh - 2);
 		break;
 	}
-	st.list.scroll = std::max(0, std::min(st.list.scroll, std::max(0, v.total - (kLH - 2))));
+	st.list.scroll = std::max(0, std::min(st.list.scroll, std::max(0, v.total - (st.lay.lh - 2))));
 }
 
 void MoveSelection(State &st, int delta, bool toEnd = false, bool extend = false)
@@ -611,11 +734,21 @@ void ExecuteLoad(const SaveRec &rec)
 
 bool DialogAlive(void *dlg, uintptr_t global) { return dlg && *reinterpret_cast<void **>(global) == dlg; }
 
-void CloseDialog(void *dlg, uintptr_t global)
+void CallClose(void *dlg)
 {
-	if (!DialogAlive(dlg, global)) return;
 	void **vt = *reinterpret_cast<void ***>(dlg);
 	reinterpret_cast<Close_t>(vt[0x6c / 4])(dlg, nullptr, 0);
+}
+
+void CloseDialog(void *dlg, uintptr_t global)
+{
+	if (DialogAlive(dlg, global)) CallClose(dlg);
+}
+
+void CloseDialogDone(void *dlg)
+{
+	*reinterpret_cast<int *>(static_cast<char *>(dlg) + 0x80) = 0;
+	CallClose(dlg);
 }
 
 void ExecuteCancel(void *dlg, uintptr_t global)
@@ -664,8 +797,7 @@ void ExecuteSave(void *dlg, const std::string &name, bool online)
 	reinterpret_cast<SetText_t>(addr::kSetTextUtf8)(ctrl, nullptr, name.c_str(), 1);
 	const char *err = reinterpret_cast<DoSave_t>(vt[0xa0 / 4])(dlg);
 	if (!err) {
-		*reinterpret_cast<int *>(static_cast<char *>(dlg) + 0x80) = 0;
-		reinterpret_cast<Close_t>(vt[0x6c / 4])(dlg, nullptr, 0);
+		CloseDialogDone(dlg);
 		return;
 	}
 	LogW("saves", "the game could not save: %s", err);
@@ -701,14 +833,14 @@ struct DelPlan {
 	std::string title;
 };
 
-DelPlan PlanDelete(const State &st)
+DelPlan PlanDelete(const State &st, const View &v)
 {
 	DelPlan plan;
 	std::set<std::string> seen;
 	auto add = [&](const SaveRec &r) {
 		if (seen.insert(Lower(r.vfsPath)).second) plan.list.push_back(r);
 	};
-	for (const Row &r : BuildView(st).rows) {
+	for (const Row &r : v.rows) {
 		if (!RowSelected(st, r)) continue;
 		plan.rows++;
 		const SaveRec &rec = st.recs[r.rec];
@@ -789,9 +921,8 @@ void DoAction(State &st, int action, int arg)
 		if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_SHIFT) & 0x8000)) break;
 		ClearSelection(st);
 		st.renaming = false;
-		st.error.clear();
 		if (st.mode == 1) {
-			st.nameText = st.defaultName;
+			st.nameText.clear();
 			st.focus = kFocusName;
 			EditSelectAll(st.nameText, st.edit);
 		}
@@ -812,16 +943,12 @@ void DoAction(State &st, int action, int arg)
 	case kSave:
 	case kSaveOver: {
 		if (st.mode != 1) break;
-		std::string name = st.nameText;
-		while (!name.empty() && name.back() == ' ') name.pop_back();
-		while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+		const std::string name = SaveName(st);
 		if (!SaveLibValidName(name) || name.find('-') != std::string::npos) {
 			ModUiToast("That name is not valid (no - < > : \" / \\ | ? *)", true);
 			break;
 		}
-		bool exists = false;
-		for (const SaveRec &r : st.recs) exists = exists || (TabMatches(r, st.tab) && _stricmp(r.baseName.c_str(), name.c_str()) == 0);
-		if (exists && action == kSave) {
+		if (SaveExists(st, name) && action == kSave) {
 			st.confirm = 2;
 			break;
 		}
@@ -915,7 +1042,6 @@ void DoAction(State &st, int action, int arg)
 			st.renameGroup = !st.selGroup.empty();
 			st.renaming = true;
 			st.renameText = st.renameGroup ? PartidaTitle(st, st.selGroup, sel->kind) : sel->name;
-			st.error.clear();
 			st.focus = kFocusRename;
 			EditSelectAll(st.renameText, st.edit);
 			ScrollToSelection(st);
@@ -926,7 +1052,6 @@ void DoAction(State &st, int action, int arg)
 		break;
 	case kRenameCancel:
 		st.renaming = false;
-		st.error.clear();
 		if (st.focus == kFocusRename) st.focus = kFocusNone;
 		break;
 	case kRenameOk:
@@ -937,6 +1062,7 @@ void DoAction(State &st, int action, int arg)
 			if (name != PartidaTitle(st, SaveLibGroupKey(*sel), sel->kind)) {
 				SaveLibSetGameName(sel->profile, SaveLibGroupKey(*sel), name);
 				st.gameNames = SaveLibLoadGameNames(sel->profile);
+				st.savesGen++;
 			}
 			st.renaming = false;
 			st.renameGroup = false;
@@ -949,16 +1075,15 @@ void DoAction(State &st, int action, int arg)
 			while (!name.empty() && name.back() == ' ') name.pop_back();
 			const std::string err = SaveLibRename(rec, name);
 			if (!err.empty()) {
-				st.error = err;
 				ModUiToast(err, true);
 				break;
 			}
 			const std::string ext = rec.vfsPath.substr(rec.vfsPath.size() - 4);
 			const std::string newPath = rec.vfsPath.substr(0, rec.vfsPath.find_last_of('/') + 1) + name + (rec.campaign.empty() ? "" : "-" + rec.campaign) + ext;
 			st.renaming = false;
-			st.error.clear();
 			if (st.focus == kFocusRename) st.focus = kFocusNone;
 			st.recs = SaveLibScan();
+			st.savesGen++;
 			st.selPath = Lower(newPath);
 			FixSelection(st);
 			if (st.mode == 1) st.nameText = name + (rec.campaign.empty() ? "" : "-" + rec.campaign);
@@ -967,7 +1092,7 @@ void DoAction(State &st, int action, int arg)
 		break;
 	case kDelete:
 		if (sel) {
-			const DelPlan plan = PlanDelete(st);
+			const DelPlan plan = PlanDelete(st, BuildView(st));
 			if (plan.list.empty()) break;
 			st.delList = plan.list;
 			st.delRows = plan.rows;
@@ -1036,7 +1161,6 @@ void FieldKey(State &st, UINT msg, WPARAM wp)
 		FixSelection(st);
 		UpdatePlayers(st);
 	}
-	if (changed && st.focus == kFocusRename) st.error.clear();
 }
 
 bool TabSkip(int action)
@@ -1064,34 +1188,38 @@ void PaintRowText(Painter &p, const State &st, const SaveRec &r, int x, int y, i
 	const ModCheck mc = st.mode == 0 ? CheckFor(st, r) : ModCheck();
 	const bool warn = mc.warn || mc.blocked;
 	const std::string &nm = !title.empty() ? title : r.name;
+	const bool full = st.lay.full;
 	if (child) {
+		const int timeW = full ? 190 : 150;
 		p.Font(0);
-		if (!editing) p.Text(x + 30, y, w - 190 - (warn ? 26 : 0), h, nm, r.autosave ? kDim : kText);
+		if (!editing) p.Text(x + 30, y, w - timeW - 40 - (warn ? 26 : 0), h, nm, r.autosave ? pal::textDim : pal::text);
 		p.Font(3);
 		const std::string when = TimeText(r.time);
-		p.Text(x + w - 160, y, 150, h, when, kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.Text(x + w - timeW - 10, y, timeW, h, when, pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		if (warn) PaintAlertIcon(p, x + w - 10 - p.TextWidth(when) - 24, y + (h - 16) / 2, mc.blocked);
 		return;
 	}
+	const int nameY = full ? 8 : 4, nameH = full ? 26 : 22, subY = full ? 36 : 25, subH = full ? 22 : 18, sizeW = full ? 134 : 104;
 	p.Font(1);
-	if (!editing) p.Text(x + 12, y + 4, w - 130, 22, nm, r.autosave ? kDim : kText);
+	if (!editing) p.Text(x + 12, y + nameY, w - sizeW - 26, nameH, nm, r.autosave ? pal::textDim : pal::text);
 	p.Font(3);
 	std::string sub = TimeText(r.time);
 	if (r.autosave) sub += "  ·  Autosave";
 	if (const std::string camp = CampaignOf(st, r); !camp.empty()) sub += "  ·  " + camp;
 	if (mc.blocked) sub += "  ·  missing content";
 	else if (warn) sub += "  ·  different content";
-	p.Text(x + 12, y + 25, w - 24, 18, sub, warn ? kBad : kDim);
-	p.Text(x + w - 116, y + 4, 104, 22, HumanBytes(r.size), kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	if (warn) PaintAlertIcon(p, x + w - 12 - p.TextWidth(HumanBytes(r.size)) - 24, y + 7, mc.blocked);
+	p.Text(x + 12, y + subY, w - 24, subH, sub, warn ? pal::bad : pal::textDim);
+	p.Text(x + w - 12 - sizeW, y + nameY, sizeW, nameH, HumanBytes(r.size), pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+	if (warn) PaintAlertIcon(p, x + w - 12 - p.TextWidth(HumanBytes(r.size)) - 24, y + nameY + (nameH - 16) / 2, mc.blocked);
 }
 
 void PaintList(Painter &p, State &st, const View &v)
 {
 	const int mx = st.mouseX, my = st.mouseY;
-	p.Fill(kLX, kLY, kLW, kLH, RGB(20, 15, 10));
-	p.Frame(kLX, kLY, kLW, kLH, pal::line);
-	p.AddHit(kLX, kLY, kLW, kLH, kBlank, 0);
+	const Layout &l = st.lay;
+	const int lx = l.lx, ly = l.ly, lw = l.lw, lh = l.lh;
+	PaintGlassCard(p, lx, ly, lw, lh);
+	p.AddHit(lx, ly, lw, lh, kBlank, 0);
 	st.rowPaths.clear();
 	st.hdrKeys.clear();
 	st.hdrPaths.clear();
@@ -1099,42 +1227,44 @@ void PaintList(Painter &p, State &st, const View &v)
 		p.Font(0);
 		const bool filtered = !st.search.empty();
 		const std::string text = filtered ? "No games match the search." : "There are no saved games.";
-		p.Text(kLX + 10, kLY + 14, kLW - 20, 24, text, kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.Text(lx + 10, ly + 14, lw - 20, l.full ? 30 : 24, text, pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		bool hiddenAutos = false;
-		for (const SaveRec &r : st.recs) hiddenAutos = hiddenAutos || (r.autosave && ListMatches(st, r, st.tab));
+		for (const SaveRec &r : st.recs) hiddenAutos = hiddenAutos || (r.autosave && TabMatches(r, st.tab));
 		if (!st.showAuto && !filtered && hiddenAutos) {
 			p.Font(3);
-			p.Text(kLX + 10, kLY + 40, kLW - 20, 20, "Check \"Show autosaves\" to see the automatic ones too.", kDim,
+			p.Text(lx + 10, ly + (l.full ? 48 : 40), lw - 20, l.full ? 24 : 20, "Check \"Show autosaves\" to see the automatic ones too.", pal::textDim,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		st.listGeom = ListGeom();
 		return;
 	}
-	const int innerH = kLH - 2;
+	const int innerH = lh - 2;
 	const int maxScroll = ListMaxScroll(v.total, innerH);
 	st.list.scroll = std::max(0, std::min(st.list.scroll, maxScroll));
 	const bool bar = maxScroll > 0;
-	const int rx = kLX + 1, rw = kLW - 2 - (bar ? 14 : 0);
-	p.Clip(kLX + 1, kLY + 1, kLW - 2, innerH);
+	const int rx = lx + 1, rw = lw - 2 - (bar ? 14 : 0);
+	// The rename field clips itself and adds its own hit: inside the area both stay within the list when its row is half scrolled out.
+	ClipArea area(p, lx + 1, ly + 1, lw - 2, innerH);
 	for (const Row &r : v.rows) {
-		const int ry = kLY + 1 + r.y - st.list.scroll;
-		if (ry + r.h < kLY + 1 || ry > kLY + kLH - 1) continue;
+		const int ry = ly + 1 + r.y - st.list.scroll;
+		if (ry + r.h < ly + 1 || ry > ly + lh - 1) continue;
 		const SaveRec &rec = st.recs[r.rec];
 		const bool selected = RowSelected(st, r);
 		const bool editing = st.renaming && st.sel.size() == 1 && RowId(st, r) == PrimaryId(st);
-		const int top = std::max(ry, kLY + 1), bottom = std::min(ry + r.h, kLY + kLH - 1);
+		const int top = std::max(ry, ly + 1), bottom = std::min(ry + r.h, ly + lh - 1);
 		if (r.kind == 1) {
 			const bool hovH = p.Hover(rx, top, rw, std::max(0, bottom - top), mx, my);
-			p.Fill(rx, ry, rw, r.h, selected ? RGB(86, 64, 32) : hovH ? RGB(48, 38, 26) : pal::field);
-			if (selected) p.Frame(rx, ry, rw, r.h, kGold);
-			else p.Fill(rx, ry + r.h - 1, rw, 1, pal::lineDim);
+			p.Fill(rx, ry, rw, r.h, selected ? pal::lineStrong : hovH ? pal::hairline : pal::field);
+			if (selected) p.Frame(rx, ry, rw, r.h, pal::redText);
+			else p.Fill(rx, ry + r.h - 1, rw, 1, pal::hairline);
 			p.Font(1);
-			const COLORREF arrow = p.Hover(rx, top, 30, std::max(0, bottom - top), mx, my) ? pal::focus : kGold;
+			const COLORREF arrow = p.Hover(rx, top, 30, std::max(0, bottom - top), mx, my) ? pal::text : pal::redText;
 			if (r.collapsed) p.ArrowRight(rx + 12, ry + r.h / 2 - 5, 7, 10, arrow);
 			else p.ArrowDown(rx + 10, ry + r.h / 2 - 3, 10, 6, arrow);
-			if (!editing) p.Text(rx + 28, ry, rw - 300, r.h, r.title, kGold);
+			const int countW = l.full ? 320 : 250;
+			if (!editing) p.Text(rx + 28, ry, rw - countW - 50, r.h, r.title, pal::redText);
 			p.Font(3);
-			if (!editing) p.Text(rx + rw - 260, ry, 250, r.h, std::to_string(r.count) + (r.count == 1 ? Tr(" save  ·  ") : Tr(" saves  ·  ")) + TimeText(rec.time), kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			if (!editing) p.Text(rx + rw - countW - 10, ry, countW, r.h, std::to_string(r.count) + (r.count == 1 ? Tr(" save  ·  ") : Tr(" saves  ·  ")) + TimeText(rec.time), pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			if (bottom > top) {
 				st.hdrKeys.push_back(r.key);
 				st.hdrPaths.push_back(rec.vfsPath);
@@ -1144,27 +1274,26 @@ void PaintList(Painter &p, State &st, const View &v)
 			}
 			if (editing) {
 				PaintEditField(p, rx + 26, ry + 3, rw - 34, r.h - 6, st.renameText, "Game name", st.focus == kFocusRename, false, st.edit, kRenameField);
-				p.Clip(kLX + 1, kLY + 1, kLW - 2, innerH);
 			}
 			continue;
 		}
 		const bool hov = p.Hover(rx, top, rw, std::max(0, bottom - top), mx, my);
-		p.Fill(rx, ry, rw, r.h, selected ? RGB(86, 64, 32) : hov ? RGB(48, 38, 26) : (r.kind == 2 ? RGB(26, 20, 14) : RGB(22, 17, 12)));
-		if (selected) p.Frame(rx, ry, rw, r.h, kGold);
-		else p.Fill(rx, ry + r.h - 1, rw, 1, RGB(44, 34, 22));
+		// The card's see-through colour stays under the rows that are neither chosen nor under the mouse.
+		if (selected || hov) p.Fill(rx, ry, rw, r.h, selected ? pal::lineStrong : pal::hairline);
+		if (selected) p.Frame(rx, ry, rw, r.h, pal::redText);
+		else p.Fill(rx, ry + r.h - 1, rw, 1, pal::selected);
 		PaintRowText(p, st, rec, rx, ry, rw, r.h, r.kind == 2, r.title, editing);
 		if (bottom > top) {
 			st.rowPaths.push_back(rec.vfsPath);
 			p.AddHit(rx, top, rw, bottom - top, kRow, static_cast<int>(st.rowPaths.size()) - 1);
 		}
 		if (editing) {
-			const int fx = r.kind == 2 ? rx + 26 : rx + 8, fw = r.kind == 2 ? rw - 26 - 170 : rw - 8 - 130;
-			PaintEditField(p, fx, ry + 3, fw, r.kind == 2 ? r.h - 6 : 24, st.renameText, "Name", st.focus == kFocusRename, false, st.edit, kRenameField);
-			p.Clip(kLX + 1, kLY + 1, kLW - 2, innerH);
+			const int fx = r.kind == 2 ? rx + 26 : rx + 8, fw = r.kind == 2 ? rw - 26 - (l.full ? 210 : 170) : rw - 8 - (l.full ? 160 : 130);
+			PaintEditField(p, fx, ry + 3, fw, r.kind == 2 ? r.h - 6 : l.full ? 32 : 24, st.renameText, "Name", st.focus == kFocusRename, false, st.edit, kRenameField);
 		}
 	}
-	p.Unclip();
-	ScrollbarPaint(p, kLX + kLW - 10, kLY + 3, kLH - 6, v.total, innerH, st.list, st.listGeom, mx, my);
+	area.End();
+	ScrollbarPaint(p, lx + lw - 10, ly + 3, lh - 6, v.total, innerH, st.list, st.listGeom, mx, my);
 }
 
 struct Thumb {
@@ -1178,7 +1307,7 @@ std::string PlayTimeText(int secs)
 {
 	const int h = secs / 3600, m = secs % 3600 / 60;
 	if (h > 0) return std::to_string(h) + " h " + (m < 10 ? "0" : "") + std::to_string(m) + Tr(" min");
-	return m > 0 ? std::to_string(m) + Tr(" min") : "less than 1 min";
+	return m > 0 ? std::to_string(m) + Tr(" min") : Tr("less than 1 min");
 }
 
 std::string MapLabel(const MpSaveInfo &info, const SaveRec &rec)
@@ -1199,10 +1328,10 @@ std::string MapLabel(const MpSaveInfo &info, const SaveRec &rec)
 	return dim.empty() ? name : name + " (" + dim + ")";
 }
 
-int PaintPlayers(Painter &p, const MpSaveInfo &info, const std::vector<int> &states, int x, int y, int w, int maxH)
+// The players of the save in rows `w` wide, up to `maxH`; returns the height they take. Without `draw` it only measures them.
+int PaintPlayers(Painter &p, const MpSaveInfo &info, const std::vector<int> &states, int x, int y, int w, int maxH, int rowH, bool draw)
 {
 	p.Font(3);
-	const int rowH = 20;
 	int cx = x, cy = y;
 	bool any = false;
 	for (size_t i = 0; i < info.players.size() && i < 8; i++) {
@@ -1214,41 +1343,117 @@ int PaintPlayers(Painter &p, const MpSaveInfo &info, const std::vector<int> &sta
 			cy += rowH;
 		}
 		if (cy + rowH > y + maxH) break;
+		cx += 15 + tw + 16;
+		any = true;
+		if (!draw) continue;
+		const int px = cx - (15 + tw + 16);
 		const int c = pl.color555;
 		const bool defeated = i < states.size() && states[i] == 2;
 		const int r = ((c >> 10) & 31) * 255 / 31, g = ((c >> 5) & 31) * 255 / 31, b = (c & 31) * 255 / 31;
-		p.Fill(cx, cy + 5, 10, 10, defeated ? RGB(r / 3 + 30, g / 3 + 30, b / 3 + 30) : RGB(r, g, b));
-		p.Frame(cx, cy + 5, 10, 10, RGB(20, 15, 10));
-		p.Text(cx + 15, cy, tw + 4, rowH, pl.name, defeated ? kDim : kText);
-		if (defeated) p.Fill(cx + 13, cy + rowH / 2, tw + 4, 1, kDim);
-		cx += 15 + tw + 16;
-		any = true;
+		p.Fill(px, cy + (rowH - 10) / 2, 10, 10, defeated ? RGB(r / 3 + 30, g / 3 + 30, b / 3 + 30) : RGB(r, g, b));
+		p.Frame(px, cy + (rowH - 10) / 2, 10, 10, pal::panel);
+		p.Text(px + 15, cy, tw + 4, rowH, pl.name, defeated ? pal::textDim : pal::text);
+		if (defeated) p.Fill(px + 13, cy + rowH / 2, tw + 4, 1, pal::textDim);
 	}
 	return any ? cy + rowH - y : 0;
 }
 
-void PaintDetailBody(Painter &p, State &st)
+// What a single save's detail lists, worked out before it is painted so the card can fit it.
+struct DetailLines {
+	std::vector<std::pair<std::string, COLORREF>> info;
+	std::vector<ListLine> mods;
+};
+
+DetailLines DetailLinesOf(State &st, const SaveRec &rec)
 {
-	PaintCard(p, kDX, kDY, kDW, kDH);
+	DetailLines d;
+	const bool group = !st.selGroup.empty();
+	d.info.push_back({(group ? Tr("Last saved: ") : "") + TimeText(rec.time) + "  ·  " + HumanBytes(rec.size), pal::textDim});
+	if (const std::string camp = CampaignOf(st, rec); !camp.empty()) d.info.push_back({(rec.kind == kSaveAdventure ? Tr("Adventure: ") : Tr("Conquest: ")) + camp, pal::text});
+	if (const std::string map = MapLabel(st.info, rec); !map.empty()) d.info.push_back({Tr("Map: ") + map, pal::text});
+	if (rec.playSeconds >= 0) d.info.push_back({Tr("Play time: ") + PlayTimeText(rec.playSeconds), pal::text});
+	if (rec.online) d.info.push_back({Tr("Online game"), pal::ok});
+	if (st.mode != 0) return d;
+	const ModCheck mc = CheckFor(st, rec);
+	auto add = [&](const std::string &title, const std::vector<std::string> &names, COLORREF col) {
+		if (names.empty()) return;
+		d.mods.push_back({title, col, true});
+		for (const std::string &n : names) d.mods.push_back({"\xE2\x80\xA2  " + n, col, false});
+	};
+	const std::string many = std::to_string(mc.missing.size());
+	add(mc.missing.size() == 1 ? "You are missing 1 content pack (it cannot be loaded):" : Tr("You are missing ") + many + Tr(" content packs (they cannot be loaded):"), mc.missing, pal::bad);
+	if (mc.inPlace) add("Switches the ruleset, no restart:", mc.inactive, pal::ok);
+	else add(mc.inactive.size() == 1 ? "You need to enable 1 content pack:" : Tr("You need to enable ") + std::to_string(mc.inactive.size()) + Tr(" content packs:"), mc.inactive, pal::redText);
+	// The ruleset is the only difference and it is not switched in place: the list says why, like the dialog does.
+	if (!mc.inPlace && mc.needsActivation && mc.rulesetOnly && !mc.blocked) {
+		const std::string why = ModUiRestartReason(mc.ruleset);
+		if (!why.empty()) d.mods.push_back({why.substr(1), pal::redText, false});
+	}
+	add("Another version or different files:", mc.other, pal::redText);
+	add(rec.mods.empty() ? "It was saved without additional content. You have enabled:" : "It was saved without this content you have enabled:", mc.extra, pal::redText);
+	// Nothing missing, nothing else enabled, the same versions: the rules differ because an update of the mod changed them since.
+	if (d.mods.empty() && mc.warn) {
+		d.mods.push_back({"It was saved with an earlier version of Imperivm Resurrected: it loads, but some rules may play differently.", pal::warn, false});
+	}
+	return d;
+}
+
+void PaintDetailBody(Painter &p, State &st, const View &v)
+{
+	const Layout &l = st.lay;
+	const int dx = l.dx, dy = l.dy, dw = l.dw, dh = l.dh, titleH = l.full ? 28 : 24;
+	PaintGlassCard(p, dx, dy, dw, dh);
+	ClipArea card(p, dx, dy, dw, dh);
 	if (st.sel.size() > 1) {
-		const DelPlan plan = PlanDelete(st);
+		const DelPlan plan = PlanDelete(st, v);
 		uint64_t bytes = 0;
 		for (const SaveRec &r : plan.list) bytes += r.size;
-		const int x = kDX + 12, w = kDW - 24;
+		const int x = dx + 12, w = dw - 24;
 		p.Font(1);
-		p.Text(x, kDY + 16, w, 24, std::to_string(plan.rows) + Tr(" items selected"), kGold);
+		p.Text(x, dy + 16, w, titleH, std::to_string(plan.rows) + Tr(" items selected"), pal::redText);
 		p.Font(3);
-		p.Text(x, kDY + 48, w, 18, CountsText(plan.list) + "  ·  " + HumanBytes(bytes), kDim);
+		p.Text(x, dy + 24 + titleH, w, l.lineH, CountsText(plan.list) + "  ·  " + HumanBytes(bytes), pal::textDim);
 		return;
 	}
 	const SaveRec *rec = FindRec(st, st.selPath);
 	if (!rec) {
 		p.Font(0);
-		p.Text(kDX + 10, kDY + 10, kDW - 20, 24, "Select a game", kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.Text(dx + 10, dy + 10, dw - 20, 24, "Select a game", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		return;
 	}
-	const int tw = 256, th = tw * 3 / 4, tx = kDX + (kDW - tw) / 2, ty = kDY + 12;
-	p.Fill(tx, ty, tw, th, RGB(10, 8, 6));
+	if (st.detailKey != rec->vfsPath) {
+		st.detailKey = rec->vfsPath;
+		st.detailScroll.Reset();
+	}
+	if (st.modListKey != rec->vfsPath) {
+		st.modListKey = rec->vfsPath;
+		st.modList = ListState();
+	}
+	st.modGeom = ListGeom();
+	DetailLines lines = DetailLinesOf(st, *rec);
+	const int x = dx + 12, w = dw - 24, playerRowH = l.full ? 24 : 20, modRowH = l.line;
+	lines.mods = ListWrap(p, lines.mods, w - 12, 3);
+	const int playersH = st.info.valid ? PaintPlayers(p, st.info, rec->playerStates, x, 0, w, INT_MAX, playerRowH, false) : 0;
+	// Everything under the thumbnail, then the thumbnail: on a short card it gives up height (down to about a quarter of the card) before
+	// the rest has to scroll.
+	const int below = 10 + titleH + 2 + static_cast<int>(lines.info.size()) * l.line + (playersH ? playersH + 4 : 0) +
+		(lines.mods.empty() ? 0 : 8 + static_cast<int>(lines.mods.size()) * modRowH + 4) + 8;
+	const int fullTh = l.thumbW * 3 / 4, minTh = std::min(fullTh, std::max(l.full ? 120 : 90, dh * 28 / 100));
+	const int th = std::max(minTh, std::min(fullTh, dh - 12 - below)), tw = th * 4 / 3;
+	PaneSpec spec;
+	spec.id = kPaneDetail;
+	spec.x = dx;
+	spec.y = dy;
+	spec.w = dw;
+	spec.h = dh;
+	spec.contentH = 12 + th + below;
+	spec.barX = dx + dw - 8;
+	spec.drag = &st.paneDrag;
+	spec.mx = st.mouseX;
+	spec.my = st.mouseY;
+	ScrollPane pane(p, spec, st.detailScroll.Of(kPaneDetail));
+	const int tx = dx + (dw - tw) / 2, ty = pane.Top() + 12;
+	p.Fill(tx, ty, tw, th, pal::bg);
 	if (g_thumb.path != st.selPath || g_thumb.time != rec->time) {
 		g_thumb.path = st.selPath;
 		g_thumb.time = rec->time;
@@ -1261,90 +1466,42 @@ void PaintDetailBody(Painter &p, State &st)
 	}
 	else {
 		p.Font(3);
-		p.Text(tx, ty, tw, th, rec->kind == kSaveReplay ? "Replay" : "No thumbnail", kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.Text(tx, ty, tw, th, rec->kind == kSaveReplay ? "Replay" : "No thumbnail", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
-	p.Frame(tx, ty, tw, th, pal::line);
+	p.Frame(tx, ty, tw, th, pal::lineStrong);
 	int y = ty + th + 10;
-	const int x = kDX + 12, w = kDW - 24;
 	const bool group = !st.selGroup.empty();
-	const std::string key = SaveLibGroupKey(*rec);
-	const std::string title = PartidaTitle(st, key, rec->kind);
 	p.Font(1);
-	p.Text(x, y, w, 24, group ? title : rec->name, kGold);
-	y += 26;
+	p.Text(x, y, w, titleH, group ? PartidaTitle(st, SaveLibGroupKey(*rec), rec->kind) : rec->name, pal::redText);
+	y += titleH + 2;
 	p.Font(3);
-	std::string line = (group ? Tr("Last saved: ") : "") + TimeText(rec->time) + "  ·  " + HumanBytes(rec->size);
-	p.Text(x, y, w, 18, line, kDim);
-	y += 19;
-	if (const std::string camp = CampaignOf(st, *rec); !camp.empty()) {
-		p.Text(x, y, w, 18, (rec->kind == kSaveAdventure ? Tr("Adventure: ") : Tr("Conquest: ")) + camp, kText);
-		y += 19;
+	p.raw = true;
+	for (const auto &line : lines.info) {
+		p.Text(x, y, w, l.lineH, line.first, line.second);
+		y += l.line;
 	}
-	const std::string map = MapLabel(st.info, *rec);
-	if (!map.empty()) {
-		p.Text(x, y, w, 18, Tr("Map: ") + map, kText);
-		y += 19;
-	}
-	if (rec->playSeconds >= 0) {
-		p.Text(x, y, w, 18, Tr("Play time: ") + PlayTimeText(rec->playSeconds), kText);
-		y += 19;
-	}
-	if (rec->online) {
-		p.Text(x, y, w, 18, "Online game", kOk);
-		y += 19;
-	}
-	if (st.info.valid) y += PaintPlayers(p, st.info, rec->playerStates, x, y + 2, w, kDY + kDH - 70 - y) + 2;
-	const int bottom = kDY + kDH - 8;
-	if (st.mode == 0 && y + 30 <= bottom) {
-		const ModCheck mc = CheckFor(st, *rec);
-		std::vector<ListLine> lines;
-		auto group = [&](const std::string &title, const std::vector<std::string> &names, COLORREF col) {
-			if (names.empty()) return;
-			lines.push_back({title, col, true});
-			for (const std::string &n : names) lines.push_back({"\xE2\x80\xA2  " + n, col, false});
-		};
-		const std::string many = std::to_string(mc.missing.size());
-		group(mc.missing.size() == 1 ? "You are missing 1 content pack (it cannot be loaded):" : Tr("You are missing ") + many + Tr(" content packs (they cannot be loaded):"), mc.missing, kBad);
-		if (mc.inPlace) group("Switches the ruleset, no restart:", mc.inactive, kOk);
-		else group(mc.inactive.size() == 1 ? "You need to enable 1 content pack:" : Tr("You need to enable ") + std::to_string(mc.inactive.size()) + Tr(" content packs:"), mc.inactive, kGold);
-		// The ruleset is the only difference and it is not switched in place: the list says why, like the dialog does.
-		if (!mc.inPlace && mc.needsActivation && mc.rulesetOnly && !mc.blocked) {
-			std::string why = ModUiRestartReason(mc.ruleset);
-			if (!why.empty()) lines.push_back({why.substr(1), kGold, false});
-		}
-		group("Another version or different files:", mc.other, kGold);
-		group(rec->mods.empty() ? "It was saved without additional content. You have enabled:" : "It was saved without this content you have enabled:", mc.extra, kGold);
-		if (lines.empty() && mc.warn) lines.push_back({"The content of this game does not match the one you have enabled.", kGold, false});
-		if (st.modListKey != rec->vfsPath) {
-			st.modListKey = rec->vfsPath;
-			st.modList = ListState();
-		}
-		st.modGeom = ListGeom();
-		if (!lines.empty()) {
-			p.Fill(x, y + 2, w, 1, pal::lineDim);
-			y += 8;
-			const int rowH = 19;
-			const int h = std::min(bottom - y, static_cast<int>(lines.size()) * rowH + 8);
-			if (h >= rowH + 8) ListPaint(p, x, y, w, h, lines, st.modList, st.modGeom, 3, rowH);
-		}
+	p.raw = false;
+	if (playersH) y += PaintPlayers(p, st.info, rec->playerStates, x, y + 2, w, playersH, playerRowH, true) + 4;
+	if (!lines.mods.empty()) {
+		p.Fill(x, y + 2, w, 1, pal::hairline);
+		y += 8;
+		ListPaint(p, x, y, w, static_cast<int>(lines.mods.size()) * modRowH + 4, lines.mods, st.modList, st.modGeom, 3, modRowH);
 	}
 }
 
-void PaintDetail(Painter &p, State &st)
+void PaintDetail(Painter &p, State &st, const View &v)
 {
-	p.Clip(kDX, kDY, kDW, kDH);
-	PaintDetailBody(p, st);
-	p.Unclip();
+	PaintDetailBody(p, st, v);
 }
 
 void PaintConfirm(Painter &p, State &st)
 {
 	if (!st.confirm) return;
 	const int mx = st.mouseX, my = st.mouseY;
+	UseSharedFonts(p);
 	if (st.confirm == 2) {
-		std::string name = st.nameText;
-		while (!name.empty() && name.back() == ' ') name.pop_back();
-		const Dialog d = DialogBegin(p, kDesignW, kDesignH, 560, 210, "Overwrite game");
+		const std::string name = SaveName(st);
+		const Dialog d = DialogBegin(p, st.lay.w, st.lay.h, 560, 210, "Overwrite game");
 		DialogText(p, d, 60, Tr("A save named \"") + name + Tr("\" already exists. Overwrite it?"));
 		DialogButtons(p, d, {{"Overwrite", kSaveOver, 0, true}, {"Cancel", kDelNo}}, mx, my);
 		return;
@@ -1363,70 +1520,128 @@ void PaintConfirm(Painter &p, State &st)
 	else {
 		question = TrFmt("Delete \"%s\"?", {rec->name});
 	}
-	const Dialog d = DialogBegin(p, kDesignW, kDesignH, 560, 210, several ? "Delete selection" : whole ? "Delete game" : "Delete save");
+	const Dialog d = DialogBegin(p, st.lay.w, st.lay.h, 560, 210, several ? "Delete selection" : whole ? "Delete game" : "Delete save");
 	DialogText(p, d, 60, question);
 	DialogButtons(p, d, {{whole ? "Delete all" : "Delete", kDelOne, 0, true}, {"Cancel", kDelNo}}, mx, my);
+}
+
+// The header of the screen over the menus: the title, a line on what the list holds, Back at the top right and the tabs in a row of their
+// own, as five of them don't fit on the title's line at 720p.
+void PaintScreenHeader(Painter &p, const State &st, const View &v)
+{
+	const int mx = st.mouseX, my = st.mouseY;
+	const Layout &l = st.lay;
+	const ScreenLayout &sl = l.screen;
+	const int right = PaintHeaderActions(p, sl, {{"Back", kClose, true, true}}, mx, my);
+	PaintScreenTitle(p, sl, "Load game", {}, right, mx, my);
+	std::string kind = Tr(kTabNames[st.tab]);
+	for (char &c : kind) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	PaintScreenInfo(p, sl, Tr("Saved ") + kind + Tr(" games") + (v.counts[st.tab] ? " (" + std::to_string(v.counts[st.tab]) + ")" : "") + "  \xC2\xB7  " +
+			Tr("Content profile: ") + ModsProfileLabel(st.activeProfile));
+	p.Fill(sl.margin, l.tabsY + kScreenTabH - 1, l.w - 2 * sl.margin, 1, pal::hairline);
+	int x = sl.margin;
+	for (int t = 0; t < kTabCount; t++) {
+		const std::string label = Tr(kTabNames[t]) + (v.counts[t] ? " (" + std::to_string(v.counts[t]) + ")" : "");
+		p.Font(2);
+		const int tabW = p.CapsWidth(label, 1) + 40;
+		PaintTabs(p, x, l.tabsY, {{label, kTab, t, st.tab == t, true}}, mx, my, tabW, kScreenTabH, 2);
+		x += tabW + 6;
+	}
+}
+
+void PaintSearch(Painter &p, const State &st, int x, int y, int w, int h, int clearW, int clearH, int inset)
+{
+	PaintEditField(p, x, y, w, h, st.search, "Search...", st.focus == kFocusSearch, false, st.edit, kSearchField);
+	if (st.search.empty()) return;
+	p.Font(1);
+	p.Button(x + w - clearW - inset, y + (h - clearH) / 2, clearW, clearH, "\xC3\x97", kClearSearch, 0, st.mouseX, st.mouseY, true, false, 1);
 }
 
 void PaintPanel(Painter &p, State &st)
 {
 	const int mx = st.mouseX, my = st.mouseY;
-	PaintWindowFrame(p, kDesignW, kDesignH);
+	const Layout &l = st.lay;
 	p.noHover = st.confirm != 0;
-	const View v = BuildView(st);
-
+	const View &v = PaintedViewOf(st);
 	const bool save = st.mode == 1;
-	PaintTitle(p, 20, 12, 300, save ? "Save game" : "Load game");
-	p.Font(3);
-	PaintOrnateRule(p, 52, kDesignW);
+	if (l.full) {
+		UseScreenFonts(p);
+		PaintScreenHeader(p, st, v);
+		const int ty = l.toolY, th = l.toolH, searchW = 340, sortW = 200, clearW = 26, clearH = 24;
+		PaintSearch(p, st, l.lx, ty, searchW, th, clearW, clearH, 6);
+		const int sortX = l.lx + searchW + 16;
+		p.Button(sortX, ty, sortW, th, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
+		PaintSwitch(p, sortX + sortW + 24, ty + (th - 24) / 2, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
+		PaintList(p, st, v);
+		PaintDetail(p, st, v);
+		const SaveRec *rec = FindRec(st, st.selPath);
+		const bool room = rec && rec->online && rec->kind == kSaveStrategy && !InGame();
+		const ModCheck loadCheck = rec ? CheckFor(st, *rec) : ModCheck();
+		const bool one = st.sel.size() <= 1;
+		const char *loadLabel = loadCheck.needsActivation ? "Enable and restart" : room ? "Load in a room" : "Load";
+		p.Font(1);
+		const int loadW = std::max(l.buttonW + 50, p.CapsWidth(loadLabel, 1) + 48), gap = 12;
+		p.Button(l.lx, l.buttonY, loadW, l.buttonH, loadLabel, kLoad, 0, mx, my, rec != nullptr && !st.renaming && !loadCheck.blocked && one, true);
+		int bx = l.lx + loadW + gap;
+		p.Button(bx, l.buttonY, l.buttonW, l.buttonH, "Rename", kRename, 0, mx, my, rec != nullptr && !st.renaming && one);
+		bx += l.buttonW + gap;
+		p.Button(bx, l.buttonY, l.buttonW, l.buttonH, "Delete", kDelete, 0, mx, my, rec != nullptr && !st.renaming);
+		PaintConfirm(p, st);
+		return;
+	}
+	PaintWindowCard(p, kDesignW, kDesignH);
+	PaintWindowTitle(p, 20, 6, 600, 44, save ? "Save game" : "Load game", 38);
+	PaintRule(p, 52, kDesignW);
 
 	if (save) {
-		std::string kind = kTabNames[st.tab];
+		std::string kind = Tr(kTabNames[st.tab]);
 		for (char &c : kind) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
 		p.Font(0);
-		p.Text(18, 66, 300, 26, "Save name", kDim);
-		p.Text(330, 66, 600, 26, Tr("Saved ") + kind + Tr(" games") + (v.counts[st.tab] ? " (" + std::to_string(v.counts[st.tab]) + ")" : ""), kDim);
+		p.Text(18, 66, 300, 26, "Save name", pal::textDim);
+		p.Text(330, 66, 600, 26, Tr("Saved ") + kind + Tr(" games") + (v.counts[st.tab] ? " (" + std::to_string(v.counts[st.tab]) + ")" : ""), pal::textDim);
 		p.Font(3);
 	}
 	else {
-		std::vector<TabSpec> tabs;
+		const int room = kDesignW - 32;
+		std::vector<std::string> labels;
+		std::vector<int> widths;
+		int total = 0;
+		p.Font(1);
 		for (int t = 0; t < kTabCount; t++) {
-			const std::string label = Tr(kTabNames[t]) + (v.counts[t] ? " (" + std::to_string(v.counts[t]) + ")" : "");
-			tabs.push_back({label, kTab, t, st.tab == t, true});
+			labels.push_back(Tr(kTabNames[t]) + (v.counts[t] ? " (" + std::to_string(v.counts[t]) + ")" : ""));
+			widths.push_back(std::max(120, p.CapsWidth(labels.back(), 1) + 28));
+			total += widths.back() + 6;
 		}
-		PaintTabBar(p, kDesignW, tabs, mx, my, 150);
+		if (total - 6 > room) widths.assign(kTabCount, (room + 6) / kTabCount - 6);
+		p.Fill(16, kTabsY + kTabsH - 1, kDesignW - 32, 1, pal::hairline);
+		int tx = 16;
+		for (int t = 0; t < kTabCount; t++) {
+			p.Font(1);
+			const int font = p.CapsWidth(labels[t], 1) > widths[t] - 8 ? 4 : 1;
+			PaintTabs(p, tx, kTabsY, {{labels[t], kTab, t, st.tab == t, true}}, mx, my, widths[t], kTabsH, font);
+			tx += widths[t] + 6;
+		}
 	}
 
 	if (save) {
 		PaintEditField(p, 16, 100, 300, 28, st.nameText, "E.g.: Before the siege", st.focus == kFocusName, false, st.edit, kNameField);
-		PaintEditField(p, 328, 100, 200, 28, st.search, "Search...", st.focus == kFocusSearch, false, st.edit, kSearchField);
-		if (!st.search.empty()) {
-			p.Font(1);
-			p.Button(502, 104, 22, 20, "\xC3\x97", kClearSearch, 0, mx, my, true, false, 1);
-		}
+		PaintSearch(p, st, 328, 100, 200, 28, 22, 20, 4);
 		p.Button(540, 100, 150, 28, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
 		PaintSwitch(p, 706, 102, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
 	}
 	else {
-		PaintEditField(p, 16, 100, 250, 28, st.search, "Search...", st.focus == kFocusSearch, false, st.edit, kSearchField);
-		if (!st.search.empty()) {
-			p.Font(1);
-			p.Button(240, 104, 22, 20, "\xC3\x97", kClearSearch, 0, mx, my, true, false, 1);
-		}
+		PaintSearch(p, st, 16, 100, 250, 28, 22, 20, 4);
 		p.Button(278, 100, 150, 28, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
 		PaintSwitch(p, 446, 102, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
 	}
 
 	PaintList(p, st, v);
-	PaintDetail(p, st);
+	PaintDetail(p, st, v);
 
 	const SaveRec *rec = FindRec(st, st.selPath);
 	if (save) {
-		std::string name = st.nameText;
-		while (!name.empty() && name.back() == ' ') name.pop_back();
-		bool exists = false;
-		for (const SaveRec &r : st.recs) exists = exists || (r.kind == st.saveKind && _stricmp(r.baseName.c_str(), name.c_str()) == 0);
-		p.Button(16, 590, 170, 36, exists ? "Overwrite" : "Save", kSave, 0, mx, my, !name.empty(), true);
+		const std::string name = SaveName(st);
+		p.Button(16, 590, 170, 36, SaveExists(st, name) ? "Overwrite" : "Save", kSave, 0, mx, my, !name.empty(), true);
 		p.Button(196, 590, 120, 36, "Rename", kRename, 0, mx, my, rec != nullptr && !st.renaming && st.sel.size() <= 1);
 		p.Button(326, 590, 120, 36, "Delete", kDelete, 0, mx, my, rec != nullptr && !st.renaming);
 		p.Button(kDesignW - 16 - 120, 590, 120, 36, "Back", kClose, 0, mx, my);
@@ -1455,6 +1670,48 @@ void OpenImpl(void *dlg);
 bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp);
 void DrawImpl(uint32_t *buf, int w, int h);
 
+// Opens the load screen on one game and presses its Load button, so that the game loads with every check of that button (missing or
+// disabled content, the restart to enable it). The game is shown first: an autosave would be hidden, and a load must never fall on
+// another row. If it cannot be selected, or the checks stop the load, the screen stays open on it; otherwise it closes and the game
+// loads, as when the button is pressed on the screen opened from the main menu (no game dialog behind it).
+void LoadSaveImpl(const std::string &vfsPath)
+{
+	OpenImpl(nullptr);
+	SaveRec load;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		State &st = g_s;
+		const SaveRec *rec = FindRec(st, vfsPath);
+		if (!rec) {
+			LogW("saves", "\"%s\" to continue is no longer there", vfsPath.c_str());
+			return;
+		}
+		if (rec->autosave) st.showAuto = true;
+		for (int t = 0; t < kTabCount; t++) {
+			if (TabMatches(*rec, t)) {
+				st.tab = t;
+				break;
+			}
+		}
+		const std::string want = Lower(rec->vfsPath);
+		Select(st, rec->vfsPath);
+		FixSelection(st);
+		ScrollToSelection(st);
+		st.revealSelection = true;
+		if (st.selPath != want || st.sel.size() != 1 || !st.selGroup.empty()) {
+			LogW("saves", "\"%s\" to continue could not be selected", vfsPath.c_str());
+			return;
+		}
+		DoAction(st, kLoad, 0);
+		// As after a press of the button: a load the checks let through is left pending, and the screen closed.
+		if (!st.pendingLoad.empty()) {
+			if (const SaveRec *r = FindRec(st, st.pendingLoad)) load = *r;
+			st.pendingLoad.clear();
+		}
+	}
+	if (!load.vfsPath.empty()) ExecuteLoad(load);
+}
+
 int ExcFilter(EXCEPTION_POINTERS *e, const char *where)
 {
 	HMODULE m = nullptr;
@@ -1474,6 +1731,15 @@ void SavesUiOpen()
 		OpenImpl(nullptr);
 	}
 	__except (ExcFilter(GetExceptionInformation(), "open")) {
+	}
+}
+
+void SavesUiLoadSave(const std::string &vfsPath)
+{
+	__try {
+		LoadSaveImpl(vfsPath);
+	}
+	__except (ExcFilter(GetExceptionInformation(), "load save")) {
 	}
 }
 
@@ -1525,17 +1791,16 @@ void OpenSaveImpl(void *dlg)
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s = State();
+	g_s.session = ++g_sessions;
 	g_s.open = true;
 	g_s.mode = 1;
 	g_s.dlg = dlg;
 	g_s.dlgGlobal = addr::kSaveDlg;
-	g_s.saveKind = kind;
 	g_s.tab = kind == kSaveAdventure ? 1 : kind == kSaveConquest ? 2 : kind == kSaveReplay ? 3 : (MpSaveInMultiplayer() ? 4 : 0);
 	SaveLibCleanOrphans(SaveLibActiveProfile());
 	g_s.recs = SaveLibScan();
 	g_s.gameNames = SaveLibLoadGameNames(SaveLibActiveProfile());
 	g_s.nameText.clear();
-	g_s.defaultName = g_s.nameText;
 	g_s.focus = kFocusName;
 	EditSelectAll(g_s.nameText, g_s.edit);
 	g_s.activeProfile = ModsMountedProfile().name;
@@ -1608,6 +1873,7 @@ void OpenImpl(void *dlg)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s = State();
+	g_s.session = ++g_sessions;
 	g_s.open = true;
 	g_s.dlg = dlg;
 	g_s.dlgGlobal = addr::kLoadDlg;
@@ -1644,6 +1910,8 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 			const POINT at = {st.mouseX, st.mouseY};
 			ListMove(st.list, st.listGeom, at);
 			ListMove(st.modList, st.modGeom, at);
+			ScrollTo to;
+			if (ScrollbarMouse(st.paneDrag, st.hits, msg, wp, at, to)) st.detailScroll.Apply(st.panes, to);
 		}
 		if (st.edit.dragging && st.focus != kFocusNone) {
 			FieldGeom geom;
@@ -1658,6 +1926,13 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		st.tabAction = -1;
 		const POINT pt = {st.mouseX, st.mouseY};
 		if (!st.confirm && (ListDown(st.modList, st.modGeom, pt) || ListDown(st.list, st.listGeom, pt))) break;
+		if (!st.confirm) {
+			ScrollTo to;
+			if (ScrollbarMouse(st.paneDrag, st.hits, msg, wp, pt, to)) {
+				st.detailScroll.Apply(st.panes, to);
+				break;
+			}
+		}
 		bool hitSomething = false;
 		for (auto it = st.hits.rbegin(); it != st.hits.rend(); ++it) {
 			if (!PtInRect(&it->r, pt)) continue;
@@ -1685,6 +1960,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		st.mouseDown = false;
 		ListUp(st.list);
 		ListUp(st.modList);
+		st.paneDrag = ScrollDrag();
 		st.edit.dragging = false;
 		break;
 	case WM_RBUTTONDOWN:
@@ -1694,7 +1970,8 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MBUTTONUP:
 		break;
 	case WM_MOUSEWHEEL:
-		if (!st.confirm && !ListWheel(st.modList, st.modGeom, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) {
+		if (!st.confirm && !st.detailScroll.Wheel(st.panes, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp)) &&
+			!ListWheel(st.modList, st.modGeom, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) {
 			st.list.scroll -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 60;
 			st.list.scroll = std::max(0, std::min(st.list.scroll, st.listGeom.maxScroll));
 		}
@@ -1779,6 +2056,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		lock.lock();
 		st.busy = false;
 		st.recs = SaveLibScan();
+		st.savesGen++;
 		FixSelection(st);
 		UpdatePlayers(st);
 		ScrollToSelection(st);
@@ -1804,10 +2082,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		st.pendingOnlineRoom.clear();
 		lock.unlock();
 		LogI("saves", "\"%s\" is online: leaving the game to open a room with it", path.c_str());
-		if (DialogAlive(dlg, global)) {
-			*reinterpret_cast<int *>(static_cast<char *>(dlg) + 0x80) = 0;
-			reinterpret_cast<Close_t>((*reinterpret_cast<void ***>(dlg))[0x6c / 4])(dlg, nullptr, 0);
-		}
+		if (DialogAlive(dlg, global)) CloseDialogDone(dlg);
 		MpUiHostSaveAfterGame(path);
 		typedef void(__cdecl * RequestQuitToMenu_t)();
 		reinterpret_cast<RequestQuitToMenu_t>(addr::kRequestQuitToMenu)();
@@ -1822,10 +2097,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		lock.unlock();
 		if (!copy.vfsPath.empty()) {
 			ExecuteLoad(copy);
-			if (DialogAlive(dlg, global)) {
-				*reinterpret_cast<int *>(static_cast<char *>(dlg) + 0x80) = 0;
-				reinterpret_cast<Close_t>((*reinterpret_cast<void ***>(dlg))[0x6c / 4])(dlg, nullptr, 0);
-			}
+			if (DialogAlive(dlg, global)) CloseDialogDone(dlg);
 		}
 		return true;
 	}
@@ -1840,21 +2112,49 @@ void DrawImpl(uint32_t *buf, int w, int h)
 		if (!g_s.open) return;
 		st = g_s;
 	}
+	const DWORD checksTick = st.modChecksTick;
 	PanelRender r(g_canvas, buf, w, h);
-	if (!r.Begin(kDesignW, kDesignH)) return;
+	// Over the menus the screen fills the screen; over a running game, and to save, it stays a window so the game shows around it.
+	const bool full = !InGame() && st.mode == 0;
+	if (full) {
+		const ScreenView view = ScreenViewFor(w, h);
+		if (!BeginFullScreen(r, view)) return;
+		st.lay = LayoutFor(true, view.w, view.h);
+	}
+	else {
+		if (!BeginWindow(r, kDesignW, kDesignH)) return;
+		st.lay = LayoutFor(false, kDesignW, kDesignH);
+	}
 	r.Focus(st.tabAction, st.tabArg);
 	r.Press(st.hits, st.mouseDown, POINT{st.mouseX, st.mouseY});
 	st.modGeom = ListGeom();
+	const bool reveal = st.revealSelection;
+	if (reveal) ScrollToSelection(st);
 	PaintPanel(r.p, st);
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_s.open) return;
 	g_s.hits = std::move(r.hits);
+	g_s.panes = std::move(r.panes);
+	if (reveal && g_s.revealSelection) {
+		g_s.revealSelection = false;
+		g_s.list.scroll = st.list.scroll;
+	}
+	if (g_s.detailKey != st.detailKey) {
+		g_s.detailKey = st.detailKey;
+		g_s.detailScroll.Reset();
+	}
 	g_s.rowPaths = std::move(st.rowPaths);
 	g_s.hdrKeys = std::move(st.hdrKeys);
 	g_s.hdrPaths = std::move(st.hdrPaths);
 	g_s.listGeom = st.listGeom;
 	g_s.modGeom = st.modGeom;
+	g_s.lay = st.lay;
+	// The frame painted on a copy: its content checks go back unless the screen reopened or dropped them meanwhile.
+	if (g_s.session == st.session && g_s.modChecksTick == checksTick) {
+		g_s.modChecks = std::move(st.modChecks);
+		g_s.modChecksTick = st.modChecksTick;
+	}
 	if (g_s.modListKey != st.modListKey) {
 		g_s.modListKey = st.modListKey;
 		g_s.modList = ListState();

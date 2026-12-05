@@ -7,8 +7,13 @@
 
 #include "MinHook.h"
 #include "hooks/hookcount.h"
+#include "core/buildid.h"
 #include "core/config.h"
+#include "game/chat.h"
 #include "game/controls.h"
+#include "game/allycolors.h"
+#include "game/randommaps.h"
+#include "game/diplomacy.h"
 #include "core/crashlog.h"
 #include "hooks/displaymode.h"
 #include "mods/lang.h"
@@ -17,6 +22,10 @@
 #include "game/civs.h"
 #include "hooks/diag.h"
 #include "game/scriptevents.h"
+#include "game/adventureresult.h"
+#include "game/i1engine.h"
+#include "game/campaigncmds.h"
+#include "game/zoomoutlines.h"
 #include "mods/modvars.h"
 #include "game/specials.h"
 #include "core/log.h"
@@ -31,8 +40,10 @@
 #include "mods/vfs.h"
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
+#include "game/credits.h"
 #include "game/greatbattles.h"
 #include "game/options.h"
+#include "net/leagueclient.h"
 #include "game/profiles.h"
 #include "hooks/dmshim.h"
 #include "hooks/audio.h"
@@ -56,11 +67,15 @@
 #include "hooks/builtinfixes.h"
 #include "hooks/xmlbuffer.h"
 #include "net/nettune.h"
+#include "hooks/movestart.h"
+#include "hooks/orderdelay.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "game/mapfog.h"
 #include "game/quickicons.h"
 #include "game/noteicons.h"
+#include "game/objectives.h"
+#include "game/respawnsites.h"
 #include "game/zoomview.h"
 #include "game/viewgrid.h"
 #include "game/healthbars.h"
@@ -68,6 +83,7 @@
 #include "game/hotreload.h"
 #include "game/cheats.h"
 #include "net/onlinesaves.h"
+#include "ui/chatui.h"
 #include "ui/savesui.h"
 
 bool LoadRealWinmm();
@@ -158,6 +174,21 @@ bool IsGameProcess()
 	return name && _wcsicmp(name + 1, L"gbr.exe") == 0;
 }
 
+// A restart without PowerShell (ModsRestartGame under Wine) starts this process while the old one is still closing:
+// wait for it, so that the log, the saves and Steam see one game at a time.
+DWORD WaitForRestartedGame()
+{
+	char pid[16] = {};
+	if (!GetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", pid, sizeof(pid))) return 0;
+	SetEnvironmentVariableA("IMPERIVM_RESTART_WAIT", nullptr);
+	HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, strtoul(pid, nullptr, 10));
+	if (!old) return 0;
+	const DWORD start = GetTickCount();
+	WaitForSingleObject(old, 15000);
+	CloseHandle(old);
+	return GetTickCount() - start;
+}
+
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
@@ -165,8 +196,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(inst);
 		bool game = IsGameProcess();
+		const DWORD restartWait = game ? WaitForRestartedGame() : 0;
 		if (game) {
 			LogInit();
+			if (restartWait) LogI("boot", "restart: waited %lu ms for the previous game to close", restartWait);
 		}
 		if (!LoadRealWinmm()) {
 			return FALSE;
@@ -190,14 +223,19 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		}
 		HookBatchBegin();
 		InstallRenderHooks();
-		InstallDisplayModeHooks();
+		InstallDisplayModeHooks(knownExe);
 		InstallTweaks(knownExe);
+		// Before the updater can move this DLL aside: the build this game announces is the one it loaded.
+		BuildPin();
 		InstallUpdater();
 		OverlayInstall(knownExe);
 		InstallLanguage(knownExe);
 		ScriptErrorsInit(knownExe);
 		InstallScriptApi(knownExe);
 		InstallScriptEvents(knownExe);
+		InstallAdventureResult(knownExe);
+		InstallI1Engine(knownExe);
+		InstallCampaignCommands(knownExe);
 			InstallModVars(knownExe);
 			InstallSpecials(knownExe);
 		InstallCivs(knownExe);
@@ -225,12 +263,18 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallPackRules(knownExe);
 		InstallRejoin(knownExe);
 		InstallNetTune(knownExe);
+		InstallOrderDelay(knownExe);
+		InstallMoveStart(knownExe);
 		InstallSpectator(knownExe);
-		InstallCheats(knownExe);
+		InstallChat(knownExe);
+		ChatUiInstall();
 		InstallZoomFog(knownExe);
 		InstallQuickIcons(knownExe);
 		InstallNoteIcons(knownExe);
+		InstallObjectives(knownExe);
 		InstallZoomView(knownExe);
+		InstallZoomOutlines(knownExe);
+		InstallRespawnSites(knownExe);
 		InstallViewGrid(knownExe);
 		InstallHealthBars(knownExe);
 		InstallLoadCurtain(knownExe);
@@ -243,11 +287,16 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		StartSteamOnline();
 		StartDiscordPresence();
 		InstallOptionsHooks(knownExe);
+		OptionsSetSpeedFixedQuery(&LeagueMatchDropRules);
+		LeagueMapSetContentSource(&RandomMapTypesOfContent);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);
 		InstallProfileHooks(knownExe);
 		InstallGreatBattlesHooks(knownExe);
+		InstallCreditsHooks(knownExe);
 		InstallControls(knownExe);
+		InstallDiplomacy(knownExe);
+		InstallAllyColors(knownExe);
 		InstallModernAudio(knownExe);
 		InstallSoundLevels(knownExe);
 		HookBatchEnd();

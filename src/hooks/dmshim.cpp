@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "miniaudio.h"
-#include "MinHook.h"
 #include "core/config.h"
+#include "core/playeralert.h"
 #include "hooks/dmshim.h"
 #include "core/log.h"
 #include "hooks/gamefiles.h"
@@ -30,7 +30,8 @@ const DWORD kSegfSecondary = 0x80;
 const DWORD kSegEnd = 1;
 
 ma_engine g_engine;
-bool g_engineReady = false;
+// Set once, under g_deviceMx, when the engine is up; the playback calls and the interface tones read it without that lock.
+std::atomic<bool> g_engineReady{false};
 // The engine plays through a device of the mod's own, so the output can change without rebuilding the sounds.
 ma_context g_context;
 ma_device g_device;
@@ -156,7 +157,16 @@ HRESULT __stdcall SegGetLength(FakeSegment *self, LONG *mt) { *mt = static_cast<
 HRESULT __stdcall SegSetRepeats(FakeSegment *self, DWORD n) { self->repeats = n; return S_OK; }
 HRESULT __stdcall SegGetStartPoint(FakeSegment *, LONG *mt) { *mt = 0; return S_OK; }
 HRESULT __stdcall SegDownload(FakeSegment *, IUnknown *) { return S_OK; }
-HRESULT __stdcall SegUnload(FakeSegment *, IUnknown *) { return S_OK; }
+// DirectMusic falls silent once a segment's waves are unloaded. The game's StopChannel stops only a channel's first segment and unloads
+// the others, which kept the ambient sounds of a match playing to their end in the main menu.
+HRESULT __stdcall SegUnload(FakeSegment *self, IUnknown *)
+{
+	std::lock_guard<std::recursive_mutex> lock(g_mx);
+	for (FakeState *s : g_active) {
+		if (s->seg == self) StopVoice(s->voice);
+	}
+	return S_OK;
+}
 
 void **g_vtState = nullptr;
 
@@ -710,15 +720,20 @@ struct UiTone {
 	ma_audio_buffer buf;
 	ma_sound snd;
 	bool ready = false;
+	// Its loudness before the alerts' volume.
+	float volume = 1.0f;
 };
-UiTone g_uiTones[4];
+constexpr int kUiTones = 9;
+// The Roman horn that calls the player (core/playeralert.h); the tones before it are short synthesized beeps.
+constexpr int kUiHorn = 8;
+UiTone g_uiTones[kUiTones];
 std::mutex g_uiMx;
 
 }
 
 void UiSoundPlay(int kind)
 {
-	if (kind < 0 || kind > 3 || !GetConfig().onlineAlerts) return;
+	if (kind < 0 || kind >= kUiTones || !GetConfig().onlineAlerts) return;
 	std::lock_guard<std::mutex> lock(g_uiMx);
 	if (!g_engineReady) return;
 	UiTone &t = g_uiTones[kind];
@@ -728,34 +743,52 @@ void UiSoundPlay(int kind)
 			int notes;
 			float noteSecs;
 			float volume;
-		} kSpec[4] = {{{988.0f, 0, 0, 0}, 1, 0.10f, 0.45f}, {{784.0f, 1047.0f, 1319.0f, 0}, 3, 0.09f, 0.5f}, {{740.0f, 0, 0, 0}, 1, 0.10f, 0.4f},
+		} kSpec[kUiHorn] = {{{988.0f, 0, 0, 0}, 1, 0.10f, 0.45f}, {{784.0f, 1047.0f, 1319.0f, 0}, 3, 0.09f, 0.5f}, {{740.0f, 0, 0, 0}, 1, 0.10f, 0.4f},
 			// A patron joins: a short fanfare, G C E G.
-			{{784.0f, 1047.0f, 1319.0f, 1568.0f}, 4, 0.12f, 0.55f}};
-		const auto &s = kSpec[kind];
+			{{784.0f, 1047.0f, 1319.0f, 1568.0f}, 4, 0.12f, 0.55f},
+			// A ranked game won (C E G) or lost (G E flat), a new rank (C G C E, slower) and a rank lost (D A, low).
+			{{523.0f, 659.0f, 784.0f, 0}, 3, 0.11f, 0.5f}, {{392.0f, 311.0f, 0, 0}, 2, 0.16f, 0.4f}, {{523.0f, 784.0f, 1047.0f, 1319.0f}, 4, 0.14f, 0.55f},
+			{{294.0f, 220.0f, 0, 0}, 2, 0.22f, 0.45f}};
 		const ma_uint32 rate = ma_engine_get_sample_rate(&g_engine);
-		const ma_uint32 step = static_cast<ma_uint32>(rate * s.noteSecs), tail = static_cast<ma_uint32>(rate * 0.14f);
-		const ma_uint32 total = step * (s.notes - 1) + step + tail;
-		std::vector<float> data(static_cast<size_t>(total) * 2, 0.0f);
-		const float twoPi = 6.2831853f;
-		for (int n = 0; n < s.notes; n++) {
-			for (ma_uint32 j = 0; j < step + tail && n * step + j < total; j++) {
-				const float sec = j / static_cast<float>(rate);
-				const float attack = j < rate / 250 ? j / (rate / 250.0f) : 1.0f;
-				const float env = attack * expf(-sec * 16.0f);
-				const float v = (sinf(twoPi * s.freq[n] * sec) + 0.3f * sinf(2 * twoPi * s.freq[n] * sec)) * env * 0.4f;
-				data[static_cast<size_t>(n * step + j) * 2] += v;
-				data[static_cast<size_t>(n * step + j) * 2 + 1] += v;
+		std::vector<float> data;
+		ma_uint32 total = 0;
+		float volume = 0.8f;
+		if (kind == kUiHorn) {
+			const std::vector<float> horn = PlayerAlertCornu(rate);
+			total = static_cast<ma_uint32>(horn.size());
+			data.resize(horn.size() * 2);
+			for (size_t i = 0; i < horn.size(); i++) data[i * 2] = data[i * 2 + 1] = horn[i];
+		}
+		else {
+			const auto &s = kSpec[kind];
+			volume = s.volume;
+			const ma_uint32 step = static_cast<ma_uint32>(rate * s.noteSecs), tail = static_cast<ma_uint32>(rate * 0.14f);
+			total = step * (s.notes - 1) + step + tail;
+			data.assign(static_cast<size_t>(total) * 2, 0.0f);
+			const float twoPi = 6.2831853f;
+			for (int n = 0; n < s.notes; n++) {
+				for (ma_uint32 j = 0; j < step + tail && n * step + j < total; j++) {
+					const float sec = j / static_cast<float>(rate);
+					const float attack = j < rate / 250 ? j / (rate / 250.0f) : 1.0f;
+					const float env = attack * expf(-sec * 16.0f);
+					const float v = (sinf(twoPi * s.freq[n] * sec) + 0.3f * sinf(2 * twoPi * s.freq[n] * sec)) * env * 0.4f;
+					data[static_cast<size_t>(n * step + j) * 2] += v;
+					data[static_cast<size_t>(n * step + j) * 2 + 1] += v;
+				}
 			}
 		}
+		if (!total) return;
 		ma_audio_buffer_config cfg = ma_audio_buffer_config_init(ma_format_f32, 2, total, data.data(), nullptr);
 		if (ma_audio_buffer_init_copy(&cfg, &t.buf) != MA_SUCCESS) return;
 		if (ma_sound_init_from_data_source(&g_engine, &t.buf, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &t.snd) != MA_SUCCESS) {
 			ma_audio_buffer_uninit(&t.buf);
 			return;
 		}
-		ma_sound_set_volume(&t.snd, s.volume);
+		t.volume = volume;
 		t.ready = true;
 	}
+	// The alerts' own volume (Options, Sound), heard at once while its slider is dragged.
+	ma_sound_set_volume(&t.snd, t.volume * GetConfig().alertVolume / 100.0f);
 	ma_sound_stop(&t.snd);
 	ma_sound_seek_to_pcm_frame(&t.snd, 0);
 	ma_sound_start(&t.snd);

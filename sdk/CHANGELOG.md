@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **`.pak` files in a ruleset are switched in place**: the paks of `rulesets\<id>\packs\` and `local\` are mounted and taken out of the engine's list of file systems by the DLL when the ruleset changes (right below the loose layers, so a ruleset's pak beats the game's and every other package's, and a loose file beats a pak member). What counts for the switch is what is inside the pak, member by member, like loose files: one member of a kind that keeps the restart (a civilization, a cursor, a splash screen...) keeps it for the whole ruleset, and the dialog names it. New tool `make-pak.js` (a folder into a game `.pak`), new `packed` ruleset in the clash example, and `validate-mod.js` checks the members of a ruleset's pak. See [Rulesets](rulesets.md#switching-without-a-restart).

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <iterator>
 
+#include "ui/fullscreen.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -70,12 +71,16 @@ COLORREF LineColor(COLORREF c)
 	return RGB(std::min(255, GetRValue(c) + lift), std::min(255, GetGValue(c) + lift), std::min(255, GetBValue(c) + lift));
 }
 
+constexpr size_t kMaxListedPlayers = 8;
+
 std::vector<const StatsPlayerInfo *> ListedPlayers(const View &v)
 {
 	std::vector<const StatsPlayerInfo *> players;
 	if (!v.statsData) return players;
 	for (const StatsPlayerInfo &info : v.statsData->players) {
 		if (v.statsPlayers.empty() || std::find(v.statsPlayers.begin(), v.statsPlayers.end(), info.index) != v.statsPlayers.end()) players.push_back(&info);
+		// The rail and the table hold the 8 players of a match, as many as the game's own statistics list.
+		if (players.size() == kMaxListedPlayers) break;
 	}
 	return players;
 }
@@ -88,11 +93,9 @@ bool Shown(const View &v, const StatsPlayerInfo &info)
 void Chip(Painter &p, int x, int y, int w, int h, const std::string &label, bool active, int action, int arg, const View &v)
 {
 	const bool hot = !active && p.Hover(x, y, w, h, v.mouseX, v.mouseY);
-	if (active) p.FillV(x, y, w, h, RGB(124, 88, 34), RGB(84, 56, 20));
-	else p.Fill(x, y, w, h, hot ? pal::fieldHover : pal::well);
-	p.Frame(x, y, w, h, active ? kGold : hot ? pal::edgeHot : pal::edge);
+	p.WellSegment(x, y, w, h, active, hot);
 	p.Font(3);
-	p.Text(x + 4, y, w - 8, h, label, active ? pal::goldLight : kText, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	p.Text(x + 4, y, w - 8, h, label, active || hot ? pal::text : pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	if (!active) p.AddHit(x, y, w, h, action, arg);
 }
 
@@ -103,64 +106,22 @@ void PaintRail(Painter &p, const View &v, const std::vector<const StatsPlayerInf
 		Chip(p, kPad + (i % 2) * (chipW + 6), 92 + (i / 2) * 34, chipW, 28, kGroupLabels[i], v.stats.group == i, kActGroup, i, v);
 	}
 	constexpr int kListY = 166, kRowH = 42;
-	PaintCard(p, kPad, kListY, kRailW, std::max(1, static_cast<int>(players.size())) * kRowH + 4);
+	PaintGlassCard(p, kPad, kListY, kRailW, std::max(1, static_cast<int>(players.size())) * kRowH + 4);
 	int y = kListY + 2;
 	for (const StatsPlayerInfo *info : players) {
 		const bool hidden = (v.stats.hidden >> info->index & 1) != 0, inGroup = InGroup(*info, v.stats.group), on = !hidden && inGroup;
 		const bool hot = inGroup && p.Hover(kPad, y, kRailW, kRowH, v.mouseX, v.mouseY);
-		if (hot) p.Fill(kPad + 1, y, kRailW - 2, kRowH, RGB(44, 34, 24));
+		if (hot) p.Fill(kPad + 1, y, kRailW - 2, kRowH, pal::selected);
 		const COLORREF color = ColorOf(*info);
 		if (on) p.Fill(kPad + 12, y + 13, 16, 16, color);
-		else p.Fill(kPad + 12, y + 13, 16, 16, pal::well);
-		p.Frame(kPad + 12, y + 13, 16, 16, on ? RGB(10, 8, 6) : color);
+		else p.Fill(kPad + 12, y + 13, 16, 16, pal::bg);
+		p.Frame(kPad + 12, y + 13, 16, 16, on ? pal::bg : color);
 		p.Font(0);
-		p.Text(kPad + 36, y, kRailW - 44, kRowH, info->name, !on ? kDim : info->local ? pal::goldLight : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, kPad + 36, y, kRailW - 44, kRowH, info->name, !on ? pal::textDim : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (inGroup) p.AddHit(kPad, y, kRailW, kRowH, kActPlayer, info->index);
 		y += kRowH;
 	}
 }
-
-// Antialiased, which GDI lines are not: the canvas is a DIB and each pixel near the line takes its share of the colour.
-struct Surface {
-	uint32_t *bits = nullptr;
-	int w = 0, h = 0, stride = 0;
-	bool Open(HDC dc)
-	{
-		GdiFlush();
-		DIBSECTION section = {};
-		if (GetObject(GetCurrentObject(dc, OBJ_BITMAP), sizeof(section), &section) != sizeof(section) || !section.dsBm.bmBits) return false;
-		w = section.dsBm.bmWidth;
-		h = section.dsBm.bmHeight;
-		stride = section.dsBm.bmWidthBytes / 4;
-		// Every Canvas is top-down; GetObject reports a positive height for those too, so it cannot say.
-		bits = static_cast<uint32_t *>(section.dsBm.bmBits);
-		return true;
-	}
-	void Blend(int x, int y, COLORREF c, float a)
-	{
-		if (x < 0 || y < 0 || x >= w || y >= h) return;
-		uint32_t &px = bits[static_cast<ptrdiff_t>(y) * stride + x];
-		const int k = static_cast<int>(a * 255);
-		const int b = px & 255, g = px >> 8 & 255, r = px >> 16 & 255;
-		px = (px & 0xff000000u) | ((r + (GetRValue(c) - r) * k / 255) << 16) | ((g + (GetGValue(c) - g) * k / 255) << 8) | (b + (GetBValue(c) - b) * k / 255);
-	}
-	void Segment(float x0, float y0, float x1, float y1, float width, COLORREF c)
-	{
-		const float half = width / 2, reach = half + 1;
-		const int left = static_cast<int>(std::floor(std::min(x0, x1) - reach)), right = static_cast<int>(std::ceil(std::max(x0, x1) + reach));
-		const int top = static_cast<int>(std::floor(std::min(y0, y1) - reach)), bottom = static_cast<int>(std::ceil(std::max(y0, y1) + reach));
-		const float dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
-		for (int y = top; y <= bottom; y++) {
-			for (int x = left; x <= right; x++) {
-				const float px = x + 0.5f - x0, py = y + 0.5f - y0;
-				const float t = length2 > 0 ? std::max(0.0f, std::min(1.0f, (px * dx + py * dy) / length2)) : 0.0f;
-				const float ex = px - t * dx, ey = py - t * dy;
-				const float cover = half + 0.5f - std::sqrt(ex * ex + ey * ey);
-				if (cover > 0) Blend(x, y, c, std::min(1.0f, cover));
-			}
-		}
-	}
-};
 
 StatsWindow ChartLimits(const View &v)
 {
@@ -197,7 +158,7 @@ int ValueAt(const std::vector<StatsPoint> &points, uint32_t ms, bool &found)
 
 void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, int top, int bottom)
 {
-	PaintCard(p, kMainX, top, kMainW, bottom - top);
+	PaintGlassCard(p, kMainX, top, kMainW, bottom - top);
 	// A strip above the plot for its notes, so that no line ever runs under them.
 	constexpr int kNotesH = 24;
 	const int plotX = kMainX + 62, plotW = kMainW - 62 - 18, plotY = top + 12 + kNotesH, plotH = bottom - plotY - 32, notesY = top + 7;
@@ -217,7 +178,7 @@ void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, in
 	}
 	if (series.empty() || mostPoints < 2) {
 		p.Font(0);
-		p.Text(plotX, plotY, plotW, plotH, series.empty() ? "No player matches the filters." : "Not enough history to draw yet.", kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.Text(plotX, plotY, plotW, plotH, series.empty() ? "No player matches the filters." : "Not enough history to draw yet.", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		return;
 	}
 	const StatsAxis axis = StatsNiceAxis(maximum);
@@ -225,17 +186,17 @@ void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, in
 	p.Font(3);
 	for (int value = 0; value <= axis.top; value += axis.step) {
 		const int y = plotY + plotH - static_cast<int>(static_cast<int64_t>(plotH) * value / axis.top);
-		p.Fill(plotX, y, plotW, 1, value == 0 ? pal::line : RGB(48, 37, 23));
-		p.Text(kMainX + 6, y - 10, 50, 20, StatsFormatShort(value), kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.Fill(plotX, y, plotW, 1, value == 0 ? pal::lineStrong : pal::hairline);
+		p.Text(kMainX + 6, y - 10, 50, 20, StatsFormatShort(value), pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	}
 	constexpr int kTimeLabels = 5;
 	for (int i = 0; i <= kTimeLabels; i++) {
 		const int x = plotX + plotW * i / kTimeLabels;
 		const uint32_t ms = from + static_cast<uint32_t>(static_cast<uint64_t>(length) * i / kTimeLabels);
-		p.Fill(x, plotY + plotH, 1, 5, pal::line);
+		p.Fill(x, plotY + plotH, 1, 5, pal::lineStrong);
 		const UINT align = i == 0 ? DT_LEFT : i == kTimeLabels ? DT_RIGHT : DT_CENTER;
 		const int labelX = i == 0 ? x : i == kTimeLabels ? x - 70 : x - 35;
-		p.Text(labelX, plotY + plotH + 6, 70, 20, StatsFormatTime(ms), kDim, align | DT_VCENTER | DT_SINGLELINE);
+		p.Text(labelX, plotY + plotH + 6, 70, 20, StatsFormatTime(ms), pal::textDim, align | DT_VCENTER | DT_SINGLELINE);
 	}
 
 	const auto xOf = [&](uint32_t ms) { return plotX + static_cast<float>(ms - from) * plotW / length; };
@@ -266,16 +227,16 @@ void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, in
 			if (mark.ms < from || mark.ms > window.to) continue;
 			anyMark = true;
 			const int x = static_cast<int>(xOf(mark.ms)), y = static_cast<int>(yOf(mark.value));
-			p.Diamond(x, y, 7, RGB(14, 10, 7));
+			p.Diamond(x, y, 7, pal::bg);
 			p.Diamond(x, y, 5, LineColor(s.color));
 		}
 	}
 	p.Font(3);
 	if (anyMark) {
-		p.Diamond(plotX + plotW - 90, notesY + 10, 5, pal::goldLight);
-		p.Text(plotX + plotW - 80, notesY, 80, 20, "Eliminated", kDim);
+		p.Diamond(plotX + plotW - 90, notesY + 10, 5, pal::text);
+		p.Text(plotX + plotW - 80, notesY, 80, 20, "Eliminated", pal::textDim);
 	}
-	p.Text(plotX, notesY, plotW - 110, 20, "Drag over the chart to zoom in", kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	p.Text(plotX, notesY, plotW - 110, 20, "Drag over the chart to zoom in", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.AddHit(plotX, plotY, plotW, plotH, kActChartArea, 0);
 
 	const int mouseX = static_cast<int>((v.mouseX - p.ox) / p.s), mouseY = static_cast<int>((v.mouseY - p.oy) / p.s);
@@ -285,16 +246,16 @@ void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, in
 		if (direct) {
 			surface.Open(p.dc);
 			for (int y = p.S(plotY); y < p.S(plotY + plotH); y++) {
-				for (int x = p.S(bandLeft); x < p.S(bandRight); x++) surface.Blend(x, y, kGold, 0.22f);
+				for (int x = p.S(bandLeft); x < p.S(bandRight); x++) surface.Blend(x, y, pal::redText, 0.22f);
 			}
 		}
-		p.Fill(bandLeft, plotY, 1, plotH, kGold);
-		p.Fill(bandRight, plotY, 1, plotH, kGold);
+		p.Fill(bandLeft, plotY, 1, plotH, pal::redText);
+		p.Fill(bandRight, plotY, 1, plotH, pal::redText);
 		return;
 	}
 	if (mouseX < plotX || mouseX > plotX + plotW || mouseY < plotY || mouseY > plotY + plotH) return;
 	const uint32_t at = from + static_cast<uint32_t>(static_cast<uint64_t>(length) * (mouseX - plotX) / plotW);
-	p.Fill(mouseX, plotY, 1, plotH, RGB(150, 122, 70));
+	p.Fill(mouseX, plotY, 1, plotH, pal::redText);
 
 	struct Line {
 		const Series *series;
@@ -311,15 +272,15 @@ void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, in
 	const int tipH = 30 + static_cast<int>(lines.size()) * kTipRow + 6;
 	const int tipX = mouseX + 14 + kTipW > plotX + plotW ? mouseX - 14 - kTipW : mouseX + 14;
 	const int tipY = std::max(92, std::min(mouseY - tipH / 2, plotY + plotH - tipH));
-	p.Fill(tipX, tipY, kTipW, tipH, pal::dialog);
-	p.Frame(tipX, tipY, kTipW, tipH, kGold);
+	p.Fill(tipX, tipY, kTipW, tipH, pal::panel);
+	p.Frame(tipX, tipY, kTipW, tipH, pal::lineStrong);
 	p.Font(3);
-	p.Text(tipX + 10, tipY + 5, kTipW - 20, 20, StatsFormatTime(at), pal::goldLight);
+	p.Text(tipX + 10, tipY + 5, kTipW - 20, 20, StatsFormatTime(at), pal::text);
 	int rowY = tipY + 28;
 	for (const Line &line : lines) {
 		p.Fill(tipX + 10, rowY + 4, 11, 11, line.series->color);
-		p.Text(tipX + 27, rowY, kTipW - 27 - 66, kTipRow, line.series->name, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Text(tipX + kTipW - 64, rowY, 54, kTipRow, StatsFormatShort(line.value), pal::goldLight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		TextAsIs(p, tipX + 27, rowY, kTipW - 27 - 66, kTipRow, line.series->name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(tipX + kTipW - 64, rowY, 54, kTipRow, StatsFormatShort(line.value), pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		rowY += kTipRow;
 	}
 }
@@ -368,7 +329,7 @@ void PaintBoard(Painter &p, const View &v, std::vector<BoardRow> rows, bool mark
 		return v.stats.sortAscending ? a.values[selected] < b.values[selected] : a.values[selected] > b.values[selected];
 	});
 	const int tableH = kHeadH + std::max(1, static_cast<int>(rows.size())) * kRowH + 4;
-	PaintCard(p, kMainX, top, kMainW, tableH);
+	PaintGlassCard(p, kMainX, top, kMainW, tableH);
 	const int colX = kMainX + kPadIn + kNameW, colW = (kMainW - kPadIn * 2 - kNameW - kColGap * 3) / 4;
 	int best[4] = {}, lowest[4] = {};
 	for (int c = 0; c < 4 && !rows.empty(); c++) lowest[c] = rows.front().values[c];
@@ -388,42 +349,42 @@ void PaintBoard(Painter &p, const View &v, std::vector<BoardRow> rows, bool mark
 	for (int c = 0; c < 4; c++) {
 		const int x = colX + c * (colW + kColGap);
 		const bool on = c == selected, hot = !on && p.Hover(x - 6, top, colW + 12, kHeadH, v.mouseX, v.mouseY);
-		if (on) p.FillV(x - 6, top + 1, colW + 12, tableH - 2, RGB(62, 46, 24), RGB(36, 28, 18));
-		else if (hot) p.Fill(x - 6, top + 1, colW + 12, kHeadH - 2, RGB(44, 34, 24));
+		if (on) p.Fill(x - 6, top + 1, colW + 12, tableH - 2, pal::raised);
+		else if (hot) p.Fill(x - 6, top + 1, colW + 12, kHeadH - 2, pal::selected);
 		p.Font(4);
-		p.Text(x, top + 7, colW - 14, 20, category.metrics[c].label, on || hot ? pal::goldLight : kGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(x, top + 7, colW - 14, 20, category.metrics[c].label, on || hot ? pal::text : pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (on) {
-			if (v.stats.sortAscending) p.ArrowUp(x + colW - 11, top + 13, 9, 7, pal::goldLight);
-			else p.ArrowDown(x + colW - 11, top + 13, 9, 7, pal::goldLight);
+			if (v.stats.sortAscending) p.ArrowUp(x + colW - 11, top + 13, 9, 7, pal::text);
+			else p.ArrowDown(x + colW - 11, top + 13, 9, 7, pal::text);
 		}
 		p.AddHit(x - 6, top, colW + 12, kHeadH, kActMetric, c);
 	}
 	int y = top + kHeadH;
 	if (rows.empty()) {
 		p.Font(0);
-		p.Text(kMainX + kPadIn, y, kMainW - kPadIn * 2, kRowH, "No player matches the filters.", kDim);
+		p.Text(kMainX + kPadIn, y, kMainW - kPadIn * 2, kRowH, "No player matches the filters.", pal::textDim);
 	}
 	std::vector<Series> series;
 	for (const BoardRow &row : rows) {
-		p.Fill(kMainX + 14, y, kMainW - 28, 1, RGB(48, 37, 23));
+		p.Fill(kMainX + 14, y, kMainW - 28, 1, pal::hairline);
 		// The highlight of the selected column is as light as the line, which would vanish on it.
-		p.Fill(colX + selected * (colW + kColGap) - 6, y, colW + 12, 1, RGB(104, 80, 44));
+		p.Fill(colX + selected * (colW + kColGap) - 6, y, colW + 12, 1, pal::red);
 		p.Fill(kMainX + kPadIn, y + 8, 14, 14, row.color);
-		p.Frame(kMainX + kPadIn, y + 8, 14, 14, RGB(10, 8, 6));
+		p.Frame(kMainX + kPadIn, y + 8, 14, 14, pal::bg);
 		p.Font(3);
-		p.Text(kMainX + kPadIn + 20, y, kNameW - 26, kRowH, row.name, row.out ? kDim : row.mine ? pal::goldLight : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		TextAsIs(p, kMainX + kPadIn + 20, y, kNameW - 26, kRowH, row.name, row.out ? pal::textDim : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		for (int c = 0; c < 4; c++) {
 			const int x = colX + c * (colW + kColGap), percent = best[c] > 0 ? row.values[c] * 100 / best[c] : 0;
 			const bool leader = leads(row, c);
 			if (leader) {
-				p.FillV(x - 6, y + 1, colW + 12, kRowH - 2, RGB(112, 80, 28), RGB(70, 50, 20));
-				p.Frame(x - 6, y + 1, colW + 12, kRowH - 2, kGold);
+				p.Fill(x - 6, y + 1, colW + 12, kRowH - 2, pal::selected);
+				p.Frame(x - 6, y + 1, colW + 12, kRowH - 2, pal::redText);
 			}
 			p.Font(leader ? 1 : 3);
-			p.Text(x, y + 2, colW, 18, StatsFormatShort(row.values[c]), leader ? RGB(255, 240, 190) : kText);
-			p.Fill(x, y + 21, colW, 4, leader ? RGB(40, 28, 10) : pal::well);
+			p.Text(x, y + 2, colW, 18, StatsFormatShort(row.values[c]), pal::text);
+			p.Fill(x, y + 21, colW, 4, leader ? pal::raised : pal::bg);
 			const int filled = colW * std::max(0, std::min(100, percent)) / 100;
-			if (filled > 0) p.FillH(x, y + 21, filled, 4, pal::bronze, leader ? pal::goldLight : kGold);
+			if (filled > 0) p.Fill(x, y + 21, filled, 4, leader ? pal::redText : pal::red);
 		}
 		y += kRowH;
 
@@ -498,14 +459,14 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 	const std::vector<StatsPlayerInfo> shown = ShownPlayers(v, players);
 
 	constexpr int kBannerH = 58;
-	PaintCard(p, kMainX, top, kMainW, kBannerH);
+	PaintGlassCard(p, kMainX, top, kMainW, kBannerH);
 	const int winner = StatsWinningTeam(history, all);
 	std::string title = Tr("No winner yet");
 	for (const StatsTeam &team : StatsTeams(all)) {
 		if (team.id == winner) title = Tr("Winner: ") + TeamName(team);
 	}
 	p.Font(2);
-	p.Text(kMainX + 16, top, kMainW - 32, kBannerH, title, winner >= 0 ? pal::goldLight : kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	TextAsIs(p, kMainX + 16, top, kMainW - 32, kBannerH, title, winner >= 0 ? pal::text : pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 	static const struct {
 		const char *label;
@@ -515,25 +476,25 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 	const int awardW = (kMainW - kAwardGap * 2) / 3;
 	for (int i = 0; i < 6; i++) {
 		const int x = kMainX + (i % 3) * (awardW + kAwardGap), y = top + kBannerH + kAwardGap + (i / 3) * (kAwardH + kAwardGap);
-		PaintCard(p, x, y, awardW, kAwardH);
+		PaintGlassCard(p, x, y, awardW, kAwardH);
 		p.Font(4);
-		p.Text(x + 12, y + 7, awardW - 24, 18, kAwards[i].label, kGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(x + 12, y + 7, awardW - 24, 18, kAwards[i].label, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		const int best = StatsBestPlayer(history, shown, kAwards[i].metric);
 		for (const StatsPlayerInfo &info : shown) {
 			if (info.index != best) continue;
 			p.Fill(x + 12, y + 37, 13, 13, ColorOf(info));
 			p.Font(3);
-			p.Text(x + 31, y + 32, awardW - 31 - 66, 24, info.name, info.local ? pal::goldLight : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			TextAsIs(p, x + 31, y + 32, awardW - 31 - 66, 24, info.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.Font(1);
-			p.Text(x + awardW - 70, y + 32, 58, 24, StatsFormatShort(history.Samples(best).back().values[kAwards[i].metric]), pal::goldLight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			p.Text(x + awardW - 70, y + 32, 58, 24, StatsFormatShort(history.Samples(best).back().values[kAwards[i].metric]), pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
 
 	const int listY = top + kBannerH + kAwardGap + 2 * (kAwardH + kAwardGap), listH = bottom - listY, listW = (kMainW - kAwardGap) / 2;
 	constexpr int kListRow = 24, kListHead = 30;
-	PaintCard(p, kMainX, listY, listW, listH);
+	PaintGlassCard(p, kMainX, listY, listW, listH);
 	p.Font(4);
-	p.Text(kMainX + 12, listY + 7, listW - 24, 18, "Ranking", kGold);
+	p.Text(kMainX + 12, listY + 7, listW - 24, 18, "Ranking", pal::redText);
 	std::vector<StatsPlayerInfo> ranking = shown;
 	const auto score = [&](const StatsPlayerInfo &info) {
 		const std::vector<StatSample> &samples = history.Samples(info.index);
@@ -545,51 +506,70 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 		if (rowY + kListRow > listY + listH) break;
 		const bool in = StatsStillInGame(history, info.index);
 		p.Font(3);
-		p.Text(kMainX + 12, rowY, 20, kListRow, std::to_string(place++), kDim);
+		p.Text(kMainX + 12, rowY, 20, kListRow, std::to_string(place++), pal::textDim);
 		p.Fill(kMainX + 34, rowY + 6, 12, 12, ColorOf(info));
-		p.Text(kMainX + 52, rowY, listW - 52 - 62, kListRow, info.name, !in ? kDim : info.local ? pal::goldLight : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Text(kMainX + listW - 60, rowY, 48, kListRow, StatsFormatShort(score(info)), in ? pal::goldLight : kDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		TextAsIs(p, kMainX + 52, rowY, listW - 52 - 62, kListRow, info.name, !in ? pal::textDim : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(kMainX + listW - 60, rowY, 48, kListRow, StatsFormatShort(score(info)), in ? pal::text : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		rowY += kListRow;
 	}
 
 	const int momentsX = kMainX + listW + kAwardGap;
-	PaintCard(p, momentsX, listY, listW, listH);
+	PaintGlassCard(p, momentsX, listY, listW, listH);
 	p.Font(4);
-	p.Text(momentsX + 12, listY + 7, listW - 24, 18, "Key moments", kGold);
+	p.Text(momentsX + 12, listY + 7, listW - 24, 18, "Key moments", pal::redText);
 	const std::vector<StatsElimination> eliminations = StatsEliminations(history, all);
 	const int fits = (listH - kListHead) / kListRow;
 	rowY = listY + kListHead;
 	p.Font(3);
-	if (eliminations.empty()) p.Text(momentsX + 12, rowY, listW - 24, kListRow, "Nobody has been eliminated yet.", kDim);
+	if (eliminations.empty()) p.Text(momentsX + 12, rowY, listW - 24, kListRow, "Nobody has been eliminated yet.", pal::textDim);
 	const size_t skip = eliminations.size() > static_cast<size_t>(fits) ? eliminations.size() - fits : 0;
 	for (size_t i = skip; i < eliminations.size(); i++) {
 		const StatsElimination &e = eliminations[i];
 		for (const StatsPlayerInfo &info : all) {
 			if (info.index != e.player) continue;
-			p.Text(momentsX + 12, rowY, 58, kListRow, StatsFormatTime(e.ms), pal::goldLight);
+			p.Text(momentsX + 12, rowY, 58, kListRow, StatsFormatTime(e.ms), pal::text);
 			p.Fill(momentsX + 72, rowY + 6, 12, 12, ColorOf(info));
-			p.Text(momentsX + 90, rowY, listW - 100, kListRow, TrFmt("%s was eliminated", {info.name}), kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			TextAsIs(p, momentsX + 90, rowY, listW - 100, kListRow, TrFmt("%s was eliminated", {info.name}), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
 		rowY += kListRow;
 	}
 }
 }
 
+namespace {
+// How tall a note is: the game's end messages can run longer than the two lines kNoteH holds, and the window grows with them.
+int NoteHeight(const std::string &note)
+{
+	HDC dc = CreateCompatibleDC(nullptr);
+	if (!dc) return kNoteH;
+	// The window's small type at scale 1, without touching the shared fonts the frame is being painted with.
+	HGDIOBJ old = SelectObject(dc, BrandFont(BrandFace::Ui, 13, 1.0f));
+	const std::wstring wide = W(Tr(note));
+	RECT r = {0, 0, kMenuW - (kMarginX - 10) * 2, 0};
+	DrawTextW(dc, wide.c_str(), -1, &r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+	SelectObject(dc, old);
+	DeleteDC(dc);
+	return std::max(kNoteH, static_cast<int>(r.bottom - r.top) + 10);
+}
+}
+
 int MenuHeight(const View &v)
 {
-	int h = kWindowHeaderH + kBottomPad - kButtonGap + static_cast<int>(v.notes.size()) * kNoteH;
+	int h = kWindowHeaderH + kBottomPad - kButtonGap;
+	for (const std::string &note : v.notes) h += NoteHeight(note);
 	for (const Row &r : v.rows) h += kButtonH + kButtonGap + (r.startsGroup ? kGroupGap : 0);
 	return h;
 }
 
 void PaintMenu(Painter &p, const View &v)
 {
-	PaintWindowFrame(p, kMenuW, MenuHeight(v));
-	int y = PaintWindowHeader(p, kMenuW, v.title, v.titleSpacing);
+	PaintWindowCard(p, kMenuW, MenuHeight(v));
+	int y = PaintWindowHeading(p, kMenuW, v.title, std::string(), {}, 0, v.mouseX, v.mouseY, kWindowHeaderH, v.titleSpacing);
 	for (const std::string &note : v.notes) {
 		p.Font(3);
-		DrawCentered(p, p.R(kMarginX - 10, y, kMenuW - (kMarginX - 10) * 2, kNoteH - 6), note, kText);
-		y += kNoteH;
+		const int noteH = NoteHeight(note);
+		DrawCentered(p, p.R(kMarginX - 10, y, kMenuW - (kMarginX - 10) * 2, noteH - 6), note, pal::text);
+		y += noteH;
 	}
 	for (const Row &r : v.rows) {
 		if (r.startsGroup) y += kGroupGap;
@@ -601,10 +581,10 @@ void PaintMenu(Painter &p, const View &v)
 void PaintConfirm(Painter &p, const View &v)
 {
 	constexpr int kPadIn = 36, kTextTop = 30, kRuleY = 136, kButtonW = 150, kButtonsY = 158, kButtonsGap = 16;
-	PaintWindowFrame(p, kConfirmW, kConfirmH);
+	PaintWindowCard(p, kConfirmW, kConfirmH);
 	p.Font(1);
-	DrawCentered(p, p.R(kPadIn, kTextTop, kConfirmW - kPadIn * 2, kRuleY - kTextTop - 8), v.question, pal::goldLight);
-	PaintOrnateRule(p, kRuleY, kConfirmW);
+	DrawCentered(p, p.R(kPadIn, kTextTop, kConfirmW - kPadIn * 2, kRuleY - kTextTop - 8), v.question, pal::text);
+	PaintRule(p, kRuleY, kConfirmW);
 	const int x = (kConfirmW - kButtonW * 2 - kButtonsGap) / 2;
 	p.Button(x, kButtonsY, kButtonW, kButtonH, "Yes", kActYes, 0, v.mouseX, v.mouseY, true, true);
 	p.Button(x + kButtonW + kButtonsGap, kButtonsY, kButtonW, kButtonH, "No", kActNo, 0, v.mouseX, v.mouseY);
@@ -623,12 +603,12 @@ void FinishChartDrag(View &v, int mouseX)
 
 void PaintStatistics(Painter &p, const View &v)
 {
-	PaintWindowFrame(p, kStatsW, kStatsH);
-	PaintWindowHeader(p, kStatsW, "STATISTICS");
+	PaintWindowCard(p, kStatsW, kStatsH);
+	PaintWindowHeading(p, kStatsW, "Statistics");
 
 	const std::vector<const StatsPlayerInfo *> players = ListedPlayers(v);
 	PaintRail(p, v, players);
-	p.Fill(kPad + kRailW + 7, 92, 1, kFooterY - 92 - 8, pal::lineDim);
+	p.Fill(kPad + kRailW + 7, 92, 1, kFooterY - 92 - 8, pal::hairline);
 
 	constexpr int kViewW = 100, kZoomOutW = 190, kChipH = 28, kChipsY = 92, kTabsY = 126, kTabH = 34, kBoardTop = 168, kBottom = kFooterY - 10;
 	const bool hasData = v.statsData && !v.statsData->history.Empty();
@@ -643,7 +623,7 @@ void PaintStatistics(Painter &p, const View &v)
 
 	if (!hasData) {
 		p.Font(0);
-		p.Text(kMainX, 200, kMainW, 60, "No data for this period yet.", kDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.Text(kMainX, 200, kMainW, 60, "No data for this period yet.", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
 	else if (view == kViewSummary) {
 		PaintSummary(p, v, players, kTabsY + 4, kBottom);
@@ -653,21 +633,21 @@ void PaintStatistics(Painter &p, const View &v)
 			const int buttonX = kMainX + kMainW - kZoomOutW;
 			const std::string selection = StatsFormatTime(v.stats.zoom.from) + " - " + StatsFormatTime(v.stats.zoom.to);
 			p.Font(3);
-			p.Text(kMainX + viewCount * (kViewW + 6), kChipsY, buttonX - 10 - kMainX - viewCount * (kViewW + 6), kChipH, selection, pal::goldLight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			p.Text(kMainX + viewCount * (kViewW + 6), kChipsY, buttonX - 10 - kMainX - viewCount * (kViewW + 6), kChipH, selection, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			Chip(p, buttonX, kChipsY, kZoomOutW, kChipH, "See the whole game", false, kActZoomOut, 0, v);
 		}
 		std::vector<TabSpec> tabs;
 		for (int i = 0; i < static_cast<int>(std::size(kCategories)); i++) tabs.push_back({kCategories[i].name, kActCategory, i, v.stats.category == i, true});
 		PaintTabs(p, kMainX, kTabsY, tabs, v.mouseX, v.mouseY, (kMainW - 6 * 4) / 5, kTabH);
-		p.Fill(kMainX, kTabsY + kTabH, kMainW, 1, pal::line);
+		p.Fill(kMainX, kTabsY + kTabH, kMainW, 1, pal::lineStrong);
 		if (view == kViewTeams) PaintTeams(p, v, players, kBoardTop, kBottom);
 		else PaintPlayers(p, v, players, kBoardTop, kBottom);
 	}
 
-	p.Fill(18, kFooterY, kStatsW - 36, 1, pal::line);
+	p.Fill(18, kFooterY, kStatsW - 36, 1, pal::lineStrong);
 	if (v.statsData) {
 		p.Font(0);
-		p.Text(kPad + 4, kFooterY + 10, 400, 40, Tr("Game time: ") + StatsFormatTime(v.statsData->history.LastMs()), kDim);
+		TextAsIs(p, kPad + 4, kFooterY + 10, 400, 40, Tr("Game time: ") + StatsFormatTime(v.statsData->history.LastMs()), pal::textDim);
 	}
 	p.Button(kStatsW - kPad - 160, kFooterY + 10, 160, 40, "Back", kActButton, kStatsClose, v.mouseX, v.mouseY, true, true);
 }
