@@ -46,6 +46,7 @@ HDC g_measure = nullptr;
 struct Fonts {
 	float s = 0;
 	HFONT list = nullptr, sub = nullptr;
+	unsigned generation = 0;
 } g_f;
 
 // Averages the source pixels each target pixel covers, weighted by their alpha, and premultiplies the result for AlphaBlend.
@@ -125,7 +126,8 @@ HFONT MakeFont(float s, int size, const wchar_t *face)
 void EnsureMenuFonts(float s)
 {
 	EnsureFonts(s);
-	if (g_f.list && g_f.s == s) return;
+	const unsigned generation = g_fontGeneration.load();
+	if (g_f.list && g_f.s == s && g_f.generation == generation) return;
 	// DeleteObject refuses a font still selected into a DC: the measuring DC always holds the list's, the canvas the last one it drew with.
 	for (HDC dc : {g_canvas.dc, g_measure}) {
 		if (dc) SelectObject(dc, GetStockObject(SYSTEM_FONT));
@@ -138,6 +140,7 @@ void EnsureMenuFonts(float s)
 	g_f.list = MakeFont(s, kListFont, display);
 	g_f.sub = MakeFont(s, kSubFont, display);
 	g_f.s = s;
+	g_f.generation = generation;
 }
 
 struct Layout {

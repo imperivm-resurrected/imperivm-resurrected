@@ -26,9 +26,9 @@ using namespace ui;
 
 constexpr int kLaurel = 15, kLaurelGap = 3;
 constexpr int kWidth = 500, kBarH = 28, kRowH = 19, kGap = 6, kPad = 8, kIdleRows = 8, kTypingRows = 16, kIcon = 15, kIconGap = 4, kGripH = 12;
-constexpr COLORREF kCream = pal::text, kClock = pal::caption, kAllies = RGB(146, 214, 122), kAll = pal::warn, kPrivate = RGB(224, 156, 234),
-				   kNote = pal::body, kPanel = pal::shadow, kAttack = pal::redText, kDanger = pal::warn, kMuted = pal::textDim,
-				   kHelpKey = pal::redText, kGameLine = pal::body;
+constexpr COLORREF kAllies = RGB(146, 214, 122), kPrivate = RGB(224, 156, 234);
+const COLORREF &kCream = pal::text, &kClock = pal::caption, &kAll = pal::warn, &kNote = pal::body, &kPanel = pal::shadow, &kAttack = pal::redText,
+			   &kDanger = pal::warn, &kMuted = pal::textDim, &kHelpKey = pal::redText, &kGameLine = pal::body;
 constexpr int kHelpKeyColumn = 150;
 // The league badge after a name: its pixels are 20 wide, a hair over the row, so the box it takes is a little smaller.
 constexpr int kBadge = 18, kBadgeGap = 4;
@@ -36,6 +36,7 @@ constexpr int kBadge = 18, kBadgeGap = 4;
 struct Fonts {
 	HFONT text = nullptr, name = nullptr, meta = nullptr, chip = nullptr;
 	float s = 0;
+	unsigned generation = 0;
 };
 Fonts g_f;
 Canvas g_black, g_white, g_menuBlack, g_menuWhite, g_nameBlack, g_nameWhite;
@@ -87,7 +88,8 @@ HFONT MakeFont(float s, int size, int weight, const wchar_t *face)
 
 void EnsureChatFonts(float s)
 {
-	if (g_f.text && g_f.s == s) return;
+	const unsigned generation = g_fontGeneration.load();
+	if (g_f.text && g_f.s == s && g_f.generation == generation) return;
 	// DeleteObject refuses a font still selected into a DC, and each canvas keeps the last one it drew with.
 	for (const Canvas *c : {&g_black, &g_white, &g_menuBlack, &g_menuWhite, &g_nameBlack, &g_nameWhite}) {
 		if (c->dc) SelectObject(c->dc, GetStockObject(SYSTEM_FONT));
@@ -100,6 +102,7 @@ void EnsureChatFonts(float s)
 	g_f.meta = MakeFont(s, 12, FW_SEMIBOLD, UiFace());
 	g_f.chip = MakeFont(s, 13, FW_BOLD, BodyFace());
 	g_f.s = s;
+	g_f.generation = generation;
 }
 
 // Dark player colours (the blue, the black) would vanish on the dark panel.
