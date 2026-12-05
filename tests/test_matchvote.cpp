@@ -174,6 +174,16 @@ void RosterOrSessionChanges()
 	Member(kWitness).number = Member(kTarget).number;
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
+
+	Reset();
+	const auto interrupted = Propose();
+	MatchVoteTick({}, ++now);
+	CHECK(!MatchVoteVisible());
+	Ballot(kHost, interrupted, lagvote::Act::Yes);
+	Ballot(kWitness, interrupted, lagvote::Act::Yes);
+	Tick();
+	CHECK(room.election.empty());
+	CHECK(removals.empty());
 }
 
 void ParticipationAndFreshness()

@@ -17,6 +17,7 @@
 #include "game/gamelayout.h"
 #include "game/gameroom.h"
 #include "hooks/gamestate.h"
+#include "hooks/tweaks.h"
 #include "net/matchvote.h"
 #include "net/matchexclusions.h"
 #include "net/rejoin.h"
@@ -57,6 +58,7 @@ bool ReadSeats(NativeMatch &n)
 	__try {
 		if (!GameIsMultiplayer() || reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)()) return false;
 		char *game = *reinterpret_cast<char **>(addr::kGame);
+		if (!game || TweaksGamePaused(game)) return false;
 		const char *transport = *reinterpret_cast<const char *const *>(addr::kTransport);
 		const char *settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);
 		const char *gate = transport ? Field<const char *>(transport, 0x50) : nullptr;
