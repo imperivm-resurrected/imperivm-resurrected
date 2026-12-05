@@ -581,11 +581,6 @@ LeagueImage LeagueTrophyImage(LeagueMetal metal, int size)
 	return Rasterize(s, std::max(8, std::min(512, size)));
 }
 
-LeagueImage LeagueTrophyPixels(LeagueMetal metal, int scale)
-{
-	return LeagueTrophyImage(metal, kLeagueBadgeGrid * std::max(1, scale));
-}
-
 LeagueImage LeaguePhaleraImage(LeagueMetal metal, int size)
 {
 	// TorneoCampeon's 200-unit phalera at 0.8.

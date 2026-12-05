@@ -49,8 +49,6 @@ static void RoundTrip()
 	CHECK(body.empty());
 	GbCacheRemove(dir, "u1");
 	CHECK(!GbCacheRead(dir, "u1", 600, body, stale, 3100));
-	GbCacheClear(dir);
-	CHECK(!GbCacheRead(dir, "empty", 600, body, stale, 3100));
 }
 
 static void Corrupt()

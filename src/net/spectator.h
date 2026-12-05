@@ -41,8 +41,6 @@ void SpectatorBarPos(double &centerX, double &top, int mode);
 void SpectatorSeekFraction(double fraction);
 bool SpectatorHandleKey(unsigned msg, unsigned wp, long lp);
 
-int SpectatorCount();
-
 // A player's camera (the centre of their view) at a time of the match's clock, from the player's computer: the host keeps them while
 // it broadcasts and sends them to the spectators, who can follow a player's view.
 void SpectatorNoteCamera(int player, int x, int y, uint32_t clock);

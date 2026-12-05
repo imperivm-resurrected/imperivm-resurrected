@@ -336,6 +336,7 @@ unsigned RetryDelayMs(const HttpReply &r, int fails, unsigned normalMs, unsigned
 const char *FailureText(const HttpReply &r)
 {
 	// The league plays only official builds (the server's src/builds.ts): this one is not, and trying again will not help.
+	if (r.status == 426 && r.body.find("\"outdated\":true") != std::string::npos) return "This version of Imperivm Resurrected is out of date. Update it from the main menu to play the league and tournaments.";
 	if (r.status == 426 && r.body.find("\"unofficial_build\"") != std::string::npos) return "This copy of Imperivm Resurrected is not an official version. Install the official one to play the league and tournaments.";
 	return r.status ? "The league server refused the request. Try again later." : "Couldn't reach the league server. Check your connection and try again.";
 }

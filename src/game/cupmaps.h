@@ -48,8 +48,6 @@ void CupScenariosRescan();
 
 // The bytes of the scenario of that file name as the game would load it (a content pack's before a loose one). Blocking.
 bool CupScenarioRead(const std::string &file, std::string &bytes);
-// The SHA-256 of that scenario on this computer; false when there is none. Blocking.
-bool CupScenarioLocal(const std::string &file, std::string &sha256, uint64_t &bytes);
 // Saves a scenario a cup brings in Scenarios: the file there before, if any, is kept as .previous, and it is noted as received.
 bool CupScenarioStore(const std::string &file, const std::string &bytes, std::string &error);
 // The room's path of a cup's scenario file: "Scenarios\<name without .bfhp>".

@@ -31,12 +31,22 @@ inline constexpr uintptr_t kNoteManager = 0x009bdaa8;
 inline constexpr uintptr_t kPlayerProfile = 0x009bdac0;
 inline constexpr uintptr_t kLoadStream = 0x009bdaf8;
 inline constexpr uintptr_t kPersistVersion = 0x009bdafc;
+// GamePlay/LoyaltyIncreasePerUnit, read once by CVXSettlement::UpdateLoyaltyByGarrison.
+inline constexpr uintptr_t kLoyaltyIncreasePerUnit = 0x009bf790;
 inline constexpr uintptr_t kDamageAmplify = 0x009bf7a0;
+// GamePlay/LoyaltyInterval: how often CVXSettlement::UpdateLoyaltyByGarrison runs for a settlement, in ms.
+inline constexpr uintptr_t kLoyaltyInterval = 0x009bf7a8;
 inline constexpr uintptr_t kBaseFireRate = 0x009bf7b0;
+// GamePlay/LoyaltySettlementsInitial: a new settlement's loyalty is ten times it (CVXSettlement ctor 005c3e60).
+inline constexpr uintptr_t kLoyaltySettlementsInitial = 0x009bf7bc;
 inline constexpr uintptr_t kProductionFoodBase = 0x009bf7c0;
 inline constexpr uintptr_t kExpThresholds = 0x009bf880;
 inline constexpr uintptr_t kHealthInHolderFactor = 0x009c08fc;
+// g_pUnitBonuses, the bonuses scripts give units (Unit::AddBonus), by handle: CVXUnitBonuses::Find in addr/world.h.
+inline constexpr uintptr_t kUnitBonuses = 0x009c0914;
 inline constexpr uintptr_t kSelectionManager = 0x009c0938;
+// g_pFormationDB, the formations of data/formations.xml: its default's name (std::string) at +8; FindClass in addr/world.h.
+inline constexpr uintptr_t kFormationDB = 0x009c0988;
 inline constexpr uintptr_t kPaletteShaderCache = 0x009dcce4;
 inline constexpr uintptr_t kVisibleMgr = 0x009edd18;
 inline constexpr uintptr_t kHealthBarMode = 0x009edd20;

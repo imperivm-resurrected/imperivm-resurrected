@@ -214,8 +214,6 @@ std::string SteamScenarioModName();
 void SteamReportDownloadProgress(uint64_t got, uint64_t total);
 void SteamSendChat(const std::string &text);
 void SteamInviteFriends();
-// The owner of the room invites one player to it, as the Steam overlay would: a private room is entered by invitation.
-void SteamInviteToRoom(uint64_t user);
 // The players whose invitation needs no answer: the others of the player's ranked match, whose room this computer enters by itself. Their
 // invitation is neither told nor sounded. Empty to stop.
 void SteamQuietInvitesFrom(const std::vector<uint64_t> &players);

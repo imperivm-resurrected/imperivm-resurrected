@@ -403,16 +403,6 @@ bool LeagueTicketAbandonable(const LeagueMatchTicket &t)
 	return (t.status == LeagueMatchStatus::Ready || t.status == LeagueMatchStatus::Playing) && !t.startedAt;
 }
 
-bool LeagueAbandonCosts(const LeagueMatchTicket &t, const std::string &steamId, int64_t nowMs)
-{
-	if (!LeagueTicketAbandonable(t) || steamId.empty()) return false;
-	if (t.status == LeagueMatchStatus::Ready) return t.roomDueAt && nowMs >= t.roomDueAt ? t.host == steamId : true;
-	for (const LeaguePlayerCard &p : t.players) {
-		if (!p.inRoom) return false;
-	}
-	return t.players.size() >= 2;
-}
-
 bool LeagueParseBoard(const Json &j, LeagueBoard &out)
 {
 	if (j.type != Json::Object) return false;

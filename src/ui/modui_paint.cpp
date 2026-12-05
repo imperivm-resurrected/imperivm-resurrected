@@ -855,12 +855,10 @@ void PaintCardConflicts(Painter &p, const State &st, const ModInfo &m, bool acti
 	const int mx = st.mouseX, my = st.mouseY;
 	if (!active || !is || (is->overlaps.empty() && is->values.empty())) {
 		p.Font(0);
-		p.TextWrapped(dx, y, dw, 80, active ? "It shares no files or values with the other active packs." : "Disabled: it doesn't load, so it clashes with nothing.",
-			pal::textDim);
+		p.Text(dx, y, dw, 26, "no conflicts", pal::textDim);
 		return;
 	}
 	p.Font(3);
-	y += p.TextWrapped(dx, y, dw, 60, "What changes the game is settled by the load order; what is cosmetic, you choose.", pal::textDim) + 8;
 	// The foot: its note as tall as it wraps beside the button, which keeps its label whole.
 	const char *footNote = "What you choose only changes what you see; it doesn't affect online games.";
 	const int resetW = std::min(dw / 2, p.ButtonWidth("Back to the order", 160, 0));
@@ -1025,7 +1023,7 @@ void PaintCardFiles(Painter &p, const State &st, const ModInfo &m, const ModIssu
 	const int btnH = 36, rowH = 30, limit = bottom - btnH - 16;
 	if (!shared) {
 		p.Font(0);
-		p.TextWrapped(dx, y, dw, 60, "None of its files are shared with the other active packs: all of them are used.", pal::textDim);
+		p.Text(dx, y, dw, 26, "no conflicts", pal::textDim);
 	}
 	else {
 		const int nameW = std::min(200, dw / 3), pathW = dw - nameW - 12;
@@ -1095,11 +1093,6 @@ void PaintPadlock(Painter &p, int x, int y, int h, COLORREF c)
 	const int w = std::max(8, h * 12 / 17), bodyY = y + h * 7 / 17;
 	p.Frame(x + w / 5, y, w - 2 * (w / 5), bodyY - y + 2, c);
 	p.Fill(x, bodyY, w, y + h - bodyY, c);
-}
-
-void SetTipText(const std::string &text, int x, int y)
-{
-	SetTip(text, x, y);
 }
 
 // A choice of two side by side, as one bar: the one in use lit inside it.
@@ -1172,13 +1165,6 @@ void PaintTools(Painter &p, const State &st, const PanelLayout &l)
 		p.Button(filtersX, sy, kFiltersW, kBarH, n ? Tr("Filters") + " (" + std::to_string(n) + ")" : Tr("Filters"), kCatPanel, 0, mx, my, true, n > 0 || st.catOpen, 0);
 		Combo(p, st, sortX, sy, kSortW, kBarH, Tr("Order: ") + Tr(kSortNames[st.sort]), kDropSort);
 	}
-	else {
-		const int x = barEnd;
-		PaintPadlock(p, x, y + (kBarH - 17) / 2, 17, pal::caption);
-		p.Font(3);
-		p.Text(x + 26, y, listRight - x - 26, kBarH, "The order is worked out on its own and is the same on every PC, so online games match.", pal::body,
-			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	}
 	const int updates = CountUpdates(st);
 	const int half = (l.detailW - gap) / 2;
 	p.Button(l.detailX, y, updates ? half : l.detailW, kBarH, "Install file...", kPickArchive, 0, mx, my);
@@ -1208,7 +1194,7 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 		}
 		const std::string note = problems
 			? TrFmt("%s of them have problems. Use the bar at the foot of the list to enable, disable or uninstall them all.", {std::to_string(problems)})
-			: std::string("Use the bar at the foot of the list to enable, disable or uninstall them all.");
+			: std::string();
 		p.Font(3);
 		const int noteH = p.Measure(dw, note), noteY = bottom - noteH;
 		// As many rows as fit above the note; when some are left out, the last line says so.
@@ -1241,7 +1227,6 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 	}
 	if (!m) {
 		p.Font(0);
-		p.TextWrapped(dx, top, dw, 100, "Select a content pack to see what it is, or open the content folder to add one by hand.", pal::textDim);
 		p.Button(dx, btnY, 200, btnH, "Open folder", kOpenMod, 0, mx, my, true, false, 0);
 		return;
 	}
@@ -1680,10 +1665,6 @@ void PaintInstalled(Painter &p, const State &st)
 		const bool hov = p.Hover(lx, footY, lw, footH, mx, my);
 		p.TextCaps(lx, footY, lw, footH, link, hov ? pal::text : pal::redText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 1);
 		p.AddHit(lx, footY, lw, footH, kShareOpen, 0);
-		p.Font(3);
-		p.Text(listX + 20, footY, lx - 16 - listX - 20, footH,
-			"Higher up wins: when two packs bring the same file, the one higher up is used. The order is automatic and the same on every PC.", pal::textDim,
-			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 
 	if (st.shareOpen) PaintShareCard(p, st, l);
