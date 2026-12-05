@@ -12,8 +12,7 @@
 #include <vector>
 
 #include "game/packrules.h"
-#include "MinHook.h"
-#include "hooks/hookcount.h"
+#include "game/gamehook.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "i18n/tr.h"
@@ -21,6 +20,7 @@
 #include "mods/mods.h"
 #include "addr/script.h"
 #include "addr/world.h"
+#include "core/winpath.h"
 
 namespace {
 typedef int(__fastcall *IsKindOfName_t)(void *self, void *edx, const char *name);
@@ -57,14 +57,7 @@ void AddError(const std::string &folder, const std::string &message)
 	LogW("game", "rules (%s): %s", folder.empty() ? "imperivm-resurrected\\rules" : folder.c_str(), message.c_str());
 }
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
 bool ValidClassName(const std::string &s)
 {
@@ -222,7 +215,7 @@ void InstallPackRules(bool knownExe)
 		{addr::kScriptObjIsValidTarget, reinterpret_cast<void *>(&HookIsValidTarget), reinterpret_cast<void **>(&g_origIsValidTarget), "CVXScriptObj::IsValidTarget"},
 	};
 	for (const auto &h : hooks) {
-		if (HookCreate(reinterpret_cast<void *>(h.at), h.detour, h.orig) != MH_OK || HookEnable(reinterpret_cast<void *>(h.at)) != MH_OK) {
+		if (!HookFunction(h.at, h.detour, h.orig)) {
 			LogE("game", "rules: could not hook %s; the protected classes of content packs are not protected", h.what);
 		}
 	}

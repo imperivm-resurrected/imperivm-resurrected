@@ -9,6 +9,8 @@
 #include "i18n/tr.h"
 #include "core/guard.h"
 #include "core/log.h"
+#include "mods/folderlist.h"
+#include "mods/folderswap.h"
 
 #include "mods/mods_internal.h"
 
@@ -18,23 +20,19 @@ namespace mods_impl {
 namespace {
 std::vector<std::string> PendingUninstalls()
 {
-	char buf[4096] = {};
-	GetPrivateProfileStringA("Mods", "UninstallOnStart", "", buf, sizeof(buf), IniPath().c_str());
-	std::vector<std::string> out;
-	std::string s = buf;
-	for (size_t p = 0; p < s.size();) {
-		const size_t q = s.find('|', p);
-		const std::string f = s.substr(p, q == std::string::npos ? std::string::npos : q - p);
-		if (!f.empty()) out.push_back(f);
-		p = q == std::string::npos ? s.size() : q + 1;
+	// A list cut at the buffer's end would be written back cut (with half a name): the buffer grows until the whole list fits.
+	std::vector<char> buf(4096);
+	for (;;) {
+		const DWORD n = GetPrivateProfileStringA("Mods", "UninstallOnStart", "", buf.data(), static_cast<DWORD>(buf.size()), IniPath().c_str());
+		if (n + 1 < buf.size() || buf.size() >= (1u << 20)) break;
+		buf.assign(buf.size() * 2, '\0');
 	}
-	return out;
+	return ParseFolderList(buf.data());
 }
 
 void SetPendingUninstalls(const std::vector<std::string> &list)
 {
-	std::string s;
-	for (const std::string &f : list) s += (s.empty() ? "" : "|") + f;
+	const std::string s = JoinFolderList(list);
 	WritePrivateProfileStringA("Mods", "UninstallOnStart", s.empty() ? nullptr : s.c_str(), IniPath().c_str());
 }
 
@@ -146,21 +144,22 @@ void ModsApplyPendingSwaps()
 		}
 		const std::string nwPath = ModsDir() + "\\" + nw, oldPath = ModsDir() + "\\" + old;
 		if (GetFileAttributesA(nwPath.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+		std::string backup;
 		if (GetFileAttributesA(oldPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-			SYSTEMTIME t;
-			GetLocalTime(&t);
-			char stamp[32];
-			sprintf_s(stamp, "%04d%02d%02d-%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+			const std::string stamp = modpaths::Timestamp();
 			CreateDirectoryA((ModsDir() + "\\_downloads").c_str(), nullptr);
 			CreateDirectoryA((ModsDir() + "\\_downloads\\backup").c_str(), nullptr);
-			const std::string backup = ModsDir() + "\\_downloads\\backup\\" + old + "-" + stamp;
-			if (!MoveFileExA(oldPath.c_str(), backup.c_str(), MOVEFILE_COPY_ALLOWED)) {
-				LogW("content", "could not save the previous version of %s (error %lu); the room's copy is kept", old.c_str(), GetLastError());
-				continue;
-			}
+			backup = ModsDir() + "\\_downloads\\backup\\" + old + "-" + stamp;
 		}
-		if (!MoveFileExA(nwPath.c_str(), oldPath.c_str(), MOVEFILE_COPY_ALLOWED)) {
-			LogW("content", "could not put %s in place of %s (error %lu)", nw.c_str(), old.c_str(), GetLastError());
+		unsigned long error = 0;
+		const FolderSwap swap = SwapInFolder(nwPath, oldPath, backup, error);
+		if (swap == FolderSwap::kTargetBusy) {
+			LogW("content", "could not save the previous version of %s (error %lu); the room's copy is kept", old.c_str(), error);
+			continue;
+		}
+		if (swap != FolderSwap::kMoved) {
+			LogW("content", "could not put %s in place of %s (error %lu)", nw.c_str(), old.c_str(), error);
+			if (swap == FolderSwap::kStranded) LogW("content", "could not put back the previous version of %s: it is in %s", old.c_str(), backup.c_str());
 			continue;
 		}
 		for (const std::string &pn : ModsProfileNames()) {
@@ -431,6 +430,13 @@ std::string ModsUninstall(const std::string &folder)
 		CollectMapNames(path, maps);
 		RemoveReceivedMaps(maps);
 	}
+	// An update of it waiting for the restart (DlApplyPendingInstalls) would put the pack back on the next start.
+	const std::string pendingUpdate = RemovedRoot() + "\\pending\\" + folder;
+	if (IsDir(pendingUpdate)) {
+		const std::string to = RemovedRoot() + "\\" + kRemovedPrefix + std::to_string(GetTickCount()) + "-pending-" + folder;
+		if (MoveFileExA(pendingUpdate.c_str(), to.c_str(), 0)) LogI("content", "the pending update of %s is dropped too", folder.c_str());
+		else LogW("content", "could not drop the pending update of %s (error %lu)", folder.c_str(), GetLastError());
+	}
 	if (!mounted && MoveToRemoved(folder)) {
 		LogI("content", "%s uninstalled (its files are deleted in the background)", folder.c_str());
 		ModsScan();
@@ -438,7 +444,7 @@ std::string ModsUninstall(const std::string &folder)
 		return name + Tr(" uninstalled");
 	}
 	std::vector<std::string> pending = PendingUninstalls();
-	if (std::find(pending.begin(), pending.end(), folder) == pending.end()) pending.push_back(folder);
+	if (!HasFolder(pending, folder)) pending.push_back(folder);
 	SetPendingUninstalls(pending);
 	LogI("content", "%s will be uninstalled on restart%s", folder.c_str(), mounted ? " (it is loaded)" : " (could not delete now)");
 	return name + Tr(" will be uninstalled when the game restarts");
@@ -446,17 +452,13 @@ std::string ModsUninstall(const std::string &folder)
 
 bool ModsUninstallPending(const std::string &folder)
 {
-	const std::vector<std::string> pending = PendingUninstalls();
-	return std::find(pending.begin(), pending.end(), folder) != pending.end();
+	return HasFolder(PendingUninstalls(), folder);
 }
 
 void ModsCancelUninstall(const std::string &folder)
 {
 	std::vector<std::string> pending = PendingUninstalls();
-	const size_t before = pending.size();
-	pending.erase(std::remove_if(pending.begin(), pending.end(), [&](const std::string &f) { return _stricmp(f.c_str(), folder.c_str()) == 0; }),
-		pending.end());
-	if (pending.size() == before) return;
+	if (!RemoveFolderFrom(pending, folder)) return;
 	SetPendingUninstalls(pending);
 	LogI("content", "%s installed again: it is no longer uninstalled on restart", folder.c_str());
 }

@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **The graphics tail of a ruleset is switched in place**: a ruleset's `rle.mmp.tail` is no longer appended to the file the game maps: the game maps its own `rle.mmp` and the DLL answers the sprite data past the end of it from a view of the tail file, so changing the ruleset changes which sprites exist without a restart (the entities whose `.rle.mmp` descriptors are in the folder are loaded again). The tail is checked against the game's `rle.mmp` at the switch. Only one tail at a time still holds: with a tail in a package's root the ruleset's tail keeps the restart, and the dialog says why. The tail of a package's root is unchanged. New `tailed` ruleset in the clash example. See [Rulesets](rulesets.md#switching-without-a-restart).

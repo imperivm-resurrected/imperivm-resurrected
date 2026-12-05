@@ -11,6 +11,8 @@
 
 #include "mods/netmods.h"
 #include "MinHook.h"
+#include "hooks/movemark.h"
+#include "hooks/movestart.h"
 #include "hooks/hookcount.h"
 #include "core/json.h"
 #include "core/guard.h"
@@ -39,6 +41,25 @@ std::string g_profileHash;
 bool g_serverStarted = false;
 std::map<std::string, DWORD> g_warned;
 
+bool g_pendingLogged = false;
+
+// While the gameplay fingerprints are still being computed the content is unknown: 0 would mean "no content" and let a modded player
+// into plain rooms. A key of this process alone matches nobody (not even another player who is still hashing) until it is known.
+unsigned PendingKey()
+{
+	static const unsigned key = [] {
+		unsigned k = (GetTickCount() * 2654435761u ^ GetCurrentProcessId() * 40503u) & 0xffff;
+		return k ? k : 0xbeef;
+	}();
+	return key;
+}
+
+bool KeyPending()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return !g_keyReady;
+}
+
 unsigned ProfileKey()
 {
 	{
@@ -47,16 +68,23 @@ unsigned ProfileKey()
 			return g_key;
 		}
 	}
+	// Called from the game's hooks: never waits for the hashing thread, asks again on the next call instead.
 	const ModProfile mounted = ModsMountedProfile();
+	const std::string h = ModsProfileGameplayHash(mounted);
+	if (h.empty()) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_pendingLogged) {
+			g_pendingLogged = true;
+			LogI("net", "online: profile \"%s\" still being fingerprinted; version key %04x matches no room until it is done", mounted.name.c_str(),
+				PendingKey());
+		}
+		return PendingKey();
+	}
 	ModProfile original;
 	original.name = "Original";
 	const std::string base = ModsProfileGameplayHash(original);
-	std::string h;
-	for (int i = 0; i < 300 && (h = ModsProfileGameplayHash(mounted)).empty(); i++) {
-		Sleep(100);
-	}
 	unsigned key = 0;
-	if (!h.empty() && h != base) {
+	if (h != base) {
 		key = strtoul(h.substr(0, 4).c_str(), nullptr, 16) & 0xffff;
 		if (key == 0) key = 1;
 	}
@@ -65,10 +93,16 @@ unsigned ProfileKey()
 		g_key = key;
 		g_profileHash = h;
 		g_keyReady = true;
-		LogI("net", "online: profile \"%s\", gameplay fingerprint %s -> version key %04x%s", mounted.name.c_str(),
-			h.empty() ? "(not available)" : h.substr(0, 16).c_str(), key, key ? "" : " (compatible without content)");
+		LogI("net", "online: profile \"%s\", gameplay fingerprint %s -> version key %04x%s", mounted.name.c_str(), h.substr(0, 16).c_str(), key,
+			key ? "" : " (compatible without content)");
 	}
 	return g_key;
+}
+
+std::string ProfileFingerprint()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_profileHash;
 }
 
 std::string BuildReply()
@@ -78,7 +112,7 @@ std::string BuildReply()
 	j.Set("v", Json::MakeNumber(1));
 	j.Set("profile", Json::MakeString(p.name));
 	j.Set("key", Json::MakeNumber(ProfileKey()));
-	j.Set("fingerprint", Json::MakeString(g_profileHash));
+	j.Set("fingerprint", Json::MakeString(ProfileFingerprint()));
 	Json mods = Json::MakeArray();
 	for (const std::string &folder : p.mods) {
 		ModInfo m;
@@ -142,11 +176,29 @@ void StartServer()
 	SafeThread(ServerThread).detach();
 }
 
+// What this build adds to the game's hash: the content's key in the high word and the movement patch's mark in the low one. The same
+// in the room the host publishes and in the check of whoever joins (HookVersionHash), or nobody can join anybody.
+int HashMarks()
+{
+	return static_cast<int>(ProfileKey() << 16 ^ MoveMarkFor(MoveStartActive()).hash);
+}
+
 int __cdecl HookVersionHash(int options)
 {
 	StartServer();
 	const unsigned key = ProfileKey();
-	return g_origHash(options) ^ static_cast<int>(key << 16);
+	// The movement patch marks the low word (movemark.h), so a game without it, or with an older one, refuses the room.
+	const int plain = g_origHash(options);
+	const int out = plain ^ HashMarks();
+	// What the game compares to join a room ("different protocol version"): logged when it changes, to tell two computers apart.
+	static int lastPlain = 0, lastOut = 0;
+	if (plain != lastPlain || out != lastOut) {
+		lastPlain = plain;
+		lastOut = out;
+		LogI("net", "online: version hash %08x (the game's %08x, content key %04x, movement %s)", static_cast<unsigned>(out), static_cast<unsigned>(plain), key,
+			MoveStartActive() ? "on" : "off");
+	}
+	return out;
 }
 
 typedef void(__fastcall *PublishGameOptions_t)(void *self, void *edx, int *options);
@@ -164,12 +216,13 @@ void __fastcall HookBroadcastGameDesc(void *shell, void *edx, int to)
 
 void __fastcall HookPublishGameOptions(void *self, void *edx, int *options)
 {
-	const unsigned key = ProfileKey();
-	t_publishing = key != 0 && options != nullptr;
+	// The game publishes its options with its own hash, not through NetComputeGameVersionHash: the marks are put in here.
+	const int marks = HashMarks();
+	t_publishing = marks != 0 && options != nullptr;
 	g_origPublish(self, edx, options);
 	t_publishing = false;
-	if (!key || !options) return;
-	options[0] = g_origHash(reinterpret_cast<int>(options)) ^ static_cast<int>(key << 16);
+	if (!marks || !options) return;
+	options[0] = g_origHash(reinterpret_cast<int>(options)) ^ marks;
 	char *dlg = static_cast<char *>(self);
 	*reinterpret_cast<int *>(dlg + 0x84) = options[0];
 	char *shell = *reinterpret_cast<char **>(dlg + 0x8228);
@@ -251,7 +304,16 @@ int __fastcall HookAddFoundGame(void *self, void *edx, unsigned char *desc, void
 		const unsigned stored = *reinterpret_cast<unsigned *>(desc + 0x4a);
 		const unsigned plain = static_cast<unsigned>(g_origHash(options));
 		const unsigned diff = stored ^ plain;
-		if ((diff & 0xffff) == 0 && (diff >> 16) != ProfileKey()) {
+		{
+			// A game found in the network: its published hash next to what this computer makes of the same options.
+			static unsigned lastStored = 0;
+			if (stored != lastStored) {
+				lastStored = stored;
+				LogI("net", "online: a game found publishes version hash %08x; the game's own for its options %08x", stored, plain);
+			}
+		}
+		// While this computer's own key is still unknown every room differs: nothing to explain yet.
+		if ((diff & 0xffff) == MoveMarkFor(MoveStartActive()).hash && (diff >> 16) != ProfileKey() && !KeyPending()) {
 			const unsigned hostKey = diff >> 16;
 			const unsigned ip = AddrIp(addr);
 			char key[48];

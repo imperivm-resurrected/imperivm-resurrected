@@ -14,9 +14,11 @@
 
 using namespace modui_impl;
 
+namespace modui_impl {
+namespace {
 bool TabSkip(int a)
 {
-	return a == kNone || a == kDropClose || a == kSelect || a == kToggle || a == kRichLink || a == kRowClick || a == kMark ||
+	return a == kNone || a == kDropClose || a == kToggle || a == kRichLink || a == kRowClick || a == kMark ||
 		a == kIoFilterClose;
 }
 
@@ -76,8 +78,10 @@ void FieldKey(UINT msg, WPARAM wp)
 	if (changed && g_s.focus == kSearchField) g_s.list.scroll = 0;
 	if (changed && g_s.focus == kIoSearchField) g_s.ioSearchDue = (GetTickCount() + 250) | 1;
 }
+}
+}
 
-bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
+static bool HandleCornerLocked(UINT msg, WPARAM wp, LPARAM lp, int &specAfter)
 {
 	const bool keyMsg = msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR;
 	const bool otherUi = keyMsg && (SavesUiIsOpen() || MpUiIsOpen());
@@ -98,6 +102,7 @@ bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
 			const RECT &t = g_spec.btn[5];
 			g_spec.dragFrac = std::max(0.0, std::min(1.0, (g_hover.x - t.left) / static_cast<double>(std::max<LONG>(1, t.right - t.left))));
 		}
+		if (g_ch.drag && !(wp & MK_LBUTTON)) g_ch.drag = false;
 		if (g_ch.drag && g_ch.shown) CheatsScrollToMouse(g_hover.y);
 		if (g_ch.es.dragging && ChEditing() && g_ch.geomOk[ChSlot()]) g_ch.es.caret = EditIndexAt(g_ch.geom[ChSlot()], ChText(), g_hover.x);
 		if (g_ch.move && g_ch.shown) {
@@ -125,14 +130,14 @@ bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
 	if (g_spec.barShown && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)) {
 		const POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
 		if (msg == WM_LBUTTONDOWN) {
-			for (int i = 0; i < 9; i++) {
+			for (int i = 0; i < 13; i++) {
 				if (g_spec.btn[i].right <= g_spec.btn[i].left || !PtInRect(&g_spec.btn[i], pt)) continue;
 				if (i == 5) {
 					g_spec.drag = true;
 					g_spec.dragFrac = std::max(0.0, std::min(1.0, (pt.x - g_spec.btn[5].left) / static_cast<double>(std::max<LONG>(1, g_spec.btn[5].right - g_spec.btn[5].left))));
 				}
 				else {
-					SpectatorControl(i == 6 ? 5 : i == 7 ? 6 : i);
+					specAfter = i >= 9 ? 8 + (i - 9) : i == 6 ? 5 : i == 7 ? 6 : i == 8 ? 7 : i;
 				}
 				g_spec.swallowUp = true;
 				return true;
@@ -192,9 +197,7 @@ bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
 				return true;
 			}
 			ChClearFocus();
-			if (g_ch.track.right > g_ch.track.left && PtInRect(&g_ch.track, pt)) {
-				g_ch.drag = true;
-				CheatsScrollToMouse(pt.y);
+			if (CheatsBarPress(pt)) {
 				g_ch.swallowUp = true;
 				return true;
 			}
@@ -238,6 +241,16 @@ bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
 	return false;
 }
 
+bool ModUiHandleCornerMessage(UINT msg, WPARAM wp, LPARAM lp)
+{
+	// A control of the replay may show a notice, which takes this screen's lock: taken twice by one thread, the lock threw and the click
+	// was lost. It runs once the lock is let go.
+	int specAfter = -1;
+	const bool taken = HandleCornerLocked(msg, wp, lp, specAfter);
+	if (specAfter >= 0) SpectatorControl(specAfter);
+	return taken;
+}
+
 bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
 	if ((msg == WM_LBUTTONDOWN || msg == WM_KEYDOWN) && ModUiIsOpen()) ModsReadPatchedFiles();
@@ -267,6 +280,13 @@ bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			const POINT pt = {g_s.mouseX, g_s.mouseY};
 			ListMove(g_s.confirmList, g_s.confirmGeom, pt);
 		}
+		{
+			ScrollTo to;
+			if (ScrollbarMouse(g_s.dropBar, g_s.hits, msg, wp, {g_s.mouseX, g_s.mouseY}, to)) {
+				if (to.id == kDropMenuBar) g_s.dropScroll = to.pos;
+				else g_s.scroll.Apply(g_s.panes, to);
+			}
+		}
 		return false;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK: {
@@ -275,9 +295,17 @@ bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		POINT pt = {g_s.mouseX, g_s.mouseY};
 		g_s.tabAction = -1;
 		g_s.mouseDown = true;
+		{
+			ScrollTo to;
+			if (ScrollbarMouse(g_s.dropBar, g_s.hits, msg, wp, pt, to)) {
+				if (to.id == kDropMenuBar) g_s.dropScroll = to.pos;
+				else g_s.scroll.Apply(g_s.panes, to);
+				return true;
+			}
+		}
 		if (g_s.confirm && ListDown(g_s.confirmList, g_s.confirmGeom, pt)) return true;
 		if (!g_s.confirm && g_s.drop == kDropNone && !g_s.ioFilterOpen && !g_s.catOpen && g_s.ioShot < 0) {
-			if (ListDown(g_s.list, g_s.listGeom, pt)) return true;
+			if (g_s.tab == kTabListInstalled && ListDown(g_s.list, g_s.listGeom, pt)) return true;
 			std::lock_guard<std::mutex> rich(g_rich.mx);
 			if (ListDown(g_rich.list, g_rich.geom, pt)) return true;
 		}
@@ -317,6 +345,7 @@ bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	case WM_LBUTTONUP:
 		g_s.edit.dragging = false;
 		g_s.mouseDown = false;
+		g_s.dropBar = ScrollDrag();
 		ListUp(g_s.confirmList);
 		ListUp(g_s.list);
 		{
@@ -362,7 +391,8 @@ bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			g_s.dropScroll = std::max(0, std::min(g_s.dropScroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 3, DropMaxScroll(g_drop.count, g_drop.rows)));
 			return true;
 		}
-		if (g_s.ioFilterOpen || g_s.catOpen) return true;
+		// The screenshot viewer covers the screen but leaves its panes: nothing under it scrolls.
+		if (g_s.ioFilterOpen || g_s.catOpen || g_s.ioShot >= 0) return true;
 		{
 			std::lock_guard<std::mutex> lock(g_rich.mx);
 			const POINT pt = {g_s.mouseX, g_s.mouseY};
@@ -372,6 +402,7 @@ bool ModUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 				return true;
 			}
 		}
+		if (g_s.scroll.Wheel(g_s.panes, {g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) return true;
 		if (g_s.tab == 2) {
 			if (g_s.ioDetail < 0) DoAction(GET_WHEEL_DELTA_WPARAM(wp) < 0 ? kIoNext : kIoPrev, 0);
 			return true;

@@ -26,7 +26,10 @@ inline constexpr uintptr_t kRandomRange = 0x0063ff00;
 inline constexpr uintptr_t kVfsOpenCompressedAware = 0x00644560;
 inline constexpr uintptr_t kMemLock = 0x00646380;
 inline constexpr uintptr_t kMemUnlock = 0x00646510;
+// MemHandleGetLockedPtr (__cdecl, handle): the memory of a handle that is locked, else null.
+inline constexpr uintptr_t kMemLockedPtr = 0x00646730;
 inline constexpr uintptr_t kCTransFSCtor = 0x00660ab0;
+inline constexpr uintptr_t kMountTransVolume = 0x00660b70;
 inline constexpr uintptr_t kStrDupPool = 0x00665030;
 inline constexpr uintptr_t kFreePoolString = 0x00665070;
 inline constexpr uintptr_t kCWinFileServiceCtor = 0x00674ea0;

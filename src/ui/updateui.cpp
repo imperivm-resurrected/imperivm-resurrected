@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "ui/fullscreen.h"
 #include "ui/modui.h"
 #include "mods/updater.h"
 #include "ui/updateui.h"
@@ -43,20 +44,13 @@ const int kNotesWheelStep = 48;
 struct NotesScroll {
 	std::string version;
 	float scroll = 0, maxScroll = 0, scale = 1;
-	RECT view = {}, track = {};
-	int thumbTop = 0, thumbH = 0;
-	bool dragging = false;
-	int grab = 0;
+	RECT view = {};
+	ScrollDrag bar;
 } g_notes;
 
-void ScrollNotesTo(float value) { g_notes.scroll = std::max(0.0f, std::min(g_notes.maxScroll, value)); }
+const int kNotesBar = 0;
 
-void DragNotesTo(int mouseY)
-{
-	const int span = (g_notes.track.bottom - g_notes.track.top) - g_notes.thumbH;
-	if (span <= 0) return;
-	ScrollNotesTo(static_cast<float>(mouseY - g_notes.grab - g_notes.track.top) / span * g_notes.maxScroll);
-}
+void ScrollNotesTo(float value) { g_notes.scroll = std::max(0.0f, std::min(g_notes.maxScroll, value)); }
 
 void ReplaceAll(std::string &text, const std::string &from, const std::string &to)
 {
@@ -158,7 +152,7 @@ std::vector<NoteBlock> ParseNotes(const std::string &text)
 
 int NoteFont(int style) { return style == kNoteText || style == kNoteCode ? 3 : 4; }
 
-COLORREF NoteColor(int style) { return style == kNoteText ? kDim : style == kNoteCode ? RGB(232, 192, 104) : kText; }
+COLORREF NoteColor(int style) { return style == kNoteText ? pal::textDim : style == kNoteCode ? pal::redText : pal::text; }
 
 NotesLayout LayoutNotes(Painter &p, const std::vector<NoteBlock> &blocks, int width)
 {
@@ -170,7 +164,7 @@ NotesLayout LayoutNotes(Painter &p, const std::vector<NoteBlock> &blocks, int wi
 	auto widthOf = [&](const std::wstring &s, int style) {
 		p.Font(NoteFont(style));
 		SIZE sz = {};
-		GetTextExtentPoint32W(p.dc, s.c_str(), static_cast<int>(s.size()), &sz);
+		sz = ui::TextExtent(p.dc, s);
 		return static_cast<int>(sz.cx / p.s + 0.99f);
 	};
 	const int space = widthOf(L" ", kNoteText);
@@ -291,6 +285,12 @@ std::string HoverText(const UpdaterInfo &i)
 
 }
 
+bool UpdateUiPanelOpen()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_open;
+}
+
 void UpdateUiDrawCorner(uint32_t *buf, int w, int h, const RECT &heart)
 {
 	const UpdaterInfo info = UpdaterGetInfo();
@@ -319,7 +319,7 @@ void UpdateUiDrawCorner(uint32_t *buf, int w, int h, const RECT &heart)
 			}
 		}
 	}
-	if (hover) ModUiDrawHoverCard(buf, w, h, HoverText(info), RGB(232, 192, 104), g_icon.right + size / 3, (g_icon.top + g_icon.bottom) / 2);
+	if (hover) ModUiDrawHoverCard(buf, w, h, HoverText(info), pal::redText, g_icon.right + size / 3, (g_icon.top + g_icon.bottom) / 2);
 }
 
 void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
@@ -373,16 +373,18 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 	}
 	notes = NotesForPlayer(notes);
 	const int x = 28, w2 = kPanelW - 56;
-	const float sw = std::max(0.6f, std::min(1.6f, (w - 24) / static_cast<float>(kPanelW)));
-	EnsureFonts(sw);
-	int lineH, notesH = 0, viewH = 0, contentH = 0;
+	const float sw = std::max(kMinScale, std::min(MaxWindowScale(w, h), (w - 24) / static_cast<float>(kPanelW)));
+	int lineH = 0, notesH = 0, viewH = 0, contentH = 0;
 	NotesLayout layout;
-	{
+	// The text wraps by the pixels of its fonts, so it is measured at the scale it will be drawn at.
+	auto measureAt = [&](float scale) {
+		EnsureFonts(scale);
 		HDC measure = CreateCompatibleDC(nullptr);
-		Painter pm{measure, sw, 0, 0, nullptr};
+		Painter pm{measure, scale, 0, 0, nullptr};
 		std::copy(std::begin(g_fonts), std::end(g_fonts), std::begin(pm.fonts));
 		pm.Font(3);
 		lineH = pm.Measure(w2, line) + 6;
+		notesH = viewH = contentH = 0;
 		if (!notes.empty()) {
 			const std::vector<NoteBlock> blocks = ParseNotes(notes);
 			layout = LayoutNotes(pm, blocks, w2);
@@ -392,6 +394,15 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 			notesH = 30 + viewH + 8;
 		}
 		DeleteDC(measure);
+	};
+	measureAt(sw);
+	const int barH = info.state == UpdaterInfo::kDownloading ? 34 : 0;
+	int H = 24 + 40 + lineH + notesH + barH + 80;
+	float s = std::max(kMinScale, std::min(sw, (h - 24) / static_cast<float>(H)));
+	if (s < sw) {
+		measureAt(s);
+		H = 24 + 40 + lineH + notesH + barH + 80;
+		s = std::max(kMinScale, std::min(s, (h - 24) / static_cast<float>(H)));
 	}
 	float scroll = 0;
 	{
@@ -404,11 +415,8 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 		ScrollNotesTo(g_notes.scroll);
 		scroll = g_notes.scroll;
 	}
-	const int barH = info.state == UpdaterInfo::kDownloading ? 34 : 0;
-	const int H = 24 + 40 + lineH + notesH + barH + 80;
-	const float s = std::max(0.6f, std::min(sw, (h - 24) / static_cast<float>(H)));
 	PanelRender r(g_panelCanvas, buf, w, h);
-	if (!r.Begin(kPanelW, H, 24, true, s)) return;
+	if (!BeginWindow(r, kPanelW, H, 24, s)) return;
 	r.Focus(g_tabAction, 0);
 	Painter &p = r.p;
 	const int ox = r.ox, oy = r.oy, pw = r.pw, ph = r.ph;
@@ -418,23 +426,21 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 		mx = g_mx;
 		my = g_my;
 	}
-	PaintWindowFrame(p, kPanelW, H);
-	int y = 20;
-	PaintTitle(p, x, y, w2, title);
-	y += 40;
+	PaintWindowCard(p, kPanelW, H);
+	PaintWindowTitle(p, x, 14, w2, 42, title, 38);
+	int y = 60;
 	p.Font(3);
-	p.TextWrapped(x, y, w2, lineH, line, info.state == UpdaterInfo::kFailed ? kBad : kText);
+	p.TextWrapped(x, y, w2, lineH, line, info.state == UpdaterInfo::kFailed ? pal::bad : pal::text);
 	y += lineH;
 	if (!notes.empty()) {
-		p.Font(1);
-		p.Text(x, y + 4, w2, 22, "What's new", kText);
-		p.Fill(x, y + 28, w2, 1, pal::lineDim);
+		PaintSectionLabel(p, x, y + 4, w2, 22, "What's new");
+		p.Fill(x, y + 28, w2, 1, pal::hairline);
 		p.Font(3);
 		const int top = y + 34, offset = static_cast<int>(scroll);
 		p.Clip(x, top, w2, viewH);
 		for (int by : layout.bullets) {
 			const int dot = std::max(4, layout.lineH / 4);
-			p.Ellipse(x + 4, top - offset + by + (layout.lineH - dot) / 2, dot, dot, RGB(214, 170, 84));
+			p.Ellipse(x + 4, top - offset + by + (layout.lineH - dot) / 2, dot, dot, pal::redText);
 		}
 		for (const NoteWord &word : layout.words) {
 			if (word.y + layout.lineH < offset || word.y > offset + viewH) continue;
@@ -442,32 +448,24 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 			p.LineW(x + word.x, top - offset + word.y, w2, layout.lineH, word.text, NoteColor(word.style));
 		}
 		p.Unclip();
-		RECT view = {}, track = {};
-		int thumbTop = 0, thumbH = 0;
 		if (contentH > viewH) {
-			const int bx = x + w2 - kNotesBarW, th = std::max(28, viewH * viewH / contentH);
-			const int ty = top + static_cast<int>((viewH - th) * (scroll / (contentH - viewH)));
-			bool grabbing;
+			ScrollDrag bar;
 			{
 				std::lock_guard<std::mutex> lock(g_lock);
-				grabbing = g_notes.dragging;
+				bar = g_notes.bar;
 			}
-			const bool hot = grabbing || p.Hover(bx - 4, top, kNotesBarW + 8, viewH, mx, my);
-			p.Fill(bx, top, kNotesBarW, viewH, RGB(30, 24, 16));
-			p.Fill(bx, ty, kNotesBarW, th, hot ? RGB(232, 192, 104) : RGB(150, 118, 58));
-			track = p.R(bx - 4, top, kNotesBarW + 8, viewH);
-			OffsetRect(&track, ox, oy);
-			thumbTop = oy + p.S(ty);
-			thumbH = p.S(ty + th) - p.S(ty);
+			ScrollbarLook look;
+			look.width = kNotesBarW;
+			look.minThumb = 28;
+			look.track = pal::raised;
+			look.thumb = pal::red;
+			PaintScrollbar(p, kNotesBar, x + w2 - kNotesBarW, top, viewH, {offset, contentH - viewH, viewH}, bar, mx, my, look);
 		}
-		view = p.R(x, top, w2, viewH);
+		RECT view = p.R(x, top, w2, viewH);
 		OffsetRect(&view, ox, oy);
 		{
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_notes.view = view;
-			g_notes.track = track;
-			g_notes.thumbTop = thumbTop;
-			g_notes.thumbH = thumbH;
 			g_notes.scale = p.s;
 		}
 		y += notesH;
@@ -475,7 +473,7 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 	if (barH) {
 		PaintProgress(p, x, y + 6, w2, 12, info.percent / 100.0f);
 		p.Font(3);
-		p.Text(x, y + 18, w2, 16, std::to_string(info.percent) + " %", kDim, DT_RIGHT | DT_TOP | DT_SINGLELINE);
+		p.Text(x, y + 18, w2, 16, std::to_string(info.percent) + " %", pal::textDim, DT_RIGHT | DT_TOP | DT_SINGLELINE);
 		y += barH;
 	}
 	int bx = kPanelW - 28;
@@ -497,8 +495,9 @@ bool UpdateUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	if (msg == WM_MOUSEMOVE) {
 		g_mx = static_cast<short>(LOWORD(lp));
 		g_my = static_cast<short>(HIWORD(lp));
-		if (g_open && g_notes.dragging) {
-			DragNotesTo(g_my);
+		ScrollTo to;
+		if (g_open && ScrollbarMouse(g_notes.bar, g_hits, msg, wp, {g_mx, g_my}, to)) {
+			ScrollNotesTo(static_cast<float>(to.pos));
 			return true;
 		}
 	}
@@ -540,11 +539,9 @@ bool UpdateUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	case WM_LBUTTONDBLCLK: {
 		const POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
 		g_tabAction = -1;
-		if (g_notes.maxScroll > 0 && PtInRect(&g_notes.track, pt)) {
-			const bool onThumb = pt.y >= g_notes.thumbTop && pt.y < g_notes.thumbTop + g_notes.thumbH;
-			g_notes.grab = onThumb ? pt.y - g_notes.thumbTop : g_notes.thumbH / 2;
-			g_notes.dragging = true;
-			DragNotesTo(pt.y);
+		ScrollTo to;
+		if (ScrollbarMouse(g_notes.bar, g_hits, msg, wp, pt, to)) {
+			if (to.id == kNotesBar) ScrollNotesTo(static_cast<float>(to.pos));
 			g_swallowUp = true;
 			return true;
 		}
@@ -582,7 +579,7 @@ bool UpdateUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		return true;
 	case WM_LBUTTONUP:
 		g_swallowUp = false;
-		g_notes.dragging = false;
+		g_notes.bar = ScrollDrag();
 		return true;
 	case WM_MOUSEWHEEL:
 		if (g_notes.maxScroll > 0) {

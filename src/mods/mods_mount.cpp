@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
+#include <mutex>
 #include <set>
 #include <unordered_set>
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include "addr/engine.h"
 #include "hooks/media.h"
 #include "mods/hidefiles.h"
+#include "mods/menuart.h"
 #include "mods/vfs.h"
 #include "mods/volumes.h"
 
@@ -35,6 +37,14 @@ std::atomic<const RootRefusalMap *> g_refusals{nullptr};
 void *__fastcall RoOpen(void *self, void *edx, const char *path, unsigned mode, void *err)
 {
 	if (mode & 2) {
+		return nullptr;
+	}
+	// The main menu screen is always the game's: a pack's copy is passed over and the search goes on to the game's.
+	if (path && IsMenuShellFile(path)) {
+		static std::set<std::string> logged;
+		static std::mutex lock;
+		std::lock_guard<std::mutex> guard(lock);
+		if (logged.insert(Lower(path)).second) LogI("content", "main menu: a content pack's %s is not used, the game's is", path);
 		return nullptr;
 	}
 	typedef void *(__fastcall * Open_t)(void *, void *, const char *, unsigned, void *);
@@ -448,7 +458,10 @@ void MountProfileLayers(void *list)
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_mount.dirs.push_back(diskSub.empty() ? ModsDir() + "\\" + folder : diskBase.substr(0, diskBase.size() - 1));
 		}
-		if (IsDir(diskBase + "Local")) g_mount.localDirs.push_back(diskBase + "Local");
+		if (IsDir(diskBase + "Local")) {
+			std::lock_guard<std::mutex> lock(g_lock);
+			g_mount.localDirs.push_back(diskBase + "Local");
+		}
 		if (!sub.empty()) {
 			// The paks of a ruleset are recorded as they are mounted, so a later switch can take them out of the list.
 			LayerPakMount mount;
@@ -570,7 +583,8 @@ bool ModsApplyWithoutRestart()
 	}
 	if (added.empty() && removed.empty()) return false;
 	if (!ModsSameMount(ModsEffectiveRuleset(active), mounted.ruleset)) return false;
-	if (!active.choices.empty() && ChosenFolders(active, ModsList()) != chosen) return false;
+	// Also when the new profile chooses nothing: the files chosen at start keep being served until a restart.
+	if (ChosenFolders(active, ModsList()) != chosen) return false;
 	std::vector<ModInfo> addedInfo;
 	for (const std::string &f : added) {
 		ModInfo m;
@@ -610,7 +624,8 @@ bool ModsApplyWithoutRestart()
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_mount.looseLayers[Lower("mods/" + m.folder + "/")] = layer;
 			g_mount.signatures[Lower(m.folder)] = ModSignature(m);
-			g_mount.dirs.push_back(ModsDir() + "\\" + m.folder);
+			// First, as its layer went to the front of the game's list: the media folders and the VFS rank the dirs in that order.
+			g_mount.dirs.insert(g_mount.dirs.begin(), ModsDir() + "\\" + m.folder);
 		}
 		LogI("content", "loaded %s %s without restarting", m.name.c_str(), m.version.c_str());
 	}
@@ -630,6 +645,49 @@ bool ModsApplyWithoutRestart()
 	return failed.empty();
 }
 
+std::string ModsProfileWithGameplayKey(const std::string &key)
+{
+	if (key.empty()) return std::string();
+	std::vector<std::string> names = ModsProfileNames();
+	const std::string active = ModsActiveProfileName();
+	names.insert(names.begin(), active.empty() ? std::string(kOriginal) : active);
+	for (const std::string &name : names) {
+		const ModProfile p = ModsLoadProfile(name);
+		const std::string hash = ModsProfileGameplayHash(p);
+		if (hash.size() >= key.size() && hash.compare(0, key.size(), key) == 0) return p.name;
+	}
+	return std::string();
+}
+
+bool ModsSwitchesWithoutRestart(const std::string &profile)
+{
+	ModProfile mounted;
+	std::map<std::string, std::string> chosen;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_mount.known || !g_mount.layerList) return false;
+		mounted = g_mount.profile;
+		chosen = g_mount.chosen;
+	}
+	ModProfile target = ModsLoadProfile(profile);
+	target.mods.erase(std::remove_if(target.mods.begin(), target.mods.end(), [](const std::string &f) {
+		ModInfo m;
+		return !ModsFind(f, m);
+	}), target.mods.end());
+	if (ChosenFolders(target, ModsList()) != chosen) return false;
+	for (const std::string &f : target.mods) {
+		ModInfo m;
+		if (!ContainsFolder(mounted.mods, f) && (!ModsLoadsWithoutRestart(f) || !ModsFind(f, m) || !m.hasLoose)) return false;
+	}
+	for (const std::string &f : mounted.mods) {
+		if (ContainsFolder(target.mods, f)) continue;
+		if (!ModsLoadsWithoutRestart(f)) return false;
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_mount.looseLayers.count(Lower("mods/" + f + "/"))) return false;
+	}
+	return true;
+}
+
 namespace mods_impl {
 void __cdecl HookMountPakFilesInDir(const char *dir, void *list, const char *lang)
 {
@@ -638,7 +696,7 @@ void __cdecl HookMountPakFilesInDir(const char *dir, void *list, const char *lan
 		done = true;
 		std::string gameLang = ReadGameLanguage();
 		if (!gameLang.empty()) {
-			g_language = gameLang;
+			SetLanguage(gameLang);
 		}
 		MountProfileLayers(list);
 	}

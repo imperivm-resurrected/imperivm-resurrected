@@ -14,7 +14,9 @@
 #include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "hooks/builtinfixes.h"
+#include "hooks/displaymode.h"
 #include "core/config.h"
+#include "core/imagefit.h"
 #include "core/uiport.h"
 #include "core/sha256.h"
 #include "mods/lang.h"
@@ -29,9 +31,8 @@
 #include "mods/pak.h"
 #include "mods/patch.h"
 #include "mods/savelib.h"
-#include "i18n/tr.h"
 #include "addr/engine.h"
-#include "core/version.h"
+#include "core/modcredits.h"
 
 namespace {
 typedef void *(__cdecl *VfsOpen_t)(const char *path, unsigned mode, void *err);
@@ -79,6 +80,29 @@ void MakeDirsFor(const std::string &file)
 			CreateDirectoryA(file.substr(0, i).c_str(), nullptr);
 		}
 	}
+}
+
+// The 32-bit Steam game can write this cache through VirtualStore. Renaming a staging path in
+// Program Files can miss the redirected file, so validate the completed BMP before reusing it.
+bool CachedBmpExists(const std::string &path)
+{
+	FILE *file = nullptr;
+	if (fopen_s(&file, path.c_str(), "rb") != 0 || !file) return false;
+	unsigned char magic[2];
+	unsigned size = 0;
+	const bool ok = fread(magic, 1, sizeof(magic), file) == sizeof(magic) && magic[0] == 'B' && magic[1] == 'M' &&
+		fread(&size, sizeof(size), 1, file) == 1 && fseek(file, 0, SEEK_END) == 0 && size == static_cast<unsigned>(ftell(file)) && size >= 54;
+	fclose(file);
+	return ok;
+}
+
+bool WriteCachedBmp(const std::string &path, const std::vector<unsigned char> &bmp)
+{
+	MakeDirsFor(path);
+	FILE *file = nullptr;
+	if (fopen_s(&file, path.c_str(), "wb") != 0 || !file) return false;
+	const bool written = fwrite(bmp.data(), 1, bmp.size(), file) == bmp.size();
+	return fclose(file) == 0 && written;
 }
 
 bool ShouldDump(const std::string &rel)
@@ -293,31 +317,6 @@ std::vector<std::string> ResolveMissingVoice(const std::string &rel, unsigned mo
 	return first;
 }
 
-std::string ResurrectedCredits()
-{
-	const std::string bar = "==================================================";
-	const std::string nl = "\r\n";
-	std::string t;
-	t += std::string("Imperivm Resurrected ") + ModVersionText() + nl;
-	t += Tr("Mod for Imperivm HD / Great Battles of Rome") + nl + nl + nl;
-	t += bar + nl + nl + nl;
-	t += "Imperivm Resurrected" + nl;
-	t += "THIONG" + nl + nl;
-	t += Tr("Modern rendering and audio, Steam multiplayer, content manager with GameBanana,") + nl;
-	t += Tr("saved-games screens and much more") + nl + nl + nl;
-	t += Tr("Thanks to") + nl + nl;
-	t += "Syncrash - AlvaroPeyleth" + nl;
-	t += "ImperivmVoicesPatch - Upercat" + nl + nl + nl;
-	t += Tr("Libraries") + nl + nl;
-	t += "MinHook - Tsuda Kageyu" + nl;
-	t += "miniaudio - David Reid" + nl;
-	t += "miniz - Rich Geldreich" + nl;
-	t += "Steamworks SDK - Valve" + nl;
-	t += nl + nl;
-	t += bar + nl + nl + nl;
-	return t;
-}
-
 std::vector<char> ReadAllAndClose(void *file)
 {
 	void **vtable = *reinterpret_cast<void ***>(file);
@@ -349,7 +348,7 @@ void *OpenMergedCredits(void *original, const char *path, unsigned mode, void *e
 		MakeDirsFor(out);
 		FILE *f = nullptr;
 		if (fopen_s(&f, out.c_str(), "wb") == 0 && f) {
-			const std::string head = "\xEF\xBB\xBF" + ResurrectedCredits();
+			const std::string head = "\xEF\xBB\xBF" + ResurrectedCreditsText(ResurrectedCredits());
 			const size_t skip = data.size() >= 3 && static_cast<unsigned char>(data[0]) == 0xEF && static_cast<unsigned char>(data[1]) == 0xBB &&
 				static_cast<unsigned char>(data[2]) == 0xBF ? 3 : 0;
 			written = fwrite(head.data(), 1, head.size(), f) == head.size() &&
@@ -370,14 +369,15 @@ void *OpenMergedCredits(void *original, const char *path, unsigned mode, void *e
 void *OpenMergedLoc(void *original, const char *path, unsigned mode, void *err)
 {
 	const std::vector<std::string> patches = LangPatchFiles();
-	if (patches.empty() && ModsLanguage() == "english") return original;
 	std::string base;
 	if (original) {
 		const std::vector<char> data = ReadAllAndClose(original);
 		base.assign(data.begin(), data.end());
 	}
 	std::string merged;
-	if (LangMergeLoc(base, patches, merged)) {
+	const bool mergedOk = LangMergeLoc(base, patches, merged);
+	LangRememberGameTexts(mergedOk ? merged : base);
+	if (mergedOk) {
 		const std::string out = DiskPath("imperivm-resurrected", "_cache/loc/game.loc.xml");
 		MakeDirsFor(out);
 		FILE *f = nullptr;
@@ -436,15 +436,13 @@ std::string FitMenuArtNow(const std::string &image, int w, int h)
 	const std::string cache = "_cache/menu-art/" + HashString(std::string(raw.begin(), raw.end())).substr(0, 16) + "-" + std::to_string(w) + "x" +
 		std::to_string(h) + ".bmp";
 	const std::string out = DiskPath("imperivm-resurrected", cache);
-	if (GetFileAttributesA(out.c_str()) != INVALID_FILE_ATTRIBUTES) return "imperivm-resurrected/" + cache;
+	if (CachedBmpExists(out)) return "imperivm-resurrected/" + cache;
 	std::vector<unsigned char> fitted;
 	if (!ScaleBmpToCover(src, w, h, fitted)) return "";
-	MakeDirsFor(out);
-	FILE *file = nullptr;
-	if (fopen_s(&file, out.c_str(), "wb") != 0 || !file) return "";
-	const bool ok = fwrite(fitted.data(), 1, fitted.size(), file) == fitted.size();
-	fclose(file);
-	if (!ok) return "";
+	if (!WriteCachedBmp(out, fitted)) {
+		LogW("display", "could not cache menu background %s at %dx%d", image.c_str(), w, h);
+		return "";
+	}
 	LogI("display", "menu background: %s fitted to the %dx%d screen", image.c_str(), w, h);
 	return "imperivm-resurrected/" + cache;
 }
@@ -487,8 +485,8 @@ std::string FittedMenuArt(const std::string &image, int w, int h)
 }
 
 // The bars of the game's interface (gameres/cmdbar/*.bmp, gameres/infobar/<people>/*.bmp) are pictures 2048 px wide:
-// a wider screen is left unpainted past them. They are served 4096 px wide, also for a later change of resolution.
-const int kWideBars = 4096;
+// Extend them to cover later increases of the canvas without reloading the interface.
+const int kWideBars = kMaxFrameSide;
 
 bool IsBarArt(const std::string &rel)
 {
@@ -503,7 +501,7 @@ void *OpenBarArt(void *original, const std::string &rel, const char *path, unsig
 {
 	int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
 	TweaksIntendedResolution(w, h);
-	if (!original || w <= 2048 || w > kWideBars) return original;
+	if (!original || (w <= 2048 && !DisplayIsWindowed()) || w > kWideBars) return original;
 	static std::mutex lock;
 	static std::map<std::string, std::string> done;
 	std::lock_guard<std::mutex> guard(lock);
@@ -515,15 +513,11 @@ void *OpenBarArt(void *original, const std::string &rel, const char *path, unsig
 		const std::string cache = "_cache/bar-art/" + HashString(std::string(raw.begin(), raw.end())).substr(0, 16) + "-" + std::to_string(kWideBars) + ".bmp";
 		const std::string out = DiskPath("imperivm-resurrected", cache);
 		std::vector<unsigned char> wide;
-		bool ready = DiskFileExists(out);
+		bool ready = CachedBmpExists(out);
 		if (!ready && ExtendBarBmp(src, kWideBars, wide)) {
-			MakeDirsFor(out);
-			FILE *file = nullptr;
-			if (fopen_s(&file, out.c_str(), "wb") == 0 && file) {
-				ready = fwrite(wide.data(), 1, wide.size(), file) == wide.size();
-				fclose(file);
-			}
+			ready = WriteCachedBmp(out, wide);
 			if (ready) LogI("display", "interface bar: %s extended to %d px", rel.c_str(), kWideBars);
+			else LogW("display", "could not cache the extended interface bar %s", rel.c_str());
 		}
 		it = done.emplace(path, ready ? "imperivm-resurrected/" + cache : std::string()).first;
 		if (!ready) return g_origOpen(path, mode, err);
@@ -577,7 +571,7 @@ void *OpenBarIni(void *original, const std::string &rel, const char *path, unsig
 {
 	int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
 	TweaksIntendedResolution(w, h);
-	if (!original || w <= 2048 || w > kWideBars) return original;
+	if (!original || (w <= 2048 && !DisplayIsWindowed()) || w > kWideBars) return original;
 	const std::vector<char> raw = ReadAllAndClose(original);
 	std::string text(raw.begin(), raw.end());
 	WidenBarRects(text, 2048, kWideBars);
@@ -627,6 +621,53 @@ void *OpenMenuIni(void *original, const std::string &rel, const char *path, unsi
 
 void *__cdecl OpenImpl(const char *path, unsigned mode, void *err);
 
+// An adventure's texts and voices are read through LocalGameData/ and LocalMapData/, which CLanguageSettings::MountLocalFolders
+// (0067bad0) mounts on the adventure's Local/<language>/ folder and its maps/<map>/. A language that has the texts but not the
+// voices (English in the Imperivm I and II campaigns, which only FX dubbed) plays the Spanish voice of the same phrase.
+typedef int(__cdecl *MountTrans_t)(const char *alias, const char *target);
+MountTrans_t g_origMountTrans = nullptr;
+std::mutex g_localLock;
+std::string g_localGame, g_localMap;
+
+int __cdecl HookMountTrans(const char *alias, const char *target)
+{
+	if (alias && target) {
+		const std::string a = Normalize(alias);
+		if (a == "localgamedata/" || a == "localmapdata/") {
+			std::lock_guard<std::mutex> lock(g_localLock);
+			(a == "localgamedata/" ? g_localGame : g_localMap) = target;
+		}
+	}
+	return g_origMountTrans(alias, target);
+}
+
+void *OpenSpanishVoice(const std::string &rel, unsigned mode, void *err)
+{
+	std::string target;
+	size_t skip = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_localLock);
+		if (rel.compare(0, 13, "localmapdata/") == 0) {
+			target = g_localMap;
+			skip = 13;
+		}
+		else if (rel.compare(0, 14, "localgamedata/") == 0) {
+			target = g_localGame;
+			skip = 14;
+		}
+	}
+	if (target.empty()) return nullptr;
+	std::string low = Normalize(target.c_str());
+	const size_t at = low.find("local/");
+	if (at == std::string::npos) return nullptr;
+	const size_t lang = at + 6, end = low.find('/', lang);
+	if (end == std::string::npos || low.compare(lang, end - lang, "spanish") == 0) return nullptr;
+	const std::string spanish = target.substr(0, lang) + "Spanish" + target.substr(end) + rel.substr(skip);
+	void *f = g_origOpen(spanish.c_str(), mode, err);
+	if (f) LogD("vfs", "%s: the Spanish voice (%s)", rel.c_str(), spanish.c_str());
+	return f;
+}
+
 void *OpenSizedTemplate(const char *path, int w, int h, unsigned mode, void *err)
 {
 	std::string base = path;
@@ -634,7 +675,7 @@ void *OpenSizedTemplate(const char *path, int w, int h, unsigned mode, void *err
 	const size_t at = base.find(tag);
 	if (at == std::string::npos) return g_origOpen(path, mode, err);
 	base.erase(at, tag.size());
-	// Through the whole open path, not g_origOpen: the template of a mod (its chosen file, its patch) is the one to resize.
+	// Opened as the game would open the template itself (the whole open path, not g_origOpen), so the file the player chose, the patches and the hidden files apply.
 	void *original = OpenImpl(base.c_str(), mode, err);
 	if (!original) return original;
 	const std::vector<char> raw = ReadAllAndClose(original);
@@ -680,7 +721,7 @@ void *OpenPatched(void *original, const std::string &rel, const char *path, unsi
 	if (done != g_patchedPath.end()) {
 		if (done->second.empty() || !original) return original;
 		if (void *m = g_origOpen(done->second.c_str(), mode, err)) {
-			ReadAllAndClose(original);
+			CloseGameFile(original);
 			return m;
 		}
 		return original;
@@ -936,12 +977,13 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (reading && VfsIsHidden(rel)) return g_origOpen(("mods/_hidden/" + rel).c_str(), mode, err);
 	void *f = nullptr;
 	std::string opened = path;
-	if (reading) {
+	const bool menuShell = reading && IsMenuShellFile(rel);
+	if (reading && !menuShell) {
 		if (const std::string *chosen = ModsChosenFile(rel)) {
 			if ((f = g_origOpen(chosen->c_str(), mode, err)) != nullptr) opened = *chosen;
 		}
 	}
-	if (!f && reading && rel.compare(0, 12, "currentlang/") == 0) {
+	if (!f && reading && !menuShell && rel.compare(0, 12, "currentlang/") == 0) {
 		const std::string alt = LangLooseFile(rel);
 		if (!alt.empty() && (f = g_origOpen(alt.c_str(), mode, err)) != nullptr) opened = alt;
 	}
@@ -957,7 +999,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 		std::string builtin;
 		if (BuiltinFilePath(rel, builtin)) f = g_origOpen(builtin.c_str(), mode, err);
 	}
-	if (!f && reading && rel.compare(0, 5, "mods/") != 0) {
+	if (!f && reading && !menuShell && rel.compare(0, 5, "mods/") != 0) {
 		for (const std::string &dir : ModsMountedDirs()) {
 			// A root file that replaces the game's and is ignored is not served, even if the game's own was not found by the engine.
 			if (ModsRootFileIgnored(ModsPackFolder(dir), rel)) continue;
@@ -975,7 +1017,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	}
 	if (reading && g_layerDiagOn.load()) NoteLayerFile(rel, f, opened);
 	if (reading && g_sharedOn.load()) NoteSharedFile(rel, f, opened);
-	if (f && reading && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
+	if (f && reading && !t_unpatched && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
 	if (reading && rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, opened.c_str(), mode, err);
 	if (reading && PatchHas(rel)) f = OpenPatched(f, rel, opened.c_str(), mode, err);
 	if (reading && (rel == "menuini/template.ini" || rel == "data/interface/menu/template.ini")) f = OpenMenuTemplate(f, opened.c_str(), mode, err);
@@ -984,6 +1026,9 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (reading && f && IsBarIni(rel)) f = OpenBarIni(f, rel, opened.c_str(), mode, err);
 	if (GetConfig().logFiles) {
 		LogD("vfs", "opens %s (mode %x)%s", rel.c_str(), mode, f ? "" : " -> does not exist");
+	}
+	if (!f && reading && rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".wav") == 0 && rel.compare(0, 5, "local") == 0) {
+		f = OpenSpanishVoice(rel, mode, err);
 	}
 	if (!f && reading && rel.size() > 4 &&
 		(rel.compare(rel.size() - 4, 4, ".ogg") == 0 || rel.compare(rel.size() - 4, 4, ".wav") == 0)) {
@@ -1019,11 +1064,17 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 			}
 		}
 	}
+	// A replay written gets its note too (its time, its players, its content); the spectator's own working replays don't.
+	// A saved game written gets its note from HookSaveGameToFile, once the game has closed the file (net/mpsave.cpp).
+	const bool replayFile = rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".dmo") == 0 && rel.find("/Spectator/") == std::string::npos &&
+		rel.compare(0, 6, "packs/") != 0 && rel.compare(0, 12, "currentgame/") != 0;
+	if (f && replayFile && !reading) ModsOnSaveWritten(rel, GameIsMultiplayer());
 	if (f && reading && externalSave) {
+		const bool peeked = SaveSessionLoadsIgnored();
 		SaveSessionOnLoad(rel);
-		ModVarsPendingFromSave(rel);
+		if (!peeked) ModVarsPendingFromSave(rel);
 		static std::map<std::string, DWORD> warned;
-		const std::string warning = SaveSessionLoadsIgnored() ? "" : ModsCheckSaveOnLoad(rel);
+		const std::string warning = peeked ? "" : ModsCheckSaveOnLoad(rel);
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (!warning.empty() && GetTickCount() - warned[rel] > 30000) {
 			warned[rel] = GetTickCount();
@@ -1039,7 +1090,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 		if (first) {
 			DumpAndClose(f, rel);
 			f = g_origOpen(opened.c_str(), mode, err);
-			if (f && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
+			if (f && !t_unpatched && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
 			if (rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, opened.c_str(), mode, err);
 			if (PatchHas(rel)) f = OpenPatched(f, rel, opened.c_str(), mode, err);
 		}
@@ -1077,6 +1128,11 @@ void InstallVfsHooks(bool knownExe)
 	}
 	else {
 		LogE("vfs", "could not hook VfsOpenCompressedAware");
+	}
+	if (HookCreate(reinterpret_cast<void *>(addr::kMountTransVolume), reinterpret_cast<void *>(&HookMountTrans),
+			reinterpret_cast<void **>(&g_origMountTrans)) != MH_OK ||
+		HookEnable(reinterpret_cast<void *>(addr::kMountTransVolume)) != MH_OK) {
+		LogW("vfs", "could not hook MountTransVolume: an adventure's language without voices stays silent");
 	}
 	InstallHiddenHooks();
 }
