@@ -4,6 +4,11 @@
 #include "check.h"
 #include "net/spectatorbatch.h"
 
+static std::string Word(uint32_t n)
+{
+	return std::string(reinterpret_cast<const char *>(&n), sizeof(n));
+}
+
 int main()
 {
 	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
@@ -39,5 +44,36 @@ int main()
 	CHECK_EQ(limited.end, 200u);
 	CHECK_EQ(limited.clock, 5999u);
 	CHECK_EQ(PlanSpectatorBatch(records, limited.end, 10000, SpectatorBatchKind::Ticks).clock, 10000u);
+
+	size_t buckets = 5;
+	uint32_t limit = 100;
+	int calls = 0;
+	auto append = [&](const std::string &record) {
+		++calls;
+		return record == "a" ? 3 : 2;
+	};
+	const std::string a = Word(1) + "a", b = Word(1) + "b";
+	CHECK(ApplySpectatorBatch(a + Word(2) + "x", 0, 5, 2, 200, buckets, limit, append) == SpectatorReceive::Retry);
+	CHECK_EQ(buckets, 8u);
+	CHECK_EQ(limit, 100u);
+	CHECK(ApplySpectatorBatch(b, 0, 10, 1, 300, buckets, limit, append) == SpectatorReceive::Retry);
+	CHECK(ApplySpectatorBatch(a, 0, 5, 1, 200, buckets, limit, append) == SpectatorReceive::Duplicate);
+	CHECK_EQ(calls, 1);
+	// A local write failure can retry the same record. A native append failure can have already modified the replay.
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, [](const std::string &) { return 0; }) == SpectatorReceive::Retry);
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, [](const std::string &) { return -1; }) == SpectatorReceive::Failed);
+	CHECK_EQ(buckets, 8u);
+	CHECK_EQ(limit, 100u);
+	CHECK(!ApplySpectatorEnd(Word(100) + Word(10), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(200), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(100), buckets, true, limit));
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, append) == SpectatorReceive::Applied);
+	CHECK_EQ(buckets, 10u);
+	CHECK_EQ(limit, 200u);
+	CHECK_EQ(calls, 2);
+	CHECK(ApplySpectatorEnd(Word(200), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(200) + "x", buckets, false, limit));
+	CHECK(ApplySpectatorEnd(Word(220) + Word(10), buckets, true, limit));
+	CHECK_EQ(limit, 220u);
 	return test::Summary("spectatorbatch");
 }

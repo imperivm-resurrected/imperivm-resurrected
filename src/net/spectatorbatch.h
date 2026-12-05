@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -37,4 +38,46 @@ inline SpectatorBatch PlanSpectatorBatch(const std::vector<SpectatorRecord> &rec
 		++end;
 	}
 	return {end, end < records.size() ? SpectatorClockBefore(visible, records[end].firstTick) : visible};
+}
+
+inline bool ReadSpectatorWord(const std::string &data, size_t &pos, uint32_t &value)
+{
+	if (pos > data.size() || data.size() - pos < sizeof(value)) return false;
+	std::memcpy(&value, data.data() + pos, sizeof(value));
+	pos += sizeof(value);
+	return true;
+}
+
+enum class SpectatorReceive { Applied, Duplicate, Retry, Failed };
+
+// A failed native append can leave some buckets in the game, so only retry at a known record boundary.
+template<class Append>
+SpectatorReceive ApplySpectatorBatch(const std::string &data, size_t pos, uint32_t first, uint32_t count, uint32_t clock,
+	size_t &buckets, uint32_t &limit, Append append)
+{
+	if (first < buckets) return SpectatorReceive::Duplicate;
+	if (first > buckets) return SpectatorReceive::Retry;
+	for (uint32_t i = 0; i < count; ++i) {
+		uint32_t len = 0;
+		if (!ReadSpectatorWord(data, pos, len) || !len || len > data.size() - pos) return SpectatorReceive::Retry;
+		const int n = append(data.substr(pos, len));
+		if (n < 0) return SpectatorReceive::Failed;
+		if (n == 0) return SpectatorReceive::Retry;
+		buckets += static_cast<size_t>(n);
+		pos += len;
+	}
+	limit = (std::max)(limit, clock);
+	return SpectatorReceive::Applied;
+}
+
+inline bool ApplySpectatorEnd(const std::string &data, size_t buckets, bool awaitingResend, uint32_t &limit)
+{
+	size_t pos = 0;
+	uint32_t clock = 0, expected = 0;
+	if (!ReadSpectatorWord(data, pos, clock)) return false;
+	// Older hosts send only the clock. Their last ticks packet must already cover it.
+	if (pos == data.size()) return !awaitingResend && clock <= limit;
+	if (!ReadSpectatorWord(data, pos, expected) || expected != buckets || pos != data.size()) return false;
+	limit = (std::max)(limit, clock);
+	return true;
 }
