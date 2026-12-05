@@ -27,6 +27,17 @@ For each screen, first without a theme and then with one. Without a theme it has
 
 Also try: picking a theme, **Cancel**; picking one, **OK**, restart, and the theme is there on the first screen; a profile without the package (the default look shows, the choice is kept: choose the first profile again and it comes back); two players with different themes in one room (nothing in the room, the lobby or the result should differ); a 4K or a small window (the logo and the backdrop scale with the screen).
 
+## The main menu with a mod enabled (found in the first run of #97)
+
+The main menu screen is always the game's, and a theme is the only way a mod shows itself on it. Files and patches of a package for it are ignored. **Caesar Mod 1.1.1** is the case to try, because its `MAINMENU.INI` and `MENUBACK.INI` patches bring back the old tips box, a credits line, a title and a marble picture.
+
+1. Caesar enabled in the profile, **Theme: Default** (clear `[Game] Theme=` in `imperivm-mod.ini`, or pick *Default* and **OK**), restart. The main menu has to be **exactly the same as with no mod**: the game's dark picture, the brand's isotype and logotype, the list in the grey and white text. **Nothing from Caesar**: no marble or bust, no Tips box (text, *Next*, *Help*), no gold *IMPERIVM* title, no yellow credits line, no *Caesar Mod 1.1.1* line bottom right. Compare it with a screenshot with the mod disabled.
+2. The log has, once for each patch, `content: main menu: the 2 patches of caesar-mod-civs to the game's main menu screen are skipped (menuini/mainmenu.ini, menuini/menuback.ini)...`, and no `patch: (caesar-mod-civs) menuini/mainmenu.ini applied` or `menuini/menuback.ini applied`. `(Imperivm Resurrected) menuini/mainmenu.ini applied` stays (the game's own *Imperivm League* and *Additional content* texts). If the game's dialog still shows a tips control the log says `main menu: the game's dialog showed the control 0x..., which the menu does not paint; hidden`: report it, it means something got through.
+3. Pick **Caesar** in **Options > Game > Interface > Theme**: the main menu shows only what the theme defines (its logo or its name under the tagline, the palette); the picture is still the game's. The Options screen has the bronze accents and the backdrop.
+4. The other menus still get the mod's patches as before: *Options*, *Load game*, the multiplayer pages and the rooms look as they did with the mod (Caesar's buttons and frames), and the buttons of the main menu all work (single player, multiplayer, load, additional content, quit).
+5. Contrast with Caesar's theme: on **Options** (and *Load game*, *Multiplayer*, *Additional content*), the title, the tabs (DISPLAY, SOUND...) and the caption line under it read over the light marble: they stand on a dark band at the top that fades out under the caption line. The disabled rows (*Palette*, *Colors*) stay dim on purpose. With the **default** look and the brand's dark backdrop the top of the screens is exactly as before (no band).
+6. `kThemeMenuBackdrop` is off; if it is turned on to look at it, the list reads over the theme's backdrop (the scrim is solid over the menu's column and fades out about 160 px (1080p) to its right).
+
 ## What a broken theme looks like
 
 The theme is never fatal: whatever is wrong is left as the default look, and the log says why. Lines of the channel `ui` unless said:
@@ -58,4 +69,4 @@ Both are one constant in `src/ui/mainmenuui_view.cpp`, `kThemeLogo`:
 - `kReplace` (default): the theme's logo is fitted in the box of the brand's logotype, its isotype in the box of the brand's isotype. The list and the tagline do not move whatever the proportions of the pictures. The brand's name disappears from the menu while a theme with a logo is chosen.
 - `kBeside`: the brand's art stays, and the theme's logo (or isotype) stands to the right of the logotype, 360 wide. The menu's painted region grows by 416 units of the 1080p layout.
 
-And `kThemeMenuBackdrop` (off): the theme's backdrop replaces the game's own menu picture, dimmed toward the left.
+And `kThemeMenuBackdrop` (off): the theme's backdrop replaces the game's own menu picture, with the scrim of `src/ui/scrim.h` over the menu's column (86 % of the page colour, fading out over 160 px of the 1080p layout to the right of it).

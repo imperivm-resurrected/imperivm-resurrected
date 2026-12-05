@@ -2,6 +2,8 @@
 
 A theme gives the mod's own screens an identity: a palette, a logo, a backdrop and, if you want, typefaces. A package can carry several. **Each player chooses** one for themselves in **Options > Game > Interface > Theme**; it shows at once and nobody else sees it.
 
+**A theme is the only way a mod shows itself on the main menu.** The main menu is drawn by the Imperivm Resurrected DLL over the game's own screen, and that screen is always the game's: whatever a package ships for it is ignored, files and patches alike (`mainmenu*.ini`, `menuback*.ini`, `MenuBackground*.bmp`, `Logo*.bmp`, `Menu_16_9.bmp` and `Menu_4_3.bmp` in `currentlang\`, `local\<language>\` and `ui\menu\`). A mod with no theme shows the default look on the main menu, and so does a mod with a theme until the player picks it; no mod chooses its theme for the player. The log says `main menu: ... skipped` once for each package that ships such a patch. The other menus (Options, saves, rooms...) keep receiving the package's patches as before.
+
 A theme is only visual. It feeds the screens the mod draws itself (the main menu, Options, the lobby and rooms, the league, saves, the conquest picker, the windows of a match), never the game's own pictures, and it changes no gameplay and no file the game reads. It is **not** part of what two players must share: it is left out of the lobby's content line, of the room's key, of the gameplay hash and of saved games, so players with different themes (or none) play together.
 
 Example: [`theme-example`](examples/theme-example).
@@ -36,7 +38,7 @@ Everything in it is optional. A theme with only a `theme.json`, or only a `backd
 | `theme.json` | The colours and typefaces, below. |
 | `logo.png` | A wide picture (the brand's logotype is 960x212). On the main menu it takes the place of the brand's logotype, fitted in the same box. Transparent PNG. |
 | `isotype.png` | A square-ish mark (the brand's is 480x443). On the main menu it takes the place of the brand's isotype, and it is the mark of a picture that is missing on the full screens. Transparent PNG. |
-| `backdrop.jpg` or `backdrop.png` | A picture for the whole screen. It is scaled to cover the screen and shows under the full screens (their cards are the panel colour, a little see-through). Dark and quiet works best. The main menu keeps the game's own picture. |
+| `backdrop.jpg` or `backdrop.png` | A picture for the whole screen. It is scaled to cover the screen and shows under the full screens (their cards are the panel colour, a little see-through). Dark and quiet works best. Over the full screens' header (title, tabs, caption line) the picture is darkened by a scrim, whatever it is, so that text not on a card stays legible. The main menu keeps the game's own picture. |
 | `*.ttf`, `*.otf` | Typeface files `theme.json` names. |
 
 Pictures are read by the game's own picture loader: PNG or JPEG, **up to 4096 pixels on a side** and 16 MB. A picture that cannot be read is skipped, and the brand's is used in its place (the log says so). Files are only read from the theme's folder, never from the game's files, and a theme cannot hold files the game itself would read (`data\`, `units\`, `.pak`...): the validator makes that an error.
@@ -68,7 +70,7 @@ Small text needs a **4.5:1 contrast** over the surface it is on. The validator w
 ## What it looks like in the game
 
 - **Main menu**: the theme's logo and isotype in the place of the brand's, its name on a line under the tagline when it has no logo. The menu's picture is the game's own.
-- **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards.
+- **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, 86 % of the page colour at full strength, fading out below the caption line; the brand's own dark backdrop gets none.
 - **Windows in a match**: the palette only.
 - Not themed: the game's own pictures (the match, the command bar, the help pictures), the league's ranks and emblems, the colours of players, and the few colours painted in a fixed value (some chat colours, the green and red of results). A few screens use fixed RGB values for details; those stay as they are.
 
