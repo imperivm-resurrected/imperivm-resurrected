@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 THIONG
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "check.h"
+#include "net/spectatorbatch.h"
+
+static std::string Word(uint32_t n)
+{
+	return std::string(reinterpret_cast<const char *>(&n), sizeof(n));
+}
+
+int main()
+{
+	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
+	// The delay falls inside a record. Advancing to 18000 would miss its first orders.
+	const auto snapshot = PlanSpectatorBatch(records, 0, 18000, SpectatorBatchKind::Snapshot);
+	CHECK_EQ(snapshot.end, 1u);
+	CHECK_EQ(snapshot.clock, 12099u);
+	const auto heartbeat = PlanSpectatorBatch(records, snapshot.end, 20000, SpectatorBatchKind::Ticks);
+	CHECK_EQ(heartbeat.end, snapshot.end);
+	CHECK_EQ(heartbeat.clock, snapshot.clock);
+
+	// The host is still copying the replay after a late join. The next native bucket starts at 25100.
+	const uint32_t captured = SpectatorClockBefore(600000, 25100);
+	const auto caughtUp = PlanSpectatorBatch(records, heartbeat.end, captured, SpectatorBatchKind::Ticks);
+	CHECK_EQ(caughtUp.end, 2u);
+	CHECK_EQ(caughtUp.clock, 25099u);
+	CHECK_EQ(SpectatorClockBefore(600000, 0), 0u);
+
+	records[0].bytes.resize(180 * 1024);
+	records[1].bytes.resize(20 * 1024);
+	for (auto kind : {SpectatorBatchKind::Ticks, SpectatorBatchKind::FinalTicks}) {
+		const auto first = PlanSpectatorBatch(records, 0, 30000, kind);
+		CHECK_EQ(first.end, 1u);
+		CHECK_EQ(first.clock, 12099u);
+		const auto second = PlanSpectatorBatch(records, first.end, 30000, kind);
+		CHECK_EQ(second.end, 2u);
+		CHECK_EQ(second.clock, 30000u);
+	}
+	CHECK_EQ(PlanSpectatorBatch(records, 0, 30000, SpectatorBatchKind::Snapshot).end, 2u);
+	// One instant can span multiple records. Deliver all of them before the viewer plays it.
+	records.assign(201, {0, 1, 6000, 6000, {}});
+	const auto limited = PlanSpectatorBatch(records, 0, 10000, SpectatorBatchKind::Ticks);
+	CHECK_EQ(limited.end, 200u);
+	CHECK_EQ(limited.clock, 5999u);
+	CHECK_EQ(PlanSpectatorBatch(records, limited.end, 10000, SpectatorBatchKind::Ticks).clock, 10000u);
+
+	size_t buckets = 5;
+	uint32_t limit = 100;
+	int calls = 0;
+	auto append = [&](const std::string &record) {
+		++calls;
+		return record == "a" ? 3 : 2;
+	};
+	const std::string a = Word(1) + "a", b = Word(1) + "b";
+	CHECK(ApplySpectatorBatch(a + Word(2) + "x", 0, 5, 2, 200, buckets, limit, append) == SpectatorReceive::Retry);
+	CHECK_EQ(buckets, 8u);
+	CHECK_EQ(limit, 100u);
+	CHECK(ApplySpectatorBatch(b, 0, 10, 1, 300, buckets, limit, append) == SpectatorReceive::Retry);
+	CHECK(ApplySpectatorBatch(a, 0, 5, 1, 200, buckets, limit, append) == SpectatorReceive::Duplicate);
+	CHECK_EQ(calls, 1);
+	// A local write failure can retry the same record. A native append failure can have already modified the replay.
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, [](const std::string &) { return 0; }) == SpectatorReceive::Retry);
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, [](const std::string &) { return -1; }) == SpectatorReceive::Failed);
+	CHECK_EQ(buckets, 8u);
+	CHECK_EQ(limit, 100u);
+	CHECK(!ApplySpectatorEnd(Word(100) + Word(10), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(200), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(100), buckets, true, limit));
+	CHECK(ApplySpectatorBatch(b, 0, 8, 1, 200, buckets, limit, append) == SpectatorReceive::Applied);
+	CHECK_EQ(buckets, 10u);
+	CHECK_EQ(limit, 200u);
+	CHECK_EQ(calls, 2);
+	CHECK(ApplySpectatorEnd(Word(200), buckets, false, limit));
+	CHECK(!ApplySpectatorEnd(Word(200) + "x", buckets, false, limit));
+	CHECK(ApplySpectatorEnd(Word(220) + Word(10), buckets, true, limit));
+	CHECK_EQ(limit, 220u);
+	return test::Summary("spectatorbatch");
+}

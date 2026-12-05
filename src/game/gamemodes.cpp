@@ -10,11 +10,13 @@
 
 #include "game/gamemodes.h"
 #include "game/civs.h"
+#include "game/gamelayout.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "i18n/tr.h"
 #include "mods/features.h"
 #include "mods/mods.h"
+#include "core/winpath.h"
 
 namespace {
 const unsigned kOptsNoBonuses = 0x04;
@@ -25,26 +27,13 @@ const unsigned kOptsPopulation = 0x44;
 const unsigned kOptsMode = 0x60;
 const unsigned kOptsModeSize = 0x20;
 const unsigned kSettingsMode = 0xd34;
-const unsigned kSettingsRaces = 0x5c;
-const unsigned kPlayerEntries = 0xa4;
-const unsigned kPlayerEntrySize = 0xc0;
-const unsigned kEntryType = 0x08;
-const unsigned kEntryBonus = 0x38;
-const unsigned kEntrySlot = 0xa0;
 const int kRandomRace = 8;
 
 std::mutex g_lock;
 std::vector<std::unique_ptr<GameMode>> g_modes, g_retired;
 std::map<std::string, std::vector<std::string>> g_errors;
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
 void AddError(const std::string &folder, const std::string &message)
 {
@@ -183,14 +172,6 @@ const bool g_featureRegistered = (ModsRegisterFeature({45, &GameModesRebuild, &G
 // A ruleset switched in place can bring its own modes\*.json.
 const bool g_swapRegistered = (ModsOnRulesetSwapped(&GameModesRebuild), true);
 
-std::string GameStringText(const char *s)
-{
-	const unsigned size = *reinterpret_cast<const unsigned *>(s + 0x14);
-	const unsigned capacity = *reinterpret_cast<const unsigned *>(s + 0x18);
-	const char *text = capacity < 0x10 ? s + 4 : *reinterpret_cast<const char *const *>(s + 4);
-	return text && size < 256 ? std::string(text, size) : std::string();
-}
-
 int FirstAllowedRace(const GameMode &mode, bool ai)
 {
 	for (int race : mode.civs) {
@@ -221,7 +202,7 @@ const GameMode *GameModeFor(const char *key)
 const GameMode *GameModeOfSettings(const char *settings)
 {
 	if (!settings) return nullptr;
-	return GameModeFor(GameStringText(settings + kSettingsMode).c_str());
+	return GameModeFor(layout::StringValue(settings + kSettingsMode, 256).c_str());
 }
 
 bool GameModeAllows(const GameMode &mode, int race)
@@ -306,18 +287,18 @@ void GameModeApplySettings(char *settings)
 	char *gs = settings ? *reinterpret_cast<char **>(settings) : nullptr;
 	const GameMode *m = GameModeOfSettings(gs);
 	if (!m) return;
-	for (int i = 0; i < 8; i++) {
-		char *entry = gs + kPlayerEntries + i * kPlayerEntrySize;
-		if (*reinterpret_cast<int *>(entry + kEntrySlot) != i) continue;
-		const int type = *reinterpret_cast<int *>(entry + kEntryType);
+	for (int i = 0; i < layout::kSettingsEntryCount; i++) {
+		char *entry = layout::SettingsEntry(gs, i);
+		if (Field<int>(entry, layout::kEntrySlot) != i) continue;
+		const int type = Field<int>(entry, layout::kEntryType);
 		if (type != 0 && type != 1) continue;
-		if (m->bonus >= 0) *reinterpret_cast<int *>(entry + kEntryBonus) = m->bonus;
-		int &race = *reinterpret_cast<int *>(entry);
+		if (m->bonus >= 0) At<int>(entry, layout::kEntryBonus) = m->bonus;
+		int &race = At<int>(entry, layout::kEntryRace);
 		if (GameModeAllows(*m, race)) continue;
 		const int want = FirstAllowedRace(*m, type == 1);
 		if (want < 0) continue;
 		LogI("room", "mode \"%s\": player %d cannot play civilization %d; plays %d", m->key.c_str(), i, race, want);
 		race = want;
-		*reinterpret_cast<signed char *>(gs + kSettingsRaces + i) = static_cast<signed char>(want);
+		At<signed char>(gs, layout::kSettingsRaces + i) = static_cast<signed char>(want);
 	}
 }

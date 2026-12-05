@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "core/friendorder.h"
 #include "net/roomcontent.h"
 
 struct OnlineMod {
@@ -28,8 +29,14 @@ struct OnlineSlot {
 	std::string name;
 };
 
+// The ids the room list gives the rooms of the local network: no Steam lobby has them.
+constexpr uint64_t kLanLobbyIdBase = 0x4C414E0000000000ull;
+
 struct OnlineLobby {
 	uint64_t id = 0;
+	// A room of the game's own local network (lanbeacon.h), without Steam: its host's IPv4 (network order). Its id is kLanLobbyIdBase + it.
+	bool lan = false;
+	uint32_t lanIp = 0;
 	bool kickedMe = false;
 	std::string name, host, map, mode;
 	std::string gameplayKey;
@@ -49,6 +56,8 @@ struct OnlineLobby {
 	std::string cams;
 	uint64_t owner = 0;
 	bool friendHost = false;
+	// A Steam friend who is in the room and is not its host (the room was found through them): their name.
+	std::string friendIn;
 	std::string optionsText;
 	unsigned rules = 0;
 	std::string civSets;
@@ -60,12 +69,18 @@ struct OnlineLobby {
 	std::vector<uint64_t> playerIds;
 	std::vector<OnlineSlot> slots;
 	std::vector<int> saveColors;
+	// The host gives every player the colour of their team ("tcol").
+	bool teamColors = false;
+	// The colours the players picked outside the game's twelve, per slot (0xRRGGBB, 0 for none): "pcolors".
+	std::vector<uint32_t> customColors;
 	std::vector<int> saveRaces;
 	std::vector<OnlineMod> mods;
 	int optionalMods = 0;
 	int myNumber = 0;
 	bool modsRequiredOnly = false;
 	std::string version, rulesLevel;
+	// The SHA-256 of the host's mod DLL ("irbuild"); empty for a room of a build from before the check.
+	std::string build;
 	bool spectate = false;
 	uint64_t specLobby = 0;
 	bool specOnly = false;
@@ -73,6 +88,13 @@ struct OnlineLobby {
 	int watching = 0;
 	int specDelay = 0;
 	long long started = 0;
+	// When the host started the game, in milliseconds since 1970 ("t0ms"): the same for every player, for the league's report.
+	long long startedMs = 0;
+	// "irm": what a ranked or tournament room is for the league server, "ranked:<id>" or "tournament:<id>".
+	std::string leagueTag;
+	// "drop" = "ai": the game is under the league's drop rules (the AI plays for whoever drops while they come back). The spectators'
+	// room copies it, so a broadcast replays the drops as the game ran them.
+	bool dropAi = false;
 };
 
 struct OnlineMember {
@@ -95,7 +117,14 @@ struct OnlineChatLine {
 	bool patron = false;
 };
 
+struct OnlineHostTransfer {
+	uint64_t from = 0, to = 0;
+	std::string key, setup;
+	bool oldHostClosed = false, retry = false;
+};
+
 struct OnlineRoom {
+	OnlineHostTransfer transfer;
 	uint64_t id = 0;
 	int bannedPresent = 0;
 	OnlineLobby info;
@@ -110,9 +139,14 @@ struct OnlineRoom {
 struct OnlineCreateSettings {
 	std::string name, map, mode, password, civSets;
 	int maxPlayers = 4;
+	// 0 public, 1 friends only, 2 unlisted: entered by its id only (a ranked match's room), never shown in the list of rooms.
 	int visibility = 0;
 	bool spectators = true;
 	int specDelay = 30;
+	// A ranked or tournament room: its "irm" data for the league ("ranked:<id>" or "tournament:<id>"), and who may watch it: -1 the
+	// room's own visibility, 0 everyone, so the game of a private room still shows in the list for spectators.
+	std::string leagueTag;
+	int specVisibility = -1;
 };
 
 void StartSteamOnline();
@@ -124,6 +158,8 @@ uint64_t SteamOwnId();
 
 struct OnlineAvatar {
 	int width = 0, height = 0;
+	// The large picture (184 px); the medium one (64 px) stands in while Steam is still bringing it.
+	bool large = false;
 	std::vector<uint32_t> bgra;
 };
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id);
@@ -170,15 +206,43 @@ std::string SteamCurrentRoomName();
 bool SteamRenameRoom(const std::string &name);
 // The chat line for a patron who joined, once their lookup has finished. Dropped if the room has changed since.
 void SteamAddPatronJoined(uint64_t room, uint64_t id, const std::string &name);
-std::string SteamVersionMismatch(const std::string &roomVersion, const std::string &roomRulesLevel = std::string());
+// Why this game cannot play in a room of another version, rules level or build of the mod (the SHA-256 of its DLL); empty when it can.
+// A room that announces no build is judged by its version alone.
+std::string SteamVersionMismatch(const std::string &roomVersion, const std::string &roomRulesLevel = std::string(), const std::string &roomBuild = std::string());
 std::vector<std::string> SteamMissingScenario();
 std::string SteamScenarioModName();
 void SteamReportDownloadProgress(uint64_t got, uint64_t total);
 void SteamSendChat(const std::string &text);
 void SteamInviteFriends();
+// The owner of the room invites one player to it, as the Steam overlay would: a private room is entered by invitation.
+void SteamInviteToRoom(uint64_t user);
+// The players whose invitation needs no answer: the others of the player's ranked match, whose room this computer enters by itself. Their
+// invitation is neither told nor sounded. Empty to stop.
+void SteamQuietInvitesFrom(const std::vector<uint64_t> &players);
 // In the Steam overlay, or in the Steam client when the overlay is off.
 void SteamOpenProfile(uint64_t id);
+// The Steam chat with a player, in the overlay or in the Steam client when the overlay is off.
+void SteamOpenChat(uint64_t id);
+// The player's Steam friends (at most 500), as last read: the first call, and any a minute later, read them again in the background.
+std::vector<uint64_t> SteamFriendIds();
+// A Steam friend with their name, whether they are playing this game now, and what Steam shows of them.
+struct SteamFriendInfo {
+	uint64_t id = 0;
+	std::string name;
+	bool inGame = false;
+	FriendPresence presence = FriendPresence::Offline;
+};
+// The same friends with their names, as last read, in the order of FriendListBefore: a call 10 s after the last read reads them again in the
+// background, so a list on screen follows who comes into the game.
+std::vector<SteamFriendInfo> SteamFriendsInfo();
+// A web page in the Steam overlay's browser, on its own over the game until the player closes it; in the default browser when
+// the overlay is off or Steam is not running. Only http and https addresses.
+void SteamOpenWebPage(const std::string &url);
 void SteamSetHosting(bool hosting);
+void SteamOfferHost(uint64_t room, uint64_t player, const std::string &setup);
+void SteamRetryHostTransfer(uint64_t room, const std::string &key);
+void SteamHostRoomClosed(uint64_t room, const std::string &key);
+void SteamFinishHostTransfer(uint64_t room, const std::string &key);
 void SteamSetPlaying(bool playing);
 void SteamPublishWatchers(int count);
 int SteamRoomWatchers();
@@ -203,12 +267,19 @@ bool SteamTakeKicked();
 bool SteamTakeJoinRefused();
 bool SteamTakeWrongPassword();
 bool SteamTakeCreateFailed();
-void SteamBroadcastCamera(int player, int x, int y);
+// The local player's camera to the room's other members, with the match's clock: for the saved games and for the spectators.
+void SteamBroadcastCamera(int player, int x, int y, uint32_t clock);
 void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
 void SteamPublishCivSets(const std::string &value);
 void SteamPublishSlots(const std::string &text);
 void SteamPublishSaveColors(const std::string &text);
+void SteamPublishTeamColors(bool on);
+// A guest asks the host for its own colour in a slot (0 goes back to the game's); the host publishes them all.
+void SteamRequestColor(int slot, uint32_t rgb);
+bool SteamTakeColorRequest(int &slot, uint32_t &rgb);
+// The host: every slot's own colour, as "rrggbb" per slot separated by commas (empty for none).
+void SteamPublishCustomColors(const std::string &text);
 // The host sends the start countdown (ms >= 0) or its cancellation (ms < 0) to the other members of its Steam room. False when
 // this PC is not the owner of a Steam room.
 bool SteamSendRoomCountdown(unsigned seq, int ms);
@@ -230,6 +301,9 @@ int SteamLobbyNumberOf(uint64_t id);
 void SteamSetSpectators(bool allow, int delaySeconds);
 bool SteamSpectatorsOpen(int &delaySeconds);
 long long SteamGameStartedAt();
+// The host's start of the game being played, in milliseconds since 1970: this computer's own when it hosts, the room's otherwise.
+// 0 until the room says it.
+long long SteamGameStartedAtMs();
 std::vector<uint64_t> SteamSpectatorIds();
 void SteamSpectatorSend(uint64_t peer, uint8_t type, const std::string &data);
 void SteamResetStaleSession(uint64_t peer);

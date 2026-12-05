@@ -12,15 +12,16 @@
 #include <string>
 #include <vector>
 
-#include "MinHook.h"
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "core/log.h"
 #include "game/greatbattles.h"
+#include "game/adventureresult.h"
+#include "game/gamehook.h"
 #include "hooks/gamefiles.h"
-#include "hooks/hookcount.h"
 #include "hooks/media.h"
+#include "core/winpath.h"
 
 namespace {
 
@@ -100,16 +101,23 @@ int Current(void *list)
 	return at < Count(list) ? static_cast<int>(at) : -1;
 }
 
+bool EntryAt(void *list, int index, BattlesEntry &out)
+{
+	const char *items = list ? *reinterpret_cast<char *const *>(static_cast<char *>(list) + 0x94) : nullptr;
+	if (!items || index < 0 || static_cast<unsigned>(index) >= Count(list)) return false;
+	// An AdventureListItem of 0x14 bytes: the title, two flags, the path without its extension and the picture.
+	const char *title = *reinterpret_cast<const char *const *>(items + index * 0x14);
+	const char *path = *reinterpret_cast<const char *const *>(items + index * 0x14 + 0xc);
+	out = {title ? title : "", path ? path : ""};
+	return true;
+}
+
+// The screen's copy stops at 512; a choice past it is still started from the game's list.
 std::vector<BattlesEntry> Entries(void *list)
 {
 	std::vector<BattlesEntry> out;
-	const char *items = list ? *reinterpret_cast<char *const *>(static_cast<char *>(list) + 0x94) : nullptr;
-	for (unsigned i = 0, n = Count(list); items && i < n && i < 512; i++) {
-		// An AdventureListItem of 0x14 bytes: the title, two flags, the path without its extension and the picture.
-		const char *title = *reinterpret_cast<const char *const *>(items + i * 0x14);
-		const char *path = *reinterpret_cast<const char *const *>(items + i * 0x14 + 0xc);
-		out.push_back({title ? title : "", path ? path : ""});
-	}
+	BattlesEntry e;
+	for (int i = 0; i < 512 && EntryAt(list, i, e); i++) out.push_back(e);
 	return out;
 }
 
@@ -188,14 +196,6 @@ void Reselect(void *dlg)
 	if (list >= 0) Select(dlg, list, index);
 }
 
-std::string GameDir()
-{
-	char path[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	if (char *slash = strrchr(path, '\\')) slash[1] = 0;
-	return path;
-}
-
 std::string IntroFile(const std::string &adventurePath)
 {
 	const auto it = g_intros.find(adventurePath);
@@ -204,7 +204,7 @@ std::string IntroFile(const std::string &adventurePath)
 	const std::string pattern = BattleIntroPattern(adventurePath);
 	if (!pattern.empty()) {
 		WIN32_FIND_DATAA fd = {};
-		HANDLE h = FindFirstFileA((GameDir() + "Movies\\" + pattern).c_str(), &fd);
+		HANDLE h = FindFirstFileA((winpath::GameDir() + "\\Movies\\" + pattern).c_str(), &fd);
 		if (h != INVALID_HANDLE_VALUE) {
 			found = fd.cFileName;
 			FindClose(h);
@@ -323,7 +323,7 @@ void __fastcall HookDtor(void *dlg)
 
 bool HookAt(uintptr_t at, void *detour, void **orig, const char *what)
 {
-	if (HookCreate(reinterpret_cast<void *>(at), detour, orig) == MH_OK && HookEnable(reinterpret_cast<void *>(at)) == MH_OK) return true;
+	if (HookFunction(at, detour, orig)) return true;
 	LogE("ui", "could not hook %s", what);
 	return false;
 }
@@ -375,7 +375,7 @@ BattlesSnapshot BattlesRead()
 		s.difficulty = reinterpret_cast<ComboGetSelected_t>(addr::kComboGetSelected)(combo);
 		s.difficultyShown = reinterpret_cast<HasFlags_t>(addr::kWindowHasFlags)(combo, nullptr, kFlagVisible) != 0 && !s.difficulties.empty();
 	}
-	const std::string fallback = s.tab == kBattlesTabConquests ? "CurrentLang/ConquestDefault.bmp" : "CurrentLang/AdventureDefault.BMP";
+	if (s.selList >= 0 && s.selIndex >= static_cast<int>(s.lists[s.selList].size())) s.selList = s.selIndex = -1;
 	if (s.selList >= 0) {
 		const BattlesEntry &e = s.lists[s.selList][s.selIndex];
 		void *text = Child(dlg, kIdDescription, addr::kClassNameCUITextW);
@@ -386,8 +386,24 @@ BattlesSnapshot BattlesRead()
 		s.intro = s.tab == kBattlesTabGreat && !IntroFile(e.path).empty();
 		s.image = Image(e.path + ".bmp");
 	}
-	if (!s.image) s.image = Image(fallback);
+	// The game's own stand-in for an adventure without a picture is a flat grey box: the screen draws its own mark instead.
+	if (!s.image && s.tab == kBattlesTabConquests) s.image = Image("CurrentLang/ConquestDefault.bmp");
+	for (int tab = 0; tab < kBattlesTabCount; tab++) {
+		if (tab == kBattlesTabConquests) continue;
+		for (int list = 0; list < kBattlesListCount; list++) {
+			for (const BattlesEntry &e : s.lists[list]) {
+				if (!BattlesInTab(tab, list, e.path)) continue;
+				if (std::shared_ptr<const BattleImage> img = Image(e.path + ".bmp")) s.gallery[tab].push_back({img, e.title});
+			}
+		}
+		if (!s.gallery[tab].empty()) s.covers[tab] = s.gallery[tab][0].image;
+	}
 	return s;
+}
+
+std::shared_ptr<const BattleImage> BattlesAdventureImage(const std::string &adventurePath)
+{
+	return adventurePath.empty() ? nullptr : Image(adventurePath + ".bmp");
 }
 
 void BattlesOnDescription(void (*callback)())
@@ -433,8 +449,11 @@ void BattlesStart()
 	int list = -1, index = -1;
 	SelectionOf(dlg, DialogTab(dlg), list, index);
 	if (list < 0) return;
+	BattlesEntry entry;
+	if (!EntryAt(List(dlg, list), index, entry)) return;
 	g_startedOn = dlg;
-	LogI("ui", "starting the adventure %s", Entries(List(dlg, list))[index].path.c_str());
+	LogI("ui", "starting the adventure %s", entry.path.c_str());
+	AdventureResultNoteStart(entry.path, entry.title);
 	Click(dlg, Child(dlg, kIdStart, addr::kClassNameCUIButton) ? kIdStart : kIdStartConquest);
 }
 
@@ -451,7 +470,9 @@ void BattlesPlayIntro()
 	int list = -1, index = -1;
 	SelectionOf(dlg, kBattlesTabGreat, list, index);
 	if (list < 0) return;
-	g_introFile = IntroFile(Entries(List(dlg, list))[index].path);
+	BattlesEntry entry;
+	if (!EntryAt(List(dlg, list), index, entry)) return;
+	g_introFile = IntroFile(entry.path);
 	if (g_introFile.empty()) return;
 	reinterpret_cast<PostMessage_t>(addr::kWindowPostMessage)(dlg, nullptr, dlg, kMsgPlayIntro, 0, 0, 0);
 }

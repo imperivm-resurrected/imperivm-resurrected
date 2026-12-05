@@ -6,12 +6,15 @@
 #include <set>
 #include "MinHook.h"
 #include "game/autosave.h"
+#include "game/gamelayout.h"
 #include "core/config.h"
 #include "core/log.h"
 #include "core/sha256.h"
 #include "mods/modvars.h"
+#include "net/leagueclient.h"
 #include "mods/civindices.h"
 #include "net/mpsave.h"
+#include "net/netdrop.h"
 #include "net/steamnet.h"
 #include "i18n/tr.h"
 #include "addr/engine.h"
@@ -101,14 +104,23 @@ void HostOnRequest(uint64_t peer, int number)
 		return HostDeny(peer, std::string(kDenyOut) + "the host is no longer in that game");
 	}
 	void *game = Game();
-	if (reinterpret_cast<IntThis_t>(Vt(game)[kSlotIsPaused])(game)) return HostDeny(peer, "the game is paused; ask them to resume it and try again");
+	if (reinterpret_cast<IntThis_t>(Vt(game)[kSlotIsPaused])(game)) {
+		return HostDeny(peer, "the game is paused; ask them to resume it and try again");
+	}
 	char *t = Transport();
 	const int slot = SlotOfNumber(number);
 	const int hostIndex = *reinterpret_cast<int *>(t + 0x4c);
 	char *gate = *reinterpret_cast<char **>(t + 0x50);
 	if (slot < 0 || slot == hostIndex || !gate) return HostDeny(peer, "your spot in the game could not be found");
+	// A player defeated, or who surrendered, has no army to come back to: the return would stop and reload everyone's game for nothing.
+	if (slot < 16 && *reinterpret_cast<const int *>(layout::PlayerAt(static_cast<const char *>(game), slot) + layout::kPlayerState) != layout::kStatePlaying) {
+		return HostDeny(peer, std::string(kDenyOut) + "you are out of that game: you were defeated or surrendered");
+	}
+	// A ranked 2v2's player who dropped comes back to the army the AI plays for them, within their five minutes; the stop order takes the
+	// AI away on every computer (NetDropAiRelease).
 	if (slot < 16 && *reinterpret_cast<void **>(static_cast<char *>(game) + 0x12cc + slot * 800 + 0x88)) {
-		return HostDeny(peer, "you left that game and your army is controlled by the AI");
+		if (!NetDropAiReturnable(slot)) return HostDeny(peer, "you left that game and your army is controlled by the AI");
+		if (!LeagueTeamDropOpen(slot)) return HostDeny(peer, "you were away for more than 5 minutes: the AI keeps your army");
 	}
 	if (*reinterpret_cast<uint8_t *>(gate + 0x108) & (1u << slot)) {
 		SteamRejoinSend(peer, kRjWait, "");
@@ -189,6 +201,7 @@ std::string BuildState(const std::string &saveData)
 	ws.rng[0] = *reinterpret_cast<uint32_t *>(game + 0x12a0 + 4);
 	ws.rng[1] = *reinterpret_cast<uint32_t *>(game + 0x12b4 + 4);
 	ws.gameEnd = *reinterpret_cast<int *>(addr::kGameEndTick);
+	ws.rules = CurrentRules();
 	for (int i = 0; i < 8; i++) ws.sync[i] = *reinterpret_cast<uint32_t *>(addr::kSyncState + 8 + i * 4);
 	ws.hostIndex = *reinterpret_cast<int *>(t + 0x4c);
 	char *gate = *reinterpret_cast<char **>(t + 0x50);
@@ -244,6 +257,7 @@ void HostTick()
 			if (m.id != g_session.peer || !m.number) continue;
 			g_session.ignoreFreezeUntil = 0;
 			g_session.peerName = m.name;
+			// The freeze is a command of the game: it only runs while the game does.
 			if (!QueueFreezeCommand(g_session.slot)) return HostCancel("could not pause the game");
 			g_session.phase = kHWaitFreeze;
 			g_session.deadline = GetTickCount() + 30000;
@@ -428,10 +442,11 @@ void BackTick()
 		}
 		if (room.info.gameplayKey != SteamOwnGameplayKey()) return BackFail(Tr("Rejoining requires the same civilizations and gameplay content as the room."));
 		if (g_blobs.save.size() != g_blobs.wire.saveSize) return BackFail("incomplete save");
-		const std::string settings = g_blobs.wireRaw.substr(sizeof(WireState) + blobs, g_blobs.wire.settingsSize);
+		const std::string settings = g_blobs.wireRaw.substr(sizeof(WireState) + static_cast<size_t>(blobs), g_blobs.wire.settingsSize);
 		if (!WriteFileAll(DiskPath(kBackSave), g_blobs.save) || !WriteFileAll(DiskPath(kBackSettings), settings)) {
 			return BackFail("could not write the game");
 		}
+		// Always written, so a file left by an earlier rejoin is replaced: it would win over the room's rules when the game loads.
 		Json side = Json::MakeObject();
 		side.Set("rules", Json::MakeNumber(room.info.rules));
 		if (CivIndicesAutomatic()) {

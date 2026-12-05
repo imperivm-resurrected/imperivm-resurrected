@@ -40,12 +40,15 @@ void PumpRejoinOut()
 
 EResult ShareSend(uint64 peer, uint8_t type, const void *data, size_t len)
 {
-	std::vector<uint8_t> buf(1 + len);
-	buf[0] = type;
-	if (len) memcpy(&buf[1], data, len);
+	// Kept between calls, since every 64 KB chunk of a transfer comes through here; Steam copies what it sends.
+	thread_local std::vector<uint8_t> buf;
+	buf.assign(1, type);
+	buf.insert(buf.end(), static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + len);
 	SteamNetworkingIdentity who = Identity(peer);
-	return S.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(g_steam.msgs, who, buf.data(), static_cast<uint32>(buf.size()),
+	const EResult r = S.SteamAPI_ISteamNetworkingMessages_SendMessageToUser(g_steam.msgs, who, buf.data(), static_cast<uint32>(buf.size()),
 		k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_AutoRestartBrokenSession, kShareChannel);
+	if (buf.capacity() > 256 * 1024) std::vector<uint8_t>().swap(buf);
+	return r;
 }
 
 std::vector<std::string> SplitTabs(const std::string &s)
@@ -83,10 +86,6 @@ void ListModFiles(const std::string &root, const std::string &rel, std::vector<s
 	FindClose(h);
 }
 }
-}
-
-namespace steamnet_impl {
-
 }
 
 namespace steamnet_impl {
@@ -160,6 +159,9 @@ void HostOnRequest(uint64 peer, const std::string &text)
 
 void PumpOut()
 {
+	// Every tick of the Steam thread: with nothing to send and no progress left to clear, nothing to do.
+	static bool reported = false;
+	if (g_share.out.empty() && !reported) return;
 	for (size_t i = 0; i < g_share.out.size();) {
 		OutTransfer &t = g_share.out[i];
 		bool earlier = false;
@@ -230,6 +232,7 @@ void PumpOut()
 		progress[t.peer].first += t.sent;
 		progress[t.peer].second += t.total;
 	}
+	reported = !progress.empty();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_share.sendProgress.swap(progress);
 }
@@ -253,12 +256,19 @@ void DropTransfers(uint64 peer)
 }
 
 
-void FailDownload(const std::string &why)
+namespace {
+void ResetDownload()
 {
 	if (g_share.in.file != INVALID_HANDLE_VALUE) CloseHandle(g_share.in.file);
 	const std::string root = g_share.in.tempRoot;
 	g_share.in = InTransfer();
 	if (!root.empty()) DeleteTree(root);
+}
+}
+
+void FailDownload(const std::string &why)
+{
+	ResetDownload();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_share.download.active = false;
 	g_share.download.failed = true;
@@ -269,10 +279,7 @@ void FailDownload(const std::string &why)
 void AbortDownload()
 {
 	if (!g_share.in.host && g_share.in.file == INVALID_HANDLE_VALUE) return;
-	if (g_share.in.file != INVALID_HANDLE_VALUE) CloseHandle(g_share.in.file);
-	const std::string root = g_share.in.tempRoot;
-	g_share.in = InTransfer();
-	if (!root.empty()) DeleteTree(root);
+	ResetDownload();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_share.download.active = false;
 }
@@ -326,7 +333,6 @@ void ClientOnMessage(uint64 peer, const uint8_t *data, size_t len)
 {
 	if (!len || peer != g_share.in.host || g_share.in.tempRoot.empty()) return;
 	const uint8_t type = data[0];
-	const std::string text(reinterpret_cast<const char *>(data + 1), len - 1);
 	if (type == kShData) {
 		DWORD wrote = 0;
 		if (len - 1 > g_share.in.fileLeft) {
@@ -342,7 +348,7 @@ void ClientOnMessage(uint64 peer, const uint8_t *data, size_t len)
 		g_share.download.got += len - 1;
 		return;
 	}
-	const std::vector<std::string> f = SplitTabs(text);
+	const std::vector<std::string> f = SplitTabs(std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 	if (type == kShFile && f.size() >= 4) {
 		if (g_share.in.file != INVALID_HANDLE_VALUE) CloseHandle(g_share.in.file);
 		g_share.in.file = INVALID_HANDLE_VALUE;
@@ -393,8 +399,7 @@ void ClientOnMessage(uint64 peer, const uint8_t *data, size_t len)
 		FailDownload(f[0] + ": " + f[1]);
 	}
 	else if (type == kShDone) {
-		DeleteTree(g_share.in.tempRoot);
-		g_share.in = InTransfer();
+		ResetDownload();
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_share.download.active = false;
 		g_share.download.done = true;

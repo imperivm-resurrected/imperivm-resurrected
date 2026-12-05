@@ -10,6 +10,7 @@
 #endif
 #include <windows.h>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -23,16 +24,19 @@ namespace {
 
 typedef hostent *(WSAAPI *Gethostbyname_t)(const char *);
 typedef int(WSAAPI *Sendto_t)(SOCKET, const char *, int, int, const sockaddr *, int);
+typedef int(WSAAPI *Bind_t)(SOCKET, const sockaddr *, int);
 typedef int(WSAAPI *WSASendTo_t)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, const sockaddr *, int, LPWSAOVERLAPPED,
 	LPWSAOVERLAPPED_COMPLETION_ROUTINE);
 
 Gethostbyname_t g_origGethostbyname = nullptr;
 Sendto_t g_origSendto = nullptr;
 WSASendTo_t g_origWSASendTo = nullptr;
+Bind_t g_origBind = nullptr;
 
 std::mutex g_lock;
 int g_myK = 0;
 std::map<uint64_t, int> g_peers;
+std::atomic<unsigned> g_peersVersion{0};
 VnetSendFn g_send = nullptr;
 }
 void VnetCountOut(uint64_t peer, int bytes);
@@ -50,6 +54,18 @@ bool g_wsaReady = false;
 
 const uint16_t kGamePorts[] = {40444, 40445, 40447};
 
+// Windows lets the game's wildcard socket and our per-peer sockets share a game port; Wine (Linux) only does if both set SO_REUSEADDR.
+bool RunningUnderWine()
+{
+	return GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
+}
+
+void AllowSharedPort(SOCKET s)
+{
+	BOOL on = TRUE;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&on), sizeof(on));
+}
+
 uint32_t VirtualIp(int k)
 {
 	return (127u << 24) | (77u << 16) | static_cast<uint32_t>(k & 0xffff);
@@ -59,6 +75,7 @@ SOCKET OpenEndpoint(int k, uint16_t port)
 {
 	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (s == INVALID_SOCKET) return s;
+	if (RunningUnderWine()) AllowSharedPort(s);
 	sockaddr_in a = {};
 	a.sin_family = AF_INET;
 	a.sin_port = htons(port);
@@ -99,10 +116,15 @@ Endpoint *GetEndpoint(uint64_t peer, int k, uint16_t port)
 
 void SyncEndpoints()
 {
+	// It runs on every pump: the peers are copied only when they changed, or while a socket that could not be bound is still missing.
+	static unsigned synced = 0;
+	static bool complete = false;
+	if (complete && synced == g_peersVersion) return;
 	std::map<uint64_t, int> peers;
 	int myK;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
+		synced = g_peersVersion;
 		peers = g_peers;
 		myK = g_myK;
 	}
@@ -116,10 +138,11 @@ void SyncEndpoints()
 			i++;
 		}
 	}
+	complete = true;
 	if (myK == 0) return;
 	for (auto &p : peers) {
 		for (uint16_t port : kGamePorts) {
-			GetEndpoint(p.first, p.second, port);
+			if (!GetEndpoint(p.first, p.second, port)) complete = false;
 		}
 	}
 }
@@ -165,6 +188,18 @@ bool IsBroadcast(const sockaddr *to, int tolen)
 	return reinterpret_cast<const sockaddr_in *>(to)->sin_addr.s_addr == INADDR_BROADCAST;
 }
 
+std::atomic<uint32_t> g_lanTarget{0};
+
+// A broadcast while joining a room of the local network goes to its host only.
+bool LanTargeted(const sockaddr *to, int tolen, sockaddr_in &out)
+{
+	const uint32_t target = g_lanTarget.load();
+	if (!target || !IsBroadcast(to, tolen)) return false;
+	out = *reinterpret_cast<const sockaddr_in *>(to);
+	out.sin_addr.s_addr = target;
+	return true;
+}
+
 std::vector<int> PeerNumbers()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -186,6 +221,8 @@ int WSAAPI HookSendto(SOCKET s, const char *buf, int len, int flags, const socka
 			}
 			return len;
 		}
+		sockaddr_in host;
+		if (LanTargeted(to, tolen, host)) return g_origSendto(s, buf, len, flags, reinterpret_cast<sockaddr *>(&host), sizeof(host));
 	}
 	return g_origSendto(s, buf, len, flags, to, tolen);
 }
@@ -207,8 +244,24 @@ int WSAAPI HookWSASendTo(SOCKET s, LPWSABUF bufs, DWORD count, LPDWORD sent, DWO
 			a.sin_addr.s_addr = htonl(VirtualIp(peers[0]));
 			return g_origWSASendTo(s, bufs, count, sent, flags, reinterpret_cast<sockaddr *>(&a), sizeof(a), ov, done);
 		}
+		sockaddr_in host;
+		if (LanTargeted(to, tolen, host)) return g_origWSASendTo(s, bufs, count, sent, flags, reinterpret_cast<sockaddr *>(&host), sizeof(host), ov, done);
 	}
 	return g_origWSASendTo(s, bufs, count, sent, flags, to, tolen, ov, done);
+}
+
+int WSAAPI HookBind(SOCKET s, const sockaddr *a, int len)
+{
+	if (a && len >= static_cast<int>(sizeof(sockaddr_in)) && a->sa_family == AF_INET) {
+		const uint16_t port = ntohs(reinterpret_cast<const sockaddr_in *>(a)->sin_port);
+		int type = 0, typeLen = sizeof(type);
+		if (getsockopt(s, SOL_SOCKET, SO_TYPE, reinterpret_cast<char *>(&type), &typeLen) == 0 && type == SOCK_DGRAM) {
+			for (uint16_t gamePort : kGamePorts) {
+				if (gamePort == port) AllowSharedPort(s);
+			}
+		}
+	}
+	return g_origBind(s, a, len);
 }
 
 bool HookExport(HMODULE m, const char *name, void *detour, void **orig)
@@ -227,6 +280,11 @@ void VnetInstallHooks(bool knownExe)
 		HookExport(ws, "gethostbyname", reinterpret_cast<void *>(&HookGethostbyname), reinterpret_cast<void **>(&g_origGethostbyname)) &&
 		HookExport(ws, "sendto", reinterpret_cast<void *>(&HookSendto), reinterpret_cast<void **>(&g_origSendto)) &&
 		HookExport(ws, "WSASendTo", reinterpret_cast<void *>(&HookWSASendTo), reinterpret_cast<void **>(&g_origWSASendTo));
+	if (ok && RunningUnderWine()) {
+		if (!HookExport(ws, "bind", reinterpret_cast<void *>(&HookBind), reinterpret_cast<void **>(&g_origBind))) {
+			LogW("net", "virtual network: bind could NOT be hooked; the game may fail to open its game ports under Wine");
+		}
+	}
 	LogAt(ok ? kLogInfo : kLogError, "net", "virtual network: %s", ok ? "ready" : "Network functions could NOT be hooked");
 }
 
@@ -245,9 +303,18 @@ void VnetSetPeers(int myK, const std::vector<std::pair<uint64_t, int>> &peers)
 		for (auto &p : next) {
 			LogD("net", "virtual network:   %llu -> 127.77.%d.%d", p.first, (p.second >> 8) & 255, p.second & 255);
 		}
+		g_peersVersion++;
 	}
 	g_myK = myK;
 	g_peers = next;
+}
+
+void VnetSetLanTarget(uint32_t ip)
+{
+	if (g_lanTarget.exchange(ip) == ip) return;
+	const unsigned char *b = reinterpret_cast<const unsigned char *>(&ip);
+	if (ip) LogI("net", "virtual network: the search for games asks only %u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+	else LogD("net", "virtual network: the search for games goes to the whole local network again");
 }
 
 bool VnetHasPeer(uint64_t peer)

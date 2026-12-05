@@ -8,8 +8,8 @@
 #include <cstdint>
 
 #include "game/options.h"
-#include "MinHook.h"
-#include "hooks/hookcount.h"
+#include "game/gamehook.h"
+#include "game/gameroom.h"
 #include "core/config.h"
 #include "hooks/displaymode.h"
 #include "mods/lang.h"
@@ -20,6 +20,7 @@
 #include "i18n/tr.h"
 
 #include "addr/engine.h"
+#include "addr/state.h"
 #include "addr/media.h"
 #include "addr/ui.h"
 #include "core/uiport.h"
@@ -182,20 +183,48 @@ template <size_t N> std::vector<std::string> Items(const char *(&labels)[N])
 	return items;
 }
 
+// The game reads its speed slider back from the match's pace (InitGameOptions, 006e80f0) rounding down, and the top one, a pace of
+// 3000, came back as 99 of 100: the options showed 295 % after 300 % was applied, one step less on every apply. It is read again
+// rounding to the nearest step.
+const size_t kGameSpeed = 0x1244, kDialogOptions = 0x60;
+const int kIdGameSpeed = 0x101d, kSpeedSlot = 8, kSpeedMin = 700, kSpeedSpan = 0x8fd;
+
+void FixSpeedSlider(void *dlg)
+{
+	const char *game = *reinterpret_cast<const char *const *>(addr::kGame);
+	void *scroll = game ? FindScroll(dlg, kIdGameSpeed) : nullptr;
+	if (!scroll) return;
+	const int pace = (std::max)(kSpeedMin, (std::min)(kSpeedMin + kSpeedSpan, *reinterpret_cast<const int *>(game + kGameSpeed)));
+	const int value = (std::max)(1, ((pace - kSpeedMin) * 100 + kSpeedSpan / 2) / kSpeedSpan);
+	int *block = reinterpret_cast<int *>(static_cast<char *>(dlg) + kDialogOptions);
+	if (block[kSpeedSlot] == value) return;
+	block[kSpeedSlot] = value;
+	reinterpret_cast<int *>(addr::kGameOptions)[kSpeedSlot] = value;
+	reinterpret_cast<SetValue_t>((*reinterpret_cast<void ***>(scroll))[0x70 / 4])(scroll, nullptr, value, 1);
+}
+
 std::atomic<void *> g_openDialog{nullptr};
+// The mode the resolution list of the open options is for: a change of it shows the size saved for the other mode.
+bool g_listWindowed = false;
 PopulateControls_t g_origDtor = nullptr;
 
 void __fastcall HookDtor(void *dlg)
 {
 	void *expected = dlg;
-	if (g_openDialog.compare_exchange_strong(expected, nullptr)) TweaksPreviewResolutions(nullptr);
+	if (g_openDialog.compare_exchange_strong(expected, nullptr)) {
+		TweaksPreviewResolutions(nullptr);
+		DisplayHoldResize(false);
+	}
 	g_origDtor(dlg);
 }
 
 void __fastcall HookPopulateControls(void *dlg)
 {
+	DisplayHoldResize(true);
 	g_origPopulate(dlg);
 	g_openDialog = dlg;
+	if (!g_useDefaults) FixSpeedSlider(dlg);
+	g_listWindowed = DisplayIsWindowed();
 	// The game's size may not be in the list (in a window, one that no longer fits): the largest that does is shown.
 	void *resolution = FindCombo(dlg, kIdResolution);
 	if (resolution && GetComboIndex(dlg, kIdResolution) < 0 && !TweaksResolutionList().empty()) {
@@ -357,8 +386,7 @@ unsigned __fastcall HookOnMessage(void *dlg, void *edx, int *msg)
 
 bool HookAt(uintptr_t addr, void *detour, void **orig, const char *what)
 {
-	if (HookCreate(reinterpret_cast<void *>(addr), detour, orig) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr)) == MH_OK) {
+	if (HookFunction(addr, detour, orig)) {
 		return true;
 	}
 	LogE("options", "could not hook %s", what);
@@ -460,7 +488,14 @@ void OptionsPreviewResolutions(int monitor, bool windowed, bool extendedView)
 	list = TweaksResolutionList();
 	ResSize screen;
 	DisplayMonitorSize(monitor, screen.w, screen.h);
-	const int kept = KeepResolution(list, shown, screen);
+	int kept = KeepResolution(list, shown, screen);
+	// Each mode keeps its own size: going to a window shows the window's, going back to full screen the full screen's.
+	if (windowed != g_listWindowed) {
+		const SavedSize s = ConfigSavedSize(GetConfig(), windowed);
+		const ResPick pick = PickStartResolution(list, {s.w, s.h}, {s.screenW, s.screenH}, screen, !windowed && DisplayMonitorHasMode(s.w, s.h));
+		if (pick.index >= 0) kept = pick.index;
+		g_listWindowed = windowed;
+	}
 	std::vector<std::string> labels;
 	for (const ResSize &size : list) labels.push_back(std::to_string(size.w) + " x " + std::to_string(size.h));
 	FillCombo(dlg, kIdResolution, labels, kept >= 0 ? kept : 0);
@@ -475,11 +510,50 @@ void OptionsWriteCombo(int id, int index)
 	if (combo) reinterpret_cast<ComboSetSelected_t>(addr::kComboSetSelected)(combo, nullptr, index, 1);
 }
 
+namespace {
+bool (*g_speedFixed)() = nullptr;
+typedef int(__cdecl *ApplyGameOptions_t)(int *block);
+ApplyGameOptions_t g_origApplyGameOptions = nullptr;
+// TVXGameSettings +0xd98, the room's game speed: -1 or a pace.
+const size_t kSettingsRoomSpeed = 0xd98;
+
+// ApplyGameOptions (006e7ff0) sends the options' speed to the game being played only while the room's speed is -1: a room that chose
+// one would hold it for the whole game. A normal room's is only the one the game starts at, and the options change it as with -1; a
+// league or cup game keeps its own, also when its room left it at -1. The room's speed is put back once applied.
+int __cdecl HookApplyGameOptions(int *block)
+{
+	char *settings = *reinterpret_cast<char **>(addr::kGameSettings);
+	if (!settings || !*reinterpret_cast<void **>(addr::kGame)) return g_origApplyGameOptions(block);
+	int &roomSpeed = *reinterpret_cast<int *>(settings + kSettingsRoomSpeed);
+	const int kept = roomSpeed;
+	if (OptionsSpeedFixed()) {
+		if (roomSpeed == -1) roomSpeed = 0;
+	}
+	// An adventure's own speed stays as the game holds it.
+	else if (GameRoomGameRunning()) roomSpeed = -1;
+	const int r = g_origApplyGameOptions(block);
+	roomSpeed = kept;
+	return r;
+}
+}
+
+void OptionsSetSpeedFixedQuery(bool (*fixed)())
+{
+	g_speedFixed = fixed;
+}
+
+bool OptionsSpeedFixed()
+{
+	return *reinterpret_cast<void **>(addr::kGame) && g_speedFixed && g_speedFixed();
+}
+
 void InstallOptionsHooks(bool knownExe)
 {
 	if (!knownExe) {
 		return;
 	}
+	if (!HookAt(addr::kApplyGameOptions, reinterpret_cast<void *>(&HookApplyGameOptions), reinterpret_cast<void **>(&g_origApplyGameOptions), "ApplyGameOptions"))
+		LogW("options", "the game speed of a normal room stays as the game holds it");
 	bool ok = HookAt(addr::kPopulateControls, reinterpret_cast<void *>(&HookPopulateControls),
 				  reinterpret_cast<void **>(&g_origPopulate), "CVXUIOptions::PopulateControls") &&
 		HookAt(addr::kOptionsOnMessage, reinterpret_cast<void *>(&HookOnMessage), reinterpret_cast<void **>(&g_origOnMessage),

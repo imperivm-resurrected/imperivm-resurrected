@@ -87,6 +87,23 @@ void GbKeyToJson(Json &o, uint64_t key)
 	o.Set(GbIsSound(key) ? kSoundsField : kModsField, Json::MakeNumber(static_cast<double>(GbRow(key))));
 }
 
+std::vector<std::string> GbCreditedAuthors(const Json &profile)
+{
+	std::vector<std::string> names;
+	const Json *credits = profile.Get("_aCredits");
+	if (!credits || credits->type != Json::Array) return names;
+	for (const Json &group : credits->arr) {
+		const Json *authors = group.Get("_aAuthors");
+		if (!authors || authors->type != Json::Array) continue;
+		for (const Json &a : authors->arr) {
+			const std::string name = a.GetString("_sName");
+			if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+		}
+		if (!names.empty()) break;
+	}
+	return names;
+}
+
 std::vector<GbPicture> GbPictures(const Json &submission, bool webp)
 {
 	std::vector<GbPicture> out;

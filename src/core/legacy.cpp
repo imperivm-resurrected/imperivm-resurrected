@@ -12,16 +12,11 @@
 #include <utility>
 #include <vector>
 
+#include "core/winpath.h"
+
 namespace {
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
 bool Exists(const std::string &path)
 {
@@ -116,7 +111,6 @@ const IniRename kIniRenames[] = {
 	{"Mapa", "NieblaVisible", "Map", "FogVisible"},
 	{"Mapa", "ActualizarMs", "Map", "RefreshMs"},
 	{"Trucos", "PanelY", "Cheats", "PanelY"},
-	{"Espectador", "Autoprueba", "Spectator", "SelfTest"},
 	{"Espectador", "BarraX", "Spectator", "BarX"},
 	{"Espectador", "BarraY", "Spectator", "BarY"},
 	{"Online", "PartidaEnCurso", "Online", "GameInProgress"},
@@ -378,17 +372,6 @@ std::string LegacyDirective(const std::string &word)
 	if (word == "reemplazar") return "replace";
 	if (word == "fin") return "end";
 	return word;
-}
-
-std::string LegacyCheatVerb(const std::string &verb)
-{
-	static const std::unordered_map<std::string, const char *> kVerbs = {
-		{"oro", "gold"}, {"comida", "food"}, {"mapa", "map"}, {"poblacion", "maxpop"}, {"habitantes", "population"}, {"curar", "heal"},
-		{"paz", "peace"}, {"nivel", "level"}, {"reparar", "repair"}, {"racion", "ration"}, {"enemigos", "kill"}, {"capturar", "capture"},
-		{"crear", "spawn"},
-	};
-	const auto it = kVerbs.find(verb);
-	return it == kVerbs.end() ? verb : it->second;
 }
 
 unsigned short LegacyKeyVk(const std::string &name)

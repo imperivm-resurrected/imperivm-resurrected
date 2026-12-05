@@ -113,6 +113,68 @@ In multiplayer the language doesn't matter: players with different languages can
 
 Any file in `currentlang\` can be changed for one language only with your mod's `Local\<language>\` folder. `Local\spanish\help.xml` changes the help in Spanish only. If you put the file in `currentlang\help.xml` (outside `Local\`), it applies to all languages.
 
+## Credits
+
+The credits screen shows `currentlang\credits.txt`. A mod can replace it for every language (`currentlang\credits.txt`) or for one (`Local\<language>\credits.txt`), and `<game>\imperivm-resurrected\currentlang\credits.txt` works for testing without a mod. The screen reads the file each time it opens, so there's no need to restart.
+
+Imperivm Resurrected draws its own credits and its patrons first. Your file comes after them.
+
+The file is plain text, saved as UTF-8. The screen lays it out from a few rules:
+
+```
+Imperivm HD / Release 0.1
+2 July 2021
+
+===========================================
+
+
+Haemimont Games
+Gabriel Dobrev, Bisser Dyankov & Assen Ivanov
+
+==================================================
+
+Music
+Tsvetomir Hristov
+
+
+Voice actors
+Antonio Galvez
+Carlos Ysbert
+Conchi Lopez
+
+==================================================
+
+Thanks to everyone who backed the game
+(in alphabetical order)
+
+Aarompi
+Aaron Bernabeu
+…
+```
+
+- **Sections.** A line of five or more `=` (or `-`, `_`, `*`, `~`) starts a new section, drawn with a gold rule. Each section gets a line in the index on the left, which jumps to it.
+- **Title.** The first line of a section is its title. A short line right below it with a number in it, such as a date, is drawn as a subtitle.
+- **Roles.** Blank lines split a section into groups. A group's first line is a role (Music, Voice actors) and the lines under it are names. A group with only a title takes the next group as its names.
+- **Notes.** A line in brackets, `(like this)`, is drawn smaller as a note.
+- **Long lists.** More than 12 names are drawn in three columns. A role with more than 12 names, or with a note, also gets its own line in the index.
+- **Plain text.** A line longer than 90 characters, such as a copyright notice, is drawn as normal centred text.
+
+A file that doesn't follow these rules still shows: its lines are drawn centred, one after another. The scrolling speed is `PixPerSec` in the `[CreditsDescription]` section of `menuini\CreditsMenu.ini`. The images the original screen could show when a word was typed in it aren't drawn.
+=======
+## Help
+
+The help screen (F1) reads `currentlang\help.xml` in the player's language, with your mod's `Local\<language>\help.xml` or patches applied, and lays it out from its structure. The format is the game's: nested `<topic id>` elements, each with its `<entry>` elements (`font="large"`, `hcenter`, `vcenter`, `image`, `link`, `vspacing`). What the screen does with it:
+
+- **Side bar.** The first topic is the contents. Each `font="large"` entry in it starts a group, and the links under it are the group's rows.
+- **Listings.** A topic with two or more `font="large"` headings, each followed by links that have an `image` and a one-line text, is a listing (the units and the structures, one heading per civilization). Its row in the side bar opens into one row per heading, and each heading is a page that shows its links as a grid of cards.
+- **Links.** A `link` is resolved as the game does: an id among the children of the topic, or a path from the top with a leading `/` (`/contents/units/RHastatus`). A link the game wouldn't find still leads to the topic with that id, if there is one. Links that lead nowhere are shown as plain text, and `http://` links open in the browser.
+- **Titles.** A topic's title is its first entry when that one is `font="large"`. A listing takes the text of the link to it.
+- **Unit pages.** When a topic is the page of a class (the class has `help="contents/units/<topic>"` of its own, or the topic's id is the class id), the page starts with a card of that class's numbers as the game loaded them: health, attack and its type, armour, speed, sight, range for missile units, and the cost, time and building of its train command. A page shared by several classes (the heroes of each level, the peasants) gets no card. The units it is strong and weak against come from `data\CounterUnits.xml`, the table the computer players recruit from.
+- **Keys.** The topic whose plain one-line entries are mostly `Key - what it does` is the page of keys. It shows the player's own keys from the Controls screen instead of its entries, which are only used if those can't be read (then each key is drawn as a key cap).
+- **Search** looks in the titles and in every entry that isn't a link.
+
+Anything else is shown in the order of the file: headings, paragraphs (an empty line between them), pictures with their text, and empty entries as space.
+
 ## If something goes wrong
 
 Look in `Logs\imperivm\imperivm-mod.log` for the lines tagged `language`. The warnings (`W`) point at the lines with errors. To also see which text files were read and which `Local\<language>\` files are in use, put `LogChannels=language:debug` under `[Debug]` in `imperivm-mod.ini`.

@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include <array>
+
+#include "game/roomcolors.h"
+#include "ui/colorwheel.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/names.h"
+#include "core/teamcolors.h"
 #include "ui/modui.h"
 #include "mods/savelib.h"
 
 #include "ui/mpui_internal.h"
+#include "ui/mpui_league_room.h"
+#include "ui/mpui_tourney.h"
 #include "game/civs.h"
 #include "mods/civsets.h"
 #include "core/log.h"
+#include "net/leagueclient.h"
+#include "net/vnet.h"
 
 using namespace mpui_impl;
 
@@ -39,12 +48,10 @@ ListGeom g_optGeomOut;
 
 namespace mpui_impl {
 namespace {
-const int kDropRowH = 24;
-
 bool PresetGameMatches(const Preset &pr, const OptionGetter &get)
 {
 	if (!pr.game) return true;
-	return get(0x1005, "Starting gold") == pr.gold && get(0x1004, "Population") == pr.pop &&
+	return get(0x1005, "Starting gold") == PresetChoice(pr.gold) && get(0x1004, "Population") == PresetChoice(pr.pop) &&
 		get(0x1007, "No fog") == (pr.fog ? "no" : "yes") && get(0x1008, "Map pre-explored") == (pr.explored ? "yes" : "no") &&
 		get(0x10a7, "Disable bonuses") == (pr.bonuses ? "no" : "yes");
 }
@@ -78,6 +85,7 @@ OptionGetter HostOptionGetter(const GameRoomSnapshot &g)
 StartBlock StartBlocker(const State &st, const GameRoomSnapshot &g)
 {
 	if (!g.active || !g.host || !g.online) return {};
+	if (StartBlock ranked = RankedStartBlocker(st, g); !ranked.label.empty() || !ranked.toast.empty()) return ranked;
 	auto inRoom = [&](const std::string &name) {
 		const std::string want = LowerName(name);
 		for (const GameRoomSlot &s : g.slots) {
@@ -89,6 +97,13 @@ StartBlock StartBlocker(const State &st, const GameRoomSnapshot &g)
 	};
 	int humans = 0;
 	for (const GameRoomSlot &s : g.slots) humans += s.used && s.type == 3 ? 1 : 0;
+	// A cup match is played by all of its players: the room's countdown does not start one alone (every player gets ready on entering).
+	if (const int needed = TourneyRoomPlayers(st); needed && humans < needed) {
+		return {Tr("Waiting for your opponent..."), Tr("A cup match starts when all its players are in the room.")};
+	}
+	if (TourneyRoomApplying(st) || (TourneyRoomPlayers(st) && !LeagueRoomHeld(g, st.room.id))) {
+		return {Tr("Preparing the room..."), Tr("The tournament's map and rules are being set in the room.")};
+	}
 	const bool missing = humans < static_cast<int>(st.room.members.size());
 	for (const OnlineMember &m : st.room.members) {
 		if (!missing || m.me || inRoom(m.name)) continue;
@@ -223,7 +238,7 @@ ProfileSummary ProfileSummaryFor(const std::string &profile)
 		if (!ModsFind(folder, m)) {
 			r.name = folder;
 			r.status = Tr("not installed");
-			r.color = kBad;
+			r.color = pal::bad;
 		}
 		else {
 			r.name = m.name + (m.version.empty() || m.name.find(m.version) != std::string::npos ? "" : " " + m.version);
@@ -383,7 +398,7 @@ bool LocalReady(const GameRoomSnapshot &g)
 
 std::string RoomConfigKey(const OnlineLobby &l)
 {
-	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + l.civSets;
+	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + (l.teamColors ? "1" : "0") + "|" + l.civSets;
 	// The rules of the room count too: a guest who agreed to the game with other rules has to agree again.
 	for (const OnlineMod &m : l.mods) key += "|" + m.id + "#" + m.layer + ":" + m.layerKey;
 	key += "|@" + l.rulesetPackage;
@@ -399,15 +414,206 @@ bool SlotFrozen(const GameRoomSnapshot &g, const GameRoomSlot &s)
 	return s.local ? s.ready : g.host && s.type == 1 && LocalReady(g);
 }
 
+namespace {
+// TeamColorsFor of the last palette, teams and players, which change far less often than the frames.
+std::array<int, kTeamColorSlots> CachedTeamColors(const uint32_t (&palette)[kTeamColorPalette], const int (&team)[kTeamColorSlots],
+	const bool (&used)[kTeamColorSlots])
+{
+	static uint32_t lastPalette[kTeamColorPalette] = {};
+	static int lastTeam[kTeamColorSlots] = {};
+	static bool lastUsed[kTeamColorSlots] = {}, known = false;
+	static std::array<int, kTeamColorSlots> last = {};
+	if (known && std::equal(palette, palette + kTeamColorPalette, lastPalette) && std::equal(team, team + kTeamColorSlots, lastTeam) &&
+		std::equal(used, used + kTeamColorSlots, lastUsed)) {
+		return last;
+	}
+	std::copy(palette, palette + kTeamColorPalette, lastPalette);
+	std::copy(team, team + kTeamColorSlots, lastTeam);
+	std::copy(used, used + kTeamColorSlots, lastUsed);
+	known = true;
+	last = TeamColorsFor(palette, team, used);
+	return last;
+}
+}
+
+uint32_t CustomColorOf(const State &st, const GameRoomSnapshot &g, int slot)
+{
+	if (slot < 0 || slot >= 8) return 0;
+	if (g.online && !g.host) return slot < static_cast<int>(st.room.info.customColors.size()) ? st.room.info.customColors[slot] : 0;
+	return st.customColors[slot];
+}
+
+COLORREF SlotColor(const State &st, const GameRoomSnapshot &g, int slot)
+{
+	const uint32_t own = CustomColorOf(st, g, slot);
+	return own ? colorwheel::Ref(own) : PlayerColor(g, g.slots[slot & 7].color);
+}
+
+namespace {
+uint32_t RgbOf(COLORREF c)
+{
+	return static_cast<uint32_t>(GetRValue(c)) << 16 | static_cast<uint32_t>(GetGValue(c)) << 8 | GetBValue(c);
+}
+
+// The slot whose colour is too close to `rgb` for `slot` to take it, or -1.
+int CloserSlot(const State &st, const GameRoomSnapshot &g, int slot, uint32_t rgb)
+{
+	for (int i = 0; i < 8; i++) {
+		if (i == slot || !g.slots[i].used) continue;
+		if (RoomColorsTooClose(rgb, RgbOf(SlotColor(st, g, i)))) return i;
+	}
+	return -1;
+}
+}
+
+bool UseCustomColor(State &st, int slot, uint32_t rgb)
+{
+	const GameRoomSnapshot &g = st.game;
+	if (slot < 0 || slot >= 8 || !rgb || IsReservedPlayerColor(rgb)) return false;
+	const int other = CloserSlot(st, g, slot, rgb);
+	if (other >= 0) {
+		ModUiToast(TrFmt("Too close to the colour of %s: pick another one.", {g.slots[other].name.empty() ? Tr("another player") : g.slots[other].name}), true);
+		return false;
+	}
+	if (g.online && !g.host) SteamRequestColor(slot, rgb);
+	else st.customColors[slot] = rgb;
+	LogI("room", "slot %d takes its own colour #%06x", slot + 1, rgb);
+	return true;
+}
+
+void ClearCustomColor(State &st, int slot)
+{
+	const GameRoomSnapshot &g = st.game;
+	if (slot < 0 || slot >= 8 || !CustomColorOf(st, g, slot)) return;
+	if (g.online && !g.host) SteamRequestColor(slot, 0);
+	else st.customColors[slot] = 0;
+}
+
+void CustomColorsStep(State &st, const GameRoomSnapshot &g)
+{
+	if (!g.online || g.host) {
+		int slot = -1;
+		uint32_t rgb = 0;
+		while (SteamTakeColorRequest(slot, rgb)) {
+			if (slot < 0 || slot >= 8 || !g.slots[slot].used) continue;
+			// Zero restores the preset when a guest clears a custom colour.
+			if (rgb && (IsReservedPlayerColor(rgb) || CloserSlot(st, g, slot, rgb) >= 0)) continue;
+			st.customColors[slot] = rgb;
+		}
+		// A slot left empty has the game's colour again; under the team colours each player shows a shade of their team's colour.
+		if (TeamColorsOn(st, g)) {
+			int team[kTeamColorSlots] = {};
+			bool used[kTeamColorSlots] = {};
+			for (int i = 0; i < kTeamColorSlots; i++) {
+				used[i] = g.slots[i].used && (g.slots[i].type == 1 || g.slots[i].type == 3);
+				team[i] = g.slots[i].team >= 1 && g.slots[i].team <= 4 ? g.slots[i].team : 0;
+			}
+			const std::array<uint32_t, kTeamColorSlots> shades = TeamShadesFor(team, used);
+			for (int i = 0; i < kTeamColorSlots; i++) st.customColors[i] = shades[i];
+		}
+		else {
+			for (int i = 0; i < 8; i++) {
+				if (!g.slots[i].used) st.customColors[i] = 0;
+			}
+		}
+		if (g.online && st.room.id) {
+			std::string text;
+			for (int i = 0; i < 8; i++) {
+				char one[8] = {};
+				if (st.customColors[i]) sprintf_s(one, "%06x", st.customColors[i]);
+				text += (i ? "," : "") + std::string(one);
+			}
+			SteamPublishCustomColors(text);
+		}
+	}
+	uint32_t table[kRoomColorSlots] = {};
+	for (int i = 0; i < kRoomColorSlots; i++) table[i] = CustomColorOf(st, g, i);
+	RoomColorsSet(table);
+}
+
+bool TeamColorsOn(const State &st, const GameRoomSnapshot &g)
+{
+	if (!g.active) return false;
+	const bool load = g.online && (g.host ? !st.hostSave.name.empty() : !st.room.info.saveName.empty());
+	if (load) return false;
+	// A network game without a Steam room has nowhere to tell its guests.
+	if (g.online && !st.room.id) return false;
+	return g.online && !g.host ? st.room.info.teamColors : st.teamColors;
+}
+
+void TeamColorsStep(State &st, const GameRoomSnapshot &g)
+{
+	if (!TeamColorsOn(st, g)) {
+		for (int &want : st.teamColorWant) want = -1;
+		return;
+	}
+	// Every PC works the colours out from what the room shows them all, and sets only its own slot's (the host the AI's too); the guests'
+	// own changes would undo the host's on theirs.
+	int team[kTeamColorSlots] = {};
+	bool used[kTeamColorSlots] = {};
+	for (int i = 0; i < kTeamColorSlots; i++) {
+		const GameRoomSlot &s = g.slots[i];
+		used[i] = s.used && (s.type == 1 || s.type == 3);
+		team[i] = s.team >= 1 && s.team <= 4 ? s.team : 0;
+	}
+	const std::array<int, kTeamColorSlots> target = CachedTeamColors(g.colors, team, used);
+	// A colour, a ready check or a player changing may clear what kept a slot from its colour: every slot gets its tries again.
+	std::string seen;
+	for (const GameRoomSlot &s : g.slots) seen += std::to_string(s.color) + (s.ready ? "r" : "-") + (s.used ? s.name : std::string()) + "|";
+	if (seen != st.teamColorSeen) {
+		st.teamColorSeen = seen;
+		for (int &tries : st.teamColorTries) tries = 0;
+	}
+	for (int i = 0; i < kTeamColorSlots; i++) {
+		if (target[i] == st.teamColorWant[i]) continue;
+		st.teamColorWant[i] = target[i];
+		st.teamColorTries[i] = 0;
+	}
+	if (GetTickCount() - st.teamColorTick < 500) return;
+	auto held = [&](int color, int except) {
+		for (int j = 0; j < kTeamColorSlots; j++) {
+			if (j != except && g.slots[j].used && g.slots[j].color == color) return true;
+		}
+		return false;
+	};
+	auto wanted = [&](int color) { return std::find(target.begin(), target.end(), color) != target.end(); };
+	auto set = [&](int slot, int color) {
+		st.teamColorTick = GetTickCount();
+		st.teamColorTries[slot]++;
+		GameRoomSetColor(slot, color);
+	};
+	// The game turns a colour another slot holds into the next free one, which may be a third slot's: a slot waits until its colour is
+	// free. When none can move, one whose colour another slot wants (two that swap) steps aside to a colour nobody holds or wants.
+	int stepAside = -1;
+	for (int i = 0; i < kTeamColorSlots; i++) {
+		const GameRoomSlot &s = g.slots[i];
+		const bool ours = !g.online || s.local || (g.host && s.type == 1);
+		if (!used[i] || !ours || target[i] < 0 || s.color == target[i] || SlotFrozen(g, s) || st.teamColorTries[i] >= 10) continue;
+		if (!held(target[i], i)) {
+			set(i, target[i]);
+			return;
+		}
+		if (stepAside < 0 && wanted(s.color)) stepAside = i;
+	}
+	if (stepAside < 0) return;
+	for (int c = 0; c < kTeamColorPalette; c++) {
+		if (IsReservedPlayerColor(g.colors[c]) || held(c, -1) || wanted(c)) continue;
+		set(stepAside, c);
+		return;
+	}
+}
+
 bool RoomActionFrozen(const GameRoomSnapshot &g, int action, int arg)
 {
 	if (!g.online) return false;
 	switch (action) {
-	case kGTeam:
 	case kGColor: return SlotFrozen(g, g.slots[arg & 7]);
 	case kGRuleToggle:
 	case kCivSetToggle:
 	case kGSiteToggle:
+	case kGSpeedSlider:
+	case kSetupOpenLoad:
+	case kSetupLoad:
 	case kGOptToggle: return g.host && LocalReady(g);
 	case kGDropOpen: {
 		const int kind = arg & kDropKindMask, slot = (arg >> kDropKindBits) & 7;
@@ -533,6 +739,21 @@ unsigned __fastcall HookGameMenuMsg(void *dlg, void *edx, int *msg)
 	if (msg && static_cast<unsigned>(msg[0x10 / 4]) == kMsgButtonClick) {
 		void *sender = reinterpret_cast<void *>(msg[0xc / 4]);
 		const int id = sender ? reinterpret_cast<GetId_t>((*reinterpret_cast<void ***>(sender))[0x1c / 4])(sender) : 0;
+		// Surrender, before the command is queued: every computer runs it, so it can only be stopped here.
+		if (id == 0x1005 && LeagueSurrenderLocked()) {
+			LogI("league", "ranked: surrender refused before minute 5");
+			ModUiToast("You can surrender from minute 5.", true);
+			return 0;
+		}
+		// In a ranked 2v2 it is the team's: the partner is asked first, unless they are no longer in the game.
+		if (id == 0x1005) {
+			switch (LeagueSurrenderPress()) {
+			case LeagueSurrenderAsk::TooEarly: ModUiToast("You can surrender from minute 5.", true); return 0;
+			case LeagueSurrenderAsk::Proposed: ModUiToast("Your partner has 30 seconds to agree to surrender."); return 0;
+			case LeagueSurrenderAsk::Pending: ModUiToast("The vote to surrender is already open."); return 0;
+			default: break;
+			}
+		}
 		if (id == 0x1005 || id == 0x1006) {
 			g_userQuit.tick = GetTickCount();
 			g_userQuit.id = id;
@@ -543,6 +764,10 @@ unsigned __fastcall HookGameMenuMsg(void *dlg, void *edx, int *msg)
 
 void LeaveGameRoom()
 {
+	// Taken now: while the room closes the game reports it as offline for a moment, and an online room would close to the main
+	// menu instead of the list.
+	g_s.gameWasOnline = g_s.game.online;
+	if (RankedRoomLocked(g_s)) RankedRoomLeftByUser();
 	g_s.leftByUser = true;
 	GameRoomCancel();
 	if (g_s.game.online && g_s.room.id) {
@@ -574,6 +799,7 @@ bool SlotChangeBlocked(int slot, int newType)
 
 void AbortJoin()
 {
+	VnetSetLanTarget(0);
 	g_autoJoin.active = false;
 	g_autoJoin.selected = 0;
 	g_s.connecting = false;

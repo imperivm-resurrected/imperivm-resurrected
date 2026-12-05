@@ -5,6 +5,7 @@
 #include <windows.h>
 
 
+#include <cstring>
 #include <mutex>
 #include <vector>
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include "i18n/tr.h"
 #include "core/uiport.h"
 #include "core/version.h"
+#include "mods/modpaths.h"
 
 namespace {
 
@@ -42,13 +44,9 @@ bool g_menuSeen = false;
 std::string g_rolledBack;
 UpdaterInfo::Check g_check = UpdaterInfo::kNotChecked;
 
-std::string GameDir()
-{
-	char path[MAX_PATH] = {};
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	std::string dir = path;
-	return dir.substr(0, dir.find_last_of("\\/"));
-}
+using modpaths::GameDir;
+using modpaths::IsFile;
+using modpaths::MakeDirs;
 
 std::string IniPath() { return GameDir() + "\\imperivm-mod.ini"; }
 
@@ -62,12 +60,6 @@ std::string IniGet(const char *key, const char *def = "")
 void IniSet(const char *key, const std::string &value)
 {
 	WritePrivateProfileStringA("Updates", key, value.empty() ? nullptr : value.c_str(), IniPath().c_str());
-}
-
-bool IsFile(const std::string &p)
-{
-	const DWORD a = GetFileAttributesA(p.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 bool HexToBytes(const std::string &hex, std::vector<unsigned char> &out)
@@ -133,13 +125,6 @@ void Fail(const std::string &why)
 	SetState(kFailed, why);
 }
 
-void MakeDirs(const std::string &path)
-{
-	for (size_t i = 3; i <= path.size(); i++) {
-		if (i == path.size() || path[i] == '\\') CreateDirectoryA(path.substr(0, i).c_str(), nullptr);
-	}
-}
-
 void DeleteTree(const std::string &dir)
 {
 	WIN32_FIND_DATAA fd;
@@ -184,6 +169,147 @@ bool CollectFiles(const std::string &base, const std::string &rel, std::vector<s
 		out.push_back(r);
 	} while (FindNextFileA(f, &fd));
 	FindClose(f);
+	return true;
+}
+
+// The files of the version being replaced (all but winmm.dll, which keeps its own winmm.dll.previous), so a version that does not start
+// goes back whole. Not named update-*: DlCleanLeftovers removes those at every start.
+std::string BackupDir()
+{
+	return GameDir() + "\\mods\\_downloads\\previous-version";
+}
+
+std::string ManifestPath()
+{
+	return BackupDir() + "\\files.txt";
+}
+
+// Whether two files hold the same bytes: one the update brings that is already installed as it is needs no copy.
+bool SameContent(const std::string &a, const std::string &b)
+{
+	const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+	HANDLE ha = CreateFileA(a.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (ha == INVALID_HANDLE_VALUE) return false;
+	HANDLE hb = CreateFileA(b.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hb == INVALID_HANDLE_VALUE) {
+		CloseHandle(ha);
+		return false;
+	}
+	LARGE_INTEGER sa = {}, sb = {};
+	bool same = GetFileSizeEx(ha, &sa) && GetFileSizeEx(hb, &sb) && sa.QuadPart == sb.QuadPart;
+	static char ba[65536], bb[65536];
+	while (same) {
+		DWORD ga = 0, gb = 0;
+		if (!ReadFile(ha, ba, sizeof(ba), &ga, nullptr) || !ReadFile(hb, bb, sizeof(bb), &gb, nullptr) || ga != gb) same = false;
+		else if (!ga) break;
+		else same = memcmp(ba, bb, ga) == 0;
+	}
+	CloseHandle(ha);
+	CloseHandle(hb);
+	return same;
+}
+
+bool IsFont(const std::string &f)
+{
+	const size_t dot = f.find_last_of('.');
+	return dot != std::string::npos && (_stricmp(f.c_str() + dot, ".ttf") == 0 || _stricmp(f.c_str() + dot, ".otf") == 0);
+}
+
+// The manifest is written last: without it nothing is restored but winmm.dll. "=" a file copied into the backup, "+" one the update adds;
+// one the update brings as it is installed is neither.
+bool BackupFiles(const std::string &version, const std::string &work, const std::vector<std::string> &files, std::string &failed)
+{
+	const std::string game = GameDir(), dir = BackupDir();
+	DeleteTree(dir);
+	MakeDirs(dir);
+	std::string manifest = "version=" + version + "\n";
+	for (const std::string &f : files) {
+		if (_stricmp(f.c_str(), "winmm.dll") == 0) continue;
+		const std::string src = game + "\\" + f;
+		if (!IsFile(src)) {
+			manifest += "+" + f + "\n";
+			continue;
+		}
+		if (SameContent(work + "\\" + f, src)) continue;
+		const std::string dst = dir + "\\" + f;
+		MakeDirs(dst.substr(0, dst.find_last_of('\\')));
+		if (!CopyFileA(src.c_str(), dst.c_str(), FALSE)) {
+			failed = f;
+			return false;
+		}
+		manifest += "=" + f + "\n";
+	}
+	HANDLE h = CreateFileA(ManifestPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		failed = "files.txt";
+		return false;
+	}
+	DWORD written = 0;
+	const bool ok = WriteFile(h, manifest.data(), static_cast<DWORD>(manifest.size()), &written, nullptr) && written == manifest.size();
+	CloseHandle(h);
+	if (!ok) failed = "files.txt";
+	return ok;
+}
+
+// A file in use (steam_api.dll is loaded) cannot be overwritten or deleted, but it can be renamed.
+bool PutBackFile(const std::string &from, const std::string &dest)
+{
+	SetFileAttributesA(dest.c_str(), FILE_ATTRIBUTE_NORMAL);
+	if (CopyFileA(from.c_str(), dest.c_str(), FALSE)) return true;
+	const std::string aside = dest + ".failed";
+	SetFileAttributesA(aside.c_str(), FILE_ATTRIBUTE_NORMAL);
+	DeleteFileA(aside.c_str());
+	return MoveFileExA(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING) && CopyFileA(from.c_str(), dest.c_str(), FALSE);
+}
+
+bool DropAddedFile(const std::string &dest)
+{
+	SetFileAttributesA(dest.c_str(), FILE_ATTRIBUTE_NORMAL);
+	if (DeleteFileA(dest.c_str()) || GetFileAttributesA(dest.c_str()) == INVALID_FILE_ATTRIBUTES) return true;
+	const std::string aside = dest + ".failed";
+	DeleteFileA(aside.c_str());
+	return MoveFileExA(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+// Puts back the files of the backup of `version` (the one being replaced or rolled back from); false when there is none of it.
+bool RestoreFiles(const std::string &version)
+{
+	std::string text;
+	HANDLE h = CreateFileA(ManifestPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	char buf[4096];
+	DWORD got = 0;
+	while (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got) text.append(buf, got);
+	CloseHandle(h);
+	size_t at = 0;
+	const std::string game = GameDir(), dir = BackupDir();
+	int restored = 0, failed = 0;
+	bool first = true;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		if (end == std::string::npos) end = text.size();
+		const std::string line = text.substr(at, end - at);
+		at = end + 1;
+		if (first) {
+			first = false;
+			if (line != "version=" + version) {
+				LogW("update", "the backup of the previous files is not of %s (%s): not used", version.c_str(), line.c_str());
+				return false;
+			}
+			continue;
+		}
+		if (line.size() < 2) continue;
+		const std::string rel = line.substr(1);
+		// The manifest is ours, but a path that leaves the game's folder is never followed.
+		if (rel.find("..") != std::string::npos || rel.find(':') != std::string::npos || rel[0] == '\\' || rel[0] == '/') continue;
+		const bool ok = line[0] == '=' ? PutBackFile(dir + "\\" + rel, game + "\\" + rel) : line[0] == '+' ? DropAddedFile(game + "\\" + rel) : true;
+		if (ok) restored++;
+		else {
+			failed++;
+			LogW("update", "could not put back %s (error %lu)", rel.c_str(), GetLastError());
+		}
+	}
+	LogI("update", "previous files put back: %d%s", restored, failed ? (" (" + std::to_string(failed) + " failed)").c_str() : "");
 	return true;
 }
 
@@ -235,26 +361,7 @@ void DownloadAndInstall()
 		if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) return static_cast<unsigned long long>(-1);
 		return (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
 	};
-	int copied = 1;
-	for (const std::string &f : files) {
-		if (_stricmp(f.c_str(), "winmm.dll") == 0) continue;
-		const std::string dest = game + "\\" + f;
-		MakeDirs(dest.substr(0, dest.find_last_of('\\')));
-		const bool loaded = _stricmp(f.c_str(), "steam_api.dll") == 0 && GetFileAttributesA(dest.c_str()) != INVALID_FILE_ATTRIBUTES;
-		const std::string aside = dest + ".previous";
-		if (loaded) {
-			SetFileAttributesA(aside.c_str(), FILE_ATTRIBUTE_NORMAL);
-			DeleteFileA(aside.c_str());
-			MoveFileExA(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING);
-		}
-		if (!CopyFileA((work + "\\" + f).c_str(), dest.c_str(), FALSE)) {
-			const DWORD e = GetLastError();
-			if (loaded) MoveFileExA(aside.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING);
-			DeleteTree(work);
-			return Fail(TrFmt("could not copy %s (error %s)", {f, std::to_string(e)}));
-		}
-		copied++;
-	}
+	// Staged first, so a disk that cannot take it fails before anything of the installed version is touched.
 	const std::string staged = dll + ".new", source = work + "\\winmm.dll";
 	SetFileAttributesA(staged.c_str(), FILE_ATTRIBUTE_NORMAL);
 	DeleteFileA(staged.c_str());
@@ -264,19 +371,58 @@ void DownloadAndInstall()
 		DeleteTree(work);
 		return Fail(TrFmt("could not prepare the new winmm.dll (error %s)", {std::to_string(e)}));
 	}
+	std::string notSaved;
+	if (!BackupFiles(version, work, files, notSaved)) {
+		const DWORD e = GetLastError();
+		DeleteFileA(staged.c_str());
+		DeleteTree(BackupDir());
+		DeleteTree(work);
+		return Fail(TrFmt("could not copy %s (error %s)", {notSaved, std::to_string(e)}));
+	}
+	auto undo = [&] {
+		DeleteFileA(staged.c_str());
+		RestoreFiles(version);
+		DeleteTree(BackupDir());
+		DeleteTree(work);
+	};
+	int copied = 1;
+	for (const std::string &f : files) {
+		if (_stricmp(f.c_str(), "winmm.dll") == 0) continue;
+		const std::string dest = game + "\\" + f;
+		// Already as the update has it: nothing to copy (a font the game has loaded could not be overwritten anyway).
+		if (SameContent(work + "\\" + f, dest)) continue;
+		MakeDirs(dest.substr(0, dest.find_last_of('\\')));
+		const bool loaded = _stricmp(f.c_str(), "steam_api.dll") == 0 && GetFileAttributesA(dest.c_str()) != INVALID_FILE_ATTRIBUTES;
+		const std::string aside = dest + ".previous";
+		if (loaded) {
+			SetFileAttributesA(aside.c_str(), FILE_ATTRIBUTE_NORMAL);
+			DeleteFileA(aside.c_str());
+			MoveFileExA(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING);
+		}
+		// A font the game has loaded is held by Windows until the game lets it go: let go of it for the copy, and load the new one.
+		const bool font = IsFont(f) && RemoveFontResourceExA(dest.c_str(), FR_PRIVATE, nullptr);
+		const bool done = CopyFileA((work + "\\" + f).c_str(), dest.c_str(), FALSE) != 0;
+		const DWORD copyError = GetLastError();
+		if (font) AddFontResourceExA(dest.c_str(), FR_PRIVATE, nullptr);
+		if (!done) {
+			const DWORD e = copyError;
+			if (loaded) MoveFileExA(aside.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING);
+			undo();
+			return Fail(TrFmt("could not copy %s (error %s)", {f, std::to_string(e)}));
+		}
+		copied++;
+	}
 	SetFileAttributesA(previous.c_str(), FILE_ATTRIBUTE_NORMAL);
 	DeleteFileA(previous.c_str());
 	if (!MoveFileExA(dll.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING)) {
 		const DWORD e = GetLastError();
-		DeleteFileA(staged.c_str());
-		DeleteTree(work);
+		undo();
 		return Fail(TrFmt("could not move winmm.dll aside (error %s)", {std::to_string(e)}));
 	}
 	if (!MoveFileExA(staged.c_str(), dll.c_str(), 0)) {
 		const DWORD e = GetLastError();
 		MoveFileExA(previous.c_str(), dll.c_str(), MOVEFILE_REPLACE_EXISTING);
-		DeleteFileA(staged.c_str());
-		DeleteTree(work);
+		undo();
 		return Fail(TrFmt("could not install the new winmm.dll (error %s)", {std::to_string(e)}));
 	}
 	DeleteTree(work);
@@ -332,6 +478,8 @@ void CheckNow(State before)
 		EndCheck(kNone, UpdaterInfo::kUpToDate);
 		return;
 	}
+	// Not on its own while the installed build is still on trial: installing would replace the backup of the last one known to start.
+	const bool autoInstall = _stricmp(IniGet("Mode", "notify").c_str(), "auto") == 0 && IniGet("Testing").empty();
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		g_newVersion = version;
@@ -339,11 +487,12 @@ void CheckNow(State before)
 		g_zipUrl = url;
 		g_zipSha = sha;
 		g_zipBytes = bytes;
-		g_state = kAvailable;
+		// Taken in the same lock, so UpdaterStartInstall cannot start a second install of it on the same folder.
+		g_state = autoInstall ? kDownloading : kAvailable;
 		g_check = UpdaterInfo::kNewer;
 	}
 	LogI("update", "there is a new version, %s (you have %s)", version.c_str(), ModVersionText());
-	if (_stricmp(IniGet("Mode", "notify").c_str(), "auto") == 0) DownloadAndInstall();
+	if (autoInstall) DownloadAndInstall();
 }
 
 }
@@ -368,7 +517,17 @@ void InstallUpdater()
 		const std::string dll = GameDir() + "\\winmm.dll", previous = dll + ".previous", failed = dll + ".failed";
 		if (starts >= kMaxBadStarts && IsFile(previous)) {
 			DeleteFileA(failed.c_str());
-			if (MoveFileExA(dll.c_str(), failed.c_str(), MOVEFILE_REPLACE_EXISTING) && MoveFileExA(previous.c_str(), dll.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			bool swapped = false;
+			if (MoveFileExA(dll.c_str(), failed.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+				swapped = MoveFileExA(previous.c_str(), dll.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+				// Never left without a winmm.dll: the failing one is better than none.
+				if (!swapped && !MoveFileExA(failed.c_str(), dll.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+					LogE("update", "could not put winmm.dll back (error %lu)", GetLastError());
+				}
+			}
+			if (swapped) {
+				if (!RestoreFiles(testing)) LogW("update", "no backup of the previous version's other files: only winmm.dll goes back");
+				DeleteTree(BackupDir());
 				g_rolledBack = testing;
 				IniSet("Testing", "");
 				IniSet("Starts", "");
@@ -398,6 +557,15 @@ void UpdaterMenuReached()
 		IniSet("Testing", "");
 		IniSet("Starts", "");
 		LogI("update", "%s started fine", ModVersionText());
+		SafeThread([] {
+			// Renamed under the lock, so an install started meanwhile keeps the backup it is making.
+			const std::string done = BackupDir() + "-done-" + std::to_string(GetTickCount());
+			{
+				std::lock_guard<std::mutex> lock(g_mx);
+				if (g_state == kDownloading || !MoveFileExA(BackupDir().c_str(), done.c_str(), 0)) return;
+			}
+			DeleteTree(done);
+		}).detach();
 	}
 	if (!g_rolledBack.empty()) {
 		UiToast(TrFmt("Version %s of Imperivm Resurrected failed to start: the previous one has been restored. Restart the game.", {g_rolledBack}), true);

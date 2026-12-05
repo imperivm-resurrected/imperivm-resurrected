@@ -110,6 +110,21 @@ void SourcesRoundTrip()
 
 }
 
+void AuthorsFromTheCredits()
+{
+	Json shared, own, none, empty;
+	CHECK(Json::Parse(R"({"_aCredits":[{"_sGroupName":"Original Authors","_aAuthors":[{"_sRole":"Creator","_sName":"Jochi"}]},
+		{"_sGroupName":"Special Thanks","_aAuthors":[{"_sName":"THIONG"}]}]})", shared));
+	CHECK(GbCreditedAuthors(shared) == std::vector<std::string>({"Jochi"}));
+	CHECK(Json::Parse(R"({"_aCredits":[{"_sGroupName":"Key Authors","_aAuthors":[]},{"_sGroupName":"Key Authors","_aAuthors":[{"_sName":"Ferónidas"},
+		{"_sName":"Ga33o"},{"_sName":"Ferónidas"}]}]})", own));
+	CHECK(GbCreditedAuthors(own) == std::vector<std::string>({"Ferónidas", "Ga33o"}));
+	CHECK(Json::Parse(R"({"_aCredits":[]})", none));
+	CHECK(GbCreditedAuthors(none).empty());
+	CHECK(Json::Parse(R"({"_sName":"x"})", empty));
+	CHECK(GbCreditedAuthors(empty).empty());
+}
+
 void ASameVersionReuploadIsAnUpdate()
 {
 	CHECK(GbSameVersionNewFile(1, 200, 2000, 100, 1000));
@@ -130,5 +145,6 @@ int main()
 	PicturesInBothApiShapes();
 	SourcesRoundTrip();
 	ASameVersionReuploadIsAnUpdate();
+	AuthorsFromTheCredits();
 	return test::Summary("gbref");
 }

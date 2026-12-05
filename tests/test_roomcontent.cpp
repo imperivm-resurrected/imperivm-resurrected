@@ -63,6 +63,16 @@ void OnlyTheTwoDifferencesDiffer()
 	CHECK(!RoomContentDiffers(RoomContent::kChecking));
 }
 
+void AKeyNotReadyNeverLetsAPlayerIn()
+{
+	CHECK(RoomContentBlocksEntry(CompareRoomContent(Facts("685eb718eafca4a3", ""))));
+	CHECK(RoomContentBlocksEntry(CompareRoomContent(Facts("", "685eb718eafca4a3"))));
+	CHECK(RoomContentBlocksEntry(CompareRoomContent(Facts("", ""))));
+	CHECK(RoomContentBlocksEntry(RoomContent::kOtherGameplay));
+	CHECK(RoomContentBlocksEntry(RoomContent::kOtherMap));
+	CHECK(!RoomContentBlocksEntry(CompareRoomContent(Facts("685eb718eafca4a3", "685eb718eafca4a3"))));
+}
+
 void TheHashKeyIsTheStartOfTheHash()
 {
 	const std::string hash = "685eb718eafca4a3f00dbeef0123456789abcdef0123456789abcdef01234567";
@@ -122,6 +132,7 @@ int main()
 	AMapOnlyPackIsNotNeededToJoin();
 	AMissingMapModIsKnownBeforeTheKeys();
 	OnlyTheTwoDifferencesDiffer();
+	AKeyNotReadyNeverLetsAPlayerIn();
 	TheHashKeyIsTheStartOfTheHash();
 	TheSyncCheckIgnoresTheCivilizationTable();
 	AnOlderHostPublishesNoHashKey();

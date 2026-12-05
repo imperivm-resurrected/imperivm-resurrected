@@ -165,6 +165,7 @@ ModProfile ModsLooseProfileWith(const std::vector<std::string> &folders, const M
 	const std::vector<ModInfo> installed = ModsList();
 	const ModProfile active = ModsLoadProfile(ModsActiveProfileName());
 	p.choices = active.choices;
+	p.files = active.files;
 	for (const std::string &f : active.mods) {
 		bool cosmetic = false;
 		for (const ModInfo &m : installed) {
@@ -268,9 +269,7 @@ std::string ModsLocalizedText(const Json &j, const char *key, const std::string 
 
 const std::string &ModsLanguage()
 {
-	static std::string lang;
-	lang = LanguageLower();
-	return lang;
+	return LanguageRef();
 }
 
 void InstallModsHooks(bool knownExe)

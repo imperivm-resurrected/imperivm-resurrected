@@ -2,6 +2,12 @@
 
 The SDK version and which mods you can make with each one. The script API version (`Mod_ApiVersion()`) is separate: it's currently 7.
 
+## Next
+
+- **Conquests:** the conquest screen shows a larger picture of a conquest's map when `imperivm-resurrected\conquest\<conquest file name>\map.png` (or `.jpg`) exists: framed like `global.bmp` (4:3, up to 4096x3072), with the territories where `territories.bmp` has them. The game's tint of each territory goes on it. Each territory also keeps the hardest difficulty it was won at, shown as a medal.
+- **Credits:** the credits screen lays out `currentlang\credits.txt` in sections, roles and columns. See [Credits](languages.md#credits) for the format a mod's own file should follow.
+- **Help:** the help screen (F1) builds its side bar, its grids of units and its unit cards from `currentlang\help.xml` and the classes the game loaded. See [Help](languages.md#help) for what a mod's own file should follow.
+- **Statistics:** scripts that count kills and deaths in the mod variables `EEE_kills<n>` and `EEE_deaths<n>` replace the game's count in the player's statistics. See [Kill and death counters](scripts.md#kill-and-death-counters-for-the-statistics).
 ## Unreleased
 
 - **Voices, sounds and music in a ruleset are switched in place**: `.wav` and `.ogg` in `sounds\`, `music\` and `local\<language>\voices\` no longer restart the game (the game opens each audio file when it plays it), and a ruleset's `data\sound entities\*.xml` (or a patch to one) now takes effect: the game reads those once into a table, which was never read again after a switch; the DLL now frees it and makes the game read the folder again. The `blue` ruleset of the clash example gets a chime for the barracks selection (a new file plus a patch to the `BarracksSelect` entity); the assets example no longer restarts. See [Rulesets](rulesets.md#switching-without-a-restart).

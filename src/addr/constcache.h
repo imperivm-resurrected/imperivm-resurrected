@@ -14,7 +14,6 @@ constexpr uintptr_t kConstSentinelGuards[] = {0x0081b238, 0x0081b244, 0x0081b248
 constexpr uintptr_t kConstFlagGuards[] = {0x00996c84, 0x00996e38, 0x00996f64, 0x009a70a0, 0x009a7160, 0x009a7168, 0x009a7170, 0x009a717c, 0x009bdb4c, 0x009bf7c4, 0x009c0834, 0x009c083c, 0x009c0858, 0x009c0904, 0x009c0910, 0x009c0960};
 // Read again only while they are 0 (the copy is also made by the constructor, which always reads).
 constexpr uintptr_t kConstZeroGuards[] = {0x009a7080, 0x009a7084};
-inline constexpr uintptr_t kDamageAmplify = 0x009bf7a0;
 // Set to 1 by the loader of DamageAmplify and the settlement constants (also in the flag list above).
 inline constexpr uintptr_t kGameplayConstantsLoaded = 0x009bf7c4;
 // Bits 0 and 1 of this word guard LoyaltyRadius and LoyaltyRadiusTownhall; bit 2 caches a class pointer and is left alone.
