@@ -51,7 +51,7 @@ enum Action {
 	kPickRow, kPickOk, kPickCancel,
 	kRecoverYes, kRecoverNo, kRejoinCancel, kRejoinClose,
 	kGKick, kGKickJoining, kPassOk, kPassCancel, kGSeat, kGMove, kGMoveTo, kGSwapAsk, kSwapAccept, kSwapDecline, kDropYes, kDropNo, kPassShow, kGSiteToggle, kGRuleToggle, kSpectate, kReturnGame,
-	kFieldPickSearch, kPickDelete, kPickDeleteYes, kPickDeleteNo, kGResync, kPatronLink, kProfile, kSteamProfile, kGTab, kFieldRoomName,
+	kFieldPickSearch, kPickDelete, kPickDeleteYes, kPickDeleteNo, kGResync, kCivSetToggle, kPatronLink, kCivSetsEdit, kProfile, kSteamProfile, kGTab, kFieldRoomName,
 	kLeagueLink, kLeagueOpen, kLeagueCancel, kLeagueUnlink,
 	kRankedAct,
 	kTourney, kFieldTourney, kFieldCupName, kFieldCupDescription, kFieldCupCode,
@@ -265,8 +265,15 @@ struct ModRow {
 	COLORREF color = pal::text;
 };
 
+// A ruleset the host can pick: the layer of a package that is in the profile.
+struct RulesetChoice {
+	ModRuleset ruleset;
+	std::string label;
+};
+
 struct ProfileSummary {
 	std::vector<ModRow> rows;
+	std::vector<RulesetChoice> rulesets;
 };
 
 extern ListGeom g_createModsGeomOut;
@@ -389,6 +396,11 @@ struct State {
 	std::string createProfile;
 	std::vector<std::string> profiles;
 	ProfileSummary createProfileInfo;
+	ModRuleset createRuleset;
+	bool skirmishCivs = false; // the skirmish room owns CivRoomSets until the multiplayer menu opens
+	bool civEdit = false; // the room's "Edit civilizations" row is on: the host sees the sets as toggles
+	uint64_t civSetsRoom = 0; // the room whose sets civSetsSeen holds, to tell a guest that the host changed them
+	std::string civSetsSeen;
 	int createVisibility = 0;
 	int createSpec = 1;
 	bool syncConfirm = false;
@@ -661,6 +673,23 @@ std::vector<SlotChoice> SlotChoices(const GameRoomSnapshot &g, const GameRoomSlo
 std::string SavePlayersText(const std::vector<MpSavePlayer> &players);
 std::vector<SaveEntry> ListSaves();
 ProfileSummary ProfileSummaryFor(const std::string &profile);
+ModRuleset ProfileRulesetFor(const std::string &profile);
+const std::vector<RulesetChoice> &MountedRulesets();
+bool SkirmishRoom(const State &st);
+// The host of an online room that is open: the Rules row is there too, for the changes that need no restart.
+bool OpenRoomHost(const State &st);
+// A Rules entry that cannot be mounted in place from the rules the game holds (shown with its reason in the open room).
+bool RulesetNeedsRestart(const State &st, const ModRuleset &ruleset);
+// A guest whose key differs from the room's switches to the room's rules if that needs no restart; false if it cannot.
+bool AdoptRoomRules(const OnlineLobby &room);
+void RoomFollowRules(const GameRoomSnapshot &snap);
+const std::vector<RulesetChoice> &RulesetChoicesShown(const State &st);
+ModRuleset RulesetShown(const State &st);
+// The civilization sets a new room starts with for this Rules entry (see CivSetsDefault).
+std::vector<std::string> DefaultCivSets(const ModRuleset &choice);
+std::string RulesetLabel(const std::vector<RulesetChoice> &choices, const ModRuleset &ruleset);
+void ChooseRuleset(int item);
+void ChooseRulesetInRoom(const ModRuleset &picked);
 void Predict(int kind, int index, int value);
 bool SeatTakeable(const GameRoomSlot &s);
 bool BonusesDisabled(const GameRoomSnapshot &g);
@@ -673,6 +702,9 @@ std::string RoomConfigKey(const OnlineLobby &l);
 bool SlotFrozen(const GameRoomSnapshot &g, const GameRoomSlot &s);
 bool RoomActionFrozen(const GameRoomSnapshot &g, int action, int arg);
 void RedirectReplacedRaces(GameRoomSnapshot &g);
+// The slots whose civilization the room's sets do not allow (they go back to Random); a guest resets and tells its own.
+std::vector<int> DisallowedRaceSlots(const GameRoomSnapshot &g);
+void ResetDisallowedRaces(GameRoomSnapshot &g);
 void ApplyPredicted(GameRoomSnapshot &g, std::vector<State::Predicted> &list);
 typedef unsigned(__fastcall *GameMenuMsg_t)(void *dlg, void *edx, int *msg);
 

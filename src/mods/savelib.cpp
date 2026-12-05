@@ -173,6 +173,9 @@ std::vector<size_t> ScanDir(const std::string &profile, bool onlineFolder, std::
 					m.hash = e.GetString("fingerprint");
 					m.kind = ModsKindFromId(e.GetString("kind"));
 					m.oldGameplay = e.GetBool("gameplay", false);
+					m.ruleset = e.GetString("ruleset");
+					m.rulesetHash = e.GetString("rulesetFingerprint");
+					m.rulesetPackage = e.GetBool("rulesetPackage", false);
 					if (!m.folder.empty() || !m.id.empty()) r.mods.push_back(std::move(m));
 				}
 			}

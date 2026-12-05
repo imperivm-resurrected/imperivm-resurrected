@@ -13,6 +13,7 @@
 namespace {
 
 typedef char *(__fastcall *FindDesc_t)(void *registry, void *edx, const char *name);
+typedef unsigned(__fastcall *ChecksumFn_t)(void *registry);
 typedef int(__fastcall *IsCommandEnabled_t)(void *obj, void *edx, int index);
 typedef bool(__fastcall *RunPlayerVerifier_t)(void *desc, void *edx, int player, void *out);
 typedef bool(__fastcall *RunGroupVerifier_t)(void *desc, void *edx, void *list, void *out);
@@ -131,6 +132,32 @@ std::vector<GameCommand> GameCommands()
 		out.push_back({GameStringAt(*it + kDescName), GameStringAt(*it + kDescMethod), GameStringAt(*it + kDescParam)});
 	}
 	return out;
+}
+
+unsigned GameCommandsChecksum()
+{
+	void *registry = Registry();
+	if (!registry) return 0;
+	void **vt = *reinterpret_cast<void ***>(registry);
+	return reinterpret_cast<ChecksumFn_t>(vt[1])(registry);
+}
+
+int GameCommandCount()
+{
+	char *registry = static_cast<char *>(Registry());
+	if (!registry) return 0;
+	char **begin = *reinterpret_cast<char ***>(registry - 0x10);
+	char **end = *reinterpret_cast<char ***>(registry - 0xc);
+	return begin && end >= begin && end - begin <= 20000 ? static_cast<int>(end - begin) : 0;
+}
+
+bool GameCommandCost(const char *name, int *gold, int *food)
+{
+	const char *desc = FindDesc(name);
+	if (!desc) return false;
+	*gold = *reinterpret_cast<const int *>(desc + 0x1e8);
+	*food = *reinterpret_cast<const int *>(desc + 0x1ec);
+	return true;
 }
 
 bool OffersCommand(unsigned handle, const char *command)

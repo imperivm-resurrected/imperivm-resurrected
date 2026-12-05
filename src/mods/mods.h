@@ -33,6 +33,32 @@ const char *ModsKindId(int kind);
 int ModsKindFromId(const std::string &id);
 int ModsRulesSchema();
 
+// A ruleset: a folder of the package (rulesets/<id>) shaped like a package root, mounted only when the profile chooses it.
+// It is scanned as a root of its own, so its paths have the folder's prefix cut off.
+struct ModLayer {
+	std::string id;
+	std::string name;
+	std::string description;
+	std::string path;
+	std::vector<std::string> paths;
+	std::vector<std::string> loosePaths;
+	// Every file of the folder (patches, hidden.txt, rle.mmp.tail... included, documents not), relative to it.
+	std::vector<std::string> files;
+	std::vector<PatchedValue> patchValues;
+	std::vector<std::string> hidden;
+	bool rleTail = false;
+	uint64_t rleBaseSize = 0;
+	std::string rleBaseSha256;
+	std::string rleTailError;
+	bool hasLoose = false;
+	bool gameplay = false;
+	bool content = false;
+	bool folderMissing = false;
+	unsigned fileCount = 0;
+	uint64_t totalBytes = 0;
+	std::string gameplayHash;
+};
+
 struct ModInfo {
 	std::string folder;
 	std::string id;
@@ -58,6 +84,14 @@ struct ModInfo {
 
 	std::vector<std::string> paths;
 	std::vector<std::string> loosePaths;
+	// The loose files of the root that replace a file of the game, in a package with civilizations (see mods/rootrules.h). They apply only
+	// under a ruleset of this package; anywhere else they are ignored. Lowercase, "/", sorted.
+	std::vector<std::string> globalLoose;
+	// The patches of the root that change what the game has (mods/rootrules.h, PatchPolicy): the files ("patches/<target>", lowercase) with at least one
+	// operation that would be skipped, how many operations that is, and the first few as "<target>: <operation>". Same rule as globalLoose.
+	std::vector<std::string> globalPatchFiles;
+	std::vector<std::string> globalPatchSample;
+	unsigned globalPatchOps = 0;
 	std::vector<PatchedValue> patchValues;
 	std::vector<std::string> forbidden;
 	bool rleTail = false;
@@ -76,8 +110,32 @@ struct ModInfo {
 	unsigned fileCount = 0;
 	bool noGameFiles = false;
 	std::string hash;
+	// Of the package root only; each ruleset has its own in layers.
 	std::string gameplayHash;
+	std::vector<ModLayer> layers;
+	std::vector<std::string> rulesetProblems;
 };
+
+// Whether the root of the package has something that is mounted only under the package's own ruleset: files that replace the game's, or patches that change
+// what the game has (see mods/rootrules.h).
+inline bool ModsHasGlobalRoot(const ModInfo &m)
+{
+	return !m.globalLoose.empty() || m.globalPatchOps != 0;
+}
+
+inline const ModLayer *ModsFindLayer(const ModInfo &m, const std::string &id)
+{
+	for (const ModLayer &l : m.layers) {
+		if (!id.empty() && _stricmp(l.id.c_str(), id.c_str()) == 0) return &l;
+	}
+	return nullptr;
+}
+
+// Whether the package changes the rules: its root has gameplay files, or it is of the rules kind (rules only in its rulesets).
+inline bool ModsIsRulesPack(const ModInfo &m)
+{
+	return m.gameplay || m.kind == kModRules;
+}
 
 inline bool ModsIsMod(const ModInfo &m, const std::string &id, uint64_t gbId)
 {
@@ -105,6 +163,17 @@ inline RoomCopy ModsCompareRoomCopy(const ModInfo &have, const std::string &room
 	return have.gameplayHash.size() >= roomKey.size() && have.gameplayHash.compare(0, roomKey.size(), roomKey) == 0 ? RoomCopy::kSame : RoomCopy::kOther;
 }
 
+// How a room checks a ruleset: the layer id from the room, and the start of its gameplay hash.
+inline RoomCopy ModsCompareRoomLayer(const ModInfo &have, const std::string &layerId, const std::string &layerKey)
+{
+	if (layerId.empty()) return RoomCopy::kSame;
+	const ModLayer *l = ModsFindLayer(have, layerId);
+	if (!l) return RoomCopy::kOther;
+	if (layerKey.empty()) return RoomCopy::kSame;
+	if (l->gameplay && l->gameplayHash.empty()) return RoomCopy::kNotHashed;
+	return l->gameplayHash.size() >= layerKey.size() && l->gameplayHash.compare(0, layerKey.size(), layerKey) == 0 ? RoomCopy::kSame : RoomCopy::kOther;
+}
+
 struct ModChoice {
 	std::string use;
 	std::string over;
@@ -115,11 +184,43 @@ struct ModFileChoice {
 	std::string use;
 };
 
+// The Rules entry a profile keeps: layer `id` of the package in folder `pack`, or, with an empty `id`, that package without a layer
+// (its civilizations are the default ones of a room). Empty() says that no layer is mounted, so {pack, ""} mounts the same files as
+// the game's own rules: use ModsSameRuleset for "same files" and ModsSameChoice for "same entry".
+struct ModRuleset {
+	std::string pack;
+	std::string id;
+	bool Empty() const { return pack.empty() || id.empty(); }
+};
+
+inline bool ModsSameRuleset(const ModRuleset &a, const ModRuleset &b)
+{
+	if (a.Empty() || b.Empty()) return a.Empty() && b.Empty();
+	return _stricmp(a.pack.c_str(), b.pack.c_str()) == 0 && _stricmp(a.id.c_str(), b.id.c_str()) == 0;
+}
+
+inline bool ModsSameChoice(const ModRuleset &a, const ModRuleset &b)
+{
+	if (a.pack.empty() || b.pack.empty()) return a.pack.empty() && b.pack.empty();
+	return _stricmp(a.pack.c_str(), b.pack.c_str()) == 0 && _stricmp(a.id.c_str(), b.id.c_str()) == 0;
+}
+
+// The id of the set of civilizations a package makes in a room: its id, or its folder when it has none.
+// Whether two entries mount the same files: no ruleset folder differs (ModsSameRuleset) and neither pack has root files that replace the game's
+// and that the other entry would leave out (those are mounted only under a ruleset of their own package, see mods/rootrules.h).
+bool ModsSameMount(const ModRuleset &a, const ModRuleset &b);
+
+inline std::string ModsCivSetId(const ModInfo &m)
+{
+	return m.id.empty() ? m.folder : m.id;
+}
+
 struct ModProfile {
 	std::string name;
 	std::vector<std::string> mods;
 	std::vector<ModChoice> choices;
 	std::vector<ModFileChoice> files;
+	ModRuleset ruleset;
 };
 
 struct ModsSharedMod {
@@ -135,6 +236,18 @@ struct ModsSharedProfile {
 	std::vector<ModChoice> choices;
 	std::vector<ModFileChoice> files;
 };
+
+// The id of the ruleset a profile mounts from a package; empty when it mounts none of its rulesets (the package's root alone).
+inline std::string ModsRulesetOf(const ModRuleset &r, const std::string &packFolder)
+{
+	return !r.Empty() && _stricmp(r.pack.c_str(), packFolder.c_str()) == 0 ? r.id : std::string();
+}
+
+// The ruleset of profile p that belongs to package m, if the profile mounts one of it.
+inline const ModLayer *ModsActiveLayer(const ModProfile &p, const ModInfo &m)
+{
+	return !p.ruleset.Empty() && _stricmp(p.ruleset.pack.c_str(), m.folder.c_str()) == 0 ? ModsFindLayer(m, p.ruleset.id) : nullptr;
+}
 
 enum MapOriginKind { kMapBase, kMapLoose, kMapReceived, kMapMod };
 struct MapOrigin {
@@ -207,11 +320,16 @@ void ModsPatchExeAtExit(int largeAddress);
 bool ModsExeIsLargeAddressAware();
 void ModsOpenFolder(const std::string &folder);
 
-void ModsOnSaveWritten(const std::string &gamePath, bool online = false);
+bool ModsOnSaveWritten(const std::string &gamePath, bool online = false);
 std::string ModsCheckSaveOnLoad(const std::string &gamePath);
+std::string ModsCheckCivIndices(const std::string &gamePath);
 
 struct ModNeed {
 	std::string folder, id, name, version;
+	// The id of the ruleset the game was saved with from this package; empty if it used the package's root alone.
+	std::string ruleset;
+	// The game was saved with the package itself as the ruleset (its root files that replace the game's mounted): no layer id, but not the game's own rules.
+	bool packageEntry = false;
 	bool installed = false;
 	std::string installedFolder;
 	bool inProfile = false;
@@ -220,16 +338,78 @@ struct ModNeeds {
 	std::vector<ModNeed> mods;
 	std::string profile;
 	std::vector<std::string> folders;
+	ModRuleset ruleset;
 	bool Satisfied() const;
 	bool AllInstalled() const;
 	std::vector<std::string> Names(bool onlyMissing) const;
 };
+// The packages a saved game needs are all installed and enabled and only the ruleset differs from the mounted one, and that switch can be
+// made without a restart: nothing is changed. ModsSwitchForNeeds makes it (and remembers it in the profile).
+bool ModsCanSwitchForNeeds(const ModNeeds &needs);
+bool ModsSwitchForNeeds(const ModNeeds &needs);
 ModNeeds ModsNeededFor(const std::string &gamePath, const std::string &profile = "");
 std::string ModsActivateProfileFor(const ModNeeds &needs, const std::string &label);
-ModProfile ModsLooseProfileWith(const std::vector<std::string> &folders);
+// The profile "My content" with these packages (and the cosmetic ones already active), mounting the ruleset if there is one.
+ModProfile ModsLooseProfileWith(const std::vector<std::string> &folders, const ModRuleset &ruleset = ModRuleset());
 
 std::vector<std::string> ModsMountedLocalDirs();
 std::vector<std::string> ModsMountedDirs();
+// A mounted folder is a package's or one of its rulesets'. These give the package's folder and the folder's path below mods/.
+std::string ModsPackFolder(const std::string &mountedDir);
+std::string ModsDirVfsName(const std::string &mountedDir);
+// The ruleset of the profile if it can be mounted (its package is in the profile, installed, and has that layer); empty otherwise.
+ModRuleset ModsEffectiveRuleset(const ModProfile &p);
+// What the Rules combo offers for these packages (in this order): each ruleset of a package, and, for a package that has
+// civilizations but no ruleset, the package alone (layerName empty).
+struct ModRulesetEntry {
+	ModRuleset ruleset;
+	std::string packName, layerName;
+};
+std::vector<ModRulesetEntry> ModsRulesetEntries(const std::vector<std::string> &folders);
+// The civilization set a Rules entry stands for: the one of its package if the package has civilizations, otherwise "" (the game's).
+std::string ModsRulesetCivSet(const ModRuleset &choice);
+// The entry of the mounted profile. It differs from ModsMountedProfile().ruleset only after ModsMountedChoiceSet.
+ModRuleset ModsMountedChoice();
+// Remembers another entry that mounts the same files (see ModsSameRuleset), so nothing is reloaded. Ignored if the files differ.
+void ModsMountedChoiceSet(const ModRuleset &choice);
+// Switching rulesets without restarting the game. ModsSwapMountedRuleset mounts another ruleset in place of the mounted one (its folder in
+// the mount list, the profile's ruleset, the patches, its loose files and hidden.txt; no check, see ModsSwitchRulesetWithoutRestart). The game
+// keeps the data of the ruleset it started with until game/hotreload.cpp reads the mounted one, when the next match starts.
+bool ModsSwapMountedRuleset(const ModRuleset &wanted);
+// Something that depends on the mounted folders and is safe to build again (the lobby's list of modes) asks to run after every switch.
+void ModsOnRulesetSwapped(void (*hook)());
+// game/hotreload.cpp says whether it is installed; without it no ruleset change can skip the restart.
+void ModsHotReloadSetReady(bool ready);
+// Whether the hook is in place: the rooms and the saves screen only offer an in-place switch then.
+bool ModsHotSwitchAvailable();
+// Whether the mounted ruleset can be replaced by `wanted` without restarting: the game holds the rules of its start and both rulesets hold only
+// the kinds of file the game can read again (see hotswap.h). While a game is running it is only true for the kinds that can wait for the next one.
+bool ModsCanSwitchWithoutRestart(const ModRuleset &wanted);
+// Replaces the mounted ruleset if ModsCanSwitchWithoutRestart. The caller saves the profile and sets the choice, as for any other
+// entry that mounts the same files (ModsMountedChoiceSet).
+bool ModsSwitchRulesetWithoutRestart(const ModRuleset &wanted);
+// The same, and the mounted profile keeps the ruleset (as the Ruleset row of the skirmish room does), so a restart or the next session has it too.
+bool ModsSwitchRulesetAndRemember(const ModRuleset &wanted);
+// A switch chosen while a game is running waits for the next game: the start of its LoadGameData mounts it (game/hotreload.cpp), when the old
+// game has been torn down. kFailed means it could not be mounted: the profile keeps it and the game restarts.
+enum class ModsPending { kNone, kApplied, kFailed };
+ModsPending ModsApplyPendingSwitch();
+// The load that was going to start that game ended without starting it.
+void ModsDropPendingSwitch(const char *why);
+// What a room says about one of its packages (the "mods" line of the lobby).
+struct RoomPackFact {
+	std::string id, version, copyKey, layer, layerKey;
+};
+// The ruleset a room mounts, when this computer has that exact copy of the package of its ruleset, enabled in the mounted profile (empty
+// ruleset if the room has none). False if it does not, or if the room names more than one ruleset. rulesetPackage is the id of the package that
+// is the room's ruleset when it has none of its own (the entry that is called by the package's name), or empty.
+bool ModsFindRoomRuleset(const std::vector<RoomPackFact> &packs, const std::string &rulesetPackage, ModRuleset &out);
+// What the game has to do before the next match so that it plays with the mounted ruleset: nothing, read all its data again, or nothing
+// it can do (kRestart: the pair is not one that can be switched in place).
+enum class ModsReload { kNone, kReload, kRestart };
+ModsReload ModsReloadPlan();
+// The game now holds the mounted ruleset.
+void ModsHotReloadDone();
 const std::string &ModsLanguage();
 struct Json;
 std::string ModsLocalizedText(const Json &j, const char *key, const std::string &def);
@@ -283,6 +463,10 @@ struct ModOverlapValue {
 struct ModIssues {
 	std::vector<std::string> problems;
 	std::vector<std::string> notices;
+	// What the root of the package does to the game's files and patches (see mods/rootrules.h); apart from notices, whose first entry is the note on shared values.
+	std::vector<std::string> rootNotes;
+	// Information, never a problem: the package's rulesets, and which rulesets of other packages are alternatives to them.
+	std::vector<std::string> rulesets;
 	int overwrites = 0;
 	std::vector<ModOverlap> overlaps;
 	std::vector<ModOverlapFile> files;
@@ -296,3 +480,9 @@ void ModsChooseFiles(ModProfile &p, const std::string &useFolder, const std::str
 void ModsChooseFile(ModProfile &p, const std::string &path, const std::string &useFolder);
 void ModsClearChoices(ModProfile &p, const std::string &folder);
 const std::string *ModsChosenFile(const std::string &rel);
+// The file of a mounted pack (or of its ruleset) that answers a name with a translated volume in front ("gameres/icons/x.bmp"; see
+// mods/volumes.h), as the VFS name that opens it ("mods/<pack>/.../gameres/icons/x.bmp"), or nullptr. rel is lowercase.
+const std::string *ModsVolumeFile(const std::string &rel);
+// Whether a file of the root of the pack in this folder replaces a file of the game and is ignored under the ruleset that is mounted (see
+// mods/rootrules.h): then whoever serves mod files by name has to leave it and let the game's own be opened. rel is a game path.
+bool ModsRootFileIgnored(const std::string &folder, const std::string &rel);

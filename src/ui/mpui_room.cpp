@@ -16,6 +16,7 @@
 #include "ui/mpui_league_room.h"
 #include "ui/mpui_tourney.h"
 #include "game/civs.h"
+#include "mods/civsets.h"
 #include "core/log.h"
 #include "net/leagueclient.h"
 #include "net/vnet.h"
@@ -215,6 +216,19 @@ std::vector<SaveEntry> ListSaves()
 	return out;
 }
 
+namespace {
+// One entry per ruleset of the packages, and one "(original rules)" for each package that has civilizations and no ruleset.
+void AddRulesets(const std::vector<std::string> &folders, std::vector<RulesetChoice> &out)
+{
+	for (const ModRulesetEntry &e : ModsRulesetEntries(folders)) {
+		RulesetChoice c;
+		c.ruleset = e.ruleset;
+		c.label = e.ruleset.id.empty() ? TrFmt("%s (original ruleset)", {e.packName}) : e.layerName + " \xC2\xB7 " + e.packName;
+		out.push_back(c);
+	}
+}
+}
+
 ProfileSummary ProfileSummaryFor(const std::string &profile)
 {
 	ProfileSummary out;
@@ -232,7 +246,70 @@ ProfileSummary ProfileSummaryFor(const std::string &profile)
 		}
 		out.rows.push_back(r);
 	}
+	AddRulesets(ModsLoadProfile(profile).mods, out.rulesets);
 	return out;
+}
+
+// What a profile mounts: the mounted profile has its ruleset already checked; another one is checked here.
+ModRuleset ProfileRulesetFor(const std::string &profile)
+{
+	const ModProfile &mounted = ModsMountedProfile();
+	return profile == mounted.name ? ModsMountedChoice() : ModsEffectiveRuleset(ModsLoadProfile(profile));
+}
+
+// The rulesets of the packages the game has loaded; it changes only when the mods are scanned again.
+const std::vector<RulesetChoice> &MountedRulesets()
+{
+	static uint64_t serial = ~0ull;
+	static std::vector<RulesetChoice> choices;
+	if (serial != ModsListSerial()) {
+		serial = ModsListSerial();
+		choices.clear();
+		AddRulesets(ModsMountedProfile().mods, choices);
+	}
+	return choices;
+}
+
+// The skirmish room has no Create screen: its own row picks the ruleset of the content that is loaded.
+bool SkirmishRoom(const State &st)
+{
+	return st.game.active && !st.game.online;
+}
+
+bool OpenRoomHost(const State &st)
+{
+	return st.game.active && st.game.online && st.game.host;
+}
+
+bool RulesetNeedsRestart(const State &st, const ModRuleset &ruleset)
+{
+	if (!OpenRoomHost(st) || ModsSameChoice(ruleset, ModsMountedChoice()) || ModsSameMount(ruleset, ModsMountedProfile().ruleset)) return false;
+	return !ModsCanSwitchWithoutRestart(ruleset);
+}
+
+const std::vector<RulesetChoice> &RulesetChoicesShown(const State &st)
+{
+	return SkirmishRoom(st) || OpenRoomHost(st) ? MountedRulesets() : st.createProfileInfo.rulesets;
+}
+
+ModRuleset RulesetShown(const State &st)
+{
+	return SkirmishRoom(st) || OpenRoomHost(st) ? ModsMountedChoice() : st.createRuleset;
+}
+
+std::vector<std::string> DefaultCivSets(const ModRuleset &choice)
+{
+	std::vector<std::string> known;
+	for (const CivSet &s : CivsSets()) known.push_back(s.id);
+	return CivSetsDefault(known, ModsRulesetCivSet(choice));
+}
+
+std::string RulesetLabel(const std::vector<RulesetChoice> &choices, const ModRuleset &ruleset)
+{
+	for (const RulesetChoice &c : choices) {
+		if (ModsSameChoice(c.ruleset, ruleset)) return c.label;
+	}
+	return Tr("Original (HD)");
 }
 
 void Predict(int kind, int index, int value)
@@ -316,7 +393,10 @@ bool LocalReady(const GameRoomSnapshot &g)
 
 std::string RoomConfigKey(const OnlineLobby &l)
 {
-	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + (l.teamColors ? "1" : "0");
+	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + (l.teamColors ? "1" : "0") + "|" + l.civSets;
+	// The rules of the room count too: a guest who agreed to the game with other rules has to agree again.
+	for (const OnlineMod &m : l.mods) key += "|" + m.id + "#" + m.layer + ":" + m.layerKey;
+	key += "|@" + l.rulesetPackage;
 	for (const OnlineSlot &s : l.slots) {
 		if (s.type != 3) key += "|" + std::to_string(s.type) + ":" + s.name;
 	}
@@ -524,6 +604,7 @@ bool RoomActionFrozen(const GameRoomSnapshot &g, int action, int arg)
 	switch (action) {
 	case kGColor: return SlotFrozen(g, g.slots[arg & 7]);
 	case kGRuleToggle:
+	case kCivSetToggle:
 	case kGSiteToggle:
 	case kGSpeedSlider:
 	case kSetupOpenLoad:
@@ -538,6 +619,33 @@ bool RoomActionFrozen(const GameRoomSnapshot &g, int action, int arg)
 		return false;
 	}
 	default: return false;
+	}
+}
+
+std::vector<int> DisallowedRaceSlots(const GameRoomSnapshot &g)
+{
+	std::vector<int> races(8, -1);
+	for (int i = 0; i < 8; i++) {
+		const GameRoomSlot &s = g.slots[i];
+		if (!s.used || (s.type != 1 && s.type != 3) || s.fixedRace >= 0 || s.raceNames.empty()) continue;
+		races[i] = CivsRaceOfRoomItem(s.race);
+	}
+	return CivsSlotsToReset(races);
+}
+
+void ResetDisallowedRaces(GameRoomSnapshot &g)
+{
+	// The host resets every slot it owns; a guest only its own, so it can tell the player and does not wait for the host's change.
+	if (!g.active || !g.online || g.host || !g_s.room.info.saveName.empty()) return;
+	for (const int i : DisallowedRaceSlots(g)) {
+		GameRoomSlot &s = g.slots[i];
+		if (!s.local) continue;
+		const int random = CivsRoomItemOfRace(8);
+		LogI("room", "your civilization is no longer allowed in the room; you play Random");
+		s.race = random;
+		Predict(kPredRace, i, random);
+		GameRoomSetRace(i, random);
+		ModUiToast("Your civilization is no longer allowed in this room: you play Random now.");
 	}
 }
 
@@ -695,5 +803,80 @@ void AbortJoin()
 	g_flow.hostPending = false;
 	if (g_flow.inJoin) g_flow.joinAbort = true;
 	if (g_flow.inJoin || GetTickCount() - g_flow.lastLobbyUpdate < 1000) g_flow.backToMain = true;
+}
+}
+
+namespace mpui_impl {
+bool AdoptRoomRules(const OnlineLobby &room)
+{
+	std::vector<RoomPackFact> facts;
+	for (const OnlineMod &m : room.mods) facts.push_back({m.id, m.version, m.copyKey, m.layer, m.layerKey});
+	ModRuleset want;
+	if (!ModsFindRoomRuleset(facts, room.rulesetPackage, want)) return false;
+	const ModRuleset before = ModsMountedProfile().ruleset;
+	if (ModsSameMount(before, want) || !ModsSwitchRulesetAndRemember(want)) return false;
+	if (SteamOwnGameplayKey() != room.gameplayKey) {
+		// Not what the host has (something else differs): put the rules back and let the usual check decide.
+		ModsSwitchRulesetAndRemember(before);
+		LogW("room", "the room's rules (%s %s) do not give the host's key; they were put back", want.pack.c_str(), want.id.c_str());
+		return false;
+	}
+	LogI("room", "the room's rules (%s %s) are now mine, without a restart; the game loads them when it starts", want.pack.c_str(), want.id.c_str());
+	return true;
+}
+
+// A guest checks, about twice a second, that its key is the room's. The host's mods line and key reach it as two updates, so a difference
+// is judged only after a few seconds. If the room's rules can be mounted in place they are; otherwise it leaves the room the way a
+// guest with other content does when joining (the dialog that downloads what is missing and restarts).
+void RoomFollowRules(const GameRoomSnapshot &snap)
+{
+	static DWORD last = 0, since = 0;
+	const DWORD now = GetTickCount();
+	if (!ModsHotSwitchAvailable() || !snap.online || snap.host || now - last < 500) return;
+	last = now;
+	const OnlineLobby &room = g_s.room.info;
+	const std::string own = g_s.room.id ? SteamOwnGameplayKey() : std::string();
+	if (RoomRulesDecide(room.gameplayKey, own, false, 0) == RoomRulesStep::kInSync) {
+		since = 0;
+		return;
+	}
+	if (!since) since = now;
+	if (AdoptRoomRules(room)) {
+		since = 0;
+		ModUiToast("The host changed the ruleset: yours was switched to match without restarting.");
+		return;
+	}
+	const RoomRulesStep step = RoomRulesDecide(room.gameplayKey, own, true, now - since);
+	if (step != RoomRulesStep::kLeave) return;
+	since = 0;
+	LogW("room", "my content differs from the room's and cannot be switched in place; leaving the room");
+	SteamLeaveForContent();
+}
+
+void ChooseRulesetInRoom(const ModRuleset &picked)
+{
+	if (ModsSameChoice(picked, ModsMountedChoice())) return;
+	if (!g_s.hostSave.name.empty()) {
+		ModUiToast("The room is for a saved game: its ruleset is the one it was saved with.");
+		return;
+	}
+	if (ModsSameMount(picked, ModsMountedProfile().ruleset)) {
+		// Another entry that mounts the same files: only the civilizations of the room change.
+		ModProfile profile = ModsLoadProfile(ModsMountedProfile().name);
+		profile.ruleset = picked;
+		if (!ModsSaveProfile(profile)) {
+			ModUiToast(Tr("Could not save the ruleset in the content profile."));
+			return;
+		}
+		ModsMountedChoiceSet(picked);
+	}
+	else if (!ModsSwitchRulesetAndRemember(picked)) {
+		ModUiToast("That change needs a restart: close the room and create it again with that ruleset.");
+		return;
+	}
+	CivRoomSetsSet(DefaultCivSets(picked));
+	GameRoomCivSetsEdited();
+	SteamRepublishContent();
+	LogI("room", "the host changed the rules of the open room without a restart; civilization sets: %s", CivSetsJoin(CivRoomSets()).c_str());
 }
 }

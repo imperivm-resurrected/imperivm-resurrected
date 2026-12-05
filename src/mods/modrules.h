@@ -13,7 +13,7 @@ const char kGameId[] = "gbr-hd-1.0";
 
 const int kSimLevel = 4;
 
-const int kRulesSchema = 2;
+const int kRulesSchema = 3;
 
 using modtext::Lower;
 
@@ -34,9 +34,11 @@ bool IsGameplayPath(const std::string &p);
 
 bool IsContentPath(const std::string &p);
 
+// One piece of what the players must share: a package's root (layer empty) or the ruleset it mounts (layer = its id).
 struct RulesPart {
 	std::string id;
 	std::string gameplayHash;
+	std::string layer;
 };
 
 std::string RulesFingerprint(std::vector<RulesPart> parts);

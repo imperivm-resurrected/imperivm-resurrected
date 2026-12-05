@@ -13,6 +13,7 @@ inline constexpr uintptr_t kCmdContextText3 = 0x00821100;
 inline constexpr uintptr_t kExpFromArmyDivider = 0x00821298;
 inline constexpr uintptr_t kMinPopulation = 0x00824ae8;
 inline constexpr uintptr_t kSaveName = 0x00830254;
+inline constexpr uintptr_t kUpdateCheckInfo = 0x008379e4;
 inline constexpr uintptr_t kIngameChatDialog = 0x009969c4;
 inline constexpr uintptr_t kCmdRegistry = 0x009969dc;
 inline constexpr uintptr_t kConquestMapData = 0x00996ab0;

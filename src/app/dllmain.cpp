@@ -65,6 +65,7 @@
 #include "hooks/handleguard.h"
 #include "game/packrules.h"
 #include "hooks/builtinfixes.h"
+#include "hooks/xmlbuffer.h"
 #include "net/nettune.h"
 #include "hooks/movestart.h"
 #include "hooks/orderdelay.h"
@@ -79,6 +80,7 @@
 #include "game/viewgrid.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
+#include "game/hotreload.h"
 #include "game/cheats.h"
 #include "net/onlinesaves.h"
 #include "ui/chatui.h"
@@ -243,6 +245,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		BuiltinFixesInstall(knownExe);
 		InstallVfsHooks(knownExe);
 		InstallModsHooks(knownExe);
+		InstallXmlBufferFix(knownExe);
+		InstallHotReload(knownExe);
 		InstallNetModsHooks(knownExe);
 		DlStartUpdateCheck();
 		InstallAutosave(knownExe);

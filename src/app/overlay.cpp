@@ -18,6 +18,7 @@
 #include "core/logfiles.h"
 #include "core/perfstats.h"
 #include "core/version.h"
+#include "mods/vfs.h"
 #include "app/overlay.h"
 #include "app/overlay_view.h"
 #include "i18n/tr.h"
@@ -570,7 +571,7 @@ float PanelScale(int w, int h, int outW, int outH)
 
 int __fastcall HookGameUpdate(void *game)
 {
-	CrashLogLoadingEnd();
+	if (CrashLogLoadingEnd()) VfsLayerDiagSummary("the game has loaded");
 	// A C++ exception must not unwind through the game's frames.
 	Guard("game update ticks", [] {
 		UnitArtPreload();

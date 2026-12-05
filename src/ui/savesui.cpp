@@ -16,10 +16,12 @@
 #include "hooks/hookcount.h"
 #include "core/log.h"
 #include "ui/modui.h"
+#include "mods/hotswap.h"
 #include "game/autosave.h"
 #include "mods/mods.h"
 #include "net/mpsave.h"
 #include "ui/mpui.h"
+#include "mods/rootrules.h"
 #include "mods/savelib.h"
 #include "ui/savesui.h"
 #include "ui/fullscreen.h"
@@ -130,7 +132,12 @@ struct ModCheck {
 	bool differs = false;
 	bool blocked = false;
 	std::vector<std::string> rulesFolders;
+	ModRuleset ruleset;
 	bool needsActivation = false;
+	// Every package the game needs is enabled and only the ruleset is not the one it was saved with.
+	bool rulesetOnly = true;
+	// The ruleset is another one but the game switches it in place when loading (no restart): `inactive` then only names it.
+	bool inPlace = false;
 	bool warn = false;
 };
 
@@ -227,7 +234,7 @@ ModCheck ComputeModCheck(const State &st, const SaveRec &r)
 			for (const ModInfo &i : installed) {
 				if (_stricmp(i.folder.c_str(), f.c_str()) == 0) on = &i;
 			}
-			if (!on || !on->gameplay) continue;
+			if (!on || !(on->gameplay || !ModsRulesetOf(mounted.ruleset, on->folder).empty())) continue;
 			bool inSave = false;
 			for (const SaveMod &m : r.mods) {
 				inSave = inSave || (!m.id.empty() && _stricmp(on->id.c_str(), m.id.c_str()) == 0) ||
@@ -248,24 +255,44 @@ ModCheck ComputeModCheck(const State &st, const SaveRec &r)
 				break;
 			}
 		}
-		const bool rules = m.kind >= 0 ? m.kind == kModRules : m.oldGameplay;
+		const bool rules = !m.ruleset.empty() || m.rulesetPackage || (m.kind >= 0 ? m.kind == kModRules : m.oldGameplay);
 		if (!found) {
 			if (rules) c.missing.push_back(ModLabel(m));
 			continue;
 		}
-		if (!found->gameplay) continue;
+		// The package itself as the ruleset (no layer): valid while the package still has root files that replace the game's and no layers.
+		const bool savedEntry = m.rulesetPackage && m.ruleset.empty() && found->layers.empty() && ModsHasGlobalRoot(*found);
+		const bool mountedEntry = mods_impl::RootEntryMounted(found->folder, mounted.ruleset.pack, mounted.ruleset.id, ModsHasGlobalRoot(*found), !found->layers.empty());
+		if (!found->gameplay && m.ruleset.empty() && !savedEntry && ModsRulesetOf(mounted.ruleset, found->folder).empty() && !mountedEntry) continue;
 		c.rulesFolders.push_back(found->folder);
+		const ModLayer *savedLayer = ModsFindLayer(*found, m.ruleset);
+		if (savedLayer || savedEntry) {
+			c.ruleset.pack = found->folder;
+			c.ruleset.id = savedLayer ? savedLayer->id : std::string();
+		}
 		bool active = false;
 		for (const std::string &f : mounted.mods) active = active || _stricmp(f.c_str(), found->folder.c_str()) == 0;
+		// Loaded with the ruleset it was saved with, or with none if it was saved with none.
+		const bool sameRuleset = _stricmp(ModsRulesetOf(mounted.ruleset, found->folder).c_str(), m.ruleset.c_str()) == 0 && mountedEntry == savedEntry;
 		const bool otherVersion = !m.version.empty() && !found->version.empty() && ModsCompareVersions(m.version, found->version) != 0;
 		const bool otherFiles = sameSchema && !m.hash.empty() && !found->gameplayHash.empty() && m.hash != found->gameplayHash;
+		const bool otherLayerFiles = sameSchema && savedLayer && !m.rulesetHash.empty() && !savedLayer->gameplayHash.empty() && m.rulesetHash != savedLayer->gameplayHash;
 		if (otherVersion) c.other.push_back(ModLabel(m) + Tr(" (you have ") + found->version + ")");
-		else if (otherFiles) c.other.push_back(ModLabel(m) + Tr(" (different files)"));
-		else if (!active) c.inactive.push_back(ModLabel(m));
+		else if ((!m.ruleset.empty() && !savedLayer) || (m.rulesetPackage && !savedEntry && m.ruleset.empty())) c.other.push_back(ModLabel(m) + Tr(" (without its ruleset)"));
+		else if (otherFiles || otherLayerFiles) c.other.push_back(ModLabel(m) + Tr(" (different files)"));
+		else if (!active || !sameRuleset) {
+			std::string label = ModLabel(m);
+			if (!sameRuleset) label += " \xC2\xB7 " + (savedLayer ? savedLayer->name : savedEntry ? TrFmt("%s (original ruleset)", {found->name}) : Tr("Original (HD)"));
+			if (!active) c.rulesetOnly = false;
+			c.inactive.push_back(label);
+		}
 	}
 	c.blocked = !c.missing.empty();
 	c.needsActivation = c.missing.empty() && !c.inactive.empty();
-	c.warn = c.differs || c.needsActivation || !c.other.empty() || !c.extra.empty();
+	c.inPlace = SaveSwitchesInPlace(SaveKindSwitchesInPlace(r.kind), c.needsActivation, c.rulesetOnly, !c.extra.empty(), c.needsActivation && ModsCanSwitchWithoutRestart(c.ruleset));
+	if (c.inPlace) c.needsActivation = false;
+	// The saved hash differs from the active one because of the ruleset alone: that is not a warning when the switch is made for you.
+	c.warn = (c.differs && !c.inPlace) || c.needsActivation || !c.other.empty() || !c.extra.empty();
 	return c;
 }
 
@@ -935,14 +962,27 @@ void DoAction(State &st, int action, int arg)
 	case kLoad:
 		if (st.mode == 1) break;
 		if (sel && st.sel.size() == 1) {
-			const ModCheck mc = CheckFor(st, *sel);
+			ModCheck mc = CheckFor(st, *sel);
 			if (mc.blocked) {
 				LogW("saves", "\"%s\" not loaded: missing mods (%s)", sel->vfsPath.c_str(), Join(mc.missing).c_str());
 				ModUiToast(TrFmt("You can't load this game: you are missing content (%s). See the list in the game's details.", {ShortList(mc.missing)}), true);
 				break;
 			}
+			// Only the ruleset differs and it can be mounted in place: no restart (the game reads its data again when the game loads). An online
+			// save opened from a running game is hosted in a room after the game is left: the room does its own switch, in the menu.
+			if (mc.inPlace && !(sel->online && sel->kind == kSaveStrategy && InGame())) {
+				if (ModsSwitchRulesetAndRemember(mc.ruleset)) {
+					LogI("saves", "\"%s\" needs other rules; switched in place without a restart", sel->vfsPath.c_str());
+					st.modChecks.clear();
+				}
+				else {
+					// The screen said it would switch and it could not: the way it was before.
+					LogW("saves", "\"%s\": the rules could not be switched in place; asking to restart", sel->vfsPath.c_str());
+					mc.needsActivation = true;
+				}
+			}
 			if (mc.needsActivation) {
-				const ModProfile loose = ModsLooseProfileWith(mc.rulesFolders);
+				const ModProfile loose = ModsLooseProfileWith(mc.rulesFolders, mc.ruleset);
 				if (!ModsSaveProfile(loose)) {
 					ModUiToast("The content of the game could not be enabled.", true);
 					break;
@@ -953,7 +993,7 @@ void DoAction(State &st, int action, int arg)
 				std::vector<std::string> off;
 				for (const std::string &f : ModsMountedProfile().mods) {
 					ModInfo m;
-					if (!ModsFind(f, m) || !m.gameplay) continue;
+					if (!ModsFind(f, m) || !ModsIsRulesPack(m)) continue;
 					if (std::find_if(mc.rulesFolders.begin(), mc.rulesFolders.end(), [&](const std::string &r) { return _stricmp(r.c_str(), f.c_str()) == 0; }) != mc.rulesFolders.end()) continue;
 					off.push_back(m.name + (m.version.empty() || m.name.find(m.version) != std::string::npos ? "" : " " + m.version));
 				}

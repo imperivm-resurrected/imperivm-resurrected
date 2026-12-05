@@ -39,6 +39,7 @@ void SetActive(const std::vector<std::string> &folders, bool on)
 	if (!is.problems.empty()) SetStatus(name + ": " + is.problems[0]);
 	else if (!is.overlaps.empty()) SetStatus(name + ": " + OverlapText(is.overlaps[0]));
 	else if (!is.notices.empty()) SetStatus(name + ": " + is.notices[0]);
+	else if (!is.rootNotes.empty()) SetStatus(name + ": " + is.rootNotes[0]);
 }
 
 void AskUninstall(const std::vector<std::string> &folders)

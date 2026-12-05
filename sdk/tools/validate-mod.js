@@ -23,17 +23,25 @@ const LEGACY_DIRECTIVES = { principio: 'top', final: 'bottom', antes: 'before', 
 // Graphics (.ent.xml and .rle): missing images (the game HANGS when loading the class), repeated idx or outside 1..32, layers and
 // animations that point to images that do not exist, variations different from columns, rows/columns that do not match the .rle,
 // engine limits (32 images, 32 layers, 8 states, animations 1..28, 64 frames), corrupt .rle files and malformed .pass files.
+// Rulesets (mod.json "rulesets", see rulesets.md): the folders they name are validated apart, each one as a mod root of its own with the
+// folder's path cut off, and the package is checked for repeated or invalid ids, folders that are missing and layers inside one another.
 // Exits with code 1 if there are errors.
 const fs = require('fs'), path = require('path');
+const { spawnSync } = require('child_process');
 
 const args = process.argv.slice(2);
-const modDir = args.find(a => !a.startsWith('--') && !['--data', '--game'].includes(args[args.indexOf(a) - 1]));
+const modDir = args.find(a => !a.startsWith('--') && !['--data', '--game', '--mods', '--layer-of'].includes(args[args.indexOf(a) - 1]));
+// The validator calls itself on each ruleset folder: --layer-of is the package the folder belongs to, --json makes it report in lines of JSON
+const layerOfIdx = args.indexOf('--layer-of');
+const layerOf = layerOfIdx >= 0 ? args[layerOfIdx + 1] : null;
+const asJson = args.includes('--json');
+const modsIdx = args.indexOf('--mods');
 const dataIdx = args.indexOf('--data');
 const dataDir = dataIdx >= 0 ? args[dataIdx + 1] : null;
 const gameIdx = args.indexOf('--game');
 const gameDir = gameIdx >= 0 ? args[gameIdx + 1] : null;  // game folder: the names of the graphics .pak files are read (read-only)
 if (!modDir || !fs.existsSync(modDir) || !fs.statSync(modDir).isDirectory()) {
-	console.error('usage: node validate-mod.js <mod folder> [--data <DATA folder of the extracted data.pak>] [--game <game folder>]');
+	console.error('usage: node validate-mod.js <mod folder> [--data <DATA folder of the extracted data.pak>] [--game <game folder>] [--mods <folder with the mods it requires>]');
 	process.exit(2);
 }
 
@@ -66,6 +74,7 @@ const LABEL_ERROR = () => 'ERROR';
 const LABEL_WARN = () => 'WARNING';
 const report = (kind, file, line, msg) => {
 	if (kind === 'ERROR') errors++; else warnings++;
+	if (asJson) { console.log(JSON.stringify({ k: kind, f: file, l: line, m: msg })); return; }
 	console.log(`${kind === 'ERROR' ? LABEL_ERROR() : LABEL_WARN()}  ${file}${line ? ':' + line : ''}  ${msg}`);
 };
 const error = (file, line, msg) => report('ERROR', file, line, msg);
@@ -80,7 +89,34 @@ function walk(dir, rel = '') {
 	}
 	return out;
 }
-const files = walk(modDir).filter(f => !f.startsWith('.'));
+// --- rulesets: which folders of the package are layers (the same rules as the game: see src/mods/rulesets.cpp) ----------------------------
+const RULESET_ID_RE = /^[a-z0-9_-]{1,24}$/;
+function resolveRulesets(entries) {
+	const kept = [], issues = [];
+	entries.forEach((o, i) => {
+		const e = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+		const id = e.id;
+		if (typeof id !== 'string' || !RULESET_ID_RE.test(id)) { issues.push({ i, msg: `the id "${id}" is not valid (lowercase letters, digits, - and _; up to 24)` }); return; }
+		if (kept.some(k => k.id === id)) { issues.push({ i, msg: `the id "${id}" is used by another ruleset` }); return; }
+		const p = (typeof e.path === 'string' && e.path ? e.path : 'rulesets/' + id).replace(/\\/g, '/').toLowerCase().replace(/^\/+/, '').replace(/\/+$/, '');
+		if (!p.startsWith('rulesets/') || p.split('/').some(c => !c || c === '.' || c === '..' || /[<>:"|?*]/.test(c))) {
+			issues.push({ i, msg: `"${id}": the path "${e.path}" has to be a folder inside rulesets/` });
+			return;
+		}
+		const clash = kept.find(k => k.path === p || k.path.startsWith(p + '/') || p.startsWith(k.path + '/'));
+		if (clash) { issues.push({ i, msg: `"${id}": its folder ${p} overlaps the one of "${clash.id}" (${clash.path}): rulesets cannot be inside one another` }); return; }
+		kept.push({ id, path: p, i, entry: e });
+	});
+	return { kept, issues };
+}
+let rootJson = null;
+if (!layerOf) {
+	try { rootJson = modernKeys(JSON.parse(fs.readFileSync(path.join(modDir, 'mod.json'), 'utf8').replace(/^\uFEFF/, ''))); } catch { /* mod.json is checked below */ }
+}
+const resolvedRulesets = resolveRulesets(rootJson && Array.isArray(rootJson.rulesets) ? rootJson.rulesets : []);
+const layers = resolvedRulesets.kept;
+const inLayer = f => layers.some(l => f.toLowerCase().startsWith(l.path + '/'));
+const files = walk(modDir).filter(f => !f.startsWith('.') && !inLayer(f));
 const read = rel => fs.readFileSync(path.join(modDir, rel), 'utf8').replace(/^﻿/, '');
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 const lower = s => s.toLowerCase();
@@ -96,6 +132,58 @@ function gameFile(rel) {
 	}
 	return cur;
 }
+
+// --- the mods this one requires -----------------------------------------------------------------------------------------
+// What mod.json "requires" is the mod's to use: its classes, entities, sprites, scripts and civilizations are not missing. Each required mod is
+// looked up (by folder name or by the "id" of its mod.json, and what it requires in turn) in --mods <folder>, in <game>\mods with --game, and next
+// to this mod's folder.
+const selfDir = layerOf || modDir;  // (the package, when this is one of its rulesets)
+const depRoots = [...(modsIdx >= 0 ? [args[modsIdx + 1]] : []), ...(gameDir ? [path.join(gameDir, 'mods')] : []), path.dirname(path.resolve(selfDir))]
+	.filter(d => d && fs.existsSync(d) && fs.statSync(d).isDirectory());
+const depFiles = new Set(), depClassIds = new Set(), depCivs = new Set(), depNotFound = [];
+function loadDeps(ids, seen = new Set()) {
+	for (const id of ids) {
+		if (typeof id !== 'string' || seen.has(lower(id))) continue;
+		seen.add(lower(id));
+		let dir = null, json = null;
+		for (const root of depRoots) {
+			for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+				const p = path.join(root, e.name);
+				if (path.resolve(p) === path.resolve(selfDir) || !fs.statSync(p, { throwIfNoEntry: false })?.isDirectory()) continue;  // (a link to a folder counts)
+				let j = null;
+				try { j = modernKeys(JSON.parse(fs.readFileSync(path.join(p, 'mod.json'), 'utf8').replace(/^\uFEFF/, ''))); } catch { /* no mod.json */ }
+				if (lower(e.name) === lower(id) || (j && typeof j.id === 'string' && lower(j.id) === lower(id))) { dir = p; json = j; break; }
+			}
+			if (dir) break;
+		}
+		if (!dir) { depNotFound.push(id); continue; }
+		addDepFiles(dir);
+		if (json && Array.isArray(json.requires)) loadDeps(json.requires, seen);
+	}
+}
+// What a folder ships counts as provided. skipRulesets leaves out the rulesets of a package: only the one being checked is mounted with it.
+function addDepFiles(dir, skipRulesets = false) {
+	for (const f of walk(dir)) {
+		if (skipRulesets && /^rulesets\//i.test(f)) continue;
+		depFiles.add(lower(f));
+		if (/^data\/classes\/.+\.sc\.xml$/i.test(f)) {
+			const h = fs.readFileSync(path.join(dir, f), 'latin1').match(/<class\b[^>]*>/);
+			for (const x of (h && h[0].match(/\b(?:id|altid)\s*=\s*"([^"]+)"/g)) || []) depClassIds.add(lower(x.replace(/^[a-z]+\s*=\s*"|"$/gi, '')));
+		}
+		else if (/^civs\/[^/]+\.json$/i.test(f)) {
+			try { const c = modernKeys(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8').replace(/^\uFEFF/, ''))); if (typeof c.id === 'string') depCivs.add(lower(c.id)); } catch { /* not valid: its own validation says so */ }
+		}
+	}
+}
+if (layerOf) {
+	// A ruleset is mounted with its package, so the package's root, and what the package requires, are there for it
+	addDepFiles(layerOf, true);
+	try {
+		const parent = modernKeys(JSON.parse(fs.readFileSync(path.join(layerOf, 'mod.json'), 'utf8').replace(/^\uFEFF/, '')));
+		if (Array.isArray(parent.requires)) loadDeps(parent.requires);
+	} catch { /* the package's own validation says so */ }
+}
+const hasDep = rel => depFiles.has(lower(rel));
 
 // --- XML: well-formedness check ----------------------------------------------------------------------------------------
 function checkXml(text) {
@@ -157,13 +245,20 @@ function checkXml(text) {
 }
 
 // --- mod.json ---------------------------------------------------------------------------------------------------------
-if (!has('mod.json')) {
+if (layerOf) {
+	// a ruleset has no mod.json: its package's covers it
+}
+else if (!has('mod.json')) {
 	warn('mod.json', 0, 'there is no mod.json: the game will create one named after the folder');
 }
 else {
 	try {
 		const m = modernKeys(JSON.parse(read('mod.json')));
 		for (const k of ['id', 'name', 'version']) if (!m[k]) warn('mod.json', 0, `"${k}" is missing`);
+		if (Array.isArray(m.requires)) {
+			loadDeps(m.requires);
+			for (const id of depNotFound) warn('mod.json', 0, `requires "${id}": its folder was not found in ${depRoots.join(', ') || 'any folder (use --mods <folder>)'}: what it provides is not checked, and a class, entity or sprite taken from it may be reported as missing`);
+		}
 		// name and description: a text, or an object with one text per language
 		for (const k of ['name', 'description']) {
 			const v = m[k];
@@ -246,6 +341,73 @@ else {
 	catch (e) { error('mod.json', 0, 'not valid JSON: ' + e.message); }
 }
 
+// --- where the art, sounds and texts go (warnings only; the classes are in lib/assetclass.js) ----------------------------------------
+{
+	const assets = require('./lib/assetclass');
+	const MAX_LISTED = 10;
+	const listed = (found, msg) => {
+		found.slice(0, MAX_LISTED).forEach(f => warn(f, 0, msg));
+		if (found.length > MAX_LISTED) warn(found[MAX_LISTED], 0, `${found.length - MAX_LISTED} more files like the ones above`);
+	};
+	if (layerOf) {
+		// a ruleset is what a host chooses for a game: the menu is not part of it
+		listed(files.filter(f => assets.isMenuSkin(f)), 'menu skin file in a ruleset layer: it belongs to a skin (not the ruleset)');
+	}
+	else if (assets.isRulesPackage(files)) {
+		// the root of a rules package (a civilization pack is one) may add files, not replace the game's: such a file is mounted only when a ruleset of the package is chosen
+		if (gameDir) {
+			const game = assets.gameFiles(gameDir);
+			if (game) {
+				listed(files.filter(f => !/^(patches|loc|civs)\//i.test(f) && game.has(assets.gamePath(f)) && !assets.isMenuSkin(f)),
+					'global in-game file in the root of a rules package (a civilization pack is one): it is ignored unless a ruleset of this package is chosen; put it in a ruleset layer (rulesets/<id>/)');
+			}
+		}
+		// a .pak is mounted whole: the rule cannot leave out the files of it that replace the game's
+		listed(files.filter(f => /^(packs|local)\/[^/]+\.pak$/i.test(f)),
+			'.pak in the root of a rules package: it is mounted whole, so the files in it that replace the game\'s are not ignored under other rulesets; put them in a ruleset layer');
+		// a patch of the root may add to the game's files but not change what they have: the changes apply only when a ruleset of this package is chosen
+		if (gameDir) {
+			const patchclass = require('./lib/patchclass');
+			for (const f of files.filter(x => /^patches\//i.test(x) && /\.(xml|ini|vs)$/i.test(x))) {
+				const target = assets.gamePath(f.slice(8));
+				if (/^data\/interface\//.test(target)) continue;
+				const base = assets.gameFileText(gameDir, target);
+				if (base === null) continue;
+				const skipped = patchclass.skippedOps(target, base, fs.readFileSync(path.join(modDir, f), 'latin1'));
+				if (skipped.length) {
+					warn(f, 0, `${skipped.length} operation(s) of this patch change what the game has (${skipped.slice(0, 3).join('; ')}${skipped.length > 3 ? '; ...' : ''}): in the root of a rules package they are skipped unless a ruleset of this package is chosen; move the file to a rulesets/<id>/ layer (adding is fine anywhere)`);
+				}
+			}
+		}
+	}
+}
+
+// --- rulesets (mod.json "rulesets"): ids, folders and the rle.mmp.tail the package would bring twice -------------------------------
+if (!layerOf) {
+	if (rootJson && rootJson.rulesets !== undefined && !Array.isArray(rootJson.rulesets)) error('mod.json', 0, '"rulesets" has to be a list');
+	for (const issue of resolvedRulesets.issues) error('mod.json', 0, `rulesets[${issue.i}]: ${issue.msg}`);
+	const rootTail = has('rle.mmp.tail');
+	for (const l of layers) {
+		const where = `rulesets[${l.i}] "${l.id}"`;
+		const dir = path.join(modDir, l.path);
+		if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) { error('mod.json', 0, `${where}: the folder ${l.path} does not exist`); continue; }
+		if (l.entry.name === undefined) warn('mod.json', 0, `${where}: "name" is missing: the room will show the id`);
+		for (const k of ['name', 'description']) {
+			const v = l.entry[k];
+			if (v && typeof v === 'object') {
+				for (const [lang, text] of Object.entries(v)) if (typeof text !== 'string') error('mod.json', 0, `${where}: "${k}": the text for "${lang}" has to be a string`);
+			}
+			else if (v !== undefined && typeof v !== 'string') error('mod.json', 0, `${where}: "${k}" has to be a string or an object with one string per language`);
+		}
+		// the ruleset is mounted with its package: both bringing a tail would be two in one profile
+		if (rootTail && walk(dir).some(f => lower(f) === 'rle.mmp.tail')) {
+			error(l.path + '/rle.mmp.tail', 0, 'the package root already has an rle.mmp.tail and a profile can use only one: keep the graphics in one of them');
+		}
+	}
+	const stray = files.filter(f => /^rulesets\//i.test(f));
+	if (stray.length) warn(stray[0], 0, `${stray.length} file(s) under rulesets/ are not inside any ruleset declared in mod.json ("rulesets"): they count as part of the package root and change gameplay for everyone`);
+}
+
 // --- extensions and paths ---------------------------------------------------------------------------------------------
 for (const f of files) {
 	const ext = path.extname(f);
@@ -316,6 +478,7 @@ if (optionBits > 8) warn('options', 0, `the options of this mod take ${optionBit
 			walkClasses(path.join(dataDir, classDir));
 		}
 		for (const x of files.filter(x => /^data\/classes\/.*\.sc\.xml$/i.test(x))) addClassFile(read(x));
+		depClassIds.forEach(c => known.add(c));
 		const missing = new Map();
 		read(tf).split('\n').forEach((l, i) => { const m = /class="([^"]+)"/.exec(l); if (m && !known.has(m[1].toLowerCase()) && !missing.has(m[1])) missing.set(m[1], i + 1); });
 		for (const [c, line] of missing) error(tf, line, `the class "${c}" exists neither in the game nor in the mod: the random map would not be generated`);
@@ -323,16 +486,22 @@ if (optionBits > 8) warn('options', 0, `the options of this mod take ${optionBit
 }
 
 // --- civilizations ----------------------------------------------------------------------------------------------------
-const myCivs = new Set(), civIndexes = new Map(), baseOverrides = new Map();
+const myCivs = new Set(), civIndexes = new Map(), baseOverrides = new Map(), civPrefixes = new Map();
+const GAME_PREFIXES = [...'grcimbet'];
 for (const f of files.filter(f => /^civs\/[^/]+\.json$/i.test(f))) {
 	let j;
 	try { j = modernKeys(JSON.parse(read(f))); } catch (e) { error(f, 0, 'not valid JSON: ' + e.message); continue; }
-	if (!ID_RE.test(j.id || '')) error(f, 0, `the id "${j.id}" is not valid (letters, digits and _; must start with a letter; up to 24)`);
-	else myCivs.add(lower(j.id));
-	const idx = Number(j.index);
-	if (!(idx >= 10 && idx <= 99)) error(f, 0, '"index" is missing or not between 10 and 99');
-	else if (civIndexes.has(idx)) error(f, 0, `index ${idx} is already used by ${civIndexes.get(idx)}`);
-	else civIndexes.set(idx, f);
+	if (!j || typeof j !== 'object' || Array.isArray(j)) { error(f, 0, 'not an object'); continue; }
+	const id = j.id === undefined || j.id === '' ? path.basename(f).replace(/\.json$/i, '') : j.id;
+	if (typeof id !== 'string' || !ID_RE.test(id)) error(f, 0, `the id "${id}" is not valid (letters, digits and _; must start with a letter; up to 24)`);
+	else if (myCivs.has(lower(id))) error(f, 0, `id "${id}" is already used by another civilization in this mod`);
+	else myCivs.add(lower(id));
+	const idx = j.index;
+	if (idx !== undefined) {
+		if (!Number.isInteger(idx) || idx < 10 || idx > 127) error(f, 0, '"index" must be a whole number between 10 and 127');
+		else if (civIndexes.has(idx)) error(f, 0, `index ${idx} is already used by ${civIndexes.get(idx)}`);
+		else civIndexes.set(idx, f);
+	}
 	if (!GAME_CIVS.includes(j.base || 'Gaul')) error(f, 0, `unknown "base": ${j.base} (${GAME_CIVS.join(', ')})`);
 	const biome = j.biome;
 	if (biome !== undefined && !GAME_CIVS.includes(biome)) error(f, 0, `unknown "bioma": ${biome} (${GAME_CIVS.join(', ')})`);
@@ -355,7 +524,20 @@ for (const f of files.filter(f => /^civs\/[^/]+\.json$/i.test(f))) {
 		}
 	}
 	const letter = j.letter;
-	if (letter !== undefined && !/^[A-Za-z0-9]$/.test(String(letter))) error(f, 0, '"letra" is a single letter or digit');
+	if (letter !== undefined) {
+		if (typeof letter !== 'string' || !/^(?:[A-Za-z0-9]|[A-Z][A-Za-z0-9]{1,3})$/.test(letter)) {
+			error(f, 0, '"letter" must be 1 to 4 characters (uppercase letter then letters or digits; a single letter or digit also works)');
+		}
+		else {
+			const prefix = lower(letter), baseIndex = GAME_CIVS.indexOf(j.base || 'Gaul');
+			const reserved = GAME_PREFIXES.indexOf(prefix);
+			if (reserved >= 0 && reserved !== baseIndex) error(f, 0, `prefix "${letter}" is already used by ${GAME_CIVS[reserved]} from the original game`);
+			else if (prefix !== GAME_PREFIXES[baseIndex]) {
+				if (civPrefixes.has(prefix)) error(f, 0, `prefix "${letter}" is already used by ${civPrefixes.get(prefix)}`);
+				else civPrefixes.set(prefix, `${id} in ${f}`);
+			}
+		}
+	}
 	// With "sustituyeBase", the letter and the template become those of the game's base civilization for the whole game
 	if (j.replacesBase === true && GAME_CIVS.includes(j.base || 'Gaul')) {
 		const b = j.base || 'Gaul';
@@ -416,7 +598,7 @@ for (const f of files.filter(f => /^modes\/[^/]+\.json$/i.test(f))) {
 	if (j.civilizations !== undefined) {
 		if (!Array.isArray(j.civilizations)) error(f, 0, '"civilizations" is a list of civilizations');
 		else for (const c of j.civilizations) {
-			const known = typeof c === 'string' && (GAME_CIVS.some(g => lower(g) === lower(c)) || ['rome', 'roman', 'briton'].includes(lower(c)) || myCivs.has(lower(c)));
+			const known = typeof c === 'string' && (GAME_CIVS.some(g => lower(g) === lower(c)) || ['rome', 'roman', 'briton'].includes(lower(c)) || myCivs.has(lower(c)) || depCivs.has(lower(c)));
 			if (!known) warn(f, 0, `"${c}" is not a civilization of the game or of this mod (if it belongs to another mod, that one has to be active)`);
 		}
 	}
@@ -438,13 +620,13 @@ for (const f of files.filter(f => /^specials\/[^/]+\.json$/i.test(f))) {
 }
 
 // --- classes ----------------------------------------------------------------------------------------------------------
-function checkClassFile(f, text, source) {
+function checkClassFile(f, text, _source) {
 	text = text.replace(/<!--[\s\S]*?-->/g, c => c.replace(/[^\n]/g, " ")); // commented-out lines do not count; the blanks keep the line numbers
 	const header = text.match(/<class\b[^>]*>/);
 	if (!header) { warn(f, 0, 'there is no <class> tag'); return; }
 	if (!/\bid\s*=\s*"[^"]+"/.test(header[0])) error(f, lineOf(text, header.index), '<class> without an id');
 	for (const m of text.matchAll(/\brace\s*=\s*"([^"]*)"/g)) {
-		if (!GAME_CIVS.includes(m[1]) && !myCivs.has(lower(m[1])) && !['None', 'Random', 'Mutable'].includes(m[1]))
+		if (!GAME_CIVS.includes(m[1]) && !myCivs.has(lower(m[1])) && !depCivs.has(lower(m[1])) && !['None', 'Random', 'Mutable'].includes(m[1]))
 			warn(f, lineOf(text, m.index), `race="${m[1]}" is not a civilization of the game or of this mod`);
 	}
 	for (const m of text.matchAll(/\bunit_specials\s*=\s*"([^"]*)"/g)) {
@@ -458,7 +640,7 @@ function checkClassFile(f, text, source) {
 	if (dataDir) {
 		for (const m of text.matchAll(/<(?:method|behavior)\b[^>]*?\b(?:vs|script|verify|onfinish)\s*=\s*"([^"]+)"/g)) {
 			const rel = m[1].replace(/\\/g, '/');
-			if (!has(rel) && !gameFile(rel)) error(f, lineOf(text, m.index), `the script ${rel} is neither in the mod nor in the game`);
+			if (!has(rel) && !hasDep(rel) && !gameFile(rel)) error(f, lineOf(text, m.index), `the script ${rel} is neither in the mod nor in the game`);
 		}
 	}
 }
@@ -492,7 +674,7 @@ for (const f of files.filter(f => /^patches\//i.test(f))) {
 	const target = f.slice('patches/'.length);
 	const ext = lower(path.extname(f));
 	if (ext !== '.xml' && ext !== '.ini' && ext !== '.vs') { error(f, 0, 'only .xml, .ini and .vs files can be patched'); continue; }
-	if (dataDir && /^data\//i.test(target) && !gameFile(target)) warn(f, 0, `the game has no ${target}: the patch will not be applied`);
+	if (dataDir && /^data\//i.test(target) && !gameFile(target) && !hasDep(target)) warn(f, 0, `the game has no ${target}: the patch will not be applied`);
 	const text = read(f);
 	if (ext === '.ini') {
 		// The engine only recognizes comments that take up the whole line: a ';' after a key or a section breaks the patch
@@ -565,6 +747,14 @@ for (const f of files.filter(f => /(^|\/)unit_specials\.ini$/i.test(f) && !/^pat
 	}
 }
 
+// A ruleset is chosen per room, the screen resolutions are not: they belong to the package root
+if (layerOf) {
+	for (const f of files.filter(f => /^(patches\/)?data\/const\.ini$/i.test(f))) {
+		const text = read(f), m = /^\s*\[Resolutions\]/im.exec(text);
+		if (m) error(f, lineOf(text, m.index), '[Resolutions] cannot be in a ruleset: the player\'s screen resolutions are not part of the rules a room chooses. Put that section in the package root');
+	}
+}
+
 // --- texts ------------------------------------------------------------------------------------------------------------
 for (const f of files.filter(f => /^loc\/.+\.xml$/i.test(f))) {
 	const text = read(f);
@@ -618,7 +808,7 @@ for (const f of files.filter(f => /\.vs$/i.test(f) && !/^patches\//i.test(f))) {
 // --- encoding and references (failures the game does not report) ------------------------------------------------------------
 // The game reads class XMLs as UTF-8: an accented letter saved as Latin-1 makes the class not load, with no warning other than a line in its log
 const readBuf = rel => fs.readFileSync(path.join(modDir, rel));
-const validUtf8 = buf => { try { new TextDecoder('utf-8', { fatal: true }).decode(buf); return true; } catch (e) { return false; } };
+const validUtf8 = buf => { try { new TextDecoder('utf-8', { fatal: true }).decode(buf); return true; } catch { return false; } };
 for (const f of files.filter(f => /\.(xml|vs|json|ini)$/i.test(f))) {
 	if (validUtf8(readBuf(f))) continue;
 	if (/^data\/classes\/.+\.sc\.xml$/i.test(f)) error(f, 0, 'not in UTF-8 (accented letters in Latin-1): the game cannot read the class and it does not load. Save it as UTF-8');
@@ -635,7 +825,7 @@ for (const f of files.filter(f => /^data\/classes\/.+\.sc\.xml$/i.test(f))) {
 }
 let gameClassIds = null;
 function classExists(id) {
-	if (myClassIds.has(lower(id))) return true;
+	if (myClassIds.has(lower(id)) || depClassIds.has(lower(id))) return true;
 	if (!dataDir) return null;  // unknown
 	if (!gameClassIds) {
 		gameClassIds = new Set();
@@ -677,7 +867,8 @@ for (const f of files.filter(f => /^data\/commands\/[^/]+\.xml$/i.test(f))) {
 }
 for (const f of files.filter(f => /^civs\/[^/]+\.json$/i.test(f))) {
 	let j;
-	try { j = modernKeys(JSON.parse(read(f))); } catch (e) { continue; }
+	try { j = modernKeys(JSON.parse(read(f))); } catch { continue; }
+	if (!j || typeof j !== 'object' || Array.isArray(j)) continue;
 	if (j.ai === true && j.variant !== true) {
 		if (!j.alias && !j.ownAi) warn(f, 0, '"ia": true without an "alias" table: the game\'s AI scripts will not find your classes or commands. The cloning tool generates it');
 	}
@@ -753,7 +944,7 @@ for (const f of files.filter(f => /\.ent\.xml$/i.test(f))) {
 	const passFile = ent && (ent[0].match(/\bpass_file\s*=\s*"([^"]*)"/) || [])[1];
 	if (passFile) {
 		const pf = (dir + '/' + passFile).replace(/^\.\//, '');
-		if (!has(pf) && gameHas(pf) !== true) warn(f, lineOf(text, ent.index), `pass_file="${passFile}": ${pf} is not there (the footprint would be empty and the building would take up no space)`);
+		if (!has(pf) && !hasDep(pf) && gameHas(pf) !== true) warn(f, lineOf(text, ent.index), `pass_file="${passFile}": ${pf} is not there (the footprint would be empty and the building would take up no space)`);
 	}
 	// images
 	const images = new Map(); // idx -> {rows, columns, file}
@@ -772,7 +963,9 @@ for (const f of files.filter(f => /\.ent\.xml$/i.test(f))) {
 		const base = (dir + '/' + file).replace(/^\.\//, '').replace(/\.rle$/i, '');
 		// the game tries: the path as is (.rle/.bmp), .rle, .rle.mmp, .mmp, .bmp
 		const inMod = ['.rle', '.bmp'].some(ext => has(base + ext)) || has(base) || ['.rle.mmp', '.mmp'].some(ext => has(base + ext));
-		const inGame = gameHas(base + '.rle.mmp') === true || gameHas(base + '.rle') === true || gameHas(base + '.bmp') === true;
+		// (what a required mod ships counts as the game's: it is there when this one is active)
+		const inGame = gameHas(base + '.rle.mmp') === true || gameHas(base + '.rle') === true || gameHas(base + '.bmp') === true
+			|| ['.rle', '.bmp', '.rle.mmp', '.mmp', ''].some(ext => hasDep(base + ext));
 		if (!inMod && !inGame) {
 			const msg = `the image ${base}.rle (or .bmp) does not exist in the mod${gameDir ? ' or in the game' : ''}: the game HANGS when loading the class`;
 			if (modOwnsSprites || gameDir) error(f, line, msg); else warn(f, line, msg + ' (unless it is one of the game\'s own images; --game checks that)');
@@ -821,7 +1014,7 @@ for (const f of files.filter(f => /\.ent\.xml$/i.test(f))) {
 		const frameTags = [...m[0].matchAll(/<frame\b[^>]*>/g)];
 		if (frames > 64) error(f, line, `frames="${frames}": the engine allows 64 at most`);
 		if (frames && frameTags.length && frameTags.length !== frames) warn(f, line, `the animation says frames="${frames}" but has ${frameTags.length} <frame>`);
-		frameTags.forEach((t, k) => {
+		frameTags.forEach(t => {
 			const fi = Number((t[0].match(/\bidx\s*=\s*"(\d+)"/) || [])[1]);
 			if (frames && (fi < 1 || fi > frames)) error(f, line, `<frame idx="${fi}" outside 1..${frames}: the game does not load the entity`);
 		});
@@ -848,13 +1041,35 @@ for (const [id, c] of classHeaders) {
 	const e = (c.header.match(/\bentity\s*=\s*"([^"]*)"/) || [])[1];
 	if (!e) continue;
 	const rel = e.replace(/\\/g, '/');
-	if (has(rel)) continue;
+	if (has(rel) || hasDep(rel)) continue;
 	if (gameHas(rel) === false) error(c.file, 0, `the class ${id}: entity="${e}" exists neither in the mod nor in the game`);
 }
 
+// --- the rulesets, each one as a root of its own -------------------------------------------------------------------------
+let layerFiles = 0;
+for (const l of layers) {
+	const dir = path.join(modDir, l.path);
+	if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+	const childArgs = [__filename, dir, '--layer-of', modDir, '--json', ...(dataDir ? ['--data', dataDir] : []), ...(gameDir ? ['--game', gameDir] : []), ...(modsIdx >= 0 ? ['--mods', args[modsIdx + 1]] : [])];
+	const r = spawnSync(process.execPath, childArgs, { encoding: 'utf8', maxBuffer: 256 << 20 });
+	if (r.error || r.status === null || r.status > 1) { error(l.path, 0, 'the ruleset could not be validated: ' + ((r.error && r.error.message) || r.stderr || 'the validator stopped').toString().trim().split('\n')[0]); continue; }
+	for (const line of r.stdout.split('\n')) {
+		if (!line.startsWith('{')) continue;
+		let e;
+		try { e = JSON.parse(line); } catch { continue; }
+		if (e.k) report(e.k, l.path + '/' + e.f, e.l, e.m);
+		else if (typeof e.files === 'number') layerFiles += e.files;
+	}
+}
+
 // --- summary ----------------------------------------------------------------------------------------------------------
+if (asJson) {
+	console.log(JSON.stringify({ files: files.length }));
+	process.exit(errors ? 1 : 0);
+}
 console.log('');
-if (!errors && !warnings) console.log(`OK: ${files.length} files checked, no problems.`);
-else console.log(`${files.length} files checked: ${errors} errors, ${warnings} warnings.`);
+const checked = files.length + layerFiles;
+if (!errors && !warnings) console.log(`OK: ${checked} files checked, no problems.`);
+else console.log(`${checked} files checked: ${errors} errors, ${warnings} warnings.`);
 if (!dataDir) console.log('(Without --data, the tool does not check that the files and scripts the mod refers to exist in the game.)');
 process.exit(errors ? 1 : 0);

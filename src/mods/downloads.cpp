@@ -2136,7 +2136,8 @@ bool IsExactFile(const ModInfo &m, const RoomModRequest &r)
 bool FindInstalledCopy(const RoomModRequest &r, std::string &folder, const std::set<std::string> &skip = {})
 {
 	for (const ModInfo &m : ModsList()) {
-		const bool same = r.exactFile ? IsExactFile(m, r) : IsRoomVersion(m, r) && ModsCompareRoomCopy(m, r.copyKey) != RoomCopy::kOther;
+		const bool same = r.exactFile ? IsExactFile(m, r)
+			: IsRoomVersion(m, r) && ModsCompareRoomCopy(m, r.copyKey) != RoomCopy::kOther && ModsCompareRoomLayer(m, r.layer, r.layerKey) != RoomCopy::kOther;
 		if (same && !skip.count(m.folder)) {
 			folder = m.folder;
 			return true;

@@ -127,7 +127,7 @@ void GameModesRebuild()
 		g_errors.clear();
 	}
 	std::vector<std::pair<std::string, std::string>> roots;
-	for (const std::string &dir : ModsMountedDirs()) roots.push_back({dir.substr(dir.find_last_of('\\') + 1), dir + "\\modes"});
+	for (const std::string &dir : ModsMountedDirs()) roots.push_back({ModsPackFolder(dir), dir + "\\modes"});
 	roots.push_back({"", GameDir() + "\\imperivm-resurrected\\modes"});
 	for (const auto &root : roots) {
 		WIN32_FIND_DATAA fd;
@@ -168,6 +168,9 @@ std::vector<std::string> GameModeProblemsFor(const std::string &folder)
 }
 
 const bool g_featureRegistered = (ModsRegisterFeature({45, &GameModesRebuild, &GameModeProblemsFor}), true);
+
+// A ruleset switched in place can bring its own modes\*.json.
+const bool g_swapRegistered = (ModsOnRulesetSwapped(&GameModesRebuild), true);
 
 int FirstAllowedRace(const GameMode &mode, bool ai)
 {

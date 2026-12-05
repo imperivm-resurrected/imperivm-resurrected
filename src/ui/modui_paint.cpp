@@ -1305,6 +1305,18 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 			PaintAlertIcon(p, dx, y + 3, true, 16);
 			y += p.TextWrapped(dx + 24, y, dw - 24, 66, is->problems[k], pal::bad);
 		}
+		// Information only: what the root of the pack does to the game's files and patches, and the rulesets of other packages that are
+		// alternatives to its own (they cannot be mounted together, so sharing files with one is not a problem).
+		for (const std::string &note : is->rootNotes) {
+			if (y > textLimit) break;
+			p.Font(3);
+			y += 2 + p.TextWrapped(dx, y + 2, dw, 36, note, pal::warn);
+		}
+		for (size_t k = 0; k < is->rulesets.size(); k++) {
+			if (y > textLimit) break;
+			p.Font(3);
+			y += 2 + p.TextWrapped(dx, y + 2, dw, 36, is->rulesets[k], k == 0 ? pal::text : pal::textDim);
+		}
 	}
 	if (active) {
 		if (const ModOrderEntry *e = OrderEntryOf(st, m->folder)) {

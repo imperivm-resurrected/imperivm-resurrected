@@ -87,10 +87,14 @@ struct Config {
 	int zoomRefreshMs = 16;
 
 	bool modOverrides = true;
+	// imperivm-mod.ini still has [Mods] ConstHotReload or FullHotReload: they are ignored (the switch without restart has no flag), and logged once.
+	bool hotReloadKeysFound = false;
 
 	LogLevel logLevel = kLogInfo;
 	bool logFiles = false;
 	bool rejoinTrace = false;
+	// [Debug] MemoryTrace=1: walk the heaps at every step of a game and follow the large blocks (see game/memcensus.h). Slows the loads; for finding leaks.
+	bool memoryTrace = false;
 	bool rejoinReload = true;
 	std::string dumpFiles;
 	std::string dumpAtStartup;

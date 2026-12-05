@@ -15,6 +15,12 @@ With `--game <game folder>` (read-only) it checks the names in `Units.pak`, `Bui
 node tools/validate-mod.js <mod folder> --data <DATA> --game "C:\Program Files (x86)\Steam\steamapps\common\Imperivm - Great Battles of Rome HD"
 ```
 
+If the mod's `mod.json` has `requires`, what those mods ship counts as there: their classes, entities, sprites, scripts, civilizations and the files your patches change are not reported as missing. It looks for each required mod, by folder name or by the `id` in its `mod.json` (and for what that one requires in turn), in the folder you give with `--mods <folder>`, in `<game folder>\mods` when you use `--game`, and next to your mod's folder. A required mod it doesn't find gives a warning, and whatever you take from it may then be reported as missing:
+
+```
+node tools/validate-mod.js <mod folder> --data <DATA> --game "<game folder>" --mods <folder with the mods it requires>
+```
+
 It exits with code 1 if there are errors, 0 if there are only warnings or nothing, and 2 if you call it wrong. You can use that to automate it.
 
 An error is something the game would reject or that will fail. A warning is a suspicion: something the game ignores or that you probably didn't mean.
@@ -22,9 +28,10 @@ An error is something the game would reject or that will fail. A warning is a su
 ## What it checks
 
 - **`mod.json`**: broken JSON, a category that isn't GameBanana's, wrongly typed texts (errors). Missing `id`, `name`, `version` or `category`, an old category name, tags that are badly written, in the old form or not used by the game, a map without a players tag and a campaign, translation or audio pack without a language tag (warnings).
+- **Rulesets** ([guide](rulesets.md)): an `id` that is not valid or is used twice, a `path` outside `rulesets\`, a folder that does not exist, rulesets inside one another, and an `rle.mmp.tail` both in the root and in a ruleset (errors). Each ruleset folder is then checked as a mod root of its own, with the folder's path cut off, so the files are reported as `rulesets/<id>/…`; the package root and what it requires count as there. `[Resolutions]` in the `const.ini` of a ruleset is an error. Files under `rulesets\` that no ruleset holds are a warning. Two warnings tell you where the art, sounds and texts belong ([guide](rulesets.md#where-art-sounds-and-texts-go)): in a rules package (with `civs\`, or gameplay files in its root), a file of the root that the game already has (only with `--game`) is a *global in-game file in the root of a rules package*, which the game ignores unless a ruleset of that package is chosen, and which belongs in a ruleset (a `.pak` in that root is warned about: it is mounted whole and not filtered; so is each patch file of that root with operations that change what the game has, which apply only under a ruleset of the package: adding is fine); and a menu skin file (`menuini\`, `data\interface\menu\`, `gameres\menu\`, menu backgrounds, logos, tips and help) inside a ruleset is a *menu skin file in a ruleset layer*, which belongs to a skin.
 - **Files**: executable and system script extensions (error: the mod wouldn't load) and paths with `..`. An odd but harmless extension (`.psd`, `.gif`, `.zip`…) only gives a warning: the mod loads, the file just takes up space.
 - **Maps (`.bfhp`)**: the kind the map itself states (scenario, adventure or conquest) against the folder it is in. An adventure or a conquest in `scenarios\` doesn't show up in the Scenarios list; a loose map at the root is placed when installing (warnings).
-- **`civs\*.json`**: an invalid `id`, `index` outside 10–99 or duplicated, a `base` that doesn't exist, a `letter` longer than one letter, an unknown `biome`, a misspelled `template` or one without its file. With `"ai": true` and no `alias` table it warns, and it checks that the `alias` points to classes and commands the mod has.
+- **`civs\*.json`**: a declaration that isn't an object, an invalid or duplicate `id` (case-insensitive; defaults to the file name), an explicit `index` that isn't an integer from 10–127 or is duplicated (omitted indices are valid, including several in the same pack; `null` is not omission), a `base` that doesn't exist, an invalid 1–4-character prefix in `letter`, a case-insensitive prefix clash or another base's reserved game prefix, an unknown `biome`, a misspelled `template` or one without its file. Variants may inherit their own base's prefix. With `"ai": true` and no `alias` table it warns, and it checks that the `alias` points to classes and commands the mod has.
 - **`specials\*.json`**: an invalid `id` or one that's a game unit special, a `bit` outside 36–63 or duplicated.
 - **`options\*.json`**: the bit allocation (8 fit across all mods).
 - **XML patches**: malformed XML (the patch wouldn't apply at all), an operation without `select`, a misspelled selector, tags that aren't operations. A selector that doesn't start with `/` or `//` is an error even though the DLL would accept it.
@@ -50,6 +57,8 @@ WARNING  data/classes/G.sc.xml:2  unknown unit special "Zzz": the game ignores i
 ```
 
 ## What it doesn't do
+
+It checks one mod folder at a time, not the other mods in a player's profile. It cannot guarantee that an explicit `index`, `id` or prefix is free across every pack; consult the [prefix registry](prefixes.md) for prefixes only and test the packs together. Automatic indices are assigned by the engine, not the validator; it does not simulate the active profile's allocation or check save-sidecar mappings. Runtime conflicts also appear on the content manager's cards.
 
 It doesn't apply patches or run scripts: you only see that in the game (use `Dump=` from [Patches](patches.md) to see the result, and `Logs\imperivm\imperivm-mod.log` for runtime errors). It doesn't judge image quality either.
 

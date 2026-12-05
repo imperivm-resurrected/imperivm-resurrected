@@ -20,6 +20,8 @@ struct OnlineMod {
 	uint64_t gbId = 0;
 	uint64_t gbFile = 0;
 	std::string copyKey;
+	// The ruleset of this package the room mounts: its id, its name for the player and the start of its gameplay hash. Empty if none.
+	std::string layer, layerName, layerKey;
 };
 
 struct OnlineSlot {
@@ -38,6 +40,8 @@ struct OnlineLobby {
 	bool kickedMe = false;
 	std::string name, host, map, mode;
 	std::string gameplayKey;
+	// Start of the gameplay hash alone (the key also covers the civilization table). Empty in rooms of older versions.
+	std::string contentKey;
 	std::string scenModId, scenModVersion, scenModName;
 	bool scenSimple = false;
 	bool scenShareable = false;
@@ -56,6 +60,9 @@ struct OnlineLobby {
 	std::string friendIn;
 	std::string optionsText;
 	unsigned rules = 0;
+	std::string civSets;
+	// The id of the package that is the room's ruleset when it has no ruleset of its own (see DecodeModList); empty otherwise.
+	std::string rulesetPackage;
 	std::string saveName;
 	std::vector<std::string> playerNames;
 	// SteamIDs in the order of playerNames; empty in rooms made with versions before 1.0.3.
@@ -130,7 +137,7 @@ struct OnlineRoom {
 };
 
 struct OnlineCreateSettings {
-	std::string name, map, mode, password;
+	std::string name, map, mode, password, civSets;
 	int maxPlayers = 4;
 	// 0 public, 1 friends only, 2 unlisted: entered by its id only (a ranked match's room), never shown in the list of rooms.
 	int visibility = 0;
@@ -264,6 +271,7 @@ bool SteamTakeCreateFailed();
 void SteamBroadcastCamera(int player, int x, int y, uint32_t clock);
 void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
+void SteamPublishCivSets(const std::string &value);
 void SteamPublishSlots(const std::string &text);
 void SteamPublishSaveColors(const std::string &text);
 void SteamPublishTeamColors(bool on);
@@ -277,6 +285,8 @@ void SteamPublishCustomColors(const std::string &text);
 bool SteamSendRoomCountdown(unsigned seq, int ms);
 std::string SteamTakeNotice();
 std::string SteamOwnGameplayKey();
+// The host's room says again what content it needs (the "mods" line, the key and the hash key), after its rules were switched in place.
+void SteamRepublishContent();
 RoomContent SteamRoomContent(const OnlineLobby &lobby, const std::string &ownKey, bool strictMap = false, bool watching = false);
 void SteamLeaveForContent(bool strictMap = false);
 

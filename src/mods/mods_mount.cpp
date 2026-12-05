@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 #include <algorithm>
 #include "MinHook.h"
 #include "mods/downloads.h"
@@ -17,6 +18,7 @@
 #include "mods/hidefiles.h"
 #include "mods/menuart.h"
 #include "mods/vfs.h"
+#include "mods/volumes.h"
 
 #include "mods/mods_internal.h"
 
@@ -24,6 +26,14 @@ using namespace mods_impl;
 
 namespace mods_impl {
 namespace {
+// The root files that replace the game's and are ignored now, by the loose layer that would serve them and by the pack's folder. Made again (and
+// the old one left, a few kilobytes) whenever the profile or its ruleset changes; read by the threads that open files.
+struct RootRefusalMap {
+	std::map<void *, std::unordered_set<std::string>> byLayer;
+	std::map<std::string, std::unordered_set<std::string>> byFolder;
+};
+std::atomic<const RootRefusalMap *> g_refusals{nullptr};
+
 void *__fastcall RoOpen(void *self, void *edx, const char *path, unsigned mode, void *err)
 {
 	if (mode & 2) {
@@ -38,6 +48,14 @@ void *__fastcall RoOpen(void *self, void *edx, const char *path, unsigned mode, 
 		return nullptr;
 	}
 	typedef void *(__fastcall * Open_t)(void *, void *, const char *, unsigned, void *);
+	// A global file of this layer's pack is not mounted under the ruleset in use: the layer does not have it, and the engine asks the next one. The
+	// layer is asked for a name it never has, in its own folder, so it fails the way it does for any file it lacks.
+	if (const RootRefusalMap *refusals = g_refusals.load(); refusals && path && !refusals->byLayer.empty()) {
+		const auto layer = refusals->byLayer.find(self);
+		if (layer != refusals->byLayer.end() && RootRefuses(layer->second, path)) {
+			return reinterpret_cast<Open_t>(g_readOnly.origTransOpen)(self, edx, "refused.by.rootrules", mode, err);
+		}
+	}
 	return reinterpret_cast<Open_t>(g_readOnly.origTransOpen)(self, edx, path, mode, err);
 }
 const char *__fastcall RoFail1(void *, void *, const char *) { return kReadOnlyError; }
@@ -130,9 +148,20 @@ void PublishChosenFiles(const ModProfile &p)
 	if (chosen.empty()) return;
 	auto *open = new std::map<std::string, std::string>();
 	const std::string lang = LanguageLower();
+	std::string layerFolder, layerPath;
+	{
+		ModInfo owner;
+		if (!p.ruleset.Empty() && ModsFind(p.ruleset.pack, owner)) {
+			if (const ModLayer *layer = ModsActiveLayer(p, owner)) {
+				layerFolder = owner.folder;
+				layerPath = layer->path;
+			}
+		}
+	}
 	for (const auto &c : chosen) {
 		std::vector<std::string> tries;
 		if (StartsWith(c.first, "currentlang/")) tries.push_back("mods/" + c.second + "/local/" + lang + "/" + c.first.substr(12));
+		if (!layerPath.empty() && _stricmp(layerFolder.c_str(), c.second.c_str()) == 0) tries.push_back("mods/" + c.second + "/" + layerPath + "/" + c.first);
 		tries.push_back("mods/" + c.second + "/" + c.first);
 		for (const std::string &t : tries) {
 			std::string disk = GameDir() + "\\" + t;
@@ -148,6 +177,94 @@ void PublishChosenFiles(const ModProfile &p)
 	g_chosenFiles.store(open);
 }
 
+std::atomic<const std::map<std::string, std::string> *> g_volumeFiles{nullptr};
+}
+
+void PublishRootRefusals(const ModProfile &p)
+{
+	auto *map = new RootRefusalMap();
+	for (const std::string &folder : p.mods) {
+		ModInfo m;
+		if (!ModsFind(folder, m) || !m.forbidden.empty()) continue;
+		const std::vector<std::string> ignored = RootIgnoredOf(p, m);
+		if (ignored.empty()) {
+			if (!m.globalLoose.empty()) LogI("content", "%s: %u files of its root replace the game's and are mounted, because its own ruleset is in use", m.folder.c_str(), static_cast<unsigned>(m.globalLoose.size()));
+			continue;
+		}
+		const std::unordered_set<std::string> refusals = RootRefusals(ignored);
+		map->byFolder[Lower(m.folder)] = refusals;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			const auto layer = g_mount.looseLayers.find(Lower("mods/" + m.folder + "/"));
+			if (layer != g_mount.looseLayers.end()) map->byLayer[layer->second] = refusals;
+		}
+		LogI("content", "%s: %u files of its root replace the game's and are ignored (the ruleset in use is %s): the game's own are used; they apply only under a ruleset of this package",
+			m.folder.c_str(), static_cast<unsigned>(ignored.size()), p.ruleset.pack.empty() ? "the game's own" : (p.ruleset.pack + (p.ruleset.id.empty() ? "" : ":" + p.ruleset.id)).c_str());
+		for (size_t i = 0; i < ignored.size() && i < 5; i++) LogD("content", "  ignored: %s", ignored[i].c_str());
+	}
+	g_refusals.store(map);
+}
+
+void PublishVolumeFiles(const ModProfile &p)
+{
+	auto *files = new std::map<std::string, std::string>();
+	for (const std::string &folder : p.mods) {
+		ModInfo m;
+		if (!ModsFind(folder, m) || !m.forbidden.empty()) continue;
+		const std::unordered_set<std::string> refused = RootRefusals(RootIgnoredOf(p, m));
+		// The first pack of the profile wins, and a ruleset before its package, as the loose layers are put in front of the engine's list.
+		auto add = [&](const std::vector<std::string> &loose, const std::string &sub, const std::unordered_set<std::string> &skip) {
+			for (const std::string &path : loose) {
+				if (RootRefuses(skip, path)) continue;
+				// Keyed by the real path, so gameres/icons/x.bmp and ui/icons/x.bmp of two packs compete in the packs' order.
+				if (VolumeCovers(path)) files->emplace(VolumeRealPath(path), "mods/" + m.folder + "/" + sub + path);
+			}
+		};
+		if (const ModLayer *layer = ModsActiveLayer(p, m)) add(layer->loosePaths, layer->path + "/", std::unordered_set<std::string>());
+		add(m.loosePaths, "", refused);
+	}
+	LogI("content", "%u files of the packs answer to a name with a volume (gameres/, gameini/...)", static_cast<unsigned>(files->size()));
+	g_volumeFiles.store(files);
+}
+
+void PublishFileSources(const ModProfile &p)
+{
+	std::vector<FileSource> sources;
+	std::vector<std::vector<std::string>> files;
+	for (const std::string &folder : p.mods) {
+		ModInfo m;
+		if (!ModsFind(folder, m) || !m.forbidden.empty()) continue;
+		const std::vector<std::string> ignored = RootIgnoredOf(p, m);
+		auto add = [&](const std::string &label, const std::string &sub, std::vector<std::string> loose) {
+			// The root files that replace the game's and are ignored are not this pack's to serve: they are not shared with anyone.
+			if (sub.empty() && !ignored.empty()) loose.erase(std::remove_if(loose.begin(), loose.end(), [&](const std::string &f) { return std::binary_search(ignored.begin(), ignored.end(), f); }), loose.end());
+			if (loose.empty()) return;
+			std::string dir = ModsDir() + "\\" + m.folder + (sub.empty() ? "" : "\\" + sub.substr(0, sub.size() - 1));
+			std::replace(dir.begin(), dir.end(), '/', '\\');
+			sources.push_back({label, "mods/" + m.folder + "/" + sub, dir});
+			files.push_back(loose);
+		};
+		// Mounted in this order: a ruleset right above its package.
+		if (const ModLayer *layer = ModsActiveLayer(p, m)) add(m.folder + "/" + layer->id, layer->path + "/", layer->loosePaths);
+		add(m.folder, "", m.loosePaths);
+	}
+	VfsSharedFilesReset(sources, files);
+}
+
+void PublishLayerDiag(const ModProfile &p)
+{
+	ModInfo owner;
+	const ModLayer *layer = !p.ruleset.Empty() && ModsFind(p.ruleset.pack, owner) ? ModsActiveLayer(p, owner) : nullptr;
+	if (!layer) {
+		VfsLayerDiagReset("", "", {});
+		return;
+	}
+	std::string dir = ModsDir() + "\\" + owner.folder + "\\" + layer->path;
+	std::replace(dir.begin(), dir.end(), '/', '\\');
+	VfsLayerDiagReset(owner.folder + "/" + layer->id, dir, layer->loosePaths);
+}
+
+namespace {
 void LogValueClashes(const ModProfile &p)
 {
 	for (const ValueClash &c : ClashesOf(p, ModsList()).values) {
@@ -171,6 +288,14 @@ void MountProfileLayers(void *list)
 	}
 	ModProfile p = ModsLoadProfile(name);
 	p.mods = ModsLoadOrder(p.mods);
+	{
+		const ModRuleset effective = ModsEffectiveRuleset(p);
+		if (!p.ruleset.pack.empty() && effective.pack.empty()) {
+			LogW("content", "the profile asks for ruleset \"%s\" of \"%s\" but it cannot be mounted (the pack is not enabled or installed, or it has no such ruleset)",
+				p.ruleset.id.empty() ? "(none)" : p.ruleset.id.c_str(), p.ruleset.pack.c_str());
+		}
+		p.ruleset = effective;
+	}
 	std::map<std::string, std::string> signatures;
 	for (const std::string &folder : p.mods) {
 		ModInfo m;
@@ -179,6 +304,7 @@ void MountProfileLayers(void *list)
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_mount.profile = p;
+		g_mount.choice = p.ruleset;
 		g_mount.known = true;
 		g_mount.signatures = signatures;
 		g_mount.layerList = list;
@@ -191,21 +317,15 @@ void MountProfileLayers(void *list)
 	}
 	const std::string lang = LanguageLower();
 	std::vector<std::string> looseLayers;
-	for (const std::string &folder : p.mods) {
-		ModInfo m;
-		if (!ModsFind(folder, m)) {
-			LogW("content", "the profile uses \"%s\" but it is not in the mods folder", folder.c_str());
-			continue;
-		}
-		if (!m.forbidden.empty()) {
-			LogW("content", "%s is NOT loaded: it brings disallowed files (%s...)", folder.c_str(), m.forbidden[0].c_str());
-			continue;
-		}
-		const std::string vfsBase = "mods/" + folder + "/";
-		const std::string diskBase = ModsDir() + "\\" + folder + "\\";
+	// sub is "" for a package's root or "rulesets/<id>/" for one of its rulesets: both are mounted the same way.
+	auto mountRoot = [&](const std::string &folder, const std::string &sub, bool hasLoose) {
+		std::string diskSub = sub;
+		std::replace(diskSub.begin(), diskSub.end(), '/', '\\');
+		const std::string vfsBase = "mods/" + folder + "/" + sub;
+		const std::string diskBase = ModsDir() + "\\" + folder + "\\" + diskSub;
 		{
 			std::lock_guard<std::mutex> lock(g_lock);
-			g_mount.dirs.push_back(ModsDir() + "\\" + folder);
+			g_mount.dirs.push_back(diskSub.empty() ? ModsDir() + "\\" + folder : diskBase.substr(0, diskBase.size() - 1));
 		}
 		if (IsDir(diskBase + "Local")) {
 			g_origMountPakFilesInDir((vfsBase + "Local/").c_str(), list, lang.c_str());
@@ -218,11 +338,31 @@ void MountProfileLayers(void *list)
 		if (IsDir(diskBase + "Packs")) {
 			g_origMountPakFilesInDir((vfsBase + "Packs/").c_str(), list, nullptr);
 		}
-		if (m.hasLoose) {
+		if (hasLoose) {
 			looseLayers.push_back(vfsBase);
 		}
+	};
+	for (const std::string &folder : p.mods) {
+		ModInfo m;
+		if (!ModsFind(folder, m)) {
+			LogW("content", "the profile uses \"%s\" but it is not in the mods folder", folder.c_str());
+			continue;
+		}
+		if (!m.forbidden.empty()) {
+			LogW("content", "%s is NOT loaded: it brings disallowed files (%s...)", folder.c_str(), m.forbidden[0].c_str());
+			continue;
+		}
+		// The chosen ruleset goes right above its package: where both carry a file, the ruleset's is the one used.
+		if (!p.ruleset.Empty() && _stricmp(folder.c_str(), p.ruleset.pack.c_str()) == 0) {
+			if (const ModLayer *layer = ModsFindLayer(m, p.ruleset.id)) {
+				mountRoot(folder, layer->path + "/", layer->hasLoose);
+				LogI("content", "ruleset \"%s\" of %s mounted (%u files%s)", layer->id.c_str(), m.name.c_str(), layer->fileCount,
+					layer->gameplay ? ", rules type" : "");
+			}
+		}
+		mountRoot(folder, "", m.hasLoose);
 		LogI("content", "loaded %s %s (%u files%s%s)", m.name.c_str(), m.version.c_str(), m.fileCount,
-			m.hasLoose ? ", with loose files" : "", m.gameplay ? ", rules type" : m.kind == kModContent ? ", content type" : ", cosmetic type");
+			m.hasLoose ? ", with loose files" : "", ModsIsRulesPack(m) ? ", rules type" : m.kind == kModContent ? ", content type" : ", cosmetic type");
 	}
 	for (auto it = looseLayers.rbegin(); it != looseLayers.rend(); ++it) {
 		if (void *layer = CreateLooseLayer(*it)) {
@@ -233,19 +373,7 @@ void MountProfileLayers(void *list)
 	}
 	LogI("content", "profile \"%s\" mounted (%u mods)", p.name.c_str(), static_cast<unsigned>(p.mods.size()));
 	PrepareRleMmp(p, ModsList());
-	{
-		std::vector<std::vector<std::string>> hides;
-		std::set<std::string> provided;
-		for (const std::string &folder : p.mods) {
-			ModInfo m;
-			if (!ModsFind(folder, m) || !m.forbidden.empty()) continue;
-			if (!m.hidden.empty()) hides.push_back(m.hidden);
-			provided.insert(m.paths.begin(), m.paths.end());
-		}
-		const std::set<std::string> hidden = HiddenEffective(hides, provided);
-		VfsSetHidden(hidden);
-		if (!hidden.empty()) LogI("content", "%u game files hidden by the active content packs", static_cast<unsigned>(hidden.size()));
-	}
+	ApplyHiddenFiles(p);
 	{
 		std::vector<std::string> dirs;
 		{
@@ -254,12 +382,32 @@ void MountProfileLayers(void *list)
 		}
 		MediaSetModDirs(dirs);
 	}
+	PublishRootRefusals(p);
 	PublishChosenFiles(p);
+	PublishVolumeFiles(p);
+	PublishLayerDiag(p);
+	PublishFileSources(p);
 	PatchRebuild();
 	LogValueClashes(p);
 	ModsRebuildFeatures();
 }
 }
+}
+
+bool ModsRootFileIgnored(const std::string &folder, const std::string &rel)
+{
+	const RootRefusalMap *refusals = g_refusals.load();
+	if (!refusals) return false;
+	const auto it = refusals->byFolder.find(Lower(folder));
+	return it != refusals->byFolder.end() && RootRefuses(it->second, rel);
+}
+
+const std::string *ModsVolumeFile(const std::string &rel)
+{
+	const std::map<std::string, std::string> *files = g_volumeFiles.load();
+	if (!files || files->empty() || !VolumeOf(rel)) return nullptr;
+	const auto it = files->find(VolumeRealPath(rel));
+	return it == files->end() ? nullptr : &it->second;
 }
 
 const std::string *ModsChosenFile(const std::string &rel)
@@ -295,6 +443,7 @@ bool ModsApplyWithoutRestart()
 		if (!ContainsFolder(active.mods, f)) removed.push_back(f);
 	}
 	if (added.empty() && removed.empty()) return false;
+	if (!ModsSameMount(ModsEffectiveRuleset(active), mounted.ruleset)) return false;
 	// Also when the new profile chooses nothing: the files chosen at start keep being served until a restart.
 	if (ChosenFolders(active, ModsList()) != chosen) return false;
 	std::vector<ModInfo> addedInfo;
@@ -344,12 +493,16 @@ bool ModsApplyWithoutRestart()
 	for (const std::string &f : failed) active.mods.erase(std::remove(active.mods.begin(), active.mods.end(), f), active.mods.end());
 	active.mods = ModsLoadOrder(active.mods);
 	std::vector<std::string> dirs;
+	active.ruleset = mounted.ruleset;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_mount.profile = active;
 		dirs = g_mount.dirs;
 	}
 	MediaSetModDirs(dirs);
+	PublishRootRefusals(active);
+	PublishVolumeFiles(active);
+	PublishFileSources(active);
 	return failed.empty();
 }
 
@@ -504,5 +657,60 @@ std::string ShowStartupPicker(const std::string &current)
 	}
 	return current;
 }
+}
+}
+
+namespace mods_impl {
+bool MountLooseFolder(const std::string &vfsPrefix)
+{
+	void *list = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_mount.known || !g_mount.layerList || g_mount.looseLayers.count(Lower(vfsPrefix))) return false;
+		list = g_mount.layerList;
+	}
+	void *layer = CreateLooseLayer(vfsPrefix);
+	if (!layer) return false;
+	ListPushFront(list, layer);
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_mount.looseLayers[Lower(vfsPrefix)] = layer;
+	return true;
+}
+
+// The layer object is left allocated (the game has no call to free it, and the engine may still hold a name it resolved with it).
+bool UnmountLooseFolder(const std::string &vfsPrefix)
+{
+	void *list = nullptr, *layer = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		const auto it = g_mount.looseLayers.find(Lower(vfsPrefix));
+		if (it == g_mount.looseLayers.end() || !g_mount.layerList) return false;
+		list = g_mount.layerList;
+		layer = it->second;
+		g_mount.looseLayers.erase(it);
+	}
+	return ListUnlink(list, layer);
+}
+}
+
+namespace mods_impl {
+// The game files the packs of the profile hide (their hidden.txt, the ruleset's too), except the ones a pack provides itself.
+void ApplyHiddenFiles(const ModProfile &p)
+{
+	std::vector<std::vector<std::string>> hides;
+	std::set<std::string> provided;
+	for (const std::string &folder : p.mods) {
+		ModInfo m;
+		if (!ModsFind(folder, m) || !m.forbidden.empty()) continue;
+		if (const ModLayer *layer = ModsActiveLayer(p, m)) {
+			if (!layer->hidden.empty()) hides.push_back(layer->hidden);
+			provided.insert(layer->paths.begin(), layer->paths.end());
+		}
+		if (!m.hidden.empty()) hides.push_back(m.hidden);
+		provided.insert(m.paths.begin(), m.paths.end());
+	}
+	const std::set<std::string> hidden = HiddenEffective(hides, provided);
+	VfsSetHidden(hidden);
+	if (!hidden.empty()) LogI("content", "%u game files hidden by the active content packs", static_cast<unsigned>(hidden.size()));
 }
 }

@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "ui/modui.h"
 #include "net/lanbeacon.h"
+#include "mods/civsets.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "net/leagueclient_tourney.h"
@@ -219,6 +220,17 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		for (const OnlineMember &m : g_s.room.members) {
 			if (m.me && m.owner) roomOwner = true;
 		}
+		if (g_s.room.id) g_s.skirmishCivs = false;
+		if (g_s.room.id && !roomOwner) {
+			// The host can change the sets while the room is open: tell the guest, whatever happens to their own civilization.
+			if (g_s.civSetsRoom == g_s.room.id && g_s.civSetsSeen != g_s.room.info.civSets) ModUiToast("The host changed the civilizations of the room.");
+			g_s.civSetsRoom = g_s.room.id;
+			g_s.civSetsSeen = g_s.room.info.civSets;
+			CivRoomSetsSet(CivSetsSplit(g_s.room.info.civSets));
+		}
+		else if (!g_s.skirmishCivs && !g_s.lan && !g_s.room.id && !g_s.connecting && !g_s.autoHost && !g_flow.hostPending && !g_flow.inJoin && !g_autoJoin.active && !RejoinBusy()) {
+			CivRoomSetsSet({});
+		}
 		if (g_s.joinCheck.id) {
 			const State::JoinCheck check = g_s.joinCheck;
 			if (SteamLobbyDataSerial(check.id) != check.serial || GetTickCount() - check.since > 1200) {
@@ -293,11 +305,17 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		}
 		GameRoomSnapshot snap = GameRoomGet();
 		const bool justClosed = !snap.active && g_s.game.active && (g_s.startingCover || (g_s.gameWasActive && !g_s.leftByUser));
+		if (snap.active && !snap.online && !g_s.game.active && !g_s.room.id) {
+			CivRoomSetsSet(DefaultCivSets(ModsMountedChoice())); // a new skirmish starts with the civilizations of its Rules entry
+			g_s.skirmishCivs = true;
+		}
+		if (!snap.active) g_s.civEdit = false;
 		if (!justClosed) g_s.game = std::move(snap);
 		ApplyPredicted(g_s.game, g_s.predicted);
 		ApplySeatDisplay(g_s.game);
 		ApplySaveLook(g_s.game);
 		RedirectReplacedRaces(g_s.game);
+		ResetDisallowedRaces(g_s.game);
 		if (!g_s.game.active && (g_s.dropKind <= kDropPreset || g_s.dropKind == kDropBonus || g_s.dropKind == kDropTeam)) g_s.dropOpen = false;
 		if (g_s.dropOpen && g_s.dropKind == kDropSlot && (g_flow.arrivingIds[g_s.dropIndex & 7] || g_s.game.slots[g_s.dropIndex & 7].joining)) {
 			g_s.dropOpen = false;

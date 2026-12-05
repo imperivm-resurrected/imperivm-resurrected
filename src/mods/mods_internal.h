@@ -15,6 +15,8 @@
 #include "mods/modclash.h"
 #include "mods/modpaths.h"
 #include "mods/modrules.h"
+#include "mods/rulesets.h"
+#include "mods/rootrules.h"
 #include "mods/mods.h"
 #include "mods/savelib.h"
 #include "addr/state.h"
@@ -45,6 +47,7 @@ void SetLanguage(const std::string &lowered);
 const std::string &LanguageRef();
 struct MountedState {
 	ModProfile profile;
+	ModRuleset choice;
 	bool known = false;
 	std::vector<std::string> localDirs;
 	std::vector<std::string> dirs;
@@ -54,6 +57,25 @@ struct MountedState {
 	std::map<std::string, void *> looseLayers;
 };
 extern MountedState g_mount;
+// The game files the packs of the profile hide, set in the VFS (the same as MountProfileLayers does at start-up).
+void ApplyHiddenFiles(const ModProfile &p);
+// Mount (or take out) the loose files of a folder of mods\, as the VFS name "mods/<pack>/rulesets/<id>/", in place. For an in-place switch.
+// What the mounted profile gives to the lookups by volume name (ModsVolumeFile) and to the account of which layer files the engine opens
+// (VfsLayerDiagReset): both follow the profile and its ruleset, so they are made again when either changes.
+void PublishVolumeFiles(const ModProfile &p);
+// The root files of the packs that replace the game's and are ignored under the profile's ruleset (mods/rootrules.h): the loose layers of those
+// packs answer "not here" to them, and every other way the DLL serves a mod's file skips them.
+void PublishRootRefusals(const ModProfile &p);
+void PublishLayerDiag(const ModProfile &p);
+void PublishFileSources(const ModProfile &p);
+bool MountLooseFolder(const std::string &vfsPrefix);
+bool UnmountLooseFolder(const std::string &vfsPrefix);
+// The root files of a package that are global (they replace the game's) and are not mounted under this profile's ruleset: all of them unless the
+// ruleset is one of the package's own.
+inline std::vector<std::string> RootIgnoredOf(const ModProfile &p, const ModInfo &m)
+{
+	return RootGlobalApplies(m.folder, p.ruleset.pack) ? std::vector<std::string>() : m.globalLoose;
+}
 inline std::string ModSignature(const ModInfo &m)
 {
 	return m.version + "|" + std::to_string(m.fileCount) + "|" + std::to_string(m.totalBytes);
@@ -71,6 +93,9 @@ struct ScanFile {
 	bool gameplay = false;
 	bool content = false;
 	std::string text;
+	// The ruleset this file belongs to ("" for the package root) and how many characters of rel are the folder of that ruleset.
+	std::string layer;
+	size_t layerStrip = 0;
 };
 
 extern std::map<std::string, std::vector<ScanFile>> g_scanFiles;
@@ -78,7 +103,9 @@ void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile>
 std::string LanguageLower();
 std::string LocalizedText(const Json &j, const char *key, const std::string &def);
 ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files);
-bool PatchTextOf(const std::string &folder, const std::string &target, std::string &out);
+// Fills ModInfo::globalPatchFiles/Ops/Sample: which patches of the root of a rules package change what the game has (mods/rootrules.h).
+void ScanRootPatches(ModInfo &m, const std::vector<ScanFile> &files);
+bool PatchTextOf(const std::string &folder, const std::string &target, std::string &out, const std::string &layer = "");
 void StartHashing();
 ModProfile ReadProfileFile(const std::string &path);
 ClashReport ClashesOf(const ModProfile &p, const std::vector<ModInfo> &all);

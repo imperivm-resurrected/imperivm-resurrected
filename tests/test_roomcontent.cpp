@@ -73,6 +73,54 @@ void AKeyNotReadyNeverLetsAPlayerIn()
 	CHECK(!RoomContentBlocksEntry(CompareRoomContent(Facts("685eb718eafca4a3", "685eb718eafca4a3"))));
 }
 
+void TheHashKeyIsTheStartOfTheHash()
+{
+	const std::string hash = "685eb718eafca4a3f00dbeef0123456789abcdef0123456789abcdef01234567";
+	CHECK_EQ(RoomHashKey(hash), "685eb718eafca4a3");
+	CHECK_EQ(RoomHashKey(""), "");
+	CHECK_EQ(RoomHashKey("abc"), "abc");
+}
+
+// The room "key" of a host with civilizations is not the start of its hash, so a joiner that checks the content it
+// received before restarting has to compare against the plain hash key.
+void TheSyncCheckIgnoresTheCivilizationTable()
+{
+	const std::string hash = "685eb718eafca4a3f00dbeef0123456789abcdef0123456789abcdef01234567";
+	const std::string hostKeyWithCivs = "1f00aa0000000001";
+	CHECK(RoomHashKey(hash) != hostKeyWithCivs);
+	CHECK(RoomHashMatches(hash, RoomHashKey(hash)));
+	CHECK(!RoomHashMatches(hash, "1f00aa0000000000"));
+	CHECK(!RoomHashMatches("", "685eb718eafca4a3"));
+}
+
+void AnOlderHostPublishesNoHashKey()
+{
+	CHECK(RoomHashMatches("685eb718eafca4a3f00d", ""));
+}
+
+void AGuestFollowsTheRoomsRules()
+{
+	// Equal keys, or a key not known yet, change nothing.
+	CHECK(RoomRulesDecide("aa", "aa", false, 0) == RoomRulesStep::kInSync);
+	CHECK(RoomRulesDecide("", "bb", false, 0) == RoomRulesStep::kInSync);
+	CHECK(RoomRulesDecide("aa", "", true, 99999) == RoomRulesStep::kInSync);
+	// Different keys: try to switch first, whatever the time.
+	CHECK(RoomRulesDecide("aa", "bb", false, 0) == RoomRulesStep::kTryAdopt);
+	CHECK(RoomRulesDecide("aa", "bb", false, 99999) == RoomRulesStep::kTryAdopt);
+	// It was not possible: wait for the host's second update, then leave.
+	CHECK(RoomRulesDecide("aa", "bb", true, 0) == RoomRulesStep::kWait);
+	CHECK(RoomRulesDecide("aa", "bb", true, kRoomRulesGraceMs - 1) == RoomRulesStep::kWait);
+	CHECK(RoomRulesDecide("aa", "bb", true, kRoomRulesGraceMs) == RoomRulesStep::kLeave);
+}
+
+void TheRulesetRowTextNamesThePackAndTheRuleset()
+{
+	CHECK(RoomRulesetText({}).empty());
+	CHECK(RoomRulesetText({{"Base pack", ""}}).empty());
+	CHECK(RoomRulesetText({{"Example", "Arena"}}) == "Example \xC2\xB7 Arena");
+	CHECK(RoomRulesetText({{"A", "x"}, {"B", ""}, {"C", "z"}}) == "A \xC2\xB7 x, C \xC2\xB7 z");
+}
+
 }
 
 int main()
@@ -85,5 +133,10 @@ int main()
 	AMissingMapModIsKnownBeforeTheKeys();
 	OnlyTheTwoDifferencesDiffer();
 	AKeyNotReadyNeverLetsAPlayerIn();
+	TheHashKeyIsTheStartOfTheHash();
+	TheSyncCheckIgnoresTheCivilizationTable();
+	AnOlderHostPublishesNoHashKey();
+	AGuestFollowsTheRoomsRules();
+	TheRulesetRowTextNamesThePackAndTheRuleset();
 	return test::Summary("roomcontent");
 }

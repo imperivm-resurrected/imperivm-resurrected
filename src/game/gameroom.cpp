@@ -13,16 +13,19 @@
 #include <atomic>
 
 #include "game/civs.h"
+#include "game/civroom.h"
 #include "core/crashlog.h"
 #include "game/gameroom.h"
 #include "game/diplomacyrules.h"
 #include "game/gamelayout.h"
 #include "game/gamemodes.h"
 #include "hooks/gamefiles.h"
+#include "mods/civsets.h"
 #include "mods/mods.h"
 #include "mods/lang.h"
 #include "mods/modoptions.h"
 #include "mods/modvars.h"
+#include "mods/vfs.h"
 #include "game/netlink.h"
 #include "game/roomprefs.h"
 #include "game/roomcountdown.h"
@@ -42,6 +45,7 @@
 #include "core/winpath.h"
 
 void GameRoomChatClear();
+#include "i18n/tr.h"
 
 namespace {
 const unsigned kMsgClick = 0x12345604;
@@ -72,6 +76,7 @@ int __cdecl HookClickSound(void *msg)
 ThisOnly_t g_origDtor = nullptr;
 
 void *g_dlg = nullptr;
+CivResetGate g_civResetGate;
 void *g_picker = nullptr;
 int g_scenarioRace[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 typedef void(__fastcall *UpdateRow_t)(void *, void *, unsigned);
@@ -295,7 +300,7 @@ std::vector<std::string> ComboItems(void *combo)
 	if (!list) return out;
 	const unsigned count = *reinterpret_cast<unsigned *>(list + 0x58);
 	char *items = *reinterpret_cast<char **>(list + 0x94);
-	for (unsigned i = 0; items && i < count && i < 64; i++) {
+	for (unsigned i = 0; items && i < count && i < 128; i++) {
 		const char *text = *reinterpret_cast<const char **>(items + i * 0x14);
 		out.push_back(text ? text : "");
 	}
@@ -1039,6 +1044,7 @@ void __fastcall HookOnShow(void *dlg)
 	}
 	g_dlg = dlg;
 	GameRoomChatClear();
+	g_civResetGate = CivResetGate();
 	g_optionsLogged = false;
 	g_optionsSeenFor = nullptr;
 	g_optionsRestoredFor = nullptr;
@@ -1524,22 +1530,62 @@ void ReplaceMissingScenario()
 
 void EnforceModeRaces()
 {
-	if (!g_dlg || *reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) == 0 || NetMultiplayerSaveLoading()) return;
+	if (!g_dlg || NetMultiplayerSaveLoading()) return;
 	if (!reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg)) return;
 	const GameMode *mode = CurrentMode();
-	if (!mode || mode->civs.empty()) return;
+	if (mode && mode->civs.empty()) mode = nullptr;
+	const bool sets = !CivRoomSets().empty();
+	if (!mode && !sets) return;
 	char *choice = static_cast<char *>(g_dlg) + 0xa8;
+	const int kRandomRace = 8;
+	std::vector<int> races(8, -1);
+	void *combos[8] = {};
 	for (int i = 0; i < 8; i++) {
 		const char *name = nullptr;
 		int type = 0, color = 0, ready = 0, race = 0, team = 0xff, extra = 0;
 		if (!reinterpret_cast<GetSlotInfo_t>(addr::kGetSlotInfo)(g_dlg, nullptr, i, &name, &type, &color, &ready, &race, &team, &extra) || (type != 1 && type != 3)) continue;
-		const int now = CivsRaceOfRoomItem(static_cast<unsigned char>(choice[i]));
-		if (now < 0 || GameModeAllows(*mode, now)) continue;
-		const int item = CivsRoomItemOfRace(GameModeFirstAllowed(*mode, false));
+		// A scenario map fixes the civilization of its slots (EnforceFixedRaces); the others follow the room's sets and mode.
+		if (*reinterpret_cast<int *>(static_cast<char *>(g_dlg) + 0x9c) == 0 && g_scenarioRace[i] >= 0) continue;
+		// The stored choice only follows the game's own civilizations: for a mod's it stays at 0 while the dropdown holds the real item.
+		combos[i] = Combo(g_dlg, ((i + 1) << 12) | 0x22);
+		const int shownItem = ComboSel(combos[i]);
+		races[i] = CivsRaceOfRoomItem(shownItem >= 0 ? shownItem : static_cast<unsigned char>(choice[i]));
+	}
+	const bool tell = g_civResetGate.Look(static_cast<size_t>(std::count_if(races.begin(), races.end(), [](int r) { return r >= 0; })));
+	// A civilization the sets no longer allow goes back to Random (a player or an AI alike); one the mode does not allow, to the first the mode does.
+	const std::vector<int> leaving = sets ? CivsSlotsToReset(races) : std::vector<int>();
+	std::string told;
+	for (int i = 0; i < 8; i++) {
+		const int now = races[i];
+		const bool outOfSets = std::find(leaving.begin(), leaving.end(), i) != leaving.end();
+		if (now < 0 || (!outOfSets && (!mode || GameModeAllows(*mode, now)))) continue;
+		int item = -1;
+		if (outOfSets) {
+			item = CivsRoomItemOfRace(kRandomRace);
+		}
+		else {
+			for (int shown : CivsRoomOrder(10 + static_cast<int>(CivsList().size()))) {
+				const int race = CivsRaceOfRoomItem(shown);
+				if (race >= 0 && (!mode || GameModeAllows(*mode, race)) && CivsRoomAllows(race)) {
+					item = shown;
+					break;
+				}
+			}
+			if (item < 0 && mode) item = CivsRoomItemOfRace(GameModeFirstAllowed(*mode, false));
+		}
 		if (item < 0) continue;
-		LogI("room", "slot %d: the mode \"%s\" does not allow civilization %d; it is changed to %d", i + 1, mode->key.c_str(), now, CivsRaceOfRoomItem(item));
+		LogI("room", "slot %d: the room does not allow civilization %d; it is changed to %d", i + 1, now, CivsRaceOfRoomItem(item));
 		choice[i] = static_cast<char>(item);
 		reinterpret_cast<UpdateRow_t>(addr::kUpdateSlotRow)(g_dlg, nullptr, static_cast<unsigned>(i));
+		// The dropdown is what the room shows and sends; changing the stored choice alone does not move it.
+		SelectCombo(combos[i], item);
+		if (outOfSets) told += (told.empty() ? "" : ", ") + std::to_string(i + 1);
+	}
+	if (!told.empty() && !tell) LogI("room", "new room: slot(s) %s start on a civilization the room's sets do not allow; they are set to Random", told.c_str());
+	static DWORD toldAt = 0;
+	if (!told.empty() && tell && GetTickCount() - toldAt > 2000) {
+		toldAt = GetTickCount();
+		UiToast(TrFmt("Slots set back to Random, their civilization is no longer allowed in the room: %s", {told}));
 	}
 }
 
@@ -1926,6 +1972,11 @@ bool GameRoomActive()
 	return g_snap.active;
 }
 
+void GameRoomCivSetsEdited()
+{
+	Queue([] { g_civResetGate.Edited(); });
+}
+
 std::string GameRoomTakeReplacedScenario()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -2261,6 +2312,7 @@ bool GameRoomGameRunning()
 void GameRulesOnGameEnd()
 {
 	CrashLogLoadingEnd();
+	VfsLayerDiagSummary("the game has ended");
 	g_gameRunning = false;
 	g_roomGame = false;
 	ModRulesSetActive(0);

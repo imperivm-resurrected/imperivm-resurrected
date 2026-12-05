@@ -11,6 +11,23 @@ RoomContent CompareRoomContent(const RoomContentFacts &facts)
 	return keysKnown ? RoomContent::kSame : RoomContent::kChecking;
 }
 
+std::string RoomHashKey(const std::string &gameplayHash)
+{
+	return gameplayHash.substr(0, 16);
+}
+
+bool RoomHashMatches(const std::string &gameplayHash, const std::string &hostHashKey)
+{
+	return hostHashKey.empty() || RoomHashKey(gameplayHash) == hostHashKey;
+}
+
+RoomRulesStep RoomRulesDecide(const std::string &roomKey, const std::string &ownKey, bool adoptFailed, unsigned differentForMs)
+{
+	if (roomKey.empty() || ownKey.empty() || roomKey == ownKey) return RoomRulesStep::kInSync;
+	if (!adoptFailed) return RoomRulesStep::kTryAdopt;
+	return differentForMs < kRoomRulesGraceMs ? RoomRulesStep::kWait : RoomRulesStep::kLeave;
+}
+
 bool RoomContentDiffers(RoomContent content)
 {
 	return content == RoomContent::kOtherGameplay || content == RoomContent::kOtherMap;
@@ -19,4 +36,14 @@ bool RoomContentDiffers(RoomContent content)
 bool RoomContentBlocksEntry(RoomContent content)
 {
 	return content != RoomContent::kSame;
+}
+
+std::string RoomRulesetText(const std::vector<std::pair<std::string, std::string>> &packRulesets)
+{
+	std::string out;
+	for (const auto &pr : packRulesets) {
+		if (pr.second.empty()) continue;
+		out += (out.empty() ? "" : ", ") + pr.first + " \xC2\xB7 " + pr.second;
+	}
+	return out;
 }

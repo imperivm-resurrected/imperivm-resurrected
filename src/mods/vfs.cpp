@@ -17,8 +17,10 @@
 #include "hooks/displaymode.h"
 #include "core/config.h"
 #include "core/imagefit.h"
+#include "core/uiport.h"
 #include "core/sha256.h"
 #include "mods/lang.h"
+#include "mods/layerdiag.h"
 #include "mods/menuart.h"
 #include "core/log.h"
 #include "mods/mods.h"
@@ -673,7 +675,7 @@ void *OpenSizedTemplate(const char *path, int w, int h, unsigned mode, void *err
 	const size_t at = base.find(tag);
 	if (at == std::string::npos) return g_origOpen(path, mode, err);
 	base.erase(at, tag.size());
-	// Opened as the game would open the template itself, so the file the player chose, the patches and the hidden files apply.
+	// Opened as the game would open the template itself (the whole open path, not g_origOpen), so the file the player chose, the patches and the hidden files apply.
 	void *original = OpenImpl(base.c_str(), mode, err);
 	if (!original) return original;
 	const std::vector<char> raw = ReadAllAndClose(original);
@@ -761,6 +763,7 @@ std::string PackArchiveSource(const std::string &rel)
 		if (chosen->compare(0, 5, "mods/") == 0) return DiskPath("mods", chosen->substr(5));
 	}
 	for (const std::string &dir : ModsMountedDirs()) {
+		if (ModsRootFileIgnored(ModsPackFolder(dir), rel)) continue;
 		std::string disk = dir + "\\" + rel;
 		std::replace(disk.begin(), disk.end(), '/', '\\');
 		if (DiskFileExists(disk)) return disk;
@@ -797,6 +800,117 @@ void *OpenPackArchive(const std::string &rel, unsigned mode, void *err)
 	return f;
 }
 
+// --- the files of the mounted ruleset layer that the engine asks for (mods/layerdiag.h) ------------------------------------------------
+LayerDiag g_layerDiag;
+std::string g_layerDiskDir, g_layerLabel;
+std::atomic<bool> g_layerDiagOn{false};
+
+SharedFiles g_shared;
+std::atomic<bool> g_sharedOn{false};
+
+typedef unsigned(__fastcall *CFileSize_t)(void *self, void *edx);
+const unsigned kSizeUnknown = 0xffffffffu;
+
+// The length of an open game file (slot 8 of every CFile: VfsOpenCompressedAware asks it of whatever the VFS returns).
+unsigned OpenFileSize(void *file)
+{
+	__try {
+		void **vtable = *reinterpret_cast<void ***>(file);
+		return reinterpret_cast<CFileSize_t>(vtable[0x20 / 4])(file, nullptr);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return kSizeUnknown;
+	}
+}
+
+// rel is a name the engine asked for. The first time it is a file of the layer, say whether what the engine got is the layer's file: it
+// has the same length. A different one means the game's own file (or another mod's) was served instead.
+void NoteLayerFile(const std::string &rel, void *file, const std::string &opened)
+{
+	std::string layerPath, diskDir;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		layerPath = g_layerDiag.Opened(rel);
+		diskDir = g_layerDiskDir;
+	}
+	if (layerPath.empty()) return;
+	if (!file) {
+		LogW("content", "layer file NOT served: the engine asked for %s (the layer has %s) and the open failed", rel.c_str(), layerPath.c_str());
+		return;
+	}
+	std::string disk = diskDir + "\\" + layerPath;
+	std::replace(disk.begin(), disk.end(), '/', '\\');
+	WIN32_FILE_ATTRIBUTE_DATA a = {};
+	const bool haveDisk = GetFileAttributesExA(disk.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeHigh == 0;
+	const unsigned got = OpenFileSize(file);
+	if (!haveDisk || got == kSizeUnknown) {
+		LogD("content", "layer file opened: %s (the layer has %s; lengths not compared)", rel.c_str(), layerPath.c_str());
+	}
+	else if (got == a.nFileSizeLow) {
+		LogD("content", "layer file served: %s (%u bytes, opened as %s)", layerPath.c_str(), got, opened.c_str());
+	}
+	else {
+		LogW("content", "layer file NOT served: the engine asked for %s and got %u bytes (opened as %s); the layer's %s has %lu", rel.c_str(), got,
+			opened.c_str(), layerPath.c_str(), static_cast<unsigned long>(a.nFileSizeLow));
+	}
+}
+
+unsigned DiskSize(const std::string &path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA a = {};
+	return GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeHigh == 0 ? a.nFileSizeLow : kSizeUnknown;
+}
+
+// rel is a name that more than one active source has a file for (a pack root and the ruleset of another pack, or two roots). The first time the
+// engine opens it, say which one it came from: by the VFS name when the DLL chose the file, otherwise by the length of what the engine got.
+void NoteSharedFile(const std::string &rel, void *file, const std::string &opened)
+{
+	std::vector<FileSource> among;
+	std::vector<std::string> paths;
+	int owner = -1;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		const std::vector<size_t> indexes = g_shared.Asked(rel);
+		if (indexes.empty()) return;
+		for (size_t i : indexes) {
+			among.push_back(g_shared.Source(i));
+			paths.push_back(g_shared.PathIn(i, rel));
+		}
+		owner = g_shared.OwnerOf(opened, indexes);
+		if (owner >= 0) {
+			for (size_t k = 0; k < indexes.size(); k++) {
+				if (static_cast<int>(indexes[k]) == owner) owner = static_cast<int>(k);
+			}
+		}
+	}
+	if (owner < 0 && file) {
+		const unsigned got = OpenFileSize(file);
+		int match = -1, matches = 0;
+		for (size_t k = 0; k < among.size(); k++) {
+			std::string disk = among[k].diskDir + "\\" + paths[k];
+			std::replace(disk.begin(), disk.end(), '/', '\\');
+			if (got != kSizeUnknown && DiskSize(disk) == got) {
+				match = static_cast<int>(k);
+				matches++;
+			}
+		}
+		if (matches == 1) owner = match;
+	}
+	std::string all;
+	for (const FileSource &s : among) all += (all.empty() ? "" : ", ") + s.label;
+	if (owner < 0) {
+		LogW("content", "file %s: the engine opened it as %s and it is not clear which of these served it (or the game's own did): %s", rel.c_str(), opened.c_str(),
+			all.c_str());
+		return;
+	}
+	std::string others;
+	for (size_t k = 0; k < among.size(); k++) {
+		if (static_cast<int>(k) != owner) others += (others.empty() ? "" : ", ") + among[k].label;
+	}
+	LogI("content", "file %s served from %s (also in: %s)", rel.c_str(), among[owner].label.c_str(), others.c_str());
+	if (owner != 0) LogW("content", "file %s: %s comes first in the load order, but %s served it", rel.c_str(), among[0].label.c_str(), among[owner].label.c_str());
+}
+
 std::atomic<long long> g_openTicks{0}, g_existTicks{0};
 std::atomic<int> g_openCount{0};
 
@@ -814,6 +928,27 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	}
 	const std::string rel = Normalize(path);
 	const bool reading = (mode & 2) == 0;
+	const bool saveFile = rel.size() > 4 && (rel.compare(rel.size() - 4, 4, ".snr") == 0 ||
+		rel.compare(rel.size() - 4, 4, ".adv") == 0 || rel.compare(rel.size() - 4, 4, ".con") == 0 || rel == "profiles/lastconquest.usr");
+	const bool externalSave = saveFile && rel.compare(0, 6, "packs/") != 0 && rel.compare(0, 12, "currentgame/") != 0;
+	if (reading && externalSave) {
+		const std::string problem = ModsCheckCivIndices(rel);
+		if (!problem.empty()) {
+			bool notify = false;
+			{
+				std::lock_guard<std::mutex> lock(g_lock);
+				static std::map<std::string, DWORD> warned;
+				const auto old = warned.find(rel);
+				notify = old == warned.end() || GetTickCount() - old->second > 30000;
+				if (notify) warned[rel] = GetTickCount();
+			}
+			if (notify) {
+				LogW("saves", "%s: %s", rel.c_str(), problem.c_str());
+				UiToast(problem, true);
+			}
+			return nullptr;
+		}
+	}
 	int variantW = 0, variantH = 0;
 	if (reading && TemplateVariant(rel, variantW, variantH)) return OpenSizedTemplate(path, variantW, variantH, mode, err);
 
@@ -852,6 +987,12 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 		const std::string alt = LangLooseFile(rel);
 		if (!alt.empty() && (f = g_origOpen(alt.c_str(), mode, err)) != nullptr) opened = alt;
 	}
+	if (!f && reading) {
+		// gameres/icons/x.bmp of a mod: the game's own file would win, because the loose layers only see the volume's real path (ui/icons/x.bmp)
+		if (const std::string *volume = ModsVolumeFile(rel)) {
+			if ((f = g_origOpen(volume->c_str(), mode, err)) != nullptr) opened = *volume;
+		}
+	}
 	if (!f && PackArchive(rel, mode) && (f = OpenPackArchive(rel, mode, err)) != nullptr) opened = "imperivm-resurrected/_cache/archives/" + rel;
 	if (!f) f = g_origOpen(path, mode, err);
 	if (!f && reading) {
@@ -860,11 +1001,12 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	}
 	if (!f && reading && !menuShell && rel.compare(0, 5, "mods/") != 0) {
 		for (const std::string &dir : ModsMountedDirs()) {
+			// A root file that replaces the game's and is ignored is not served, even if the game's own was not found by the engine.
+			if (ModsRootFileIgnored(ModsPackFolder(dir), rel)) continue;
 			std::string disk = dir + "\\" + rel;
 			std::replace(disk.begin(), disk.end(), '/', '\\');
 			if (!DiskFileExists(disk)) continue;
-			const size_t slash = dir.find_last_of("\\/");
-			const std::string alt = "mods/" + (slash == std::string::npos ? dir : dir.substr(slash + 1)) + "/" + rel;
+			const std::string alt = "mods/" + ModsDirVfsName(dir) + "/" + rel;
 			if ((f = g_origOpen(alt.c_str(), mode, err)) != nullptr) {
 				opened = alt;
 				std::lock_guard<std::mutex> lock(g_lock);
@@ -873,6 +1015,8 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 			}
 		}
 	}
+	if (reading && g_layerDiagOn.load()) NoteLayerFile(rel, f, opened);
+	if (reading && g_sharedOn.load()) NoteSharedFile(rel, f, opened);
 	if (f && reading && !t_unpatched && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
 	if (reading && rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, opened.c_str(), mode, err);
 	if (reading && PatchHas(rel)) f = OpenPatched(f, rel, opened.c_str(), mode, err);
@@ -920,27 +1064,21 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 			}
 		}
 	}
-	const bool saveFile = rel.size() > 4 && (rel.compare(rel.size() - 4, 4, ".snr") == 0 ||
-		rel.compare(rel.size() - 4, 4, ".adv") == 0 || rel.compare(rel.size() - 4, 4, ".con") == 0);
 	// A replay written gets its note too (its time, its players, its content); the spectator's own working replays don't.
+	// A saved game written gets its note from HookSaveGameToFile, once the game has closed the file (net/mpsave.cpp).
 	const bool replayFile = rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".dmo") == 0 && rel.find("/Spectator/") == std::string::npos &&
 		rel.compare(0, 6, "packs/") != 0 && rel.compare(0, 12, "currentgame/") != 0;
 	if (f && replayFile && !reading) ModsOnSaveWritten(rel, GameIsMultiplayer());
-	if (f && saveFile && rel.compare(0, 6, "packs/") != 0 && rel.compare(0, 12, "currentgame/") != 0) {
-		if (!reading) {
-			ModsOnSaveWritten(rel, GameIsMultiplayer());
-		}
-		else {
-			const bool peeked = SaveSessionLoadsIgnored();
-			SaveSessionOnLoad(rel);
-			if (!peeked) ModVarsPendingFromSave(rel);
-			static std::map<std::string, DWORD> warned;
-			const std::string warning = peeked ? "" : ModsCheckSaveOnLoad(rel);
-			std::lock_guard<std::mutex> lock(g_lock);
-			if (!warning.empty() && GetTickCount() - warned[rel] > 30000) {
-				warned[rel] = GetTickCount();
-				LogW("vfs", "saved game %s: %s", rel.c_str(), warning.c_str());
-			}
+	if (f && reading && externalSave) {
+		const bool peeked = SaveSessionLoadsIgnored();
+		SaveSessionOnLoad(rel);
+		if (!peeked) ModVarsPendingFromSave(rel);
+		static std::map<std::string, DWORD> warned;
+		const std::string warning = peeked ? "" : ModsCheckSaveOnLoad(rel);
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!warning.empty() && GetTickCount() - warned[rel] > 30000) {
+			warned[rel] = GetTickCount();
+			LogW("vfs", "saved game %s: %s", rel.c_str(), warning.c_str());
 		}
 	}
 	if (f && reading && ShouldDump(rel)) {
@@ -1042,6 +1180,76 @@ namespace {
 
 const bool g_dumpRegistered = (TweaksOnConfigLoaded(&VfsDumpAtStartup), true);
 
+}
+
+// OpenPatched keeps the path of the patched copy it made for each file and serves that from then on. After the mounted patches change,
+// forget the copy of rel: the next open applies the new patches and writes _cache/patched/<rel> again over the old one (a file that
+// the new patches no longer touch is served from the game's own copy, and the old copy on disk is not used). The patches are rebuilt
+// inside the same lock, so no open can store a copy made from the old ones after the entry is gone.
+void VfsResetPatched(const std::string &rel)
+{
+	std::lock_guard<std::recursive_mutex> lock(g_patchLock);
+	PatchRebuild();
+	g_patchedPath.erase(rel);
+}
+
+void VfsLayerDiagReset(const std::string &label, const std::string &diskDir, const std::vector<std::string> &files)
+{
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		g_layerDiag.Reset(files);
+		g_layerDiskDir = diskDir;
+		g_layerLabel = label;
+		g_layerDiagOn = !files.empty();
+	}
+	if (!files.empty()) LogI("content", "ruleset %s: %u loose files to watch; the log says which ones the engine opens", label.c_str(), static_cast<unsigned>(files.size()));
+}
+
+void VfsSharedFilesReset(const std::vector<FileSource> &sources, const std::vector<std::vector<std::string>> &files)
+{
+	size_t shared;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		g_shared.Reset(sources, files);
+		shared = g_shared.Count();
+		g_sharedOn = shared != 0;
+	}
+	if (shared) LogI("content", "%u files are in more than one active pack or ruleset: the log says which one serves each", static_cast<unsigned>(shared));
+}
+
+void VfsLayerDiagSummary(const char *when)
+{
+	if (!g_layerDiagOn.load()) return;
+	std::vector<std::string> left;
+	std::string label;
+	size_t total, opened;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		left = g_layerDiag.NotOpened();
+		label = g_layerLabel;
+		total = g_layerDiag.Total();
+		opened = g_layerDiag.OpenedCount();
+	}
+	LogI("content", "layer files (%s): %u of %u of ruleset %s opened by the engine so far", when, static_cast<unsigned>(opened), static_cast<unsigned>(total),
+		label.c_str());
+	for (size_t i = 0; i < left.size() && i < 40; i++) LogI("content", "  not opened yet: %s", left[i].c_str());
+	if (left.size() > 40) LogI("content", "  and %u more", static_cast<unsigned>(left.size() - 40));
+}
+
+// The same for every file: after the patches of another ruleset are mounted, any of them may serve other bytes.
+void VfsResetPatchedAll()
+{
+	std::lock_guard<std::recursive_mutex> lock(g_patchLock);
+	PatchRebuild();
+	g_patchedPath.clear();
+}
+
+bool VfsReadPatched(const std::string &rel, std::string &out)
+{
+	std::vector<char> data;
+	if (!ReadGameFile(rel.c_str(), 1, data)) return false;
+	out.assign(data.begin(), data.end());
+	return true;
 }
 
 bool VfsReadUnpatched(const std::string &rel, std::string &out)

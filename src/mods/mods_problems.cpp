@@ -130,6 +130,7 @@ bool ModsRestartNeeded()
 	}), active.mods.end());
 	const ModProfile mounted = ModsMountedProfile();
 	if (!ModsSameSet(active.mods, mounted.mods)) return true;
+	if (!ModsSameMount(ModsEffectiveRuleset(active), mounted.ruleset)) return true;
 	std::map<std::string, std::string> signatures;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -144,6 +145,83 @@ bool ModsRestartNeeded()
 	if (!active.choices.empty() || !active.files.empty()) chosen = ChosenFolders(active, ModsList());
 	std::lock_guard<std::mutex> lock(g_lock);
 	return chosen != g_mount.chosen;
+}
+
+ModRuleset ModsEffectiveRuleset(const ModProfile &p)
+{
+	if (p.ruleset.pack.empty()) return ModRuleset();
+	const bool inProfile = std::find_if(p.mods.begin(), p.mods.end(), [&](const std::string &f) { return _stricmp(f.c_str(), p.ruleset.pack.c_str()) == 0; }) != p.mods.end();
+	ModInfo m;
+	if (!inProfile || !ModsFind(p.ruleset.pack, m) || !m.forbidden.empty()) return ModRuleset();
+	ModRuleset out;
+	out.pack = m.folder;
+	if (p.ruleset.id.empty()) {
+		// The package without a layer is an entry only for a package that has civilizations (or root files that replace the game's) and no ruleset.
+		// It mounts no folder; the root files that replace the game's are mounted with it.
+		if (!m.layers.empty() || !(RulesetPathsHaveCivs(m.paths) || ModsHasGlobalRoot(m))) return ModRuleset();
+		return out;
+	}
+	const ModLayer *layer = ModsFindLayer(m, p.ruleset.id);
+	if (!layer) return ModRuleset();
+	out.id = layer->id;
+	return out;
+}
+
+std::vector<ModRulesetEntry> ModsRulesetEntries(const std::vector<std::string> &folders)
+{
+	std::vector<ModInfo> packs;
+	std::vector<RulesetPackFacts> facts;
+	for (const std::string &folder : folders) {
+		ModInfo m;
+		if (!ModsFind(folder, m)) continue;
+		RulesetPackFacts f;
+		f.usable = m.forbidden.empty();
+		f.hasCivs = RulesetPathsHaveCivs(m.paths);
+		f.hasGlobal = ModsHasGlobalRoot(m);
+		f.layers = m.layers.size();
+		facts.push_back(f);
+		packs.push_back(std::move(m));
+	}
+	std::vector<ModRulesetEntry> out;
+	for (const RulesetEntry &e : RulesetEntries(facts)) {
+		const ModInfo &m = packs[e.pack];
+		ModRulesetEntry entry;
+		entry.ruleset.pack = m.folder;
+		if (e.layer >= 0) {
+			entry.ruleset.id = m.layers[e.layer].id;
+			entry.layerName = m.layers[e.layer].name;
+		}
+		entry.packName = m.name;
+		out.push_back(entry);
+	}
+	return out;
+}
+
+std::string ModsRulesetCivSet(const ModRuleset &choice)
+{
+	ModInfo m;
+	if (choice.pack.empty() || !ModsFind(choice.pack, m) || !RulesetPathsHaveCivs(m.paths)) return std::string();
+	return ModsCivSetId(m);
+}
+
+ModRuleset ModsMountedChoice()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_mount.known ? g_mount.choice : ModRuleset();
+}
+
+void ModsMountedChoiceSet(const ModRuleset &choice)
+{
+	ModRuleset mounted;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_mount.known) return;
+		mounted = g_mount.profile.ruleset;
+	}
+	// ModsSameMount reads the list of packs under the same lock.
+	if (!ModsSameMount(mounted, choice)) return;
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_mount.choice = choice;
 }
 
 bool ModsSameSet(std::vector<std::string> a, std::vector<std::string> b)

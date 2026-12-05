@@ -139,6 +139,7 @@ struct RoomModRequest {
 	std::string version;
 	uint64_t gbFile = 0;
 	std::string copyKey;
+	std::string layer, layerKey;
 	// Only the GameBanana file `gbFile` will do (what the league asks for): a copy counts when it was installed from it, whatever its
 	// version says, and no other file of the mod is taken instead.
 	bool exactFile = false;

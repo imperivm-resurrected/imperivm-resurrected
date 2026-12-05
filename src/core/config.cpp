@@ -240,8 +240,10 @@ void LoadConfig()
 	g_config.zoomRefreshMs = ini.Clamped("Map", "RefreshMs", 16, 0, 1000);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
+	g_config.hotReloadKeysFound = ini.Number("Mods", "ConstHotReload", -1) != -1 || ini.Number("Mods", "FullHotReload", -1) != -1;
 	if (!ParseLogLevel(ini.Text("Debug", "LogLevel", "info", kShortText), g_config.logLevel)) g_config.logLevel = kLogInfo;
 	g_config.logFiles = ini.Flag("Debug", "LogFiles", false);
+	g_config.memoryTrace = ini.Flag("Debug", "MemoryTrace", false);
 	g_config.rejoinTrace = ini.Flag("Debug", "RejoinTrace", IsBetaVersion(ModVersionText()));
 	g_config.rejoinReload = _stricmp(ini.Text("Online", "RejoinMode", "reload", kShortText).c_str(), "hot") != 0;
 	g_config.dumpFiles = ini.Text("Debug", "Dump", "", kDumpText);

@@ -28,6 +28,7 @@ inline constexpr uintptr_t kSquadizeNextUnit = 0x00447584;
 inline constexpr uintptr_t kThreadLookIsDead = 0x0044779e;
 inline constexpr uintptr_t kAiUpdate = 0x00448dd0;
 inline constexpr uintptr_t kAiAddOrder = 0x004494c0;
+constexpr uintptr_t kConquestRaceLimits[] = {0x004ccbe9, 0x00505e17, 0x00506562};
 inline constexpr uintptr_t kConquestGameGetClassName = 0x004cce90;
 inline constexpr uintptr_t kGetBonus = 0x004da370;
 inline constexpr uintptr_t kBuildingRepair = 0x004dba60;
@@ -41,8 +42,12 @@ inline constexpr uintptr_t kCalcAttackOutcome = 0x0050ff30;
 inline constexpr uintptr_t kResolveAttack = 0x00511550;
 inline constexpr uintptr_t kProcessDeath = 0x005141b0;
 inline constexpr uintptr_t kIsExplored = 0x00515950;
+inline constexpr uintptr_t kInitGameDataSystems = 0x0051cfd0;
 inline constexpr uintptr_t kSetPaused = 0x0051d2e0;
 inline constexpr uintptr_t kSetCurrentPlayer = 0x0051d5b0;
+inline constexpr uintptr_t kShutdownGameDataSystems = 0x0051db90;
+inline constexpr uintptr_t kLoadGameData = 0x0051e040;
+inline constexpr uintptr_t kUnloadGameData = 0x0051e360;
 inline constexpr uintptr_t kGameUpdate = 0x0051e940;
 inline constexpr uintptr_t kShowPausedMenu = 0x0051ee80;
 inline constexpr uintptr_t kRandomDrawSite = 0x005223b5;
@@ -154,6 +159,8 @@ inline constexpr uintptr_t kSetPlacementFlag = 0x005e7070;
 inline constexpr uintptr_t kApplySelection = 0x005e7910;
 inline constexpr uintptr_t kClearSelection = 0x005e7e50;
 inline constexpr uintptr_t kInitForPlayer = 0x005e80c0;
+// ClearEntityCache: deletes every entity (and what it holds) of the cache that LoadEntity fills, and empties its two maps.
+inline constexpr uintptr_t kClearEntityCache = 0x00602250;
 inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
 // BuildColorShadeTable64 (__cdecl, RGB555 colour, ushort[64] out): the 64 shades a player's units are drawn with.
 inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
@@ -217,6 +224,12 @@ inline constexpr uintptr_t kRequestLoadGame = 0x00749990;
 inline constexpr uintptr_t kProcessPendingGameRequests = 0x00749fd0;
 inline constexpr uintptr_t kAiVtable = 0x007ac76c;
 inline constexpr uintptr_t kSquadVtable = 0x007b13c8;
+// The vtables of the kinds of game CreateGameFromSettings makes (the multiplayer one is in net.h). The LoadGameData slot of every one of them
+// ends in CVXBasicGame::LoadGameData (the editor's calls it, then registers its key handler); the replays are CVXGameSingle.
+inline constexpr uintptr_t kGameEditVtable = 0x007b4ec0;
+inline constexpr uintptr_t kGameAdvVtable = 0x007b8d28;
+inline constexpr uintptr_t kGameConqVtable = 0x007b8dd8;
+inline constexpr uintptr_t kGameSingleVtable = 0x007bf2c8;
 inline constexpr uintptr_t kSettlementVtable = 0x007cea80;
 inline constexpr uintptr_t kShipVtable = 0x007cf598;
 // CVXZoomMapOutlineIcon's vtable, which its ctor (00611cf0) sets at +0.

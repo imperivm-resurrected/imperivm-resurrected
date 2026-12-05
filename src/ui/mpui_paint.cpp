@@ -885,9 +885,19 @@ void PaintCreate(Painter &p, const State &st)
 	p.Text(lx, y, 190, fieldH, "Content", pal::textDim);
 	Combo(p, st, fx, y, fw, fieldH, ModsProfileLabel(st.createProfile), kDropProfile, 0, st.profiles.size() > 1);
 	y += fieldH + 8;
+	// The rules of the packages in the content (their rulesets): the game restarts if the ones loaded now are not the chosen ones.
+	const std::vector<RulesetChoice> &rulesets = st.createProfileInfo.rulesets;
+	if (!rulesets.empty()) {
+		p.Font(0);
+		p.Text(lx, y, 190, fieldH, "Ruleset", pal::textDim);
+		Combo(p, st, fx, y, fw, fieldH, RulesetLabel(rulesets, st.createRuleset), kDropProfile, 1, true);
+		y += fieldH + 8;
+	}
 	{
+		// As many rows as fit above the button (the password and the Ruleset combo take room).
 		const std::vector<ListLine> lines = BuildModLines(st.createProfileInfo.rows, "None: the original game.");
-		const int rowH = 26, rows = std::min<int>(6, static_cast<int>(lines.size()));
+		const int rowH = 26, fit = std::max(1, (y0 + h - 120 - y) / rowH);
+		const int rows = std::min<int>(std::min(6, fit), static_cast<int>(lines.size()));
 		g_createModsGeomOut = ListGeom();
 		ListState ls = st.createModsList;
 		ListPaint(p, fx, y, fw, rows * rowH + 8, lines, ls, g_createModsGeomOut, 3, rowH);
@@ -898,16 +908,21 @@ void PaintCreate(Painter &p, const State &st)
 		if (!needs.Satisfied()) {
 			y += 4;
 			p.Font(3);
-			p.Text(fx + 4, y, fw, 24, Tr("This game needs: ") + ShortList(needs.Names(true), 2), pal::bad, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			// Only its ruleset differs and the switch is made for you when the room is created: not a problem.
+			const bool inPlace = needs.AllInstalled() && ModsCanSwitchForNeeds(needs);
+			p.Text(fx + 4, y, fw, 24, (inPlace ? Tr("Other ruleset: ") : Tr("This game needs: ")) + ShortList(needs.Names(true), 2), inPlace ? pal::textDim : pal::bad,
+				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			y += 24;
-			p.Text(fx + 4, y, fw, 24, needs.AllInstalled() ? "They are activated when you create it (the game must restart)." : "You don't have it installed: Options > Content > Browse content.", pal::textDim,
+			p.Text(fx + 4, y, fw, 24, needs.AllInstalled() ? (inPlace ? "They are switched in place when you create it." : "They are activated when you create it (the game must restart).") : "You don't have it installed: Options > Content > Browse content.", pal::textDim,
 				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			y += 24;
 		}
 	}
 	const bool restart = st.createProfile != ModsMountedProfile().name;
+	const bool restartRules = !restart && !ModsSameMount(st.createRuleset, ModsMountedProfile().ruleset) && !ModsCanSwitchWithoutRestart(st.createRuleset);
 	const int bw = 360, bh = 52, by = std::max(y + 16, y0 + h - 28 - bh);
-	p.Button(x + (w - bw) / 2, by, bw, bh, restart ? "Restart with this content" : "Create room", kCreateOk, 0, mx, my, st.ready || restart || lan, true);
+	p.Button(x + (w - bw) / 2, by, bw, bh, restart ? "Restart with this content" : restartRules ? "Restart with this ruleset" : "Create room", kCreateOk, 0, mx, my,
+		st.ready || restart || restartRules || lan, true);
 }
 
 ListGeom g_syncGeomOut;
@@ -1096,6 +1111,16 @@ std::vector<std::string> DropItems(const State &st, int &sel)
 		sel = st.createPlayers - 2;
 		return {"2 players", "3 players", "4 players", "5 players", "6 players", "7 players", "8 players"};
 	}
+	if (st.dropKind == kDropProfile && idx == 1) {
+		const std::vector<RulesetChoice> &choices = RulesetChoicesShown(st);
+		std::vector<std::string> labels = {Tr("Original (HD)")};
+		sel = 0;
+		for (size_t i = 0; i < choices.size(); i++) {
+			if (ModsSameChoice(choices[i].ruleset, RulesetShown(st))) sel = static_cast<int>(i) + 1;
+			labels.push_back(choices[i].label + (RulesetNeedsRestart(st, choices[i].ruleset) ? Tr(" (needs a restart)") : ""));
+		}
+		return labels;
+	}
 	if (st.dropKind == kDropProfile) {
 		std::vector<std::string> labels;
 		for (size_t i = 0; i < st.profiles.size(); i++) {
@@ -1266,8 +1291,8 @@ void PaintDropList(Painter &p, const State &st)
 	if (st.dropKind == kDropBonus) {
 		for (size_t i = 0; i < shown.size() && i < st.game.bonuses.size(); i++) shown[i].tip = st.game.bonuses[i].description;
 	}
-	PaintDropMenu(p, g_dropAnchor, shown, sel, st.dropScroll, st.viewW, st.viewH, kGDropPick, kGDropClose, st.mouseX, st.mouseY, st.dropKind == kDropBonus ? 150 : 200,
-		st.dropBar);
+	PaintDropMenu(p, g_dropAnchor, shown, sel, st.dropScroll, st.viewW, st.viewH, kGDropPick, kGDropClose, st.mouseX, st.mouseY,
+		st.dropKind == kDropBonus ? 150 : st.dropKind == kDropProfile && st.dropIndex == 1 ? 480 : 200, st.dropBar);
 }
 }
 

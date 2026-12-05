@@ -11,6 +11,7 @@
 #include "i18n/tr.h"
 #include "mods/downloads.h"
 #include "mods/mods.h"
+#include "mods/civindices.h"
 #include "net/modlist.h"
 #include "net/scenvalue.h"
 
@@ -89,13 +90,19 @@ std::string EncodeMods(const std::string &scenModId, int &optional)
 		m.gbFile = DlInstalledGbFile(m);
 		mounted.push_back(m);
 	}
-	return EncodeModList(mounted, scenModId, optional);
+	return EncodeModList(mounted, scenModId, optional, ModsMountedProfile().ruleset);
 }
 
 std::string OwnKey()
 {
 	const std::string h = ModsProfileGameplayHash(ModsMountedProfile());
-	return h.substr(0, 16);
+	const Json indices = CivIndicesToJson();
+	return indices.obj.empty() ? RoomHashKey(h) : Fnv(h + "\n" + indices.Dump());
+}
+
+std::string OwnHashKey()
+{
+	return RoomHashKey(ModsProfileGameplayHash(ModsMountedProfile()));
 }
 
 bool IsBanned(uint64 lobby, uint64 id)
@@ -123,6 +130,7 @@ OnlineLobby ReadLobby(uint64 id)
 	l.map = Data(id, "map");
 	l.mode = Data(id, "mode");
 	l.gameplayKey = Data(id, "key");
+	l.contentKey = Data(id, "hkey");
 	{
 		ScenValue scen;
 		if (ScenValueParse(Data(id, "scen"), scen) && !scen.modId.empty()) {
@@ -154,6 +162,7 @@ OnlineLobby ReadLobby(uint64 id)
 			p = q + 1;
 		}
 	}
+	l.civSets = Data(id, "civsets");
 	{
 		const std::string colors = Data(id, "savecolors");
 		for (size_t p = 0; !colors.empty() && p <= colors.size();) {
@@ -188,7 +197,7 @@ OnlineLobby ReadLobby(uint64 id)
 		const std::string save = Data(id, "save");
 		l.saveName = save.substr(0, save.find(9));
 	}
-	l.mods = DecodeModList(Data(id, "mods"));
+	l.mods = DecodeModList(Data(id, "mods"), &l.rulesetPackage);
 	l.optionalMods = atoi(Data(id, "nopt").c_str());
 	l.myNumber = atoi(Data(id, ("k:" + std::to_string(g_steam.me)).c_str()).c_str());
 	l.modsRequiredOnly = Data(id, "modsv") == "2";

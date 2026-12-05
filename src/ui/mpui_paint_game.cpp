@@ -7,9 +7,12 @@
 #include <string>
 #include <vector>
 
+#include "game/civs.h"
 #include "game/gamemodes.h"
 #include "game/mappreview.h"
+#include "mods/civsets.h"
 #include "mods/modoptions.h"
+#include "net/roomcontent.h"
 #include "ui/mpui_internal.h"
 
 using namespace mpui_impl;
@@ -104,10 +107,10 @@ struct OptionGrid {
 		}
 		return hov;
 	}
-	void Combo(const char *label, const std::string &value, bool special, bool enabled, int kind, int index, const char *cellHelp)
+	void Combo(const char *label, const std::string &value, bool special, bool enabled, int kind, int index, const char *cellHelp, int maxBox = 178)
 	{
 		Hover(cellHelp);
-		const int cx = CellX(), boxW = std::min(240, colW / 2 + 24), boxX = cx + colW - boxW, cy = y + (kCellH - kBoxH) / 2;
+		const int cx = CellX(), boxW = std::min(maxBox, colW / 2 + 24), boxX = cx + colW - boxW, cy = y + (kCellH - kBoxH) / 2;
 		p.Font(3);
 		p.Text(cx, y, boxX - cx - 8, kCellH, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (Shown(kCellH)) {
@@ -138,6 +141,16 @@ struct OptionGrid {
 			if (enabled) p.AddHit(boxX - kSpeedSliderPad, y + 4, sw + 2 * kSpeedSliderPad, kCellH - 8, action, 0);
 		}
 		Next();
+	}
+	// A row of its own across both columns, for a value too long for a cell ("Pack · Ruleset").
+	void WideCombo(const char *label, const std::string &value, bool special, bool enabled, int kind, int index, const char *cellHelp)
+	{
+		EndRow();
+		const int savedColW = colW;
+		colW = w;
+		Combo(label, value, special, enabled, kind, index, cellHelp, 420);
+		colW = savedColW;
+		EndRow();
 	}
 	void Toggle(const char *label, bool on, bool enabled, int action, int arg, const char *cellHelp)
 	{
@@ -300,6 +313,23 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		auto ruleRow = [&](unsigned bit, const char *label, bool inLoad, const char *help) {
 			grid.Toggle(label, (g.rules & bit) != 0, canEdit && (!load || inLoad), kGRuleToggle, static_cast<int>(bit), help);
 		};
+		// The first row: the ruleset decides which civilizations and modes the rest of the panel offers. The host picks it (in the skirmish
+		// room, the one of the loaded content; in an open room only when it can be switched in place); a guest sees the room's, read-only.
+		{
+			const std::vector<RulesetChoice> &rulesets = MountedRulesets();
+			if (host) {
+				if (!rulesets.empty() && (!g.online || ModsHotSwitchAvailable())) {
+					const ModRuleset mounted = ModsMountedChoice();
+					grid.WideCombo("Ruleset", RulesetLabel(rulesets, mounted), !mounted.pack.empty(), canEdit, kDropProfile, 1, nullptr);
+				}
+			}
+			else {
+				std::vector<std::pair<std::string, std::string>> packRulesets;
+				for (const OnlineMod &m : st.room.info.mods) packRulesets.push_back({m.name, m.layerName.empty() ? m.layer : m.layerName});
+				const std::string text = RoomRulesetText(packRulesets);
+				if (!text.empty() || !rulesets.empty()) grid.WideCombo("Ruleset", text.empty() ? Tr("Original (HD)") : text, !text.empty(), false, kDropProfile, 0, nullptr);
+			}
+		}
 		grid.Section("MAP");
 		if (saveName.empty() || !g.online) {
 			const int preset = MatchPreset(g.siteFlags, g.rules, [&](int id, const char *key) {
@@ -381,10 +411,37 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 					mo.description.c_str());
 			}
 		}
+		// The sets of civilizations the room offers: the content's, or the ones the host left. The host edits them here, in a new
+		// game; a saved game keeps the ones it was saved with. Nothing to say when only the game has civilizations.
+		const std::vector<CivSet> civKnown = CivsSets();
+		const bool civEditable = host && !load && civKnown.size() > 1;
+		if (civEditable) {
+			grid.Toggle("Edit civilizations", st.civEdit, true, kCivSetsEdit, 0,
+				"Choose which civilizations can be picked in this room: the game's and each mod's. It applies at once, and a player whose civilization is left out goes back to Random.");
+		}
+		auto civSection = [&]() {
+			if (civKnown.size() < 2) return;
+			const std::vector<std::string> sets = CivRoomSets();
+			if (civEditable && st.civEdit) {
+				grid.Section("CIVILIZATIONS");
+				for (size_t i = 0; i < civKnown.size(); i++) {
+					grid.Toggle(civKnown[i].name.c_str(), CivSetsAllow(sets, civKnown[i].id), canEdit, kCivSetToggle, static_cast<int>(i), nullptr);
+				}
+				return;
+			}
+			std::vector<ListLine> lines;
+			for (const CivSet &s : civKnown) {
+				if (CivSetsAllow(sets, s.id)) lines.push_back({"\xE2\x80\xA2  " + s.name, pal::text, false});
+			}
+			if (lines.empty()) return;
+			grid.Section("CIVILIZATIONS");
+			grid.y = PaintLinesInline(p, lines, gx, grid.y, gw, 20) + 4;
+		};
 		if (g.online && st.room.id) {
 			grid.Section("CONTENT");
 			grid.y = PaintLinesInline(p, OnlineLobbyLines(st, st.room.info, false), gx, grid.y, gw, 26) + 4;
 		}
+		civSection();
 		grid.EndRow();
 	}
 	grid.y += 6;
