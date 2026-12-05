@@ -67,7 +67,6 @@ void Tiers()
 	CHECK_EQ(TierNumber(LeagueTierFromJson(&numbers.arr[7])), TierNumber(LeagueTier::None));
 	CHECK_EQ(TierNumber(LeagueTierFromJson(&numbers.arr[8])), TierNumber(LeagueTier::None));
 	CHECK_EQ(TierNumber(LeagueTierFromJson(nullptr)), TierNumber(LeagueTier::None));
-	CHECK_EQ(std::string(LeagueTierId(LeagueTier::Signifer)), std::string("signifero"));
 	CHECK_EQ(std::string(LeagueTierName(LeagueTier::Praetorian)), std::string("Consul"));
 	CHECK_EQ(std::string(LeagueTierName(LeagueTier::None)), std::string("Unranked"));
 	CHECK(LeagueTierHasDivisions(LeagueTier::Legate));
@@ -293,20 +292,6 @@ void GloryChart()
 	a = LeagueGloryAxisOf({});
 	CHECK(a.high > a.low);
 
-	// The games spread over the width, the Glory up from the bottom.
-	const LeagueGloryAxis axis{1000, 1200, 50};
-	std::vector<LeagueChartDot> dots = LeagueGloryDots({{1, 1000}, {2, 1100}, {3, 1200}}, axis, 10, 20, 200, 100);
-	CHECK_EQ(static_cast<unsigned>(dots.size()), 3u);
-	CHECK_EQ(dots[0].x, 10);
-	CHECK_EQ(dots[0].y, 120);
-	CHECK_EQ(dots[1].x, 110);
-	CHECK_EQ(dots[1].y, 70);
-	CHECK_EQ(dots[2].x, 210);
-	CHECK_EQ(dots[2].y, 20);
-	dots = LeagueGloryDots({{1, 900}}, axis, 10, 20, 200, 100);
-	CHECK_EQ(dots[0].x, 110);
-	CHECK_EQ(dots[0].y, 120);
-	CHECK(LeagueGloryDots({}, axis, 0, 0, 10, 10).empty());
 }
 
 void Link()

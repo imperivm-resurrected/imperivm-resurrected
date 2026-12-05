@@ -681,10 +681,12 @@ void PaintContinue(Painter &p, int x, int y, int w, int h, const View &v)
 	const bool ready = s.open && !s.starting && !s.switching && !v.loading;
 	const int bw = 210, by = y + h - 20 - kButtonH;
 	if (!v.hasLatest) {
+		// The same empty state as the league's cards, the mark, one line and the button centred together in the card.
+		const int mark = 48, groupH = mark + 10 + 26 + 14 + kButtonH, top = y + (h - groupH) / 2;
+		PaintIsotype(p, x + w / 2, top + mark / 2, mark, 46);
 		p.Font(0);
-		p.Text(x + 24, y + 24, w - 48, h - 48 - kButtonH - 12, "You have no adventure in progress. Choose a campaign to start one.", pal::textDim,
-			DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Button(x + (w - bw) / 2, by, bw, kButtonH, "All saved games", kActAllSaves, 0, v.mouseX, v.mouseY, ready);
+		p.Text(x + 24, top + mark + 10, w - 48, 26, "No adventure in progress", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Button(x + (w - bw) / 2, top + groupH - kButtonH, bw, kButtonH, "All saved games", kActAllSaves, 0, v.mouseX, v.mouseY, ready);
 		return;
 	}
 	const SaveInfo &g = v.latest;

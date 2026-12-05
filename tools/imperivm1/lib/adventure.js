@@ -7,6 +7,8 @@ const S = require('./script');
 const X = require('./xml');
 const G = require('./grid');
 const M = require('./mapping');
+const { aiHelperFiles } = require('./catalog');
+const { readFormations, formationsByName } = require('./i1classes');
 
 const EOL = '\r\n';
 const LANGS = ['English', 'Spanish', 'Italian'];
@@ -348,6 +350,12 @@ function convertScript(src, ctx, where) {
 	const rai = S.aiProfile(s, M.AI_PROFILE);
 	s = rai.src;
 	if (rai.count) ctx.report.count('Computer players', 'AIStart with the AI of Imperivm I (profile ' + M.AI_PROFILE + ')', rai.count);
+	const rfo = S.formationNames(s, M.AI_PROFILE, ctx.formations);
+	s = rfo.src;
+	if (rfo.count) ctx.report.count('Computer players', `SetFormation with Imperivm I's formations (${M.AI_PROFILE} <name>)`, rfo.count);
+	const rah = S.aiHelpers(s, M.AI_PROFILE, ctx.aiHelpers);
+	s = rah.src;
+	if (rah.count) ctx.report.count('Computer players', `RunAIHelper with Imperivm I's helpers (data/ai helpers/${M.AI_PROFILE.toLowerCase()} *.vs)`, rah.count);
 	const r6 = S.replaceStringLiterals(s, M.RESEARCH_RENAMES);
 	s = r6.src;
 	for (const [k, n] of Object.entries(r6.hits)) ctx.report.count('Researches renamed', `${k} -> ${M.RESEARCH_RENAMES[k]}`, n);
@@ -359,6 +367,10 @@ function convertScript(src, ctx, where) {
 function convertItems(src, ctx, extra = []) {
 	const doc = X.parseXml(src);
 	const items = [];
+	// Imperivm I's combat bonus of each item (attack, maxattack, defences), which the mod's combat adds to the unit that
+	// carries it as Imperivm I did (lib/i1classes.js writes them to stats.ini): the game's own damage/armour below is the
+	// average it needs for its classes.
+	const bonuses = new Map();
 	const out = ['\t<items>'];
 	for (const it of [...doc.root.children.filter((c) => c.name === 'item'), ...extra]) {
 		const a = (k, d = '') => (it.attrs.has(k) ? it.attrs.get(k) : d);
@@ -381,6 +393,8 @@ function convertItems(src, ctx, extra = []) {
 		const slot = target === 'object' ? 'object_script' : target === 'location' ? 'location_script' : 'use_script';
 		if (slot !== 'use_script') ctx.report.add('Items', `"${id}": used on ${target === 'object' ? 'an object' : 'a point'} (${slot})`);
 		const damage = Math.round((b('attack') + b('maxattack')) / 2);
+		const combat = { attack: b('attack'), maxattack: b('maxattack'), defense_slash: b('defense_slash'), defense_pierce: b('defense_pierce') };
+		if (Object.values(combat).some((v) => v)) bonuses.set(id, combat);
 		if (b('attack') || b('maxattack')) ctx.report.add('Items', `"${id}": attack ${b('attack')} / max attack ${b('maxattack')} -> damage ${damage} (their average)`);
 		const fields = [
 			['id', id],
@@ -424,7 +438,7 @@ function convertItems(src, ctx, extra = []) {
 		else ctx.report.count('Items', 'custom items converted (usescript -> use_script, attack/defense -> damage/armor)');
 	}
 	out.push('\t</items>', '');
-	return { text: out.join(EOL), items };
+	return { text: out.join(EOL), items, bonuses };
 }
 
 // Adds a sequence to a map: a new seqN.vs and its entry in the map's sequences.xml. Returns the script's path.
@@ -553,6 +567,8 @@ function convertAdventure(input) {
 		report,
 		gbr,
 		classLiterals,
+		aiHelpers: new Set(aiHelperFiles(i1.data, 'AI HELPERS\\').map((f) => f.name)),
+		formations: formationsByName(readFormations((i1.data.read('FORMATIONS.XML') || Buffer.alloc(0)).toString('latin1')).formations),
 		movie(arg, where) {
 			const m = /^"packs[\\/]+(data\d+)\.bfhp"$/i.exec(arg);
 			if (m && movies && movies.has(m[1].toLowerCase())) {
@@ -670,6 +686,7 @@ function convertAdventure(input) {
 	};
 
 	let customItems = [];
+	let itemBonuses = new Map();
 	for (const [p, buf] of files) {
 		const base = p.split('/').pop();
 		let t;
@@ -760,6 +777,7 @@ function convertAdventure(input) {
 	ctx.i1Data = (p) => i1.data.read(p.replace(/^data\//i, ''));
 	const items = convertItems(ownItems, ctx, extra);
 	customItems = items.items;
+	itemBonuses = items.bonuses;
 	out.set(itemsPath, bytes(items.text));
 
 	for (const id of mapNames.keys()) {
@@ -876,7 +894,7 @@ function convertAdventure(input) {
 	// vxlog.log), and the code that loads the map's conversations throws when that load fails.
 	const dirs = ['Conversations', 'Resources'];
 	report.add('Adventure', 'empty Conversations and Resources folders, as in Great Battles of Rome\'s adventures');
-	return { files: out, dirs, report, mapNames, customItems, terrain, decors, classes, classLiterals, actorRows };
+	return { files: out, dirs, report, mapNames, customItems, itemBonuses, terrain, decors, classes, classLiterals, actorRows };
 }
 
 // The actors of the conversations. A phrase's title is the actor's name looked up in the translation tables, and its

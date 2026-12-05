@@ -635,8 +635,9 @@ function rewriteCall(src, name, replace) {
 
 // Unit::AddBonus and RemoveBonus take (minattack, maxattack, defense_slash, defense_pierce, maxhealth) in Imperivm I
 // (Imperivm.exe 005ce520) and (damage, armor_slash, armor_pierce, maxhealth, maxstamina) in Great Battles of Rome (gbr.exe
-// 005e07f0; imperivm-re/analisis/i1-vs-gbr/heroes-y-unidades.md H9): the damage is the mean of the two attacks, as for
-// items. Returns {src, count}.
+// 005e07f0; imperivm-re/analisis/i1-vs-gbr/heroes-y-unidades.md H9): the damage is the minattack's and the maxstamina
+// carries what the maxattack adds on top, which the mod's DLL gives a campaign's unit as attack, not stamina (it also
+// makes AddBonus read its 5th argument, as RemoveBonus does). Returns {src, count}.
 function bonusArguments(src) {
 	const tokens = tokenize(src);
 	let count = 0;
@@ -645,7 +646,7 @@ function bonusArguments(src) {
 			const args = argsOf(tokens, c.open, c.close);
 			if (args.length !== 5) continue;
 			const [mn, mx, ds, dp, hp] = args;
-			tokens.splice(c.open + 1, c.close - c.open - 1, { type: 'other', text: `((${mn}) + (${mx})) / 2, ${ds}, ${dp}, ${hp}, 0` });
+			tokens.splice(c.open + 1, c.close - c.open - 1, { type: 'other', text: `${mn}, ${ds}, ${dp}, ${hp}, (${mx}) - (${mn})` });
 			count++;
 		}
 	}
@@ -706,6 +707,38 @@ function aiProfile(src, prefix) {
 	return { src: r.src, count };
 }
 
+// RunAIHelper(instance, helper, ...) with the older game's own helper, which the data mod holds as "<prefix> <helper>"
+// (data/ai helpers/i1 siege gate.vs): Great Battles of Rome's helpers of the same names behave otherwise (its "siege gate"
+// gives up on a gate whose owner is not at war with the besiegers, which a campaign's scripted siege is). Only a helper
+// named by a string that `names` (lower case) holds is renamed. Returns {src, count}.
+function aiHelpers(src, prefix, names) {
+	let count = 0;
+	const r = rewriteCall(src, 'RunAIHelper', (arg) => {
+		const parts = arg.split(',');
+		if (parts.length < 2) return arg;
+		const m = /^(\s*)"([^"]*)"(\s*)$/.exec(parts[1]);
+		if (!m || !names.has(m[2].toLowerCase())) return arg;
+		count++;
+		parts[1] = `${m[1]}"${prefix.toLowerCase()} ${m[2].toLowerCase()}"${m[3]}`;
+		return parts.join(',');
+	});
+	return { src: r.src, count };
+}
+
+// Hero::SetFormation("<name>") with one of the older game's formations (names: Map lower case -> its formations.xml name),
+// which the data mod adds to the game's as "<prefix> <name>" (formationPatch): Great Battles of Rome's of the same names
+// give other bonuses, and gbr.exe looks formations up by their exact case (the older games did not). Returns {src, count}.
+function formationNames(src, prefix, names) {
+	let count = 0;
+	const out = src.replace(/(\.\s*SetFormation\s*\(\s*)"([^"]*)"/g, (all, call, name) => {
+		const known = names.get(name.toLowerCase());
+		if (!known) return all;
+		count++;
+		return `${call}"${prefix} ${known}"`;
+	});
+	return { src: out, count };
+}
+
 // Druid::FindUnit2HTL(mode) of Imperivm I and II looks for a unit to heal (1) or to learn from (3); Great Battles of Rome
 // has one method for each. A constant mode becomes its method; Imperivm II's idle and stand-position scripts pass a
 // variable (`tgt = .FindUnit2HTL(action).AsUnit();`), which becomes an if on it. Returns {script, count, unsupported:
@@ -751,6 +784,8 @@ module.exports = {
 	bonusArguments,
 	aiScriptFixes,
 	aiProfile,
+	aiHelpers,
+	formationNames,
 	tokenize,
 	listCalls,
 	renameFunctions,

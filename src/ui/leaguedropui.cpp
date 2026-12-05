@@ -70,7 +70,6 @@ void TeamLine(Painter &p, int y, const std::string &text, COLORREF mark)
 void PaintTeam(Painter &p, const LeagueTeamView &t, int h, int mx, int my)
 {
 	PaintWindowFrame(p, kTeamW, h);
-	p.Fill(0, 0, 3, h, pal::red);
 	int y = kTeamPad;
 	for (size_t i = 0; i < t.drops.size() && i < 3; i++) {
 		const LeagueTeamDrop &d = t.drops[i];

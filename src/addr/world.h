@@ -73,6 +73,8 @@ inline constexpr uintptr_t kMapObjectVisibleToPlayer = 0x0053e970;
 inline constexpr uintptr_t kGetHeightAt = 0x0053eaa0;
 inline constexpr uintptr_t kSetPosition = 0x0053f000;
 inline constexpr uintptr_t kHasProjectileClass = 0x0053f5b0;
+// CVXMapObj::IsMilitary (__fastcall obj).
+inline constexpr uintptr_t kIsMilitary = 0x00540130;
 inline constexpr uintptr_t kStartVictoryScripts = 0x00541020;
 inline constexpr uintptr_t kLoadDecorsIni = 0x005441d0;
 // RefreshMapVisualsAfterTerrainEdit: the visuals of the objects and decor on the map made again (after the palette cache is cleared).
@@ -121,6 +123,8 @@ inline constexpr uintptr_t kUpdateProduction = 0x005c1080;
 inline constexpr uintptr_t kDamageRandomGarrisonUnit = 0x005c2d00;
 inline constexpr uintptr_t kCalcFireRate = 0x005c2fb0;
 inline constexpr uintptr_t kSettlementSetPlayer = 0x005c4eb0;
+// CVXSettlement::UpdateLoyaltyByGarrison (__thiscall settlement, thread; ret 4): its garrison's loyalty, every LoyaltyInterval.
+inline constexpr uintptr_t kUpdateLoyaltyByGarrison = 0x005c5690;
 inline constexpr uintptr_t kScoreVisibleUpdate = 0x005cae60;
 inline constexpr uintptr_t kScoreVisibleDraw = 0x005cb100;
 inline constexpr uintptr_t kGetLevelFromExp = 0x005d28c0;
@@ -146,6 +150,8 @@ inline constexpr uintptr_t kCollectMageMember = 0x005de96f;
 inline constexpr uintptr_t kCollectMageNextMember = 0x005de9b1;
 inline constexpr uintptr_t kCollectMember = 0x005dea2f;
 inline constexpr uintptr_t kCollectNextMember = 0x005dea71;
+// CVXUnitBonuses::Find (__thiscall table, handle): a unit's script bonus, or null (read by RecalcStats 005d9df0).
+inline constexpr uintptr_t kUnitBonusesFind = 0x005e0530;
 inline constexpr uintptr_t kBeginBoxSelect = 0x005e1330;
 inline constexpr uintptr_t kCommitPendingSelection = 0x005e1380;
 inline constexpr uintptr_t kInfobarSwitch = 0x005e18f0;
@@ -159,6 +165,10 @@ inline constexpr uintptr_t kSetPlacementFlag = 0x005e7070;
 inline constexpr uintptr_t kApplySelection = 0x005e7910;
 inline constexpr uintptr_t kClearSelection = 0x005e7e50;
 inline constexpr uintptr_t kInitForPlayer = 0x005e80c0;
+// CVXFormObj::CVXFormObj (__thiscall this, hero, class name, 0, 0, 1): a hero's formation, of the default class when the hero is made or loaded.
+inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
+// CVXFormationDB::FindClass (__thiscall db, name): a formation class, or null.
+inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 // ClearEntityCache: deletes every entity (and what it holds) of the cache that LoadEntity fills, and empties its two maps.
 inline constexpr uintptr_t kClearEntityCache = 0x00602250;
 // UnloadEntity(name): takes one entity out of that cache by the name it was loaded under: frees what it holds and erases it from both maps.

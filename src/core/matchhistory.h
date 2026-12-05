@@ -46,7 +46,6 @@ bool MatchNoteParse(const std::string &line, MatchNote &out);
 // minute: the note of a game that ran from two minutes before that time to two minutes after it, the one that started last when
 // several did.
 const MatchNote *MatchNoteOf(const std::vector<MatchNote> &notes, int64_t recordedSec);
-void MatchApplyNote(MatchFacts &m, const MatchNote &n);
 
 enum MatchResult { kMatchWon, kMatchLost, kMatchAbandoned };
 

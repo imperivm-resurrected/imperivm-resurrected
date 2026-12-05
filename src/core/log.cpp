@@ -60,7 +60,6 @@ FileSink g_sink;
 LogCore *g_core = nullptr;
 LogPaths g_paths;
 std::string g_current;
-std::string g_previous;
 bool g_ownsLock = false;
 DWORD g_started = 0;
 volatile LONG g_shut = 0;
@@ -119,7 +118,6 @@ void LogInit()
 	g_paths = MakeLogPaths(winpath::GameDir());
 	const LogFilesState state = PrepareLogFiles(g_paths);
 	g_current = state.otherInstance ? g_paths.ForProcess(GetCurrentProcessId()) : g_paths.current;
-	g_previous = state.previousLog;
 	if (!g_sink.Open(g_current)) return;
 	g_core = new LogCore(&g_sink, Now, [] { return static_cast<unsigned>(GetCurrentThreadId()); }, GetCurrentThreadId());
 	g_settings = ReadSettings(g_paths.gameDir);
@@ -168,35 +166,11 @@ void LogAt(LogLevel level, const char *channel, const char *fmt, ...)
 	va_end(args);
 }
 
-IMPERIVM_LOG_AT(LogT, kLogTrace)
 IMPERIVM_LOG_AT(LogD, kLogDebug)
 IMPERIVM_LOG_AT(LogI, kLogInfo)
 IMPERIVM_LOG_AT(LogW, kLogWarn)
 IMPERIVM_LOG_AT(LogE, kLogError)
 IMPERIVM_LOG_AT(LogF, kLogFatal)
-
-void LogEvery(LogLevel level, const char *channel, unsigned intervalMs, const char *fmt, ...)
-{
-	if (!g_core || !g_core->Due(fmt, intervalMs)) return;
-	va_list args;
-	va_start(args, fmt);
-	g_core->Write(level, channel, fmt, fmt, args);
-	va_end(args);
-}
-
-void LogOnce(LogLevel level, const char *channel, const char *fmt, ...)
-{
-	if (!g_core || !g_core->FirstTime(fmt)) return;
-	va_list args;
-	va_start(args, fmt);
-	g_core->Write(level, channel, fmt, fmt, args);
-	va_end(args);
-}
-
-bool LogEnabled(LogLevel level, const char *channel)
-{
-	return g_core && g_core->Enabled(level, channel);
-}
 
 const char *LogLevelName(LogLevel level)
 {
@@ -225,9 +199,4 @@ const char *LogGameDir()
 const char *LogFilePath()
 {
 	return g_current.c_str();
-}
-
-const char *LogPreviousFilePath()
-{
-	return g_previous.c_str();
 }

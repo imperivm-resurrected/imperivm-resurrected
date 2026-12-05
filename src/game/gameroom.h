@@ -105,6 +105,8 @@ void GameRoomInstall(bool knownExe);
 void GameRoomTick();
 GameRoomSnapshot GameRoomGet();
 bool GameRoomActive();
+// GamePlay/NormalSpeed of the game's data (1400 in the game's own): the pace of a game left at its normal speed.
+int GameRoomNormalSpeed();
 std::string GameRoomTakeReplacedScenario();
 
 // The host changed the room's civilization sets: from now on, sending a slot back to Random is told.
@@ -138,7 +140,6 @@ void GameRulesOnGameStart();
 // A game started from the multiplayer room (a saved game loaded in it, or rejoined) is being played.
 bool GameRoomGameRunning();
 void GameRulesOnGameEnd();
-void GameRoomCycleTeam(int slot);
 // Team 0 is no team, 1..teamChoices-1 a team. Only the slot's own player, or the host for an AI, and not while the local
 // player is ready in a network room: the same rows the native team button allows.
 void GameRoomSetTeam(int slot, int team);

@@ -43,7 +43,6 @@ struct CatalogCounts {
 	int languages[kCatCount][kLangCount] = {};
 };
 
-const char *CatalogCategoryName(int category);
 const char *CatalogCategoryLabel(int category);
 int CatalogCategoryGroup(int category);
 const char *CatalogLanguageLabel(int language);

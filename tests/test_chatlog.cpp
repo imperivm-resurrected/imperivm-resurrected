@@ -113,13 +113,10 @@ static void TestFade()
 	}
 
 	ChatLog log;
-	CHECK(!log.AnyFresh(1000));
 	ChatEntry e;
 	e.arrivedMs = 1000;
 	e.text = "hi";
 	log.Add(e);
-	CHECK(log.AnyFresh(1000 + kChatShowMs - 1));
-	CHECK(!log.AnyFresh(1000 + kChatShowMs));
 	const uint32_t serial = log.Serial();
 	log.Clear();
 	CHECK(log.Lines().empty());
