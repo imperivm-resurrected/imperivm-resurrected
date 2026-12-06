@@ -90,7 +90,7 @@ The names of your mod's units, buildings and commands are written in English in 
 
    ```
    Local\french\help.xml              help (F1)
-   Local\french\tips.xml              loading screen tips
+   Local\french\tips.xml              tips (Help in the main menu)
    Local\french\credits.txt           credits
    Local\french\splash.ini            startup screens
    Local\french\menu_16_9.bmp         menu background (also menu_4_3.bmp, menubackground.bmp, logo.bmp)
@@ -174,6 +174,27 @@ The help screen (F1) reads `currentlang\help.xml` in the player's language, with
 - **Search** looks in the titles and in every entry that isn't a link.
 
 Anything else is shown in the order of the file: headings, paragraphs (an empty line between them), pictures with their text, and empty entries as space.
+
+## Tips
+
+`tips.xml` is a list of short hints. The main menu's **Help** row opens a window that shows them one at a time, with *Previous* and *Next*, the keys and the wheel. The game's own file is read first, then the `Local\<language>\tips.xml` of each active package in the order the packages are mounted, and the result is one list. A tip that two files have with the same words shows once, from the first. When the list mixes sources, each tip says where it comes from: *Base game* or the name of the package (`name` in `mod.json`). The row is not there when the language has no tips.
+
+```xml
+<tips>
+	<tip link="/contents/shortcuts">
+		<text>
+			You can use the key combination 'CTRL'+'1' to associate
+			a selection with a number.
+		</text>
+	</tip>
+</tips>
+```
+
+- Every `<tip>` needs a `<text>`. Line breaks and indentation inside it are folded into single spaces and the window wraps the text itself. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and `&#...;` work.
+- UTF-8, with or without a byte order mark. A file saved in the Windows code page is read as that. A missing `</tips>` is fine, the game's own files lack it.
+- `link` names a help topic. The window does not use it yet.
+- Limits: a file over 512 KB is skipped, at most 1000 tips are read from it, and a tip over 2000 bytes is skipped. A file with no tip it can read is skipped and the log says so (`ui` lines starting with `tips:`).
+- English has no `tips.xml` in the game: with the English language and no package that ships one, there is no Help row. A new language gets the game's file of its `base` language like the other files above; a package's `Local\<language>\tips.xml` is only read for the language it is in.
 
 ## If something goes wrong
 
