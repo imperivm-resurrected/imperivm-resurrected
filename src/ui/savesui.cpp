@@ -1006,7 +1006,9 @@ void DoAction(State &st, int action, int arg)
 					items.push_back("##" + Tr("Will be disabled (this game does not use them):"));
 					items.insert(items.end(), off.begin(), off.end());
 				}
-				ModUiAskRestart("This game needs content that is not enabled. The game will restart to enable it; afterwards, load it again.", -1,
+				// The package is enabled in the mounted profile and only the ruleset differs: say why that ruleset is not switched in place.
+				const std::string why = mc.rulesetOnly ? ModUiRestartReason(mc.ruleset) : std::string();
+				ModUiAskRestart(Tr("This game needs content that is not enabled. The game will restart to enable it; afterwards, load it again.") + why, -1,
 					items, off.empty() ? "Content that will be enabled:" : "");
 				break;
 			}
@@ -1373,7 +1375,13 @@ DetailLines DetailLinesOf(State &st, const SaveRec &rec)
 	};
 	const std::string many = std::to_string(mc.missing.size());
 	add(mc.missing.size() == 1 ? "You are missing 1 content pack (it cannot be loaded):" : Tr("You are missing ") + many + Tr(" content packs (they cannot be loaded):"), mc.missing, pal::bad);
-	add(mc.inactive.size() == 1 ? "You need to enable 1 content pack:" : Tr("You need to enable ") + std::to_string(mc.inactive.size()) + Tr(" content packs:"), mc.inactive, pal::redText);
+	if (mc.inPlace) add("Switches the ruleset, no restart:", mc.inactive, pal::ok);
+	else add(mc.inactive.size() == 1 ? "You need to enable 1 content pack:" : Tr("You need to enable ") + std::to_string(mc.inactive.size()) + Tr(" content packs:"), mc.inactive, pal::redText);
+	// The ruleset is the only difference and it is not switched in place: the list says why, like the dialog does.
+	if (!mc.inPlace && mc.needsActivation && mc.rulesetOnly && !mc.blocked) {
+		const std::string why = ModUiRestartReason(mc.ruleset);
+		if (!why.empty()) d.mods.push_back({why.substr(1), pal::redText, false});
+	}
 	add("Another version or different files:", mc.other, pal::redText);
 	add(rec.mods.empty() ? "It was saved without additional content. You have enabled:" : "It was saved without this content you have enabled:", mc.extra, pal::redText);
 	// Nothing missing, nothing else enabled, the same versions: the rules differ because an update of the mod changed them since.
