@@ -12,15 +12,16 @@
 
 namespace ui {
 
-// The engraved map of the brand under the full screens, cover-scaled to the canvas; false when the file is missing.
-bool PaintBackdrop(Canvas &canvas);
+// What the full screens stand on (ui/backdropsource.h): the theme's backdrop, else the engraved map of the brand, cover-scaled to the canvas; false when
+// neither reads. `screen` names the caller in the debug log (`ui: backdrop source=<theme|brand|flat> screen=<name>`, once per change). The render thread only.
+bool PaintBackdrop(Canvas &canvas, const char *screen);
 
 // The theme's own backdrop (ui/theme.h), cover-scaled to w x h as 0x00RRGGBB, kept until the size or the theme changes; null when the theme in use has
 // none or it is unreadable. The render thread only. For the screens that paint over the game's frame and not over a canvas of their own (the main menu).
 const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h);
 
-// Starts a frame on the whole screen, in the units of `view`, with the engraved map (or the page colour without it) under everything.
-bool BeginFullScreen(PanelRender &r, const ScreenView &view);
+// Starts a frame on the whole screen, in the units of `view`, with the backdrop (or the page colour without it) under everything. `screen` as in PaintBackdrop.
+bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen);
 
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
 void PaintGlassCard(Painter &p, int x, int y, int w, int h);

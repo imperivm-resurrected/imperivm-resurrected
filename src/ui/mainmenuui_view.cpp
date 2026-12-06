@@ -447,7 +447,9 @@ bool LoadBrandArt()
 
 void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 {
-	if (g_artState.load() <= 0 || w <= 0 || h <= 0 || v.main.empty()) return;
+	// Without rows too: a dialog the game has just made has none until its next tick reads them (MainMenuUiShown), and returning here showed the game's own
+	// picture for those frames over a theme's backdrop. The backdrop and the logo are painted; the rows join them when they are read.
+	if (g_artState.load() <= 0 || w <= 0 || h <= 0) return;
 	RefreshThemeArt();
 	const float s = std::max(0.5f, std::min(h / 1080.0f, w / 1440.0f));
 	EnsureMenuFonts(s);

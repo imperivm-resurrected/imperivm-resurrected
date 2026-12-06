@@ -231,7 +231,7 @@ void CreditsUiDraw(uint32_t *buf, int w, int h)
 		if (!g_s.dlg || CreditsDialogOpen() != g_s.dlg) {
 			if (CreditsDialogOpen()) {
 				PanelRender shell(g_canvas, buf, w, h);
-				if (BeginFullScreen(shell, ScreenViewFor(w, h))) shell.End();
+				if (BeginFullScreen(shell, ScreenViewFor(w, h), "credits")) shell.End();
 			}
 			return;
 		}
@@ -255,7 +255,7 @@ void CreditsUiDraw(uint32_t *buf, int w, int h)
 	const float s = ScreenScale(w, h);
 	const ScreenView screen = ScreenViewFor(w, h);
 	PanelRender r(g_canvas, buf, w, h);
-	if (!BeginFullScreen(r, screen)) return;
+	if (!BeginFullScreen(r, screen, "credits")) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	PaintOut out;
 	PaintCreditsScreen(r.p, screen.w, screen.h, s, view, out);

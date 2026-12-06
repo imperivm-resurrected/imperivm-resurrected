@@ -92,7 +92,7 @@ void ModUiDraw(uint32_t *buf, int w, int h)
 			st.viewW = view.w;
 			st.viewH = view.h;
 		}
-		if (st.confirmOnly ? r.Begin(confirmW, confirmH, 24, true, s) : BeginFullScreen(r, view)) {
+		if (st.confirmOnly ? r.Begin(confirmW, confirmH, 24, true, s) : BeginFullScreen(r, view, "content")) {
 			r.Focus(st.tabAction, st.tabArg);
 			r.Press(st.hits, st.mouseDown, POINT{st.mouseX, st.mouseY});
 			if (st.confirmOnly) PaintConfirm(r.p, st);

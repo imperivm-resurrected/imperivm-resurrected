@@ -70,3 +70,24 @@ Both are one constant in `src/ui/mainmenuui_view.cpp`, `kThemeLogo`:
 - `kBeside`: the brand's art stays, and the theme's logo (or isotype) stands to the right of the logotype, 360 wide. The menu's painted region grows by 416 units of the 1080p layout.
 
 And `kThemeMenuBackdrop` (on): the theme's backdrop replaces the game's own menu picture, with the scrim of `src/ui/scrim.h` over the menu's column (86 % of the page colour, fading out over 160 px of the 1080p layout to the right of it).
+
+## Backdrop consistency
+
+With a theme chosen, every screen of the DLL stands on **that theme's backdrop** (or the brand's dark map when the theme has none). One place decides it (`src/ui/fullscreen.cpp`, `PrepareBackdrop`, rules in `src/ui/backdropsource.h`): the theme's picture is read once per theme file and scaled once per size, a picture that does not read falls back to the brand's once (a log line) and stays there until the file or the theme changes.
+
+**What to navigate**, first with **Caesar** (Options > Game > Interface > Theme), then with **Default**: main menu > Single player > back > Multiplayer > Rooms > back > Options (every tab) > back > Additional content > back > Help > back > Load game > back > Credits > back > Editor entry > back. Do it also with the mouse moving fast and with the keyboard, and once with a 4K or a resized window.
+
+**What you should never see** with Caesar chosen, not even for one frame:
+
+- The game's own menu picture behind the main menu (the main menu paints the theme's backdrop and the logo from the first frame of a new dialog, before its rows are read; the rows join them a moment later).
+- The brand's dark map, or a flat dark page, on Options, Saves, Multiplayer, Content, Profile, Credits, Controls, Battles, Conquest.
+- The theme's backdrop flashing out and back when a screen opens or closes, or a hitch of a fraction of a second each time you enter Multiplayer or Rooms (the content packages are scanned again there; the backdrop is no longer read again for that).
+
+**Known and by design**: the game's **own** screens (campaign and scenario pickers, loading, briefings) are not painted by the DLL and keep the game's picture; the in-match windows (Esc menu, F1 help, options and saves over a running game, diplomacy, objectives) have no backdrop. With the **Default** look the main menu shows the game's own picture and the full screens the brand's.
+
+**Log lines to send if you do see it** (set the log level to debug; `ui` channel). Send the lines from a few seconds before:
+
+- `theme: <key> (<name>)` / `theme: the default look` / `theme <key> is not loaded ...`: which look was applied when.
+- `screen backdrop WxH`: a picture was read (once per theme file).
+- `theme backdrop is unreadable or over 4096 pixels; the brand's is used`, `screen backdrop: brand/backdrop-map.jpg is missing ...`: a failed read.
+- `backdrop source=<theme|brand|flat|game> screen=<name>`: when a screen first paints, and each time what it stands on changes. With Caesar chosen every line must say `theme`; a `brand`, `flat` or `game` there is the bug, and the screen name says where. (`game` is only expected for `main menu` with a theme that has no backdrop.)

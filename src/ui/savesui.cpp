@@ -2111,7 +2111,7 @@ void DrawImpl(uint32_t *buf, int w, int h)
 	const bool full = !InGame() && st.mode == 0;
 	if (full) {
 		const ScreenView view = ScreenViewFor(w, h);
-		if (!BeginFullScreen(r, view)) return;
+		if (!BeginFullScreen(r, view, "saves")) return;
 		st.lay = LayoutFor(true, view.w, view.h);
 	}
 	else {

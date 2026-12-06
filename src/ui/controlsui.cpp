@@ -1478,7 +1478,7 @@ void ControlsUiDraw(uint32_t *buf, int w, int h)
 	Layout l;
 	if (*reinterpret_cast<void **>(addr::kGame) == nullptr) {
 		const ScreenView view = ScreenViewFor(w, h);
-		if (!BeginFullScreen(r, view)) return;
+		if (!BeginFullScreen(r, view, "controls")) return;
 		l = LayoutFor(true, view.w, view.h);
 	}
 	else if (!BeginWindow(r, kW, kH)) return;
