@@ -13,6 +13,7 @@
 
 #include "core/log.h"
 #include "ui/brandart.h"
+#include "ui/brandtint.h"
 #include "ui/fullscreen.h"
 #include "ui/screenscale.h"
 #include "ui/scrim.h"
@@ -57,6 +58,10 @@ std::mutex g_artLock;
 Picture g_themeIso, g_themeLogo;
 ScaledPicture g_themeIsoScaled, g_themeLogoScaled;
 unsigned g_themeSerial = 0;
+// The brand's own pictures with the theme's accent in the place of the brand red (ui/brandtint.h), when the theme has an accent that is not the brand's.
+// Without one they stay empty and g_iso/g_logo are drawn as they are.
+Picture g_tintIso, g_tintLogo;
+ScaledPicture g_tintIsoScaled, g_tintLogoScaled;
 // The theme's backdrop with that shading, for the size and the column width it was made at.
 std::vector<uint32_t> g_themeBackdrop;
 int g_themeBackdropW = 0, g_themeBackdropH = 0, g_themeBackdropSolid = 0;
@@ -156,15 +161,29 @@ void RefreshThemeArt()
 	const unsigned serial = theme::Serial();
 	if (serial == g_themeSerial) return;
 	g_themeSerial = serial;
-	for (ScaledPicture *c : {&g_themeIsoScaled, &g_themeLogoScaled}) {
+	for (ScaledPicture *c : {&g_themeIsoScaled, &g_themeLogoScaled, &g_tintIsoScaled, &g_tintLogoScaled}) {
 		if (c->bmp) DeleteObject(c->bmp);
 		*c = ScaledPicture();
 	}
 	g_themeIso = Picture();
 	g_themeLogo = Picture();
+	g_tintIso = g_tintLogo = Picture();
 	const std::wstring iso = theme::IsotypeFile(), logo = theme::LogoFile();
 	if (!iso.empty() && !LoadPicture(iso, g_themeIso)) LogW("ui", "theme isotype is unreadable or over 4096 pixels; the brand's is used");
 	if (!logo.empty() && !LoadPicture(logo, g_themeLogo)) LogW("ui", "theme logo is unreadable or over 4096 pixels; the brand's is used");
+	// A brand picture a theme replaces is not tinted: only the ones that will show.
+	uint32_t accent = 0;
+	if (theme::Accent(accent) && !MakeBrandTint(accent).identity) {
+		const bool replace = kThemeLogo == ThemeLogo::kReplace;
+		if (!(replace && g_themeIso.w > 0)) {
+			g_tintIso = g_iso;
+			TintBrandArt(g_tintIso, accent);
+		}
+		if (!(replace && g_themeLogo.w > 0)) {
+			g_tintLogo = g_logo;
+			TintBrandArt(g_tintLogo, accent);
+		}
+	}
 }
 
 // Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture. The scrim is
@@ -328,9 +347,9 @@ void PaintLogo(Painter &p, const View &v)
 	const int logoX = kLeft + kIsoW + kLogoGap, logoY = kLogoTop + std::max(0, (isoH - logoH - kTaglineGap - kTaglineH) / 2);
 	const bool replace = kThemeLogo == ThemeLogo::kReplace;
 	if (replace && g_themeIso.w > 0) DrawPictureIn(p, g_themeIso, g_themeIsoScaled, kLeft, kLogoTop, kIsoW, isoH);
-	else DrawPicture(p, g_iso, g_isoScaled, kLeft, kLogoTop, kIsoW);
+	else DrawPicture(p, g_tintIso.w > 0 ? g_tintIso : g_iso, g_tintIso.w > 0 ? g_tintIsoScaled : g_isoScaled, kLeft, kLogoTop, kIsoW);
 	if (replace && g_themeLogo.w > 0) DrawPictureIn(p, g_themeLogo, g_themeLogoScaled, logoX, logoY, kLogoW, logoH);
-	else DrawPicture(p, g_logo, g_logoScaled, logoX, logoY, kLogoW);
+	else DrawPicture(p, g_tintLogo.w > 0 ? g_tintLogo : g_logo, g_tintLogo.w > 0 ? g_tintLogoScaled : g_logoScaled, logoX, logoY, kLogoW);
 	bool markShown = replace && g_themeLogo.w > 0;
 	if (!replace) {
 		// The theme's mark beside the brand's logotype: its logo, or its isotype when it has no logo.

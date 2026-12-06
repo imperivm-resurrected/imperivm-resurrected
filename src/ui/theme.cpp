@@ -37,6 +37,9 @@ const DWORD kRecheckMs = 1000;
 struct Applied {
 	std::string key, name;
 	std::wstring logo, isotype, backdrop;
+	// The theme's red (0xRRGGBB): its accent, or the `red` it names. Not set when the theme leaves the brand red.
+	bool hasAccent = false;
+	uint32_t accent = 0;
 	// The font files loaded for this process, taken out again when the look changes.
 	std::vector<std::wstring> fontFiles;
 	uint64_t listSerial = 0;
@@ -121,6 +124,12 @@ Loaded Load(const ModsThemeEntry &e)
 		for (const std::string &w : spec.warnings) LogW("ui", "theme %s: %s: %s", e.key.c_str(), kThemeFile, w.c_str());
 		out.colors = spec.colors;
 		out.fonts = spec.fonts;
+		for (const auto &c : spec.colors) {
+			if (c.first == "red") {
+				out.applied.hasAccent = true;
+				out.applied.accent = c.second;
+			}
+		}
 	}
 	auto picture = [&](const char *name, std::wstring &into) {
 		const std::wstring path = out.dir + Wide(name);
@@ -306,6 +315,13 @@ std::string Name()
 unsigned Serial()
 {
 	return g_serial.load();
+}
+
+bool Accent(uint32_t &rgb)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	rgb = g_applied.accent;
+	return g_applied.hasAccent;
 }
 
 std::wstring LogoFile()
