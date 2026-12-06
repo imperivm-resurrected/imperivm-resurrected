@@ -30,6 +30,8 @@ struct HelpDoc {
 	std::vector<int> roots;
 };
 
+// A help.xml over this is not read: the screen then shows its empty state.
+constexpr size_t kHelpMaxBytes = 4 * 1024 * 1024;
 HelpDoc ParseHelpXml(const std::string &xml);
 // As the game resolves a link: a path of ids among the children of the topic, or from the top with a leading '/'. A link the game
 // would not find still leads to the only topic with that id, if there is one.
@@ -72,6 +74,10 @@ struct HelpIndex {
 };
 
 HelpIndex BuildHelpIndex(const HelpDoc &doc);
+// The Tips page is not a topic of the file: its place has this topic and, as section, the index of the tip shown.
+constexpr int kHelpTipsTopic = -3;
+// A row with that topic at the end of the last group of the side bar (a group of its own when the file gave none, as when it is unreadable).
+void HelpAddTipsNav(HelpIndex &index, const std::string &label);
 // "Espacio - Muestra el mapa": the key and what it does.
 bool HelpSplitKey(const std::string &text, std::string &key, std::string &what);
 // Most of the plain one-line entries of the topic are keys.

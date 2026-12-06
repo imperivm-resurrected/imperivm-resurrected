@@ -3869,5 +3869,6 @@
 {"en":"Players reconnect automatically and must ready up again. Check seats and player choices before starting.","es":"Los jugadores se reconectarán y tendrán que volver a marcarse como listos. Revisa los puestos y las opciones de cada jugador antes de empezar.","it":"I giocatori si ricollegheranno e dovranno confermare di essere pronti. Controlla i posti e le scelte dei giocatori prima di iniziare."},
 {"en":"Tips","es":"Consejos","it":"Consigli"},
 {"en":"Tip %s of %s","es":"Consejo %s de %s","it":"Consiglio %s di %s"},
-{"en":"There are no tips for this language.","es":"No hay consejos para este idioma.","it":"Non ci sono consigli per questa lingua."}
+{"en":"There are no tips for this language.","es":"No hay consejos para este idioma.","it":"Non ci sono consigli per questa lingua."},
+{"en":"Help page: %s","es":"Página de ayuda: %s","it":"Pagina della guida: %s"}
 ]

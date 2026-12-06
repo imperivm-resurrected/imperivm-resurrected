@@ -27,7 +27,7 @@
 #include "ui/profileui.h"
 #include "ui/savesui.h"
 #include "ui/support.h"
-#include "ui/tipsui.h"
+#include "ui/helpui.h"
 #include "ui/updateui.h"
 
 using namespace ui;
@@ -106,7 +106,7 @@ void Fail(void *dlg, const char *why)
 bool ScreenCoversMenu()
 {
 	return MpUiIsOpen() || ModUiIsOpen() || SavesUiIsOpen() || ControlsUiNeedsDraw() || OptionsUiNeedsDraw() || ProfileUiNeedsDraw() || BattlesUiNeedsDraw() ||
-		ConquestUiNeedsDraw() || CreditsUiNeedsDraw() || SupportPanelOpen() || UpdateUiPanelOpen() || TipsUiIsOpen();
+		ConquestUiNeedsDraw() || CreditsUiNeedsDraw() || SupportPanelOpen() || UpdateUiPanelOpen() || HelpUiMenuOpen();
 }
 
 // Screens of the mod or the game that take the input while the main menu stays under them.
@@ -260,13 +260,11 @@ void Sync(void *dlg, bool onShow)
 			multi.push_back(sub2);
 		}
 	}
-	// A row of the mod's own, with no button of the game behind it, before Options; only when there is something to show.
-	if (TipsUiAvailable()) {
-		Item help;
-		help.id = kMainTips;
-		help.label = Tr("Help");
-		main.insert(std::find_if(main.begin(), main.end(), [](const Item &i) { return i.id == kIdOptions; }), help);
-	}
+	// A row of the mod's own, with no button of the game behind it, before Options. It opens the full help, the tips among its pages.
+	Item help;
+	help.id = kMainHelp;
+	help.label = Tr("Help");
+	main.insert(std::find_if(main.begin(), main.end(), [](const Item &i) { return i.id == kIdOptions; }), help);
 	const int updates = ModUiUpdatesAvailable();
 	for (Item &item : main) {
 		if (item.id == kIdAdditionalContent) item.badge = updates;
@@ -315,8 +313,8 @@ void Click(int id)
 {
 	void *dlg = ShownDialog();
 	if (!dlg || !id) return;
-	if (id == kMainTips) {
-		TipsUiOpen();
+	if (id == kMainHelp) {
+		HelpUiOpen();
 		return;
 	}
 	// A row of the multiplayer group: the game's Multiplayer button, and the screen opens on that section.

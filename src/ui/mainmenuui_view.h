@@ -27,8 +27,8 @@ constexpr unsigned kMenuAnimMs = 400;
 // The groups that open a submenu, as the id of their row; and the rows of the multiplayer group, which open its screen on a section.
 constexpr int kGroupSingle = 0, kGroupMulti = -1;
 constexpr int kMultiRooms = -10, kMultiRanked = -11, kMultiTournaments = -12;
-// The row that opens the tips screen: the mod's own, with no button of the game behind it.
-constexpr int kMainTips = -20;
+// The row that opens the help screen: the mod's own, with no button of the game behind it.
+constexpr int kMainHelp = -20;
 inline bool IsGroup(int id) { return id == kGroupSingle || id == kGroupMulti; }
 
 struct Item {

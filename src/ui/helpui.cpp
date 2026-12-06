@@ -19,9 +19,12 @@
 #include "game/helpdialog.h"
 #include "ui/helpui_view.h"
 #include "game/controls.h"
+#include "game/tipsfiles.h"
+#include "i18n/tr.h"
 #include "ui/controlsui.h"
 #include "ui/fullscreen.h"
 #include "ui/modui.h"
+#include "ui/mpui.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -34,7 +37,11 @@ const int kWheelStep = 66, kKeyStep = 44, kImagesPerTick = 32;
 const size_t kQueryLimit = 60;
 
 struct State {
+	// The game's help dialog this screen follows (F1 in a match), or null.
 	void *dlg = nullptr;
+	// Opened from the main menu (dlg is then g_menuToken): no dialog of the game stands behind it, and it closes itself.
+	bool menu = false;
+	int tipStart = 0;
 	int nativeTopic = 0;
 	View view;
 	HelpHistory history;
@@ -50,7 +57,8 @@ struct State {
 // What stays from one opening to the next, as the game keeps its own history: F1 comes back to the last page.
 struct Kept {
 	size_t textHash = 0;
-	bool read = false;
+	std::string tipsSignature;
+	bool read = false, withGame = false;
 	std::shared_ptr<const Content> content;
 	std::shared_ptr<const ImageMap> images;
 	HelpHistory history;
@@ -59,6 +67,9 @@ struct Kept {
 
 std::mutex g_lock;
 State g_s;
+// The main menu asked for the screen (HelpUiOpen); only the game thread's tick turns it into g_s, as an F1 does.
+bool g_menuWanted = false;
+char g_menuToken;
 Kept g_kept;
 Canvas g_canvas;
 // The click that closes the screen must not reach the map when the button comes up.
@@ -73,6 +84,15 @@ std::shared_ptr<const std::vector<HelpHit>> Search(const View &v, const std::str
 		rows = HelpSearchRows(ControlRows(*v.controls), keys, query);
 		// The file's own text of that page is not shown any more.
 		pages.erase(std::remove_if(pages.begin(), pages.end(), [&](const HelpHit &h) { return h.topic == keys; }), pages.end());
+	}
+	const std::vector<Tip> &tips = v.content->tips;
+	if (!tips.empty()) {
+		std::vector<HelpRow> tipRows;
+		for (size_t i = 0; i < tips.size(); i++) {
+			tipRows.push_back({TrFmt("Tip %s of %s", {std::to_string(i + 1), std::to_string(tips.size())}), tips[i].source, tips[i].text});
+		}
+		const std::vector<HelpHit> found = HelpSearchRows(tipRows, kHelpTipsTopic, query);
+		rows.insert(rows.end(), found.begin(), found.end());
 	}
 	return std::make_shared<const std::vector<HelpHit>>(HelpMergeHits(pages, rows));
 }
@@ -91,20 +111,26 @@ std::shared_ptr<const std::vector<ControlInfo>> ReadControls()
 	return list;
 }
 
-std::shared_ptr<const Content> Build(const std::string &text)
+// withGame: the classes of the game are read for the unit pages. Not from the main menu, where they may not be loaded and the engine is left alone.
+std::shared_ptr<const Content> Build(const std::string &text, bool withGame)
 {
 	auto c = std::make_shared<Content>();
 	c->doc = ParseHelpXml(text);
 	c->index = BuildHelpIndex(c->doc);
-	HelpGameData data = HelpCollectGameData(c->doc);
-	c->stats = std::move(data.stats);
-	c->classTopic = std::move(data.classTopic);
+	if (withGame) {
+		HelpGameData data = HelpCollectGameData(c->doc);
+		c->stats = std::move(data.stats);
+		c->classTopic = std::move(data.classTopic);
+	}
+	if (!text.empty() && c->doc.topics.empty()) LogW("ui", "help: help.xml has no topic that could be read; the screen shows its empty state");
+	c->tips = TipsRead();
+	if (!c->tips.empty()) HelpAddTipsNav(c->index, Tr("Tips"));
 	std::string counters;
 	if (HelpCounterText(counters)) c->counters = ParseCounterUnits(counters);
 	size_t entries = 0;
 	for (const HelpTopic &t : c->doc.topics) entries += t.entries.size();
-	LogI("ui", "help: %d topics, %d entries, %d groups in the side bar, %d units in the counters table", static_cast<int>(c->doc.topics.size()),
-		static_cast<int>(entries), static_cast<int>(c->index.groups.size()), static_cast<int>(c->counters.of.size()));
+	LogI("ui", "help: %d topics, %d entries, %d groups in the side bar, %d units in the counters table, %d tips", static_cast<int>(c->doc.topics.size()),
+		static_cast<int>(entries), static_cast<int>(c->index.groups.size()), static_cast<int>(c->counters.of.size()), static_cast<int>(c->tips.size()));
 	return c;
 }
 
@@ -141,9 +167,14 @@ void KeepScroll(State &st)
 
 void Go(State &st, const HelpPlace &place)
 {
-	if (!st.view.content || (place.query.empty() && (place.topic < 0 || place.topic >= static_cast<int>(st.view.content->doc.topics.size())))) return;
+	const bool tips = place.query.empty() && place.topic == kHelpTipsTopic;
+	if (!st.view.content || (place.query.empty() && !tips && (place.topic < 0 || place.topic >= static_cast<int>(st.view.content->doc.topics.size())))) return;
+	if (tips && st.view.content->tips.empty()) return;
 	KeepScroll(st);
-	st.history.Go(place);
+	HelpPlace to = place;
+	// From the side bar the Tips page opens on the tip the screen started with.
+	if (tips && to.section < 0) to.section = st.tipStart;
+	st.history.Go(to);
 	for (auto it = st.scrolls.begin(); it != st.scrolls.end();) it = it->first >= st.history.at ? st.scrolls.erase(it) : std::next(it);
 	Apply(st);
 }
@@ -217,6 +248,17 @@ void NavScrollBy(State &st, int delta)
 	st.view.navScroll = std::max(0, std::min(std::max(0, st.out.navH - st.out.navViewH), st.view.navScroll + delta));
 }
 
+// Previous and next tip, going round, in place: the history keeps one entry for the page.
+void StepTip(State &st, int step)
+{
+	const HelpPlace *cur = st.history.Current();
+	if (!cur || cur->topic != kHelpTipsTopic || !st.view.content) return;
+	const int count = static_cast<int>(st.view.content->tips.size());
+	st.history.Replace({kHelpTipsTopic, TipsStep(count, std::max(0, cur->section), step), std::string()});
+	st.scrolls.erase(st.history.at);
+	Apply(st);
+}
+
 struct After {
 	bool close = false, controls = false;
 	std::string web;
@@ -237,6 +279,7 @@ void Click(State &st, int action, int arg, After &after)
 		if (!v.toggled.erase(arg)) v.toggled.insert(arg);
 		break;
 	case kActControls: after.controls = true; break;
+	case kActTip: StepTip(st, arg ? 1 : -1); break;
 	case kActWeb:
 		if (arg >= 0 && arg < static_cast<int>(st.out.web.size())) after.web = st.out.web[arg];
 		break;
@@ -272,6 +315,8 @@ bool Key(State &st, WPARAM wp)
 	switch (wp) {
 	case VK_ESCAPE: st.escArmed = true; break;
 	case VK_BACK: Back(st); break;
+	case VK_LEFT:
+	case VK_RIGHT: StepTip(st, wp == VK_RIGHT ? 1 : -1); break;
 	case VK_BROWSER_BACK: Back(st); break;
 	case VK_BROWSER_FORWARD: Forward(st); break;
 	case VK_UP: ScrollBy(st, -kKeyStep); break;
@@ -382,8 +427,33 @@ void OpenWeb(const std::string &url)
 	ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+void Remember(const State &st)
+{
+	g_kept.history = st.history;
+	g_kept.nativeTopic = st.nativeTopic;
+	g_kept.images = st.view.images;
+}
+
+bool IsMenu(void *dlg) { return dlg == &g_menuToken; }
+
+// The game's dialog when F1 opened it, or the token when the main menu did; null when the screen is not open.
+void *OpenDialog()
+{
+	if (void *dlg = HelpDialogOpen()) return dlg;
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_menuWanted ? &g_menuToken : nullptr;
+}
+
 void Close(void *dlg)
 {
+	if (IsMenu(dlg)) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		Remember(g_s);
+		g_s = State();
+		g_menuWanted = false;
+		LogI("ui", "the help screen closes");
+		return;
+	}
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s.closedAt = GetTickCount();
@@ -427,18 +497,30 @@ void LoadImages(void *dlg)
 	g_s.wanted.insert(g_s.wanted.end(), later.begin(), later.end());
 }
 
-void Remember(const State &st)
-{
-	g_kept.history = st.history;
-	g_kept.nativeTopic = st.nativeTopic;
-	g_kept.images = st.view.images;
 }
 
+void HelpUiOpen()
+{
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		g_menuWanted = true;
+		// Opened by a click: its release comes to this screen. By a key there is none.
+		g_swallowUp = (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+	}
+	LogI("ui", "help: the screen opens from the main menu");
+	// In the menu the game sends no frames: its next tick is the one that reads the files.
+	MpUiWakeGameThread();
+}
+
+bool HelpUiMenuOpen()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_menuWanted;
 }
 
 void HelpUiGameTick()
 {
-	void *dlg = HelpDialogOpen();
+	void *dlg = OpenDialog();
 	bool fresh = false;
 	int seen = 0;
 	{
@@ -453,23 +535,32 @@ void HelpUiGameTick()
 		fresh = g_s.dlg != dlg;
 		seen = g_s.nativeTopic;
 	}
-	const int topic = HelpDialogTopic(dlg);
+	const bool menu = IsMenu(dlg);
+	const int topic = menu ? 0 : HelpDialogTopic(dlg);
 	if (fresh) {
 		std::string text;
 		const bool read = HelpGameText(text);
 		const size_t hash = std::hash<std::string>()(text);
-		if (!g_kept.content || g_kept.textHash != hash || g_kept.read != read) {
+		// The tips and their row's label can change with the language and the active packages; the numbers of the units only exist in a match.
+		const std::string signature = TipsSignature() + "|" + Tr("Tips");
+		if (!g_kept.content || g_kept.textHash != hash || g_kept.read != read || g_kept.tipsSignature != signature || g_kept.withGame != !menu) {
 			g_kept = Kept();
 			g_kept.textHash = hash;
 			g_kept.read = read;
-			g_kept.content = Build(read ? text : std::string());
+			g_kept.tipsSignature = signature;
+			g_kept.withGame = !menu;
+			g_kept.content = Build(read ? text : std::string(), !menu);
 		}
 		const std::shared_ptr<const Content> content = g_kept.content;
-		const std::string path = HelpDialogTopicPath(dlg);
+		const std::string path = menu ? std::string() : HelpDialogTopicPath(dlg);
 		const std::shared_ptr<const std::vector<ControlInfo>> controls = ReadControls();
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s = State();
+		// An F1 over a screen the menu opened (not a case that should happen) replaces it.
+		if (!menu) g_menuWanted = false;
 		g_s.dlg = dlg;
+		g_s.menu = menu;
+		g_s.tipStart = content->tips.empty() ? 0 : static_cast<int>(GetTickCount() % content->tips.size());
 		g_s.nativeTopic = topic;
 		g_s.view.content = content;
 		g_s.view.images = g_kept.images;
@@ -481,7 +572,7 @@ void HelpUiGameTick()
 		LogI("ui", "the help screen opens at %s", path.empty() ? "its contents" : path.c_str());
 		return;
 	}
-	if (topic != seen) {
+	if (!menu && topic != seen) {
 		// The game opened another topic while it was open: the help of a unit from its icon.
 		const std::string path = HelpDialogTopicPath(dlg);
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -514,6 +605,8 @@ bool HelpUiNeedsDraw()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_s.dlg) return false;
+	// From the menu: nothing to show until the game thread has read the files.
+	if (g_s.menu) return true;
 	return !g_s.closedAt || GetTickCount() - g_s.closedAt < kCloseTimeoutMs;
 }
 
@@ -558,11 +651,13 @@ bool HelpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	// A release another screen took leaves the flag up: it must not eat the release of a later click.
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_swallowUp = false;
-	void *dlg = HelpDialogOpen();
+	void *dlg = OpenDialog();
 	// The Controls screen opened from the page of keys lies over this one and takes the input until it closes.
 	if (!dlg || ModUiIsOpen() || ControlsUiNeedsDraw()) return false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
+		// Asked for from the menu and not read yet: the input is the screen's all the same.
+		if (IsMenu(dlg) && g_s.dlg != dlg) return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEMOVE) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST && msg != WM_SYSKEYDOWN && msg != WM_SYSKEYUP);
 		if (g_s.dlg != dlg) return false;
 		if (g_s.closedAt) return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEMOVE) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST && msg != WM_SYSKEYDOWN && msg != WM_SYSKEYUP);
 	}

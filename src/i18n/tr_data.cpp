@@ -3877,5 +3877,6 @@ extern const TrRow kTrRows[] = {
 	{"Tips", "Consejos", "Consigli"},
 	{"Tip %s of %s", "Consejo %s de %s", "Consiglio %s di %s"},
 	{"There are no tips for this language.", "No hay consejos para este idioma.", "Non ci sono consigli per questa lingua."},
+	{"Help page: %s", "Página de ayuda: %s", "Pagina della guida: %s"},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);
