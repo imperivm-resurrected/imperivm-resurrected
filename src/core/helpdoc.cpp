@@ -799,3 +799,80 @@ bool HelpUnitIsRanged(const HelpUnitStats &s)
 {
 	return s.damageType == kHelpDamagePierce || s.damageType == kHelpDamageSiege || s.range >= 100;
 }
+
+namespace {
+
+std::string FoldSpaces(const std::string &raw)
+{
+	std::string out;
+	for (char c : raw) {
+		if (static_cast<unsigned char>(c) <= ' ') {
+			if (!out.empty() && out.back() != ' ') out += ' ';
+		}
+		else {
+			out += c;
+		}
+	}
+	if (!out.empty() && out.back() == ' ') out.pop_back();
+	return out;
+}
+
+}
+
+std::vector<Tip> ParseTipsXml(const std::string &xml, const std::string &source)
+{
+	std::vector<Tip> out;
+	if (xml.size() > kTipsMaxBytes) return out;
+	bool inTip = false, inText = false;
+	Tip cur;
+	std::string buf;
+	const auto flush = [&] {
+		if (inTip) {
+			cur.text = FoldSpaces(buf);
+			if (!cur.text.empty() && cur.text.size() <= kTipsMaxTextBytes && out.size() < kTipsMax) out.push_back(cur);
+		}
+		inTip = inText = false;
+		cur = Tip();
+		buf.clear();
+	};
+	XmlHandler h;
+	h.start = [&](const std::string &name, const std::vector<XmlAttr> &attrs) {
+		if (_stricmp(name.c_str(), "tip") == 0) {
+			// A tip that was never closed ends where the next begins.
+			flush();
+			inTip = inText = true;
+			cur.source = source;
+			if (const std::string *link = Attr(attrs, "link")) cur.link = Trim(*link);
+		}
+	};
+	h.end = [&](const std::string &name) {
+		if (_stricmp(name.c_str(), "tip") == 0) flush();
+		else if (_stricmp(name.c_str(), "text") == 0) inText = false;
+	};
+	h.text = [&](const std::string &s) {
+		if (inText) buf += s;
+	};
+	ScanXml(AsUtf8(xml), h);
+	flush();
+	return out;
+}
+
+std::vector<Tip> MergeTips(const std::vector<std::vector<Tip>> &lists)
+{
+	std::vector<Tip> out;
+	std::set<std::string> seen;
+	for (const std::vector<Tip> &list : lists) {
+		for (const Tip &tip : list) {
+			if (out.size() >= kTipsMax) return out;
+			if (seen.insert(HelpFold(tip.text)).second) out.push_back(tip);
+		}
+	}
+	return out;
+}
+
+int TipsStep(int count, int index, int step)
+{
+	if (count <= 0) return 0;
+	const int from = std::max(0, std::min(index, count - 1));
+	return ((from + step) % count + count) % count;
+}
