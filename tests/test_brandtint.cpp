@@ -81,10 +81,10 @@ int main()
 		// What the DLL ships as the default `red` and the brand's red are one colour (core/palette.h: X(red, 0xc4, 0x16, 0x1c)).
 		CHECK_EQ(kBrandRed, 0xc4161cu);
 		// The tint worked out for a colour a step away from it is a small move, not a jump.
-		const BrandTint near = MakeBrandTint(0xc4161d);
-		CHECK(!near.identity);
+		const BrandTint close = MakeBrandTint(0xc4161d);
+		CHECK(!close.identity);
 		for (uint32_t p : kReds) {
-			const uint32_t q = TintBrandPixel(p, near);
+			const uint32_t q = TintBrandPixel(p, close);
 			CHECK(std::abs(R(q) - R(p)) <= 2 && std::abs(G(q) - G(p)) <= 2 && std::abs(B(q) - B(p)) <= 2);
 		}
 	}
