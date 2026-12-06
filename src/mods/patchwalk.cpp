@@ -7,6 +7,7 @@
 #include <cctype>
 #include <filesystem>
 
+#include "mods/menuart.h"
 #include "mods/rootrules.h"
 
 namespace fs = std::filesystem;
@@ -19,7 +20,7 @@ bool Interface(const std::string &rel)
 }
 }
 
-std::vector<PatchFileFound> PatchWalk(const std::string &dir, bool addOnly)
+std::vector<PatchFileFound> PatchWalk(const std::string &dir, bool addOnly, std::vector<std::string> *shellSkipped)
 {
 	std::vector<PatchFileFound> out;
 	std::error_code ec;
@@ -29,6 +30,10 @@ std::vector<PatchFileFound> PatchWalk(const std::string &dir, bool addOnly)
 		if (!it->is_regular_file(kind) || kind) continue;
 		std::string rel = it->path().lexically_relative(root).generic_string();
 		for (char &c : rel) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+		if (shellSkipped && IsMenuShellFile(rel)) {
+			shellSkipped->push_back(rel);
+			continue;
+		}
 		out.push_back({rel, it->path().string(), addOnly && !Interface(rel)});
 	}
 	return out;

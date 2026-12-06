@@ -50,7 +50,7 @@ const int kBorderLeft = 12, kBorderTop = 15, kBorderRight = 12, kBorderBottom = 
 const int kPlateX0 = 26, kPlateX1 = 526, kPlateY0 = 662, kPlateY1 = 768 - kBorderBottom, kPlateFeather = 16;
 
 const COLORREF kFrameGoldDim = RGB(127, 98, 48), kProgressGold = RGB(214, 170, 84), kConnectorDone = RGB(170, 135, 70);
-const COLORREF kConquerText = pal::redText;
+const COLORREF &kConquerText = pal::redText;
 
 // A shield in the units of its painter, drawn into the canvas after the GDI work.
 struct Pending {

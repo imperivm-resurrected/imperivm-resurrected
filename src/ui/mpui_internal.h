@@ -620,7 +620,7 @@ constexpr int kPaneGuideKeeps = ui::kPaneIdBase + 0x40, kPaneGuideWay = ui::kPan
 // Where the lobby's list of rooms was scrolled to in the frame just painted: the arrows' selection moves it.
 extern int g_lobbyScrollOut;
 
-const COLORREF kSpecial = pal::text;
+inline const COLORREF &kSpecial = pal::text;
 
 struct SiteChoice {
 	unsigned bit;

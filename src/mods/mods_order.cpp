@@ -279,6 +279,7 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 	if (m->noGameFiles) out.problems.push_back(Tr("This content pack is empty: it brings nothing for the game."));
 	if (!m->rleTailError.empty()) out.problems.push_back(Tr(m->rleTailError));
 	for (const std::string &e : m->rulesetProblems) out.problems.push_back(e);
+	for (const std::string &e : m->themeProblems) out.problems.push_back(e);
 	for (const std::string &e : PatchErrorsFor(m->folder)) {
 		if (out.problems.size() >= 8) break;
 		out.problems.push_back(Tr("Patch ") + e);

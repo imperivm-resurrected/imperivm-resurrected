@@ -397,6 +397,8 @@ void *OpenMergedLoc(void *original, const char *path, unsigned mode, void *err)
 std::recursive_mutex g_patchLock;
 std::map<std::string, std::string> g_patchedPath;
 thread_local bool t_unpatched = false;
+// Set while VfsReadGameOwn reads: the file comes from the game's own files, not from the loose files of a language of a mod.
+thread_local bool t_gameOwn = false;
 
 bool SetTemplateSize(std::string &text, int w, int h)
 {
@@ -978,12 +980,12 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	void *f = nullptr;
 	std::string opened = path;
 	const bool menuShell = reading && IsMenuShellFile(rel);
-	if (reading && !menuShell) {
+	if (reading && !menuShell && !t_gameOwn) {
 		if (const std::string *chosen = ModsChosenFile(rel)) {
 			if ((f = g_origOpen(chosen->c_str(), mode, err)) != nullptr) opened = *chosen;
 		}
 	}
-	if (!f && reading && !menuShell && rel.compare(0, 12, "currentlang/") == 0) {
+	if (!f && reading && !menuShell && !t_gameOwn && rel.compare(0, 12, "currentlang/") == 0) {
 		const std::string alt = LangLooseFile(rel);
 		if (!alt.empty() && (f = g_origOpen(alt.c_str(), mode, err)) != nullptr) opened = alt;
 	}
@@ -1248,6 +1250,17 @@ bool VfsReadPatched(const std::string &rel, std::string &out)
 {
 	std::vector<char> data;
 	if (!ReadGameFile(rel.c_str(), 1, data)) return false;
+	out.assign(data.begin(), data.end());
+	return true;
+}
+
+bool VfsReadGameOwn(const std::string &rel, std::string &out)
+{
+	std::vector<char> data;
+	t_gameOwn = true;
+	const bool ok = ReadGameFile(rel.c_str(), 1, data);
+	t_gameOwn = false;
+	if (!ok) return false;
 	out.assign(data.begin(), data.end());
 	return true;
 }

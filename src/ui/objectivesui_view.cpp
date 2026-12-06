@@ -25,8 +25,9 @@ constexpr int kGroupH = 30, kGroupGap = 12, kRowH = 54, kEmptyRowH = 40, kIconBo
 // A title too long for one line takes a second one, and what is under it moves down by kTitleLineH.
 constexpr int kTitleY = 98, kTitleH = 48, kTitleLineH = 28, kStatusY = 152, kStatusH = 30, kRuleY = 196, kTextTop = 212;
 constexpr int kLineH = 23, kGapLine = 10, kScrollW = 4, kMapButtonW = 176;
-const COLORREF kPlain = pal::body, kCurrentBg = pal::selected, kHotBg = pal::raised;
-const COLORREF kDoneText = pal::ok, kDoneDim = RGB(92, 112, 78), kDoneMark = pal::ok, kTagText = pal::onRed;
+const COLORREF &kPlain = pal::body, &kCurrentBg = pal::selected, &kHotBg = pal::raised;
+const COLORREF &kDoneText = pal::ok, &kDoneMark = pal::ok, &kTagText = pal::onRed;
+const COLORREF kDoneDim = RGB(92, 112, 78);
 
 std::wstring Upper(std::wstring w)
 {

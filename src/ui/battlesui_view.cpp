@@ -339,7 +339,7 @@ int PaintTitle(Painter &p, int x, int y, int w, const BattleTitle &t, int tab, c
 	return y;
 }
 
-const COLORREF kBodyText = pal::body;
+const COLORREF &kBodyText = pal::body;
 constexpr int kDiaryIndent = 18, kPagesH = 26;
 
 struct TextLine {

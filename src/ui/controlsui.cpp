@@ -28,7 +28,7 @@ using namespace ui;
 namespace {
 
 const int kW = 880, kH = 580;
-const COLORREF kSpecial = pal::text;
+const COLORREF &kSpecial = pal::text;
 const DWORD kUndoMs = 15000;
 
 // The sizes of the rows, the cells and the controls: the window's, and the larger ones of the full screen.

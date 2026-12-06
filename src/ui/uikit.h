@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <emmintrin.h>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "core/palette.h"
 #include "i18n/tr.h"
 #include "ui/ornaments.h"
 
@@ -100,25 +102,41 @@ inline std::wstring W(const std::string &s)
 	return w;
 }
 
-// The one place that defines the colours of the interface.
+// The one place that defines the colours of the interface. They are variables, not constants, so a theme (ui/theme.h) can change them without
+// touching the places that use them. Only the render thread writes them, at the start of a frame (theme::Apply); a colour another thread reads
+// at that moment is one frame old or new, never torn (an aligned 32-bit store).
 namespace pal {
-constexpr COLORREF bg = RGB(0x12, 0x11, 0x10), panel = RGB(0x18, 0x15, 0x13), raised = RGB(0x1c, 0x19, 0x17), selected = RGB(0x21, 0x1c, 0x1a),
-				   field = RGB(0x1f, 0x1b, 0x19), button = RGB(0x2a, 0x26, 0x24), buttonHover = RGB(0x38, 0x33, 0x2f),
-				   shadow = RGB(0x08, 0x08, 0x07);
-constexpr COLORREF hairline = RGB(0x2a, 0x27, 0x25), edge = RGB(0x33, 0x30, 0x2d), lineStrong = RGB(0x3a, 0x35, 0x32), edgeHot = RGB(0x5a, 0x55, 0x50);
-constexpr COLORREF text = RGB(0xf1, 0xee, 0xe8), body = RGB(0xd9, 0xd6, 0xcf), textDim = RGB(0xbd, 0xbb, 0xb4), caption = RGB(0x9e, 0x9b, 0x94),
-				   disabled = RGB(0x6f, 0x6b, 0x66), onRed = RGB(0xff, 0xff, 0xff), onLight = RGB(0x12, 0x11, 0x10);
-// red fills things; redText is the red that reads on dark backgrounds, the brand red fails contrast for small text.
-constexpr COLORREF red = RGB(0xc4, 0x16, 0x1c), redPressed = RGB(0x9c, 0x10, 0x16), redText = RGB(0xe3, 0x47, 0x4c);
-// A switch that is on but can't be changed (a guest of a room, a locked option): its red, darker.
-constexpr COLORREF redLocked = RGB(0x6e, 0x16, 0x1a);
-constexpr COLORREF ok = RGB(0x8c, 0xc8, 0x78), bad = redText, warn = RGB(0xe6, 0xbe, 0x5a);
-// The secondary buttons, tabs and segments: a dark block with no border, lighter under the mouse and when chosen.
-constexpr COLORREF well = RGB(0x22, 0x1e, 0x1b), wellHover = RGB(0x2e, 0x29, 0x25), wellOn = RGB(0x3a, 0x33, 0x2e);
+#define IMPERIVM_PAL_VAR(name, r, g, b) inline COLORREF name = RGB(r, g, b);
+IMPERIVM_PALETTE(IMPERIVM_PAL_VAR)
+#undef IMPERIVM_PAL_VAR
+
+// Every colour by name, with the value it has when no theme is chosen.
+struct Token {
+	const char *name;
+	COLORREF *value;
+	COLORREF fallback;
+};
+inline const std::vector<Token> &Tokens()
+{
+	static const std::vector<Token> list = {
+#define IMPERIVM_PAL_TOKEN(name, r, g, b) {#name, &name, RGB(r, g, b)},
+		IMPERIVM_PALETTE(IMPERIVM_PAL_TOKEN)
+#undef IMPERIVM_PAL_TOKEN
+	};
+	return list;
+}
+inline void ResetColors()
+{
+	for (const Token &t : Tokens()) *t.value = t.fallback;
+}
+
 // Every typeface of the interface; a different family only needs to change here. The brand's ship in
 // imperivm-resurrected\typefaces (LoadBrandFonts); the second of each pair is Windows' own, for when they are missing.
-// Archivo's static SemiBold is a family of its own for GDI ("Archivo SemiBold", regular weight).
-constexpr const wchar_t *kFontBody = L"Archivo", *kFontUi = L"Archivo", *kFontUiStrong = L"Archivo SemiBold", *kFontDisplay = L"League Gothic";
+// Archivo's static SemiBold is a family of its own for GDI ("Archivo SemiBold", regular weight). A theme may swap the first of each pair
+// (theme::Apply, the render thread, followed by FontsChanged()); the strings it points at are never freed.
+inline const wchar_t *kFontBody = L"Archivo", *kFontUi = L"Archivo", *kFontUiStrong = L"Archivo SemiBold", *kFontDisplay = L"League Gothic";
+// The weight kFontUiStrong is asked in: a family of its own (Archivo SemiBold) is regular; a theme that only gives a UI family has its strong text semibold.
+inline int kFontUiStrongWeight = FW_NORMAL;
 constexpr const wchar_t *kFontBodyFallback = L"Georgia", *kFontUiFallback = L"Segoe UI", *kFontDisplayFallback = L"Georgia";
 constexpr const wchar_t *kBrandFontFiles[] = {L"LeagueGothic.ttf", L"Archivo-Regular.ttf", L"Archivo-Medium.ttf", L"Archivo-SemiBold.ttf", L"Archivo-Bold.ttf"};
 }
@@ -898,6 +916,22 @@ struct Canvas {
 inline HFONT g_fonts[kFontCount] = {};
 inline float g_fontScale = 0;
 
+// The fonts made so far, kept for good (see EnsureFonts): the brand faces by (face, size in pixels) and the shared sets by scale.
+struct FontCaches {
+	std::mutex lock;
+	std::map<std::tuple<unsigned, int, int>, HFONT> brand;
+	std::map<std::pair<unsigned, int>, std::vector<HFONT>> sets;
+};
+inline FontCaches &GetFontCaches()
+{
+	static FontCaches caches;
+	return caches;
+}
+// Bumped by FontsChanged. The caches above are keyed by it, and a screen that keeps fonts of its own makes them again when this is not the number
+// it made them under.
+inline std::atomic<unsigned> g_fontGeneration{0};
+inline unsigned g_fontsMadeUnder = 0;
+
 // The brand's typefaces, for this process only (nothing is installed in Windows): true when all of them loaded.
 inline bool LoadBrandFonts()
 {
@@ -931,11 +965,11 @@ enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display };
 // never deleted: a frame's DC may still hold the last one, and only a change of resolution adds new ones.
 inline HFONT BrandFont(BrandFace face, int size, float s)
 {
-	static std::mutex lock;
-	static std::map<std::pair<int, int>, HFONT> cache;
+	FontCaches &caches = GetFontCaches();
+	std::map<std::tuple<unsigned, int, int>, HFONT> &cache = caches.brand;
 	const int px = std::max(1, static_cast<int>(size * s + 0.5f));
-	std::lock_guard<std::mutex> guard(lock);
-	const auto key = std::make_pair(static_cast<int>(face), px);
+	std::lock_guard<std::mutex> guard(caches.lock);
+	const auto key = std::make_tuple(g_fontGeneration.load(), static_cast<int>(face), px);
 	const auto it = cache.find(key);
 	if (it != cache.end()) return it->second;
 	const bool brand = LoadBrandFonts();
@@ -950,7 +984,7 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	case BrandFace::Ui: name = brand ? pal::kFontUi : pal::kFontUiFallback; break;
 	case BrandFace::UiStrong:
 		name = brand ? pal::kFontUiStrong : pal::kFontUiFallback;
-		weight = brand ? FW_NORMAL : FW_SEMIBOLD;
+		weight = brand ? pal::kFontUiStrongWeight : FW_SEMIBOLD;
 		break;
 	// League Gothic has one weight: asking it bold would make Windows smear a fake one.
 	case BrandFace::Display: name = brand ? pal::kFontDisplay : pal::kFontDisplayFallback; break;
@@ -963,9 +997,10 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 // font deleted while a canvas still has it selected is never freed, so swapping one set for another leaked a set each time.
 inline void EnsureFonts(float s)
 {
-	if (g_fonts[0] && g_fontScale == s) return;
-	static std::map<int, std::vector<HFONT>> sets;
-	std::vector<HFONT> &set = sets[static_cast<int>(s * 1000 + 0.5f)];
+	const unsigned generation = g_fontGeneration.load();
+	if (g_fonts[0] && g_fontScale == s && g_fontsMadeUnder == generation) return;
+	std::vector<HFONT> &set = GetFontCaches().sets[{generation, static_cast<int>(s * 1000 + 0.5f)}];
+	g_fontsMadeUnder = generation;
 	if (set.size() == kFontCount) {
 		std::copy(set.begin(), set.end(), g_fonts);
 		g_fontScale = s;
@@ -981,7 +1016,7 @@ inline void EnsureFonts(float s)
 		g_fonts[1] = make(15, FW_BOLD, pal::kFontBody);
 		g_fonts[2] = make(22, FW_NORMAL, pal::kFontDisplay);
 		g_fonts[3] = make(13, FW_NORMAL, pal::kFontUi);
-		g_fonts[4] = make(13, FW_NORMAL, pal::kFontUiStrong);
+		g_fonts[4] = make(13, pal::kFontUiStrongWeight, pal::kFontUiStrong);
 		g_fonts[5] = make(30, FW_NORMAL, pal::kFontDisplay);
 	}
 	else {
@@ -994,6 +1029,13 @@ inline void EnsureFonts(float s)
 	}
 	set.assign(g_fonts, g_fonts + kFontCount);
 	g_fontScale = s;
+}
+
+// The typefaces (pal::kFont*) changed: the fonts made from the old ones are not used again. They are not deleted, a DC may still have one
+// selected (a font a theme leaves behind is a few kilobytes). The render thread only, between two frames.
+inline void FontsChanged()
+{
+	g_fontGeneration++;
 }
 
 inline void Blend(uint32_t *buf, int w, int h, const Canvas &c, int ox, int oy, int alpha)

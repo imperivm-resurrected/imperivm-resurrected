@@ -11,6 +11,7 @@
 #include "mods/profilehash.h"
 
 #include "mods/mods_internal.h"
+#include "mods/themes.h"
 
 using namespace mods_impl;
 
@@ -106,6 +107,31 @@ ModProfile ModsMountedProfile()
 	ModProfile original;
 	original.name = kOriginal;
 	return original;
+}
+
+std::vector<ModsThemeEntry> ModsThemes()
+{
+	std::vector<ModsThemeEntry> out;
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_mount.known) return out;
+	for (const std::string &folder : g_mount.profile.mods) {
+		for (const ModInfo &m : g_mods) {
+			if (_stricmp(m.folder.c_str(), folder.c_str()) != 0) continue;
+			for (const ModTheme &t : m.themes) {
+				ModsThemeEntry e;
+				e.key = ThemeKey(m.id, t.id);
+				e.modId = m.id;
+				e.modName = m.name;
+				e.folder = m.folder;
+				e.theme = t;
+				e.dir = ModsDir() + "\\" + m.folder + "\\" + t.path;
+				std::replace(e.dir.begin(), e.dir.end(), '/', '\\');
+				out.push_back(e);
+			}
+			break;
+		}
+	}
+	return out;
 }
 
 bool ModsLoadsWithoutRestart(const std::string &folder)

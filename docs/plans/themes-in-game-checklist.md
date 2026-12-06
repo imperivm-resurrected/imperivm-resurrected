@@ -1,0 +1,72 @@
+# Themes (#96): what to try in the game
+
+The engine's screens are painted by the DLL with GDI and WIC, and nothing here could run them. What was **built and unit-tested** is listed in the pull request; this page is what a person has to **look at in the game**, and what a broken theme looks like. Nothing below has been done.
+
+## Set up
+
+1. Copy a package with a theme to `<game>\mods\`: `sdk/examples/theme-example` (gold on night blue, a logo, an isotype, a backdrop, all plain shapes), or the Caesar Mod of the `community-mods` pull request (`themes/caesar`).
+2. Open the **Additional content** manager, enable the package in your profile (a package that is installed but not in the active profile offers no theme).
+3. **Options > Game > Interface > Theme**. The row is only there when an active package has a theme. Pick one: the colours change under the open screen at once. **Cancel** puts back the theme you had; **Apply** or **OK** keeps it (`[Game] Theme=<package id>/<theme id>` in `imperivm-mod.ini`).
+4. Open `Logs\imperivm\imperivm-mod.log` and look for the lines tagged `ui` and `options` (below).
+
+## What to look at
+
+For each screen, first without a theme and then with one. Without a theme it has to be exactly as before this change (the defaults are pinned by `tests/test_palette.cpp`, but the painting is not).
+
+| Screen | What should be different with a theme | What would be wrong |
+|---|---|---|
+| **Main menu** | The theme's logo where the brand's logotype is (or the brand's, with the theme's name in the accent colour under the tagline when the theme has no logo); its isotype in the place of the brand's; the chevron and the badges in the accent. The list and the tagline do not move. The picture behind it is the theme's backdrop when the theme has one (`kThemeMenuBackdrop` is on), under a dark scrim over the list; a theme without a backdrop keeps the game's own picture. | A logo cut off or over the list; the list text unreadable; the menu region wider than before (only in the `kBeside` variant). |
+| **Options** | The palette and the backdrop. The *Theme* row is in the *Interface* card, after *Language*. | The row missing with an active package that has a theme. Text unreadable. |
+| **Additional content** | The palette. | A card in the old colours. |
+| **Rooms, lobby, skirmish room** | The palette, the backdrop under the cards, the team colours of the room are **not** changed. | Player colours changed. |
+| **League, ranked, tournaments** | The palette. The ranks and emblems are pictures: not changed. | |
+| **Saves, profile, credits, help (F1), battles and campaigns** | The palette and the backdrop. | |
+| **Conquest picker** | The palette around the map. The map itself and its tint are the conquest's. | The map tinted by the theme. |
+| **In-match windows** (Esc menu, diplomacy, objectives F8, chat, performance panel) | The palette only; they have no backdrop. The chat and the panel keep some fixed colours (below). | A window in the old colours that is not in the known gaps. |
+| **Fonts** (a theme with `fonts`) | The titles in the theme's display face, the text in its body face. | The default faces with a theme that names others (see the log lines). |
+
+Also try: picking a theme, **Cancel**; picking one, **OK**, restart, and the theme is there on the first screen; a profile without the package (the default look shows, the choice is kept: choose the first profile again and it comes back); two players with different themes in one room (nothing in the room, the lobby or the result should differ); a 4K or a small window (the logo and the backdrop scale with the screen).
+
+## The main menu with a mod enabled (found in the first run of #97)
+
+The main menu screen is always the game's, and a theme is the only way a mod shows itself on it. Files and patches of a package for it are ignored. **Caesar Mod 1.1.1** is the case to try, because its `MAINMENU.INI` and `MENUBACK.INI` patches bring back the old tips box, a credits line, a title and a marble picture.
+
+1. Caesar enabled in the profile, **Theme: Default** (clear `[Game] Theme=` in `imperivm-mod.ini`, or pick *Default* and **OK**), restart. The main menu has to be **exactly the same as with no mod**: the game's dark picture, the brand's isotype and logotype, the list in the grey and white text. **Nothing from Caesar**: no marble or bust, no Tips box (text, *Next*, *Help*), no gold *IMPERIVM* title, no yellow credits line, no *Caesar Mod 1.1.1* line bottom right. Compare it with a screenshot with the mod disabled.
+2. The log has, once for each patch, `content: main menu: the 2 patches of caesar-mod-civs to the game's main menu screen are skipped (menuini/mainmenu.ini, menuini/menuback.ini)...`, and no `patch: (caesar-mod-civs) menuini/mainmenu.ini applied` or `menuini/menuback.ini applied`. `(Imperivm Resurrected) menuini/mainmenu.ini applied` stays (the game's own *Imperivm League* and *Additional content* texts). If the game's dialog still shows a tips control the log says `main menu: the game's dialog showed the control 0x..., which the menu does not paint; hidden`: report it, it means something got through.
+3. Pick **Caesar** in **Options > Game > Interface > Theme**: the main menu shows what the theme defines: its backdrop (dimmed toward the list so the letters read), its logo or its name under the tagline, the palette. Pick **Default** again and it is the default look again. **Tinted logo (#102):** with Caesar's own `logo.png`/`isotype.png` taken out of the package (or a theme with only an `accent`), the isotype and the logotype on the main menu and the isotype on the full screens must be bronze, not red, with the bust and the white letters untouched; with the files back in, the theme's own show; with **Default**, the red logo is exactly as before. The Options screen has the bronze accents and the backdrop.
+4. The other menus still get the mod's patches as before: *Options*, *Load game*, the multiplayer pages and the rooms look as they did with the mod (Caesar's buttons and frames), and the buttons of the main menu all work (single player, multiplayer, load, additional content, quit).
+5. Contrast with Caesar's theme: on **Options** (and *Load game*, *Multiplayer*, *Additional content*), the title, the tabs (DISPLAY, SOUND...) and the caption line under it read over the light marble: they stand on a dark band at the top that fades out under the caption line. The disabled rows (*Palette*, *Colors*) stay dim on purpose. With the **default** look and the brand's dark backdrop the top of the screens is exactly as before (no band).
+6. `kThemeMenuBackdrop` is on: with Caesar picked, the list reads over the theme's backdrop (the scrim is solid over the menu's column and fades out about 160 px (1080p) to its right). Tell the maintainer if any letter is hard to read.
+
+## What a broken theme looks like
+
+The theme is never fatal: whatever is wrong is left as the default look, and the log says why. Lines of the channel `ui` unless said:
+
+- `theme <key> is not loaded (its package is not in the mounted profile, or has no such theme): the default look is used`: the saved choice has no package behind it right now. Not an error.
+- `theme: <key> (<name>)` and `theme: the default look`: a theme was applied, or taken off. `options` has `theme: <key>` when **Apply** or **OK** saved one.
+- `theme <key>: theme.json is empty, over 64 KB or not a JSON object; the colours stay the default`.
+- `theme <key>: theme.json: <what>`: an unknown key or colour name, or a colour that is not `#rrggbb` (that one is ignored, the rest applies).
+- `theme <key>: <file> is over 16 MB; the default is used`, `theme isotype/logo/backdrop is unreadable or over 4096 pixels; the brand's is used`: a picture that cannot be read. The brand's takes its place.
+- `theme <key>: the typeface file <file> is missing or is not a font; the default typefaces are used`.
+- In the content manager, a package's card lists `Theme "<id>" ignored: ...` for a bad `themes` entry (id, folder, overlap).
+
+A theme that **looks** broken but logs nothing is a design problem: colours that are valid and unreadable (`validate-mod.js` warns about contrast), or a family name that is not the font's own (it warns when the file does not declare it).
+
+## What is known not to follow a theme
+
+Everything here is **proven by reading the code** unless it says *predicted*.
+
+- **Colours written as `RGB(...)` outside the palette**: 149 lines at this commit (`grep "RGB(" src`, without the palette): 16 in `chatui_view.cpp`, 10 in `profileui_view.cpp`, 10 in `mpui_paint_ranked.cpp`, 9 in `modui_paint.cpp`, and so on. Of the literal ones, 26 are near-black surfaces (the chat's black outline, the skeleton shimmer in `fullscreen.cpp:282`, the performance panel's bands at `overlay_paint.cpp:28`). None was changed: a literal that equals no palette colour would change the default look if it became one, and "no theme = today's pixels" is a rule of this change. Each is a decision (which token does it belong to), not a mechanical fix.
+- **Typefaces other than the brand's**: `controlsui.cpp:834` and `modui_spectator.cpp:365` ask for Segoe UI by name; `zoomview.cpp:818` and `game/controls.cpp:1738` draw on the game's own picture with the face `render.cpp` picks (`kFontUi`, read each frame) but keep each font they make by size, so they keep the face they first made (*predicted*, not checked). They write on the game's picture, not on a screen of the DLL.
+- **Pictures drawn once with the colours of their time** (*predicted*, not checked): a screen that keeps a painted bitmap until something changes it may show the old colours until it repaints. The premultiplied league bitmaps are pictures, not themed. `game/controls.cpp:1710` keeps the key caps as images.
+- **A screen that keeps its own fonts** is made again when the theme's typefaces change (`g_fontGeneration`), for the ones of `uikit.h`, the chat, the main menu and the help links. Any other cache of fonts by scale only (none found by search) would keep the old face.
+- **Sizes**: a typeface with other proportions than Archivo or League Gothic can wrap or cut a label that fits today. Nothing measures this.
+
+## The two layout variants of the main menu
+
+Both are one constant in `src/ui/mainmenuui_view.cpp`, `kThemeLogo`:
+
+- `kReplace` (default): the theme's logo is fitted in the box of the brand's logotype, its isotype in the box of the brand's isotype. The list and the tagline do not move whatever the proportions of the pictures. The brand's name disappears from the menu while a theme with a logo is chosen.
+- `kBeside`: the brand's art stays, and the theme's logo (or isotype) stands to the right of the logotype, 360 wide. The menu's painted region grows by 416 units of the 1080p layout.
+
+And `kThemeMenuBackdrop` (on): the theme's backdrop replaces the game's own menu picture, with the scrim of `src/ui/scrim.h` over the menu's column (86 % of the page colour, fading out over 160 px of the 1080p layout to the right of it).

@@ -463,9 +463,14 @@ std::vector<Page> BuildPages(const Values &v)
 		palette.enabled = Check(v, kAllyColors);
 		Row colors = Colors(v, "Colors", {{kAllySelf, "You"}, {kAllyAllies, "Allies"}, {kAllyEnemies, "Enemies"}});
 		colors.enabled = Check(v, kAllyColors);
-		page.left.push_back({"Interface", {Combo(v, "Language", kLanguage, "", true), bars, heroes,
-			Toggle(v, "Ally and enemy colors", kAllyColors, "Each side in its own colour, only on your screen"), palette,
-			colors, chat}});
+		std::vector<Row> interfaceRows = {Combo(v, "Language", kLanguage, "", true), bars, heroes,
+			Toggle(v, "Ally and enemy colors", kAllyColors, "Each side in its own colour, only on your screen"), palette, colors, chat};
+		// Only when a package that is loaded has a theme: with none, the row would offer nothing.
+		const auto themes = v.items.find(kTheme);
+		if (themes != v.items.end() && themes->second.size() > 1) {
+			interfaceRows.insert(interfaceRows.begin() + 1, Combo(v, "Theme", kTheme, "The colours, logo and backdrop a content pack gives the menus, only on your screen"));
+		}
+		page.left.push_back({"Interface", interfaceRows});
 		const bool autosave = Check(v, kAutosave);
 		page.right.push_back({"Autosave", {Toggle(v, "Autosave", kAutosave), Combo(v, "Every", kAutosaveEvery, "", false, autosave), Combo(v, "Copies", kAutosaveCopies, "", false, autosave),
 			Toggle(v, "Save when leaving the game", kSaveOnExit)}});
