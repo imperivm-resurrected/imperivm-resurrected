@@ -54,6 +54,7 @@ Pictures are read by the game's own picture loader: PNG or JPEG, **up to 4096 pi
 ```
 
 - `accent`: one colour. It sets `red` as given, `redPressed` 20 % darker, `redLocked` 45 % darker and `redText` 30 % toward white (the red that reads on the dark panels). It never touches the state colours `ok`, `bad` and `warn`.
+- The brand's logo follows the accent. The brand's isotype and logotype are red; with an `accent` (or a `red` in `colors`) that is not the brand red `#c4161c`, the game moves the red of both pictures to the accent's hue at load time, keeping their lightness and texture, and leaves the marble bust and the white lettering as they are. A theme with only an accent needs no logo of its own. To opt out, ship your own `logo.png` and `isotype.png`: a picture the theme ships is shown as it is and never tinted. A grey accent turns the red grey. Cold accents (blue, purple) come out dark, so look at them before you publish.
 - `colors`: colours by name, each `"#rrggbb"`. They win over the accent. A name the game does not have is ignored, and the validator warns.
 - `fonts`: `body`, `ui`, `uiStrong` and `display`, each `{ "family": "...", "file": "..." }`. `family` is the name Windows knows the typeface by (up to 31 characters); `file` (optional, a `.ttf` or `.otf` inside the theme's folder) is loaded for the game only, nothing is installed. If one file does not load, the theme keeps the game's typefaces. With only a `ui` family, the bold small text uses it semibold.
 
@@ -69,7 +70,7 @@ Small text needs a **4.5:1 contrast** over the surface it is on. The validator w
 
 ## What it looks like in the game
 
-- **Main menu**: the theme's logo and isotype in the place of the brand's, its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With no theme chosen the menu is the default look, with any mod enabled.
+- **Main menu**: the theme's logo and isotype in the place of the brand's (the brand's own, in the accent's hue, where the theme ships none), its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With no theme chosen the menu is the default look, with any mod enabled.
 - **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, 86 % of the page colour at full strength, fading out below the caption line; the brand's own dark backdrop gets none.
 - **Windows in a match**: the palette only.
 - Not themed: the game's own pictures (the match, the command bar, the help pictures), the league's ranks and emblems, the colours of players, and the few colours painted in a fixed value (some chat colours, the green and red of results). A few screens use fixed RGB values for details; those stay as they are.
