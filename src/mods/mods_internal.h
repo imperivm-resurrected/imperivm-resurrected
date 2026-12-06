@@ -13,6 +13,7 @@
 #include "core/sha256.h"
 #include "core/versioncmp.h"
 #include "mods/modclash.h"
+#include "mods/modpaths.h"
 #include "mods/modrules.h"
 #include "mods/rulesets.h"
 #include "mods/rootrules.h"
@@ -41,7 +42,9 @@ extern std::mutex g_lock;
 extern std::vector<ModInfo> g_mods;
 void ModsNoteScan(std::vector<ModInfo> &mods);
 void ModsBumpSerial();
-extern std::string g_language;
+// The game's language in lower case, safe from any thread.
+void SetLanguage(const std::string &lowered);
+const std::string &LanguageRef();
 struct MountedState {
 	ModProfile profile;
 	ModRuleset choice;
@@ -78,11 +81,11 @@ inline std::string ModSignature(const ModInfo &m)
 	return m.version + "|" + std::to_string(m.fileCount) + "|" + std::to_string(m.totalBytes);
 }
 extern std::atomic<bool> g_hashing;
-std::string GameDir();
+using modpaths::GameDir;
 std::string ModsDir();
 std::string ProfilesDir();
 std::string IniPath();
-bool IsDir(const std::string &p);
+using modpaths::IsDir;
 struct ScanFile {
 	std::string rel;
 	uint64_t size = 0;

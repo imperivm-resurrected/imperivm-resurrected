@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/leaguemaps.h"
 #include "game/civs.h"
 #include "game/gamemodes.h"
 #include "game/mappreview.h"
@@ -20,17 +21,7 @@ using namespace mpui_impl;
 namespace mpui_impl {
 std::map<std::string, std::string> PublishedOptions(const State &st)
 {
-	std::map<std::string, std::string> pub;
-	const std::string &text = st.room.info.optionsText;
-	for (size_t a = 0; a < text.size();) {
-		size_t b = text.find('\n', a);
-		if (b == std::string::npos) b = text.size();
-		const std::string lineText = text.substr(a, b - a);
-		const size_t colon = lineText.find(": ");
-		if (colon != std::string::npos) pub[lineText.substr(0, colon)] = lineText.substr(colon + 2);
-		a = b + 1;
-	}
-	return pub;
+	return ParsePublishedOptions(st.room.info.optionsText);
 }
 
 std::string RoomOptionText(const State &st, int id, const char *published)
@@ -60,11 +51,27 @@ std::string RoomMapLabel(const State &st)
 	}
 	return MapTypeLabel(RoomOptionText(st, 0x1000, "Map type"));
 }
+
+std::string RoomRandomMapType(const State &st)
+{
+	const GameRoomSnapshot &g = st.game;
+	if (g.host || !g.online) {
+		for (const GameRoomOption &o : g.options) {
+			if (o.id == 0x1000 && o.sel >= 0 && o.sel < static_cast<int>(o.keys.size()) && !o.keys[o.sel].empty()) return o.keys[o.sel];
+		}
+	}
+	const std::string text = RoomOptionText(st, 0x1000, "Map type");
+	if (text.empty()) return "";
+	for (const std::string &id : LeagueMapTypes()) {
+		if (LeagueMapTextMatches(text, id)) return id;
+	}
+	return "";
+}
 }
 
 namespace mpui_impl {
 namespace {
-const int kCellH = 28, kSectionH = 26, kHelpH = 38;
+const int kCellH = 40, kSectionH = 36, kHelpH = 56, kBoxH = 30;
 
 struct OptionGrid {
 	Painter &p;
@@ -98,13 +105,13 @@ struct OptionGrid {
 	void Section(const char *title)
 	{
 		EndRow();
-		y += 6;
-		if (Shown(kSectionH - 6)) {
+		y += 10;
+		if (Shown(kSectionH - 10)) {
 			p.Font(4);
-			p.Text(x, y, w, kSectionH - 8, title, pal::section, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			p.Fill(x, y + kSectionH - 9, w, 1, pal::lineDim);
+			p.TextCaps(x, y, w, kSectionH - 14, title, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
+			p.Fill(x, y + kSectionH - 13, w, 1, pal::hairline);
 		}
-		y += kSectionH - 6;
+		y += kSectionH - 10;
 	}
 	// Hover and the help line of a cell; returns whether the mouse is on it.
 	bool Hover(const char *cellHelp)
@@ -112,7 +119,7 @@ struct OptionGrid {
 		const int cx = CellX();
 		const bool hov = Shown(kCellH) && p.Hover(cx - 4, y, colW + 8, kCellH, st.mouseX, st.mouseY) && p.Hover(x - 8, top, w + 16, bottom - top, st.mouseX, st.mouseY);
 		if (hov) {
-			p.Fill(cx - 4, y + 1, colW + 8, kCellH - 2, RGB(38, 30, 20));
+			p.Fill(cx - 4, y + 1, colW + 8, kCellH - 2, pal::selected);
 			if (cellHelp && *cellHelp) help = cellHelp;
 		}
 		return hov;
@@ -120,19 +127,35 @@ struct OptionGrid {
 	void Combo(const char *label, const std::string &value, bool special, bool enabled, int kind, int index, const char *cellHelp, int maxBox = 178)
 	{
 		Hover(cellHelp);
-		const int cx = CellX(), boxW = std::min(maxBox, colW / 2 + 24), boxX = cx + colW - boxW, cy = y + (kCellH - 24) / 2;
+		const int cx = CellX(), boxW = std::min(maxBox, colW / 2 + 24), boxX = cx + colW - boxW, cy = y + (kCellH - kBoxH) / 2;
 		p.Font(3);
-		p.Text(cx, y, boxX - cx - 8, kCellH, label, kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(cx, y, boxX - cx - 8, kCellH, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (Shown(kCellH)) {
 			if (enabled) {
-				mpui_impl::Combo(p, st, boxX, cy, boxW, 24, value, kind, index, true);
-				if (special) p.Fill(boxX + 1, cy + 22, boxW - 26, 1, kSpecial);
+				mpui_impl::Combo(p, st, boxX, cy, boxW, kBoxH, value, kind, index, true);
+				if (special) p.Fill(boxX + 1, cy + kBoxH - 2, boxW - 26, 1, kSpecial);
 			}
 			else {
-				p.Frame(boxX, cy, boxW, 24, pal::lineDim);
-				p.Font(special ? 4 : 0);
-				p.Text(boxX + 8, cy, boxW - 14, 24, value, special ? kSpecial : kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+				p.Frame(boxX, cy, boxW, kBoxH, pal::hairline);
+				p.Font(special ? 1 : 0);
+				p.Text(boxX + 8, cy, boxW - 14, kBoxH, value, special ? kSpecial : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			}
+		}
+		Next();
+	}
+	// A slider of 1 to 100, shown as `percent`; its drag is mpui_input's.
+	void Slider(const char *label, int value, int percent, bool special, bool enabled, int action, const char *cellHelp)
+	{
+		Hover(cellHelp);
+		const int cx = CellX(), boxW = std::min(240, colW / 2 + 24), boxX = cx + colW - boxW, valueW = 58, sw = boxW - valueW;
+		p.Font(3);
+		p.Text(cx, y, boxX - cx - 8, kCellH, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		if (Shown(kCellH)) {
+			const bool hot = enabled && (st.speedDrag || p.Hover(boxX - kSpeedSliderPad, y, sw + 2 * kSpeedSliderPad, kCellH, st.mouseX, st.mouseY));
+			PaintSlider(p, boxX, y + kCellH / 2 - 10, sw, 20, (value - 1) / 99.0f, enabled, hot);
+			p.Font(special ? 1 : 0);
+			p.Text(boxX + sw + 6, y, valueW - 6, kCellH, std::to_string(percent) + " %", enabled ? pal::text : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			if (enabled) p.AddHit(boxX - kSpeedSliderPad, y + 4, sw + 2 * kSpeedSliderPad, kCellH - 8, action, 0);
 		}
 		Next();
 	}
@@ -151,7 +174,7 @@ struct OptionGrid {
 		const bool hov = Hover(cellHelp) && enabled;
 		const int cx = CellX(), tx = cx + colW - kBigToggleW, ty = y + (kCellH - kBigToggleH) / 2;
 		p.Font(3);
-		p.Text(cx, y, tx - cx - 8, kCellH, label, on ? kText : kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(cx, y, tx - cx - 8, kCellH, label, on ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (Shown(kCellH)) {
 			PaintBigToggle(p, tx, ty, on, enabled, hov);
 			if (enabled) p.AddHit(cx - 4, y, colW + 8, kCellH, action, arg);
@@ -162,8 +185,8 @@ struct OptionGrid {
 
 std::string SpectatorChoice(const State &st)
 {
-	static const char *const kSpecNames[] = {"No spectators", "With a 30 s delay", "With a 60 s delay", "With a 120 s delay", "Live"};
-	if (st.game.host) return kSpecNames[std::max(0, std::min(4, st.createSpec))];
+	static const char *const kSpecNames[] = {"No spectators", "With a 30 s delay", "With a 60 s delay", "With a 120 s delay", "Live", "With a 300 s delay"};
+	if (st.game.host) return kSpecNames[std::max(0, std::min(5, st.createSpec))];
 	return SpectatorText(st.room.info.specLobby != 0, st.room.info.specDelay);
 }
 
@@ -171,60 +194,70 @@ void PaintRoomName(Painter &p, const State &st, int x, int y, int w)
 {
 	const GameRoomSnapshot &g = st.game;
 	p.Font(4);
-	p.Text(x, y, 130, 28, "Room name", pal::section, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-	const int fx = x + 136, fw = std::min(460, w - 136);
-	if (g.host) {
+	p.TextCaps(x, y, 160, 38, "Room name", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
+	const int fx = x + 168, fw = std::min(560, w - 168);
+	if (g.host && !RankedRoomLocked(st)) {
 		const bool focused = st.focus == kRoomNameField;
-		PaintField(p, st, fx, y, fw, 28, focused ? st.roomNameInput : st.room.info.name, "", focused, kFieldRoomName);
+		PaintField(p, st, fx, y, fw, 38, focused ? st.roomNameInput : st.room.info.name, "", focused, kFieldRoomName);
 		if (focused) {
 			p.Font(3);
-			p.Text(fx + fw + 12, y, x + w - fx - fw - 12, 28, "Press Enter to rename the room", kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			p.Text(fx + fw + 16, y, x + w - fx - fw - 16, 38, "Press Enter to rename the room", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
 	}
 	else {
 		p.Font(0);
-		p.Text(fx, y, fw, 28, st.room.info.name, kText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(fx, y, fw, 38, st.room.info.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 }
 
 void PaintMapCard(Painter &p, const State &st, int x, int y, int w, int h)
 {
 	const GameRoomSnapshot &g = st.game;
-	PaintCard(p, x, y, w, h);
-	const int pad = 12, size = w - 2 * pad;
-	PaintMapThumb(p, st, x + pad, y + pad, size, true);
-	int ty = y + pad + size + 10;
-	const int tx = x + pad, tw = size;
+	PaintGlassCard(p, x, y, w, h);
+	const int pad = 20, size = std::min(w - 2 * pad, h / 2);
+	PaintMapThumb(p, st, x + (w - size) / 2, y + pad, size, true);
+	int ty = y + pad + size + 16;
+	const int tx = x + pad, tw = w - 2 * pad;
 	p.Font(1);
 	const std::string map = RoomMapLabel(st);
-	p.Text(tx, ty, tw, 22, map.empty() ? std::string("—") : map, kGold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	ty += 26;
+	p.Text(tx, ty, tw, 26, map.empty() ? std::string("—") : map, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	ty += 34;
 	p.Font(3);
 	auto line = [&](const std::string &label, const std::string &value, COLORREF color) {
-		if (ty + 18 > y + h - 8) return;
-		p.Text(tx, ty, tw, 18, label, kDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		p.Text(tx, ty, tw, 18, value.empty() ? std::string("—") : value, color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Fill(tx, ty + 18, tw, 1, RGB(42, 33, 22));
-		ty += 20;
+		if (ty + 26 > y + h - pad) return;
+		p.Text(tx, ty, tw, 26, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		p.Text(tx, ty, tw, 26, value.empty() ? std::string("—") : value, color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Fill(tx, ty + 26, tw, 1, pal::hairline);
+		ty += 30;
 	};
 	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() ? nullptr : MapPreviewGet(g.scenario);
 	if (d && !d->failed) {
-		if (d->humans > 0) line(Tr("Players"), std::to_string(d->humans), kText);
-		if (d->info.units > 0) line(Tr("Size"), Tr(MapSizeName(d->info.units)), kText);
-		if (d->origin.kind == kMapMod) line(Tr("From: "), d->origin.modName, kGold);
+		if (d->humans > 0) line(Tr("Players"), std::to_string(d->humans), pal::text);
+		if (d->info.units > 0) line(Tr("Size"), Tr(MapSizeName(d->info.units)), pal::text);
+		if (d->origin.kind == kMapMod) line(Tr("From: "), d->origin.modName, pal::redText);
 	}
 	else {
-		line(Tr("Size"), RoomOptionText(st, 0x01000008, "Map size"), kText);
+		line(Tr("Size"), RoomOptionText(st, 0x01000008, "Map size"), pal::text);
 	}
 	int positions = 0;
 	for (const GameRoomSlot &s : g.slots) positions += s.exists ? 1 : 0;
-	if (positions < 8) line(Tr("Positions"), std::to_string(positions), kText);
-	COLORREF color = kDim;
+	if (positions < 8) line(Tr("Positions"), std::to_string(positions), pal::text);
+	COLORREF color = pal::textDim;
 	const std::string notice = RoomNotice(st, color);
-	if (!notice.empty() && ty + 20 < y + h - 8) {
-		ty += 6;
-		p.Clip(tx, ty, tw, y + h - 8 - ty);
-		p.TextWrapped(tx, ty, tw, y + h - 8 - ty, notice, color);
+	// Each seat of the scenario as the map chooser shows it, in the colour of its marker and with whoever sits in it. The room's
+	// notice (a save being received, a map that failed) keeps two lines under it.
+	const int seatsBottom = y + h - pad - (notice.empty() ? 0 : 50);
+	if (d && !d->failed && !d->info.players.empty() && ty + 28 < seatsBottom) {
+		auto seated = [&g](const MapPlayer &pl) { return pl.human && pl.slot >= 0 && pl.slot < 8 && g.slots[pl.slot].used; };
+		ty = PaintScenarioPlayers(p, *d, tx, ty + 6, tw, seatsBottom, 1,
+				 [&](const MapPlayer &pl) { return seated(pl) ? PlayerColor(g, g.slots[pl.slot].color) : RGB((pl.color >> 16) & 255, (pl.color >> 8) & 255, pl.color & 255); },
+				 [&](const MapPlayer &pl) { return seated(pl) ? g.slots[pl.slot].name : std::string(); }) +
+			4;
+	}
+	if (!notice.empty() && ty + 24 < y + h - pad) {
+		ty += 8;
+		p.Clip(tx, ty, tw, y + h - pad - ty);
+		p.TextWrapped(tx, ty, tw, y + h - pad - ty, notice, color);
 		p.Unclip();
 	}
 }
@@ -235,11 +268,11 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 	const GameRoomSnapshot &g = st.game;
 	const bool load = g.online && (g.host ? !st.hostSave.name.empty() : !st.room.info.saveName.empty());
 	const bool host = g.host;
-	const bool canEdit = host && !(g.online && LocalReady(g));
+	const bool canEdit = host && !(g.online && LocalReady(g)) && !RankedRoomLocked(st);
 	const std::string saveName = g.host ? st.hostSave.name : st.room.info.saveName;
-	PaintCard(p, x, y, w, h);
-	const int listTop = y + 4, listBottom = y + h - kHelpH, listH = listBottom - listTop;
-	const int gx = x + 16, gw = w - 32 - 10;
+	PaintGlassCard(p, x, y, w, h);
+	const int listTop = y + 8, listBottom = y + h - kHelpH, listH = listBottom - listTop;
+	const int gx = x + 28, gw = w - 56 - 10;
 	int scroll;
 	{
 		std::lock_guard<std::mutex> lock(g_chat.mx);
@@ -250,7 +283,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 	p.Clip(x + 1, listTop, w - 2, listH);
 	if (!host && g.online && st.room.info.optionsText.empty()) {
 		p.Font(3);
-		p.TextWrapped(gx, grid.y + 12, gw, 60, "The host is choosing the map and options.", kDim);
+		p.TextWrapped(gx, grid.y + 16, gw, 60, "The host is choosing the map and options.", pal::textDim);
 		grid.y += 72;
 	}
 	else {
@@ -322,7 +355,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 				return gameValue(id, key, index, enabled);
 			});
 			grid.Combo("Preset", preset >= 0 ? kPresets[preset].name : "Custom setup", preset != 0, canEdit, kDropPreset, 0,
-				"Classic: like the original game. Competitive: 5000 gold, normal population, no bonuses, unexplored map with fog and diplomacy locked. Various: 10000 gold, high population, with bonuses, explored map and no fog.");
+				"Classic: like the original game. Competitive: 5000 gold, normal population, no bonuses, unexplored map with fog and diplomacy locked. Various: 10000 gold, high population, with bonuses, explored map and no fog. Competitive and Various also turn on shared control.");
 		}
 		comboRow(0x1000, "Map type", "Map type");
 		comboRow(0x01000008, "Size", "Map size");
@@ -352,20 +385,35 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		comboRow(0x1003, "Limit", "Limit");
 		comboRow(0x1004, "Population", "Population");
 		comboRow(0x1005, "Starting gold", "Starting gold");
+		{
+			const bool held = st.speedDrag || (st.speedHeld && GetTickCount() - st.speedHeld < 1500);
+			const int pace = held ? SpeedPace(st.speedTry) : g.gameSpeed >= kRoomSpeedMin ? g.gameSpeed : g.normalSpeed;
+			const int percent = SpeedPercent(pace);
+			grid.Slider("Game speed", held ? st.speedTry : SpeedSlider(pace), percent, percent != SpeedPercent(g.normalSpeed), canEdit && !g.optionsLocked,
+				kGSpeedSlider,
+				"The speed the game starts at, for every player. During the game it is changed as always.");
+		}
 		if (g.online) {
 			grid.Combo("Spectators", SpectatorChoice(st), false, host && canEdit, kDropSpectators, 0,
 				host ? "Who can watch the game without playing, and with how much delay. It can be changed while the room is open."
 					 : "The host decides whether the game can be watched and with how much delay.");
 		}
 		grid.Section("RULES");
-		checkRow(0x1007, "Fog of war", "No fog", true, "Whatever your troops can't see stays hidden.");
+		checkRow(0x1007, "No fog of war", "No fog", false, "You see everything on the map, also where your troops are not.");
 		checkRow(0x1008, "Explored map", "Map pre-explored", false, "The terrain of the whole map is visible from the start.");
 		checkRow(0x100a, "Shared control", "Shared control", false, "Allies can give orders to each other's troops.");
 		checkRow(0x10a7, "Bonuses", "Disable bonuses", true, "At the start, each player picks a boost: gold or a level 12 hero.");
 		if (!load) ruleRow(kRuleBlindPick, "Hide civilizations", false, "In the room nobody sees the others' civilization, only their own.");
 		ruleRow(kRuleFreeAttach, "Free unit attachment", true, "Troops of another civilization can be placed under a hero's command (as in Alternative mode).");
-		ruleRow(kRuleLockDiplomacy, "Lock diplomacy", true, "Alliances can't be changed during the game.");
-		ruleRow(kRuleCheats, "Allow cheats", true, "Players can type /gold, /food or /map in the game chat.");
+		ruleRow(kRuleLockDiplomacy, "Lock diplomacy", true, "The ceasefire can't be changed during the game.");
+		ruleRow(kRuleCheats, "Allow cheats", true, "Players can open the cheats panel during the game.");
+		// Stored the other way round, so that rooms and saves of older builds allow them.
+		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers),
+			"Each player may see on the big map when the mushrooms, healing water and ruins they have seen have their item again.");
+		if (!load && (!g.online || st.room.id)) {
+			grid.Toggle("Team colors", TeamColorsOn(st, g), canEdit, kGTeamColors, 0,
+				"Each team gets a family of colors: team 1 reds, team 2 blues, team 3 greens and team 4 yellows. While it is on, the colors follow the teams.");
+		}
 		{
 			const std::vector<ModOption> &mods = ModOptions();
 			for (size_t oi = 0; oi < mods.size(); oi++) {
@@ -400,7 +448,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 			}
 			std::vector<ListLine> lines;
 			for (const CivSet &s : civKnown) {
-				if (CivSetsAllow(sets, s.id)) lines.push_back({"\xE2\x80\xA2  " + s.name, kText, false});
+				if (CivSetsAllow(sets, s.id)) lines.push_back({"\xE2\x80\xA2  " + s.name, pal::text, false});
 			}
 			if (lines.empty()) return;
 			grid.Section("CIVILIZATIONS");
@@ -408,7 +456,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		};
 		if (g.online && st.room.id) {
 			grid.Section("CONTENT");
-			grid.y = PaintLinesInline(p, OnlineLobbyLines(st, st.room.info, false), gx, grid.y, gw, 20) + 4;
+			grid.y = PaintLinesInline(p, OnlineLobbyLines(st, st.room.info, false), gx, grid.y, gw, 26) + 4;
 		}
 		civSection();
 		grid.EndRow();
@@ -425,28 +473,37 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		ListState view = st.opt;
 		view.scroll = std::min(scroll, maxScroll);
 		ListGeom geom;
-		ScrollbarPaint(p, x + w - 11, listTop, listH, contentH, listH, view, geom, mx, my);
+		ScrollbarPaint(p, x + w - 14, listTop, listH, contentH, listH, view, geom, mx, my);
 		g_optGeomOut = geom;
 	}
-	p.Fill(x + 12, listBottom, w - 24, 1, pal::lineDim);
+	p.Fill(x + 20, listBottom, w - 40, 1, pal::hairline);
+	int helpW = w - 56;
+	if (host && !load && !RankedRoomLocked(st) && !g.optionsLocked) {
+		const int bh = 32, by = listBottom + (kHelpH - bh) / 2;
+		const int saveW = p.ButtonWidth("Save setup", 120, 1), loadW = p.ButtonWidth("Load setup", 120, 1);
+		const int saveX = x + w - 28 - saveW, loadX = saveX - 10 - loadW;
+		p.Button(loadX, by, loadW, bh, "Load setup", kSetupOpenLoad, 0, mx, my, canEdit && !st.setups.empty());
+		p.Button(saveX, by, saveW, bh, "Save setup", kSetupOpenSave, 0, mx, my);
+		helpW = loadX - 16 - (x + 28);
+	}
 	p.Font(3);
 	const std::string help = grid.help ? std::string(grid.help) : !host && g.online ? std::string("Only the host can change the options.") : std::string();
-	p.Clip(x + 12, listBottom + 2, w - 24, kHelpH - 4);
-	p.TextWrapped(x + 16, listBottom + 4, w - 32, kHelpH - 6, help, kDim);
+	p.Clip(x + 20, listBottom + 2, helpW + 8, kHelpH - 4);
+	p.TextWrapped(x + 28, listBottom + 8, helpW, kHelpH - 10, help, pal::textDim);
 	p.Unclip();
 }
 }
 
-void PaintGameTab(Painter &p, const State &st, int top)
+void PaintGameTab(Painter &p, const State &st, int x, int y, int w, int h)
 {
 	const GameRoomSnapshot &g = st.game;
-	int y = top;
+	const int bottom = y + h, gap = 24;
 	if (g.online && st.room.id) {
-		PaintRoomName(p, st, 24, y + 2, kW - 48);
-		y += 38;
+		PaintRoomName(p, st, x, y, w);
+		y += 38 + 20;
 	}
-	const int bottom = kH - 16, mapW = 300;
-	PaintMapCard(p, st, 16, y, mapW, bottom - y);
-	PaintOptionsCard(p, st, 16 + mapW + 12, y, kW - 32 - mapW - 12, bottom - y);
+	const int mapW = std::max(300, std::min(440, w / 4));
+	PaintMapCard(p, st, x, y, mapW, bottom - y);
+	PaintOptionsCard(p, st, x + mapW + gap, y, w - mapW - gap, bottom - y);
 }
 }

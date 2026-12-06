@@ -107,7 +107,7 @@ std::string OwnHashKey()
 
 bool IsBanned(uint64 lobby, uint64 id)
 {
-	return id && Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos;
+	return lobby && id && (Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos || VoteRemoved(lobby, id));
 }
 
 bool StaleLobby(uint64 id)
@@ -151,6 +151,17 @@ OnlineLobby ReadLobby(uint64 id)
 	l.cams = Data(id, "cams");
 	l.optionsText = Data(id, "opts");
 	l.rules = static_cast<unsigned>(strtoul(Data(id, "rules").c_str(), nullptr, 16));
+	l.teamColors = Data(id, "tcol") == "1";
+	{
+		const std::string colors = Data(id, "pcolors");
+		for (size_t p = 0; !colors.empty() && p <= colors.size() && l.customColors.size() < 8;) {
+			const size_t q = colors.find(',', p);
+			const std::string one = colors.substr(p, q == std::string::npos ? std::string::npos : q - p);
+			l.customColors.push_back(one.empty() ? 0 : static_cast<uint32_t>(strtoul(one.c_str(), nullptr, 16)) & 0xffffff);
+			if (q == std::string::npos) break;
+			p = q + 1;
+		}
+	}
 	l.civSets = Data(id, "civsets");
 	{
 		const std::string colors = Data(id, "savecolors");
@@ -192,10 +203,14 @@ OnlineLobby ReadLobby(uint64 id)
 	l.modsRequiredOnly = Data(id, "modsv") == "2";
 	l.version = Data(id, "irver");
 	l.rulesLevel = Data(id, "irlvl");
+	l.build = Data(id, "irbuild");
 	l.spectate = Data(id, "spec") == "1";
 	l.specLobby = _strtoui64(Data(id, "sl").c_str(), nullptr, 10);
 	l.specDelay = atoi(Data(id, l.spectate ? "delay" : "sd").c_str());
 	l.started = _atoi64(Data(id, "t0").c_str());
+	l.startedMs = _atoi64(Data(id, "t0ms").c_str());
+	l.leagueTag = Data(id, "irm");
+	l.dropAi = Data(id, "drop") == "ai";
 	l.players = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, id);
 	l.maxPlayers = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(g_steam.mm, id);
 	{

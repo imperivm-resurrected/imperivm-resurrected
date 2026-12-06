@@ -23,6 +23,9 @@ RoomContent CompareRoomContent(const RoomContentFacts &facts);
 std::string RoomHashKey(const std::string &gameplayHash);
 bool RoomHashMatches(const std::string &gameplayHash, const std::string &hostHashKey);
 bool RoomContentDiffers(RoomContent content);
+// Whether a player may go into the room: only with both keys known and equal. A key not ready yet (empty) is never taken for the game
+// without mods: the two computers could be playing different content.
+bool RoomContentBlocksEntry(RoomContent content);
 
 // What a guest in an open room does about the room's key (see mpui_room.cpp RoomFollowRules): nothing while the keys are equal or one is not
 // known yet; try to switch its own rules to the room's when they differ; if that was not possible, wait (the host's mods line and key reach

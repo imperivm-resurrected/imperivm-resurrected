@@ -23,12 +23,17 @@ inline constexpr uintptr_t kScriptFnIsResearchedPlayer = 0x00433b70;
 inline constexpr uintptr_t kScriptFnIsResearching = 0x00434000;
 inline constexpr uintptr_t kScriptFnIsResearchingPlayer = 0x004343e0;
 inline constexpr uintptr_t kScriptFnSettlementCanResearch = 0x00434870;
+// SetGlobalBloodlust(bool) (cdecl script stack): sets g_globalBloodlust, the free penetration of every blow (stonehenge_bloodlust.vs).
+inline constexpr uintptr_t kScriptFnSetGlobalBloodlust = 0x004c6610;
 inline constexpr uintptr_t kScriptFnBuildingResearch = 0x004dfcd0;
 inline constexpr uintptr_t kRunPlayerVerifier = 0x004eaa40;
 inline constexpr uintptr_t kRunGroupVerifier = 0x004eac10;
+inline constexpr uintptr_t kScriptDruidFindUnitToHeal = 0x00513990;
+inline constexpr uintptr_t kScriptFnClearNotes = 0x00557fc0;
 inline constexpr uintptr_t kIsDerivedFrom = 0x0059a220;
 inline constexpr uintptr_t kIsKindOfName = 0x0059c020;
 inline constexpr uintptr_t kClassStartElement = 0x0059f540;
+inline constexpr uintptr_t kResolveMethods = 0x005a5fd0;
 inline constexpr uintptr_t kCreateObject = 0x005a66a0;
 inline constexpr uintptr_t kScriptGetRaceStrPref = 0x005a7d40;
 inline constexpr uintptr_t kScriptGetRaceStrPrefLow = 0x005a7e00;
@@ -42,6 +47,8 @@ inline constexpr uintptr_t kScriptCommandDefQueueRead = 0x005ae717;
 inline constexpr uintptr_t kScriptCommandDefNone = 0x005ae74a;
 inline constexpr uintptr_t kScriptFnObjExecCmd = 0x005b5470;
 inline constexpr uintptr_t kScriptFnUnitHasFreedom = 0x005d7d30;
+// Unit::AddBonus (cdecl script stack): reads 4 of its 5 arguments and gives the 4th (maxhealth) to maxstamina too; Unit::RemoveBonus (005e07f0) reads all 5.
+inline constexpr uintptr_t kScriptFnUnitAddBonus = 0x005e0ce0;
 inline constexpr uintptr_t kReportError = 0x0068f3b0;
 inline constexpr uintptr_t kAllocScriptString = 0x00695e10;
 inline constexpr uintptr_t kScriptStringRelease = 0x00695e70;

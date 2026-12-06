@@ -14,6 +14,7 @@
 #include "net/patrons.h"
 
 #include "net/steamnet_internal.h"
+#include "net/steamnet_vote.h"
 #include "core/uiport.h"
 
 using namespace steamnet_impl;
@@ -34,7 +35,7 @@ SteamFns S;
 SteamHandles g_steam;
 
 std::mutex g_lock;
-bool g_ready = false;
+std::atomic<bool> g_ready{false};
 std::string g_status = "Starting Steam...";
 std::string g_myName;
 PendingJoinState g_pendingJoin;
@@ -167,13 +168,8 @@ SpectatorLobbyState g_spectate;
 }
 
 namespace steamnet_impl {
-namespace {
-int g_specType = k_ELobbyTypePublic;
-}
-}
-
-namespace steamnet_impl {
-long long g_startedAt = 0;
+std::atomic<long long> g_startedAt{0};
+std::atomic<long long> g_startedAtMs{0};
 
 OnlineCreateSettings g_creating;
 }
@@ -185,7 +181,8 @@ void ReceiveVnet()
 	SteamNetworkingMessage_t *in[64];
 	const int n = S.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_steam.msgs, kVnetChannel, in, 64);
 	for (int i = 0; i < n; i++) {
-		VnetDeliver(in[i]->m_identityPeer.GetSteamID64(), in[i]->m_pData, in[i]->m_cbSize);
+		const uint64 peer = in[i]->m_identityPeer.GetSteamID64();
+		if (!VoteRemoved(g_lobby, peer)) VnetDeliver(peer, in[i]->m_pData, in[i]->m_cbSize);
 		in[i]->Release();
 	}
 }
@@ -211,6 +208,11 @@ bool LoadSteam()
 	}
 	STEAM_FUNCS(RESOLVE)
 #undef RESOLVE
+#define RESOLVE_OPTIONAL(name)                                                                \
+	S.name = reinterpret_cast<decltype(S.name)>(GetProcAddress(h, #name));                    \
+	if (!S.name) LogI("steam", "%s is missing in steam_api.dll; doing without it", #name);
+	STEAM_OPTIONAL_FUNCS(RESOLVE_OPTIONAL)
+#undef RESOLVE_OPTIONAL
 	if (!ok) {
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_status = "steam_api.dll is from another version";
@@ -276,6 +278,7 @@ void SteamTick()
 	if (g_lobby && now - g_lastRoomUpdate > 1000) {
 		g_lastRoomUpdate = now;
 		TakeOverHostData();
+		StepHostTransfer();
 		RefreshOwnKey();
 		AssignNumbers();
 		PublishPlayerList();
@@ -284,21 +287,34 @@ void SteamTick()
 		CheckRoomScenario();
 		CheckRoomSave();
 	}
+	SteamVoteTick();
 	static DWORD lastBeat = 0;
 	static uint64 beatLobby = 0;
-	if (g_lobby && (now - lastBeat > 30000 || beatLobby != g_lobby) && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+	if (g_lobby && (now - lastBeat > 30000 || beatLobby != g_lobby) && OwnLobby()) {
 		lastBeat = now;
 		beatLobby = g_lobby;
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "alive", std::to_string(static_cast<long long>(time(nullptr))).c_str());
+	}
+	static DWORD lastPresence = 0;
+	if (now - lastPresence > 2000) {
+		lastPresence = now;
+		RefreshRankedPresence();
 	}
 	static DWORD lastStats = 0;
 	if (now - lastStats > 60000) {
 		lastStats = now;
 		VnetLogStats();
 	}
-	static DWORD lastWake = 0;
+	static DWORD lastWake = 0, lastLeagueWake = 0;
 	if (now - lastWake > 250 && (RejoinWantsWake() || SpectatorWantsWake())) {
 		lastWake = now;
+		UiWakeGameThread();
+	}
+	// The game draws no frames while its window is in the background, and the league's tick runs from them: without this a player
+	// who alt-tabs while searching is dropped from the queue, and a duo's partner never hears of the match the leader found.
+	// Once a second, whatever the league holds: its tick is cheap, and this thread takes none of the league's locks.
+	else if (now - lastLeagueWake > 1000) {
+		lastLeagueWake = now;
 		UiWakeGameThread();
 	}
 	VnetPump(1);

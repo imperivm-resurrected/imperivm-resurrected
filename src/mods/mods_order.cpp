@@ -57,7 +57,7 @@ const ModInfo *FindIn(const std::vector<ModInfo> &all, const std::string &folder
 	return nullptr;
 }
 
-std::vector<std::string> OrderOf(const std::vector<std::string> &folders, const std::vector<ModInfo> &all)
+std::vector<OrderItem> ItemsOf(const std::vector<std::string> &folders, const std::vector<ModInfo> &all)
 {
 	std::vector<OrderItem> items;
 	for (const std::string &folder : folders) {
@@ -66,13 +66,21 @@ std::vector<std::string> OrderOf(const std::vector<std::string> &folders, const 
 		if (const ModInfo *m = FindIn(all, folder)) {
 			item.id = m->id;
 			item.kind = m->kind;
-			for (const ModDependency &d : m->requires) item.above.push_back(d.id);
+			for (const ModDependency &d : m->requires) item.needs.push_back(d.id);
+			item.above = item.needs;
 			item.above.insert(item.above.end(), m->loadAfter.begin(), m->loadAfter.end());
 			item.below = m->loadBefore;
+			item.author = m->loadAfter;
+			item.author.insert(item.author.end(), m->loadBefore.begin(), m->loadBefore.end());
 		}
 		items.push_back(item);
 	}
-	return CanonicalOrder(items);
+	return items;
+}
+
+std::vector<std::string> OrderOf(const std::vector<std::string> &folders, const std::vector<ModInfo> &all)
+{
+	return CanonicalOrder(ItemsOf(folders, all));
 }
 
 // The ruleset a profile mounts counts as part of its package: what it shares with other packs is a clash, what it shares with its own root is not.
@@ -154,13 +162,15 @@ ClashReport ClashesOf(const ModProfile &p, const std::vector<ModInfo> &all)
 	ResolvePatchedValues(mods, p.ruleset);
 	std::vector<ClashChoice> choices;
 	for (const ModChoice &c : p.choices) choices.push_back({c.use, c.over});
-	return ClashAnalyze(mods, choices);
+	std::vector<ClashFileChoice> files;
+	for (const ModFileChoice &f : p.files) files.push_back({f.path, f.use});
+	return ClashAnalyze(mods, choices, files);
 }
 
 std::map<std::string, std::string> ChosenFolders(const ModProfile &p, const std::vector<ModInfo> &all)
 {
 	std::map<std::string, std::string> out;
-	if (p.choices.empty()) return out;
+	if (p.choices.empty() && p.files.empty()) return out;
 	for (const ClashFile &f : ClashesOf(p, all).files) {
 		if (f.used != f.fallback) out[f.path] = f.used;
 	}
@@ -171,6 +181,24 @@ std::map<std::string, std::string> ChosenFolders(const ModProfile &p, const std:
 std::vector<std::string> ModsLoadOrder(const std::vector<std::string> &folders)
 {
 	return OrderOf(folders, ModsList());
+}
+
+std::vector<ModOrderEntry> ModsLoadOrderExplained(const ModProfile &p)
+{
+	const std::vector<ModInfo> all = ModsSummaries();
+	std::vector<ModOrderEntry> out;
+	for (const OrderReason &r : ExplainOrder(ItemsOf(p.mods, all))) {
+		const ModInfo *m = FindIn(all, r.folder);
+		if (!m) continue;
+		ModOrderEntry e;
+		e.folder = m->folder;
+		e.position = static_cast<int>(out.size()) + 1;
+		e.kind = m->kind;
+		e.reason = r.reason;
+		e.related = r.related;
+		out.push_back(e);
+	}
+	return out;
 }
 
 namespace {
@@ -283,7 +311,7 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		for (const ModInfo &a : all) {
 			if (SameId(a.id, d.id)) installed = true;
 		}
-		if (!dep) out.problems.push_back(Tr("Needs \"") + d.id + "\"" + (installed ? Tr(" (enable it)") : Tr(" (it is not installed)")));
+		if (!dep) out.problems.push_back(Tr("Needs \"") + d.id + "\"" + (installed ? std::string() : Tr(" (it is not installed)")));
 		else if (!VersionMatches(dep->version, d.version)) out.problems.push_back(Tr("Needs ") + d.id + " " + d.version + Tr(" (you have ") + dep->version + ")");
 	}
 	std::vector<std::string> reported;
@@ -306,15 +334,15 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		std::string names;
 		for (size_t i = 0; i < m->globalLoose.size() && i < 3; i++) names += (names.empty() ? "" : ", ") + m->globalLoose[i];
 		const std::string count = std::to_string(m->globalLoose.size());
-		if (RootIgnoredOf(p, *m).empty()) out.notices.push_back(TrFmt("%s files of its root replace the game's: they apply because a ruleset of this pack is in use (%s)", {count, names}));
-		else out.notices.push_back(TrFmt("%s files of its root replace the game's and are ignored: they apply only when a ruleset of this pack is chosen (%s)", {count, names}));
+		if (RootIgnoredOf(p, *m).empty()) out.rootNotes.push_back(TrFmt("%s files of its root replace the game's: they apply because a ruleset of this pack is in use (%s)", {count, names}));
+		else out.rootNotes.push_back(TrFmt("%s files of its root replace the game's and are ignored: they apply only when a ruleset of this pack is chosen (%s)", {count, names}));
 	}
 	if (m->globalPatchOps) {
 		std::string names;
 		for (const std::string &s : m->globalPatchSample) names += (names.empty() ? "" : "; ") + s;
 		const std::string count = std::to_string(m->globalPatchOps);
-		if (RootGlobalApplies(m->folder, p.ruleset.pack)) out.notices.push_back(TrFmt("%s operations of its root patches change what the game has: they apply because a ruleset of this pack is in use (%s)", {count, names}));
-		else out.notices.push_back(TrFmt("%s operations of its root patches change what the game has and are skipped: they apply only when a ruleset of this pack is chosen (%s)", {count, names}));
+		if (RootGlobalApplies(m->folder, p.ruleset.pack)) out.rootNotes.push_back(TrFmt("%s operations of its root patches change what the game has: they apply because a ruleset of this pack is in use (%s)", {count, names}));
+		else out.rootNotes.push_back(TrFmt("%s operations of its root patches change what the game has and are skipped: they apply only when a ruleset of this pack is chosen (%s)", {count, names}));
 	}
 	const ClashReport &clashes = cache.Get();
 	for (const ClashPair &c : clashes.pairs) {
@@ -342,6 +370,10 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		const ModInfo *u = FindIn(all, f.used);
 		file.usedName = u ? u->name : f.used;
 		file.chosen = f.used != f.fallback;
+		file.folders = f.folders;
+		file.loose = f.loose;
+		file.choosable = f.kind == kClashCosmetic && std::count(f.loose.begin(), f.loose.end(), true) >= 2;
+		file.fileChosen = f.fileChosen;
 		out.files.push_back(file);
 		for (ModOverlap &ov : out.overlaps) {
 			if (!HasFolder(f.folders, ov.folder)) continue;
@@ -377,13 +409,6 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 	}
 	return out;
 }
-}
-
-ModIssues ModsIssuesFor(const ModProfile &p, const std::string &folder)
-{
-	const std::vector<ModInfo> all = ModsList();
-	ClashCache cache{p, all};
-	return IssuesOf(p, all, folder, cache);
 }
 
 std::map<std::string, ModIssues> ModsIssuesForAll(const ModProfile &p)
@@ -422,4 +447,38 @@ void ModsChooseFiles(ModProfile &p, const std::string &useFolder, const std::str
 	};
 	p.choices.erase(std::remove_if(p.choices.begin(), p.choices.end(), samePair), p.choices.end());
 	p.choices.push_back({use.id, over.id});
+	std::sort(use.paths.begin(), use.paths.end());
+	std::sort(over.paths.begin(), over.paths.end());
+	const auto shared = [&](const ModFileChoice &f) {
+		const std::string rel = NormPath(f.path);
+		return std::binary_search(use.paths.begin(), use.paths.end(), rel) && std::binary_search(over.paths.begin(), over.paths.end(), rel);
+	};
+	p.files.erase(std::remove_if(p.files.begin(), p.files.end(), shared), p.files.end());
+}
+
+void ModsChooseFile(ModProfile &p, const std::string &path, const std::string &useFolder)
+{
+	const std::string rel = NormPath(path);
+	ModInfo use;
+	if (rel.empty() || !ModsFind(useFolder, use) || use.id.empty()) return;
+	ModProfile without = p;
+	without.files.erase(std::remove_if(without.files.begin(), without.files.end(), [&](const ModFileChoice &f) { return NormPath(f.path) == rel; }),
+		without.files.end());
+	const ClashReport clashes = ClashesOf(without, ModsList());
+	const auto file = std::find_if(clashes.files.begin(), clashes.files.end(), [&](const ClashFile &f) { return NormPath(f.path) == rel; });
+	if (file == clashes.files.end() || file->kind != kClashCosmetic || !LooseIn(*file, use.folder)) return;
+	p.files = std::move(without.files);
+	if (!SameFolder(file->used, use.folder)) p.files.push_back({rel, use.id});
+}
+
+void ModsClearChoices(ModProfile &p, const std::string &folder)
+{
+	ModInfo m;
+	if (!ModsFind(folder, m) || m.id.empty()) return;
+	std::sort(m.paths.begin(), m.paths.end());
+	p.choices.erase(std::remove_if(p.choices.begin(), p.choices.end(), [&](const ModChoice &c) { return SameId(c.use, m.id) || SameId(c.over, m.id); }),
+		p.choices.end());
+	p.files.erase(std::remove_if(p.files.begin(), p.files.end(), [&](const ModFileChoice &f) {
+		return SameId(f.use, m.id) || std::binary_search(m.paths.begin(), m.paths.end(), NormPath(f.path));
+	}), p.files.end());
 }

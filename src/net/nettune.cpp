@@ -16,16 +16,30 @@
 
 #include "MinHook.h"
 #include "hooks/hookcount.h"
+#include "hooks/tweaks.h"
 #include "core/log.h"
+#include "core/syncdiag.h"
+#include "mods/mods.h"
 #include "net/nettune.h"
+#include "net/netdrop.h"
+#include "net/rejoin.h"
+#include "net/spectator.h"
 #include "net/steamnet.h"
 #include "addr/net.h"
 #include "addr/state.h"
+#include "addr/world.h"
 
 namespace {
 const unsigned kMinTickMs = 120;
 const unsigned kMaxTickMs = 500;
 const unsigned kTickPercent = 70;
+// The rest of [Network] comes from each computer's Config.ini as well. LambdaPercent decides with TickPercent how fast the turn grows, so
+// how far each turn moves the game; the delay's two only move the real-time window and BoundPercent is never read. All of them get the
+// values the game installs, on every computer.
+const int kLambdaPercent = 50;
+const int kDelayPercent = 20;
+const int kLambdaDelayPercent = 50;
+const int kBoundPercent = 80;
 
 const size_t kOffTick = 0x54;
 const size_t kOffSuggested = 0x70;
@@ -36,6 +50,47 @@ const size_t kOffMaxTick = 0x3f4;
 typedef void *(__fastcall *Ctor_t)(void *self, void *edx, unsigned long a, int b, unsigned c, unsigned d);
 Ctor_t g_origCtor = nullptr;
 bool g_patched = false;
+// The transport's constructor is hooked: every online game gets the values above, whether or not the delay's patch went in.
+bool g_forced = false;
+bool g_haveLast = false;
+std::mutex g_arrivalMx;
+PeerDelayWindow g_peerWindow;
+void *g_delayGame = nullptr;
+uint32_t g_delayMembership = 0;
+unsigned g_previousBudget = 0;
+
+void ResetPeerDelaysLocked(uint32_t membership)
+{
+	g_peerWindow = {};
+	g_delayGame = nullptr;
+	g_delayMembership = membership;
+	g_previousBudget = 0;
+}
+
+// Config.ini [system] as the game read it at startup: the game changes none of them later (AIEnabled only from a saved game's AI).
+struct ConfigSim {
+	bool read = false;
+	int newPf = -1, aiEnabled = -1, invalidTerrains = -1;
+};
+std::mutex g_configMx;
+ConfigSim g_configSim;
+
+void NoteConfigLoaded()
+{
+	ConfigSim c;
+	c.read = true;
+	c.newPf = *reinterpret_cast<const int *>(addr::kConfigNewPf);
+	c.aiEnabled = *reinterpret_cast<const int *>(addr::kAiEnabled);
+	c.invalidTerrains = *reinterpret_cast<const int *>(addr::kConfigInvalidTerrains);
+	{
+		std::lock_guard<std::mutex> lock(g_configMx);
+		g_configSim = c;
+	}
+	LogI("net", "Config.ini: NewPF %d, AIEnabled %d, InvalidTerrains %d (they decide the simulation: rooms compare them)", c.newPf, c.aiEnabled,
+		c.invalidTerrains);
+}
+
+unsigned g_badLines = 0;
 
 template <typename T>
 T &At(void *base, size_t off)
@@ -76,16 +131,35 @@ bool PatchDelaySite()
 
 void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigned c, unsigned d)
 {
+	{
+		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		ResetPeerDelaysLocked(SteamMembership());
+	}
+	g_haveLast = false;
 	void *r = g_origCtor(self, edx, a, b, c, d);
-	if (self && g_patched) {
+	if (self) {
+		int &tickPercent = *reinterpret_cast<int *>(addr::kTickPercentAddr);
+		int &lambda = *reinterpret_cast<int *>(addr::kNetLambdaPercent);
+		int &delay = *reinterpret_cast<int *>(addr::kDelayMultiplier);
+		int &lambdaDelay = *reinterpret_cast<int *>(addr::kNetLambdaDelayPercent);
+		int &bound = *reinterpret_cast<int *>(addr::kNetBoundPercent);
 		const unsigned oldMin = At<unsigned>(self, kOffMinTick), oldMax = At<unsigned>(self, kOffMaxTick);
-		const unsigned oldPercent = *reinterpret_cast<unsigned *>(addr::kTickPercentAddr);
+		const int oldPercent = tickPercent, oldLambda = lambda, oldDelay = delay, oldLambdaDelay = lambdaDelay, oldBound = bound;
 		At<unsigned>(self, kOffMinTick) = kMinTickMs;
 		At<unsigned>(self, kOffMaxTick) = kMaxTickMs;
-		*reinterpret_cast<unsigned *>(addr::kTickPercentAddr) = kTickPercent;
-		LogI("net", "game network: network turns adjusted (minimum %u ms, maximum %u ms, margin %u %%; the game had %u, %u and %u %%)", kMinTickMs,
-			kMaxTickMs, kTickPercent, oldMin, oldMax, oldPercent);
+		tickPercent = static_cast<int>(kTickPercent);
+		lambda = kLambdaPercent;
+		delay = kDelayPercent;
+		lambdaDelay = kLambdaDelayPercent;
+		bound = kBoundPercent;
+		LogI("net", "game network: network turns set (minimum %u ms, maximum %u ms, margin %u %%, smoothing %d %%, delay %d %%/%d %%, bound %d %%; "
+			"Config.ini had %u, %u, %d, %d, %d/%d and %d)%s", kMinTickMs, kMaxTickMs, kTickPercent, kLambdaPercent, kDelayPercent, kLambdaDelayPercent,
+			kBoundPercent, oldMin, oldMax, oldPercent, oldLambda, oldDelay, oldLambdaDelay, oldBound, g_patched ? "" : "; the delay's fix is not in");
+		LogI("net", "game network: AIEnabled %d at the start (Config.ini said %d)", *reinterpret_cast<const int *>(addr::kAiEnabled), g_configSim.aiEnabled);
 	}
+	g_badLines = 0;
+	NetDropNetworkStarted();
+	RejoinNetworkStarted();
 	return r;
 }
 
@@ -93,28 +167,65 @@ struct PeerArrival {
 	unsigned samples = 0, late = 0, maxDelay = 0;
 	double sum = 0;
 };
-std::mutex g_arrivalMx;
 std::map<unsigned, PeerArrival> g_arrivals;
 unsigned g_resends = 0;
+// The same for the performance panel, taken by NetTuneTakeSecond: the log's ones are taken every 30 s.
+unsigned g_secResends = 0;
+int g_secLateMax = -1;
 
 typedef void(__cdecl *TransportLog_t)(const char *fmt, ...);
 TransportLog_t g_origLog = nullptr;
 
+const size_t kRecentLines = 600;
+std::vector<std::string> g_recent;
+size_t g_recentNext = 0;
+
+int CurrentTick()
+{
+	const char *t = *reinterpret_cast<const char *const *>(addr::kTransport);
+	return t ? *reinterpret_cast<const int *>(t + kOffTick) : -1;
+}
+
+// The game's own warnings that a tick ran out of turn or a player's commands could not be read: either is a desync coming, and with the
+// game's log off they went nowhere.
+void NoteGameWarning(const std::string &line)
+{
+	if (line.find("WRONG TIME") == std::string::npos && line.find("BAD COMMAND") == std::string::npos) return;
+	const unsigned n = ++g_badLines;
+	if (n <= 20) LogE("match", "game network: \"%s\" at tick %d", line.c_str(), CurrentTick());
+	else if (n == 21) LogE("match", "game network: more warnings of the game in this game, not logged");
+}
+
 void NoteTransportLine(const char *text)
 {
+	{
+		std::string line = text;
+		for (char &ch : line) {
+			if (ch == '\n' || ch == '\r') ch = ' ';
+		}
+		while (!line.empty() && line.back() == ' ') line.pop_back();
+		NoteGameWarning(line);
+		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		if (g_recent.size() < kRecentLines) g_recent.push_back(line);
+		else g_recent[g_recentNext] = line;
+		g_recentNext = (g_recentNext + 1) % kRecentLines;
+	}
 	unsigned tick = 0, a = 0, b = 0, c = 0, d = 0, delay = 0;
 	if (strstr(text, "PEER DELAY") && sscanf_s(text, "%*d - PEER DELAY - tick %u - %u.%u.%u.%u - realtime delay %u", &tick, &a, &b, &c, &d, &delay) == 6) {
-		if (delay > 100000) return;
 		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		if (g_delayGame) g_peerWindow.Note(GetTickCount64(), tick, a, b, c, d, delay);
+		if (delay > 100000) return;
 		PeerArrival &p = g_arrivals[(c << 8) | d];
 		p.samples++;
 		p.sum += delay;
 		p.maxDelay = std::max(p.maxDelay, delay);
 		if (delay > 250) p.late++;
+		g_secLateMax = std::max(g_secLateMax, static_cast<int>(delay));
 	}
 	else if (strstr(text, "NACK SEND")) {
 		std::lock_guard<std::mutex> lock(g_arrivalMx);
 		g_resends++;
+		g_secResends++;
 	}
 }
 
@@ -160,7 +271,6 @@ void LogArrivals()
 LARGE_INTEGER g_freq = {};
 LARGE_INTEGER g_last = {};
 unsigned g_lastTick = 0;
-bool g_haveLast = false;
 
 struct Window {
 	std::vector<unsigned> intervals;
@@ -171,7 +281,7 @@ struct Window {
 Window g_win;
 
 std::mutex g_secMx;
-unsigned g_secCount = 0, g_secSum = 0, g_secMax = 0;
+unsigned g_secCount = 0, g_secSum = 0, g_secMax = 0, g_secSizeSum = 0, g_secDelaySum = 0, g_secWait = 0;
 
 void FlushWindow()
 {
@@ -206,6 +316,54 @@ void InstallNetTune(bool knownExe)
 	if (g_origLog) HookEnable(reinterpret_cast<void *>(addr::kTransportLog));
 	LogAt(g_patched && hooked ? kLogInfo : kLogError, "net", "game network: turn adjustment %s", g_patched && hooked ? "ready" : "NOT available");
 	if (!hooked) g_patched = false;
+	g_forced = hooked;
+	TweaksOnConfigLoaded(&NoteConfigLoaded);
+}
+
+std::string NetSimSignature()
+{
+	SimInputs in;
+	in.turnsForced = g_forced;
+	in.minTick = kMinTickMs;
+	in.maxTick = kMaxTickMs;
+	in.tickPercent = kTickPercent;
+	in.lambda = kLambdaPercent;
+	{
+		std::lock_guard<std::mutex> lock(g_configMx);
+		in.newPf = g_configSim.newPf;
+		in.aiEnabled = g_configSim.aiEnabled;
+		in.invalidTerrains = g_configSim.invalidTerrains;
+	}
+	in.crashFixSites = TweaksCrashFixSites();
+	in.rejoinHooks = RejoinHooksReady();
+	in.dropHooks = NetDropHooksReady();
+	return SimSignatureText(in);
+}
+
+std::string NetRulesLevel()
+{
+	return RulesLevelWithSim(ModsRulesLevel(), NetSimSignature());
+}
+
+std::string NetTuneDescribe()
+{
+	const char *t = *reinterpret_cast<const char *const *>(addr::kTransport);
+	char text[256];
+	sprintf_s(text, "MinTickSize %d, MaxTickSize %d, TickPercent %d, LambdaPercent %d, DelayPercent %d, LambdaDelayPercent %d, BoundPercent %d (%s)",
+		t ? At<int>(const_cast<char *>(t), kOffMinTick) : -1, t ? At<int>(const_cast<char *>(t), kOffMaxTick) : -1,
+		*reinterpret_cast<const int *>(addr::kTickPercentAddr), *reinterpret_cast<const int *>(addr::kNetLambdaPercent),
+		*reinterpret_cast<const int *>(addr::kDelayMultiplier), *reinterpret_cast<const int *>(addr::kNetLambdaDelayPercent),
+		*reinterpret_cast<const int *>(addr::kNetBoundPercent), g_forced ? "set by the mod" : "Config.ini's");
+	return text;
+}
+
+std::vector<std::string> NetTuneRecentLines()
+{
+	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	if (g_recent.size() < kRecentLines) return g_recent;
+	std::vector<std::string> out(g_recent.begin() + static_cast<std::ptrdiff_t>(g_recentNext), g_recent.end());
+	out.insert(out.end(), g_recent.begin(), g_recent.begin() + static_cast<std::ptrdiff_t>(g_recentNext));
+	return out;
 }
 
 NetTurnSecond NetTuneTakeSecond()
@@ -216,9 +374,41 @@ NetTurnSecond NetTuneTakeSecond()
 	if (g_secCount) {
 		out.avgMs = static_cast<int>((g_secSum + g_secCount / 2) / g_secCount);
 		out.maxMs = static_cast<int>(g_secMax);
+		out.sizeAvgMs = static_cast<int>((g_secSizeSum + g_secCount / 2) / g_secCount);
+		out.delayAvgMs = static_cast<int>((g_secDelaySum + g_secCount / 2) / g_secCount);
+		out.waitMs = static_cast<int>(g_secWait);
 	}
-	g_secCount = g_secSum = g_secMax = 0;
+	g_secCount = g_secSum = g_secMax = g_secSizeSum = g_secDelaySum = g_secWait = 0;
+	{
+		std::lock_guard<std::mutex> arrivals(g_arrivalMx);
+		out.resends = static_cast<int>(g_secResends);
+		out.lateMaxMs = g_secLateMax;
+		g_secResends = 0;
+		g_secLateMax = -1;
+	}
 	return out;
+}
+
+namespace {
+bool SamePeerDelayGame()
+{
+	return g_delayGame && g_delayGame == *reinterpret_cast<void *const *>(addr::kGame) &&
+		g_delayMembership == SteamMembership() && !SpectatorWatching() && !SpectatorViewing();
+}
+}
+
+std::vector<NetPeerDelay> NetTunePeerDelays()
+{
+	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	return SamePeerDelayGame() ? g_peerWindow.Stats(GetTickCount64()) : std::vector<NetPeerDelay>{};
+}
+
+std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
+{
+	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	if (SamePeerDelayGame()) return g_peerWindow.Evidence(GetTickCount64(), remotePlayers, ambiguous);
+	if (ambiguous) *ambiguous = false;
+	return {};
 }
 
 void NetTuneAfterAdvance(void *transport)
@@ -227,14 +417,30 @@ void NetTuneAfterAdvance(void *transport)
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
 	const unsigned tick = At<unsigned>(transport, kOffTick);
-	if (!g_haveLast || tick != g_lastTick + 1) {
+	void *game = *reinterpret_cast<void **>(addr::kGame);
+	const unsigned suggested = At<unsigned>(transport, kOffSuggested), delay = At<unsigned>(transport, kOffDelay);
+	if (!game || *static_cast<const uintptr_t *>(game) != addr::kMultiplayerVtable ||
+		RejoinBusy() || RejoinHosting() || SpectatorWatching() || SpectatorViewing()) game = nullptr;
+	const bool playing = game && !TweaksGamePaused(game);
+	const bool sequential = g_haveLast && tick == g_lastTick + 1;
+	const double elapsed = sequential ? static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart) : 0;
+	const unsigned interval = static_cast<unsigned>(elapsed + 0.5);
+	{
+		std::lock_guard<std::mutex> lock(g_arrivalMx);
+		const uint32_t membership = SteamMembership();
+		if (g_delayGame != game || g_delayMembership != membership || (g_haveLast && !sequential && tick != g_lastTick))
+			ResetPeerDelaysLocked(membership);
+		// AdvanceTick reports PEER DELAY before incrementing its counter. The prior turn budget applied to this interval.
+		if (playing && sequential && tick && g_previousBudget)
+			g_peerWindow.CompleteTurn(GetTickCount64(), tick - 1, interval, g_previousBudget);
+		g_previousBudget = playing && suggested && suggested < 5000 && delay < 5000 ? suggested + delay : 0;
+		g_delayGame = game;
+	}
+	if (!sequential) {
 		FlushWindow();
 		g_win.since = GetTickCount();
 	}
 	else {
-		const double ms = static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart);
-		const unsigned interval = static_cast<unsigned>(ms + 0.5);
-		const unsigned suggested = At<unsigned>(transport, kOffSuggested), delay = At<unsigned>(transport, kOffDelay);
 		if (suggested < 5000 && delay < 5000 && interval < 60000) {
 			g_win.intervals.push_back(interval);
 			{
@@ -242,6 +448,9 @@ void NetTuneAfterAdvance(void *transport)
 				g_secCount++;
 				g_secSum += interval;
 				g_secMax = std::max(g_secMax, interval);
+				g_secSizeSum += suggested;
+				g_secDelaySum += delay;
+				if (interval > suggested) g_secWait += interval - suggested;
 			}
 			g_win.suggestedSum += suggested;
 			g_win.delaySum += delay;

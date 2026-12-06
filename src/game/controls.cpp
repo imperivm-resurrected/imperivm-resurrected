@@ -4,9 +4,9 @@
 #define NOMINMAX
 #include <windows.h>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "game/controls.h"
+#include "game/diplomacy.h"
+#include "game/gamehook.h"
 #include "core/legacy.h"
 #include "i18n/tr.h"
 #include "core/log.h"
@@ -14,14 +14,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <map>
 #include <mutex>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
+#include "core/winpath.h"
 
 void ComputeBarKeys();
 
@@ -104,7 +108,7 @@ const Action kActions[] = {
 
 	{"minimap", kPageInterface, "Minimap", "a tap opens or closes it; held down, only while you press it", VK_SPACE, 0, kGeneral, kRuleAny},
 
-	{"performance_panel", kPageMod, "Performance panel", "show or hide; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
+	{"performance_panel", kPageMod, "Performance panel", "off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
 	{"replay_pause", kPageMod, "Replay: pause", "pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
 	{"replay_faster", kPageMod, "Replay: faster", "x1, x2, x4 and x8", VK_UP, kCtrl, kMod, kRuleShortcut},
 	{"replay_slower", kPageMod, "Replay: slower", "", VK_DOWN, kCtrl, kMod, kRuleShortcut},
@@ -114,9 +118,14 @@ const Action kActions[] = {
 	{"replay_hide_ui", kPageMod, "Replay: hide the game interface", "to watch the game without bars", 'H', kCtrl, kMod, kRuleShortcut},
 	{"replay_collapse_bar", kPageMod, "Replay: collapse the control bar", "", 'B', kCtrl, kMod, kRuleShortcut},
 	{"cheats_panel", kPageMod, "Cheats: open or close the panel", "only if the game allows cheats", 'T', kCtrl, kMod, kRuleShortcut},
+	{"ping_location", kPageMod, "Ping location", "marks the point under the cursor for your allies", 0, 0, kMod, kRuleShortcut},
+	{"ping_attack", kPageMod, "Ping: attack here", "the point under the cursor, with the swords", 0, 0, kMod, kRuleShortcut},
+	{"ping_danger", kPageMod, "Ping: danger", "the point under the cursor, with the red flag", 0, 0, kMod, kRuleShortcut},
+	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
+	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
 };
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
-const int kFirstModAction = kActionCount - 10;
+const int kFirstModAction = kActionCount - 15;
 
 const char *kPageNames[kPageCount] = {"Camera", "Selection", "Groups", "Game", "Interface", "Resurrected", "Units", "Hero", "Druid",
 	"Buildings", "Content"};
@@ -182,6 +191,8 @@ std::vector<Order> g_orders;
 bool g_gridMode = false;
 bool g_barLetters = true;
 int g_zoomBoxMode = kZoomBoxCtrl;
+int g_pingClickMode = kPingClickAlt;
+const char *const kPingClickNames[kPingClickModes] = {"alt", "ctrl", "shift", "off"};
 const char kGridKeys[] = "QWERTYUIOPASDFGHJKLZXCVBNM";
 
 FILETIME g_fileTime = {};
@@ -324,11 +335,7 @@ std::string KeyLabel(unsigned short vk)
 
 std::string ControlsPath()
 {
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) strcpy_s(slash + 1, MAX_PATH - (slash + 1 - path), "controls.ini");
-	return path;
+	return winpath::GameDir() + "\\controls.ini";
 }
 
 bool RawString(uintptr_t obj, char *buf, unsigned bufSize, unsigned &len)
@@ -520,6 +527,11 @@ void LoadControls()
 		char box[16];
 		GetPrivateProfileStringA("General", "ZoomBox", "ctrl", box, sizeof(box), path.c_str());
 		g_zoomBoxMode = _stricmp(box, "alt") == 0 ? kZoomBoxAlt : _stricmp(box, "shift") == 0 ? kZoomBoxShift : _stricmp(box, "off") == 0 ? kZoomBoxOff : kZoomBoxCtrl;
+		GetPrivateProfileStringA("General", "PingClick", "alt", box, sizeof(box), path.c_str());
+		g_pingClickMode = kPingClickAlt;
+		for (int i = 0; i < kPingClickModes; i++) {
+			if (_stricmp(box, kPingClickNames[i]) == 0) g_pingClickMode = i;
+		}
 	}
 	g_orderOverrides.clear();
 	std::vector<char> section(32768);
@@ -677,6 +689,7 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 		g_blockNotif = false;
 		break;
 	}
+	if (msg == 0x201 && ((d.act == kPass && vk == VK_F5) || (d.act == kTranslate && d.target == VK_F5))) DiplomacyKeyDown();
 }
 
 typedef int(__cdecl *ScrollHook_t)(char *msg, void *out);
@@ -896,8 +909,7 @@ void *__fastcall HookParseFile(void *self, void *edx, const char *path, int n)
 
 bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 {
-	if (HookCreate(reinterpret_cast<void *>(addr), detour, orig) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr)) == MH_OK) {
+	if (HookFunction(addr, detour, orig)) {
 		return true;
 	}
 	LogE("controls", "could not hook %s (%08x)", what, static_cast<unsigned>(addr));
@@ -908,7 +920,7 @@ bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 
 bool ControlsModKeyPressed(int id, unsigned vk)
 {
-	if (id < kModKeyPanel || id > kModKeyCheats) return false;
+	if (id < kModKeyPanel || id > kModKeyPerfCapture) return false;
 	const int index = kFirstModAction + id;
 	const unsigned char mods = CurrentMods();
 	for (const KeySpec *k : {&g_bind[index], &g_bind2[index]}) {
@@ -919,9 +931,17 @@ bool ControlsModKeyPressed(int id, unsigned vk)
 
 ControlKey ControlsModKey(int id)
 {
-	if (id < kModKeyPanel || id > kModKeyCheats) return {};
+	if (id < kModKeyPanel || id > kModKeyPerfCapture) return {};
 	const int index = kFirstModAction + id;
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
+}
+
+std::string ControlsCommandFile(size_t index)
+{
+	for (const FileRange &r : g_fileRanges) {
+		if (index >= r.from && index < r.to) return r.file;
+	}
+	return std::string();
 }
 
 void InstallControls(bool knownExe)
@@ -1021,6 +1041,10 @@ void SaveControls()
 	if (g_zoomBoxMode != kZoomBoxCtrl) {
 		static const char *const kNames[kZoomBoxModes] = {"ctrl", "alt", "shift", "off"};
 		WritePrivateProfileStringA("General", "ZoomBox", kNames[g_zoomBoxMode], path.c_str());
+		count++;
+	}
+	if (g_pingClickMode != kPingClickAlt) {
+		WritePrivateProfileStringA("General", "PingClick", kPingClickNames[g_pingClickMode], path.c_str());
 		count++;
 	}
 	for (int i = 0; i < kActionCount; i++) {
@@ -1228,6 +1252,7 @@ void ControlsResetAll()
 	g_gridMode = false;
 	g_barLetters = true;
 	g_zoomBoxMode = kZoomBoxCtrl;
+	g_pingClickMode = kPingClickAlt;
 	ApplyOrders();
 	SaveControls();
 	LogI("controls", "everything as in the original game");
@@ -1662,8 +1687,9 @@ void ComputeBarKeys()
 	g_barTick = now;
 }
 
-void ControlsDrawBarKeys(uint32_t *buf, int w, int h)
+void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 {
+	if (!face) return;
 	std::vector<BarKey> keys;
 	{
 		std::lock_guard<std::mutex> lock(g_barMx);
@@ -1676,78 +1702,163 @@ void ControlsDrawBarKeys(uint32_t *buf, int w, int h)
 	static HDC dc = nullptr;
 	static HBITMAP bmp = nullptr;
 	static uint32_t *bits = nullptr;
-	static int bw = 0, bh = 0;
-	static HFONT font = nullptr;
-	static int fontPx = 0;
+	static int cw = 0, ch = 0;
+	// One font per size, made in the face asked: one made before the brand's were registered would be another face for good.
+	static std::map<int, HFONT> fonts;
+	static std::wstring fontFace;
+	// Each plate drawn once and kept by its label and button size, premultiplied with its coverage in the top byte, and drawn again only
+	// when the language changes its text; every image then only blends it. Only the render thread draws them.
+	struct Plate {
+		std::string text;
+		int w = 0, h = 0;
+		std::vector<uint32_t> pixels;
+	};
+	static std::map<std::tuple<std::string, int, int>, Plate> plates;
+	if (fontFace != face) {
+		if (dc) SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+		for (auto &f : fonts) DeleteObject(f.second);
+		fonts.clear();
+		plates.clear();
+		fontFace = face;
+	}
 	for (const BarKey &k : keys) {
-		const int side = std::max(12, std::min(26, static_cast<int>((k.r.bottom - k.r.top) * 0.36f)));
-		const int tw = std::max(side, static_cast<int>(side * (0.5f + 0.42f * k.label.size()))), th = side;
-		if (!dc || tw > bw || th > bh) {
+		const int bw = k.r.right - k.r.left, bh = k.r.bottom - k.r.top;
+		if (bw < 8 || bh < 8) continue;
+		// Low on the button, so the icon's middle stays clear.
+		const int th = std::clamp(static_cast<int>(bh * 0.31f + 0.5f), 13, 24);
+		// A key's letter is never translated: only the names of keys are ("Spc", "Enter").
+		const std::string label = k.label.size() > 1 ? Tr(k.label) : k.label;
+		if (plates.size() > 256) plates.clear();
+		Plate &plate = plates[std::make_tuple(k.label, th, bw)];
+		if (plate.pixels.empty() || plate.text != label) {
+			const int px = std::max(10, static_cast<int>(th * 0.74f + 0.5f));
+			HFONT &font = fonts[px];
+			if (!font) {
+				// Grey antialiasing: the image is scaled to the screen later, and ClearType's coloured edges would show.
+				font = CreateFontW(-px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+					ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+				if (!font) continue;
+			}
+			int wl = MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, nullptr, 0);
+			std::wstring wtext(wl > 0 ? wl - 1 : 0, L'\0');
+			if (wl > 1) MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, &wtext[0], wl);
 			if (!dc) {
 				dc = CreateCompatibleDC(nullptr);
 				if (!dc) return;
 			}
-			SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-			fontPx = 0;
-			if (bmp) {
-				SelectObject(dc, CreateCompatibleBitmap(dc, 1, 1));
-				DeleteObject(bmp);
-				bmp = nullptr;
-			}
-			bits = nullptr;
-			bw = bh = 0;
-			BITMAPINFO bi = {};
-			bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-			bi.bmiHeader.biWidth = std::max(tw, 64);
-			bi.bmiHeader.biHeight = -std::max(th, 32);
-			bi.bmiHeader.biPlanes = 1;
-			bi.bmiHeader.biBitCount = 32;
-			bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, reinterpret_cast<void **>(&bits), nullptr, 0);
-			if (!bmp || !bits) {
+			SelectObject(dc, font);
+			SIZE size = {};
+			GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &size);
+			const int tw = std::min(bw - 2, std::max(th + 2, static_cast<int>(size.cx) + th * 2 / 3));
+			if (tw <= 0) continue;
+			if (!bits || tw > cw || th > ch) {
+				SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+				if (bmp) {
+					SelectObject(dc, CreateCompatibleBitmap(dc, 1, 1));
+					DeleteObject(bmp);
+					bmp = nullptr;
+				}
 				bits = nullptr;
-				return;
+				cw = ch = 0;
+				BITMAPINFO bi = {};
+				bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+				bi.bmiHeader.biWidth = std::max(tw, 96);
+				bi.bmiHeader.biHeight = -std::max(th, 32);
+				bi.bmiHeader.biPlanes = 1;
+				bi.bmiHeader.biBitCount = 32;
+				bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, reinterpret_cast<void **>(&bits), nullptr, 0);
+				if (!bmp || !bits) {
+					bits = nullptr;
+					return;
+				}
+				HGDIOBJ old = SelectObject(dc, bmp);
+				if (old && old != bmp) DeleteObject(old);
+				SetBkMode(dc, TRANSPARENT);
+				cw = std::max(tw, 96);
+				ch = std::max(th, 32);
+				SelectObject(dc, font);
 			}
-			HGDIOBJ old = SelectObject(dc, bmp);
-			if (old && old != bmp) DeleteObject(old);
-			SetBkMode(dc, TRANSPARENT);
-			bw = std::max(tw, 64);
-			bh = std::max(th, 32);
+			GdiFlush();
+			for (int y = 0; y < th; y++) memset(bits + static_cast<size_t>(y) * cw, 0, static_cast<size_t>(tw) * 4);
+			// The capitals' middle on the plate's: from the cap height above the baseline down to it.
+			TEXTMETRICW tm = {};
+			GetTextMetricsW(dc, &tm);
+			OUTLINETEXTMETRICW otm = {};
+			otm.otmSize = sizeof(otm);
+			int capH = static_cast<int>(tm.tmAscent - tm.tmInternalLeading) * 7 / 10;
+			if (GetOutlineTextMetricsW(dc, sizeof(otm), &otm) && otm.otmsCapEmHeight > 0 && static_cast<LONG>(otm.otmsCapEmHeight) <= tm.tmAscent) {
+				capH = static_cast<int>(otm.otmsCapEmHeight);
+			}
+			SetTextColor(dc, RGB(255, 255, 255));
+			const int textX = (tw - static_cast<int>(size.cx)) / 2, textY = (th - capH + 1) / 2 - (static_cast<int>(tm.tmAscent) - capH);
+			RECT clip = {0, 0, tw, th};
+			ExtTextOutW(dc, textX, textY, ETO_CLIPPED, &clip, wtext.c_str(), static_cast<UINT>(wtext.size()), nullptr);
+			GdiFlush();
+			// The font's metrics leave the ink off centre (side bearings, the cap height of a bold face): the ink itself is centred.
+			int inkL = tw, inkT = th, inkR = -1, inkB = -1;
+			for (int y = 0; y < th; y++) {
+				for (int x = 0; x < tw; x++) {
+					if ((bits[static_cast<size_t>(y) * cw + x] & 0xff) < 64) continue;
+					inkL = std::min(inkL, x);
+					inkR = std::max(inkR, x);
+					inkT = std::min(inkT, y);
+					inkB = std::max(inkB, y);
+				}
+			}
+			const int inkDx = inkR >= 0 ? (tw - 1 - inkR - inkL) / 2 : 0, inkDy = inkB >= 0 ? (th - 1 - inkB - inkT) / 2 : 0;
+			const auto inkAt = [&](int x, int y) -> uint32_t {
+				x -= inkDx;
+				y -= inkDy;
+				if (x < 0 || y < 0 || x >= tw || y >= th) return 0;
+				return bits[static_cast<size_t>(y) * cw + x] & 0xff;
+			};
+			// The interface's plate: its dark panel with a light rim, rounded; the key in its white.
+			constexpr int kFaceR = 0x12, kFaceG = 0x11, kFaceB = 0x10, kFaceAlpha = 230, kRimR = 0x5a, kRimG = 0x55, kRimB = 0x50;
+			constexpr int kInkR = 0xf1, kInkG = 0xee, kInkB = 0xe8;
+			const float radius = std::min(th * 0.5f, 5.0f);
+			auto inside = [&](float px0, float py0, float inset) {
+				const float hw = tw * 0.5f - inset, hh = th * 0.5f - inset, r = std::max(0.0f, radius - inset);
+				const float qx = std::fabs(px0 - tw * 0.5f) - (hw - r), qy = std::fabs(py0 - th * 0.5f) - (hh - r);
+				const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+				const float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
+				return std::clamp(0.5f - d, 0.0f, 1.0f);
+			};
+			plate.text = label;
+			plate.w = tw;
+			plate.h = th;
+			plate.pixels.assign(static_cast<size_t>(tw) * th, 0);
+			for (int y = 0; y < th; y++) {
+				for (int x = 0; x < tw; x++) {
+					const float outer = inside(x + 0.5f, y + 0.5f, 0), inner = inside(x + 0.5f, y + 0.5f, 1);
+					const float fa = outer * kFaceAlpha / 255.0f, ra = std::max(0.0f, outer - inner);
+					const float ta = inkAt(x, y) / 255.0f * outer;
+					float r = kFaceR * fa, g = kFaceG * fa, b = kFaceB * fa, a = fa;
+					r = kRimR * ra + r * (1 - ra);
+					g = kRimG * ra + g * (1 - ra);
+					b = kRimB * ra + b * (1 - ra);
+					a = ra + a * (1 - ra);
+					r = kInkR * ta + r * (1 - ta);
+					g = kInkG * ta + g * (1 - ta);
+					b = kInkB * ta + b * (1 - ta);
+					a = ta + a * (1 - ta);
+					const auto byte = [](float v) { return static_cast<uint32_t>(std::clamp(v + 0.5f, 0.0f, 255.0f)); };
+					plate.pixels[static_cast<size_t>(y) * tw + x] = (byte(a * 255) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b);
+				}
+			}
 		}
-		const int px = std::max(9, static_cast<int>(side * 0.78f));
-		if (!font || px != fontPx) {
-			SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-			if (font) DeleteObject(font);
-			font = CreateFontW(-px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-				ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-			fontPx = px;
-		}
-		RECT r = {0, 0, tw, th};
-		HBRUSH edge = CreateSolidBrush(RGB(200, 160, 80)), face = CreateSolidBrush(RGB(24, 18, 12));
-		FillRect(dc, &r, edge);
-		RECT in = {1, 1, tw - 1, th - 1};
-		FillRect(dc, &in, face);
-		DeleteObject(edge);
-		DeleteObject(face);
-		SelectObject(dc, font);
-		SetTextColor(dc, RGB(255, 232, 160));
-		const std::string label = Tr(k.label);
-		int wl = MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, nullptr, 0);
-		std::wstring wtext(wl > 0 ? wl - 1 : 0, L'\0');
-		if (wl > 1) MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, &wtext[0], wl);
-		DrawTextW(dc, wtext.c_str(), static_cast<int>(wtext.size()), &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-		GdiFlush();
-		const int ox = k.r.left + 2, oy = k.r.top + 2;
-		for (int y = 0; y < th; y++) {
+		const int ox = k.r.left + (bw - plate.w) / 2, oy = k.r.bottom - plate.h;
+		for (int y = 0; y < plate.h; y++) {
 			const int ty = oy + y;
 			if (ty < 0 || ty >= h) continue;
-			for (int x = 0; x < tw; x++) {
+			for (int x = 0; x < plate.w; x++) {
 				const int tx = ox + x;
 				if (tx < 0 || tx >= w) continue;
-				const uint32_t src = bits[static_cast<size_t>(y) * bw + x];
+				const uint32_t src = plate.pixels[static_cast<size_t>(y) * plate.w + x];
+				const uint32_t a = src >> 24;
+				if (!a) continue;
 				uint32_t &dst = buf[static_cast<size_t>(ty) * w + tx];
-				const uint32_t a = 225;
-				const uint32_t rb = ((src & 0xff00ff) * a + (dst & 0xff00ff) * (255 - a)) >> 8;
-				const uint32_t g = ((src & 0x00ff00) * a + (dst & 0x00ff00) * (255 - a)) >> 8;
+				const uint32_t rb = (src & 0xff00ff) + ((((dst & 0xff00ff) * (255 - a)) >> 8) & 0xff00ff);
+				const uint32_t g = (src & 0x00ff00) + ((((dst & 0x00ff00) * (255 - a)) >> 8) & 0x00ff00);
 				dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
 			}
 		}
@@ -1786,6 +1897,27 @@ unsigned ControlsZoomBoxVk()
 	}
 }
 
+int ControlsPingClickMode()
+{
+	return g_pingClickMode;
+}
+
+void ControlsSetPingClickMode(int mode)
+{
+	g_pingClickMode = mode >= 0 && mode < kPingClickModes ? mode : kPingClickAlt;
+	SaveControls();
+}
+
+unsigned ControlsPingClickVk()
+{
+	switch (g_pingClickMode) {
+	case kPingClickCtrl: return VK_CONTROL;
+	case kPingClickShift: return VK_SHIFT;
+	case kPingClickOff: return 0;
+	default: return VK_MENU;
+	}
+}
+
 unsigned ControlsZoomBoxAddVk()
 {
 	return g_zoomBoxMode == kZoomBoxShift ? VK_CONTROL : VK_SHIFT;
@@ -1807,6 +1939,11 @@ bool ControlsImport(const std::string &text)
 	return true;
 }
 
+bool ControlsMapHasFocus()
+{
+	return *reinterpret_cast<void **>(addr::kGame) && !InEditor() && MapViewFocused();
+}
+
 bool ControlsEatChar(unsigned msg, unsigned wp)
 {
 	if (msg == WM_KEYDOWN) {
@@ -1822,4 +1959,22 @@ bool ControlsEatChar(unsigned msg, unsigned wp)
 		return true;
 	}
 	return false;
+}
+
+bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom)
+{
+	const uintptr_t game = *reinterpret_cast<uintptr_t *>(addr::kGame);
+	if (!g_cmdBar || !game || g_cmdBarGame != game) return false;
+	__try {
+		if (!(*reinterpret_cast<unsigned *>(g_cmdBar + 0x28) & 2)) return false;
+		const short *r = reinterpret_cast<const short *>(g_cmdBar + 0x10);
+		left = r[0];
+		top = r[1];
+		right = r[2] + 1;
+		bottom = r[3] + 1;
+		return right > left && bottom > top;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
 }

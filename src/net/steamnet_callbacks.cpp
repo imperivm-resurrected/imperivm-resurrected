@@ -7,10 +7,14 @@
 #pragma warning(push)
 #pragma warning(disable : 4996 4828)
 #pragma warning(pop)
+#include "core/buildid.h"
+#include "core/league.h"
 #include "core/log.h"
 #include "mods/mods.h"
+#include "hooks/displaymode.h"
 #include "hooks/dmshim.h"
 #include "net/modlist.h"
+#include "net/nettune.h"
 #include "net/vnet.h"
 #include "i18n/tr.h"
 
@@ -51,7 +55,11 @@ namespace {
 void StoreLobbyEntry(uint64 lobby)
 {
 	OnlineLobby l = ReadLobby(lobby);
-	l.friendHost = l.friendHost || std::find(g_search.friendLobbies.begin(), g_search.friendLobbies.end(), lobby) != g_search.friendLobbies.end();
+	// Found through a friend who plays in it: the friend is in the room, its host is not one for that.
+	if (!l.friendHost) {
+		const auto it = g_search.friendInLobby.find(lobby);
+		if (it != g_search.friendInLobby.end()) l.friendIn = it->second;
+	}
 	std::lock_guard<std::mutex> lock(g_lock);
 	for (auto it = g_search.lobbies.begin(); it != g_search.lobbies.end();) {
 		if (it->specOnly && _strtoui64(Data(it->id, "main").c_str(), nullptr, 10) == lobby) {
@@ -110,7 +118,10 @@ void OnCallback(int id, const void *data)
 				S.SteamAPI_ISteamMatchmaking_LeaveLobby(g_steam.mm, r->m_ulSteamIDLobby);
 				return;
 			}
-			g_spectate.lobby = r->m_ulSteamIDLobby;
+			{
+				std::lock_guard<std::mutex> lock(g_spectate.mx);
+				g_spectate.lobby = r->m_ulSteamIDLobby;
+			}
 			g_spectate.sent.clear();
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_spectate.lobby, "imperivm", "1");
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_spectate.lobby, "v", kProtocol);
@@ -132,19 +143,25 @@ void OnCallback(int id, const void *data)
 		set("mode", g_creating.mode);
 		set("pw", g_creating.password.empty() ? "" : Fnv(g_creating.password));
 		set("vis", std::to_string(g_creating.visibility));
+		if (!g_creating.leagueTag.empty()) set("irm", g_creating.leagueTag);
+		// A ranked or a cup game is under the league's drop rules: the tag read as the players read it (LeagueMatchPlaying).
+		LeagueMatchKind kind = LeagueMatchKind::Normal;
+		int64_t matchId = 0;
+		if (LeagueParseRoomTag(g_creating.leagueTag, kind, matchId) && (kind == LeagueMatchKind::Ranked || kind == LeagueMatchKind::Tournament)) set("drop", "ai");
 		set("key", OwnKey());
 		set("hkey", OwnHashKey());
 		if (!g_creating.civSets.empty()) set("civsets", g_creating.civSets);
 		PublishMods("");
 		set("irver", ModVersionText());
-		set("irlvl", ModsRulesLevel());
+		set("irlvl", NetRulesLevel());
+		set("irbuild", BuildSha256());
+		AnnounceOwnBuild();
 		set(("k:" + std::to_string(g_steam.me)).c_str(), "1");
 		LogI("steam", "room \"%s\" created (%llu)", g_creating.name.c_str(), g_lobby);
-		LogI("steam", "room created");
 		SetPresence();
 		UpdateRoom();
-		g_spectate.visibility = g_creating.visibility;
-		if (g_creating.spectators) OpenSpectators(g_creating.specDelay, g_creating.visibility);
+		g_spectate.visibility = g_creating.specVisibility >= 0 ? g_creating.specVisibility : g_creating.visibility;
+		if (g_creating.spectators) OpenSpectators(g_creating.specDelay, g_spectate.visibility);
 		break;
 	}
 	case LobbyMatchList_t::k_iCallback: {
@@ -165,10 +182,14 @@ void OnCallback(int id, const void *data)
 			if (lobby == g_lobby || lobby == g_spectate.lobby) continue;
 			if (_strtoui64(Data(lobby, "hostid").c_str(), nullptr, 10) == g_steam.me) continue;
 			if (StaleLobby(lobby)) continue;
+			// An unlisted room (a ranked match's) is public for Steam only so its players can come back to it by its id: its game shows
+			// through its spectators' room, if any (MergeSpectateLobbies).
+			if (Data(lobby, "vis") == "2") continue;
 			list.push_back(ReadLobby(lobby));
 		}
 		MergeSpectateLobbies(list);
 		g_search.friendLobbies.clear();
+		g_search.friendInLobby.clear();
 		const uint32 app = S.SteamAPI_ISteamUtils_GetAppID(S.SteamAPI_SteamUtils_v011());
 		const int friends = S.SteamAPI_ISteamFriends_GetFriendCount(g_steam.friends, k_EFriendFlagImmediate);
 		for (int i = 0; i < friends && i < 500; i++) {
@@ -183,6 +204,7 @@ void OnCallback(int id, const void *data)
 			}
 			if (known) continue;
 			g_search.friendLobbies.push_back(lobby);
+			g_search.friendInLobby[lobby] = Name(f);
 			S.SteamAPI_ISteamMatchmaking_RequestLobbyData(g_steam.mm, lobby);
 		}
 		static DWORD lastLog = 0;
@@ -208,6 +230,7 @@ void OnCallback(int id, const void *data)
 			Notice("Couldn't join the room (full, closed, or it no longer exists)");
 			return;
 		}
+		const bool rejoining = g_signal.rejoinJoining;
 		g_signal.rejoinJoining = false;
 		const uint64 lobby = r->m_ulSteamIDLobby;
 		if (lobby == g_lobby) return;
@@ -239,7 +262,7 @@ void OnCallback(int id, const void *data)
 			g_signal.wrongPassword = true;
 			return;
 		}
-		const std::string mismatch = SteamVersionMismatch(Data(lobby, "irver"), Data(lobby, "irlvl"));
+		const std::string mismatch = SteamVersionMismatch(Data(lobby, "irver"), Data(lobby, "irlvl"), Data(lobby, "irbuild"));
 		if (!mismatch.empty()) {
 			S.SteamAPI_ISteamMatchmaking_LeaveLobby(g_steam.mm, lobby);
 			LogW("steam", "not entering the room: %s", mismatch.c_str());
@@ -255,9 +278,21 @@ void OnCallback(int id, const void *data)
 				RefuseForContent(lobby, info, content);
 				return;
 			}
+			// A key still being worked out (this game's or the room's) is not the same content: an invite or a join from Steam came here
+			// without the game list's own check.
+			if (RoomContentBlocksEntry(content)) {
+				S.SteamAPI_ISteamMatchmaking_LeaveLobby(g_steam.mm, lobby);
+				LogW("steam", "not entering room %llu: the content keys are not ready yet (room \"%s\", here \"%s\")", lobby, info.gameplayKey.c_str(),
+					OwnKey().c_str());
+				// A return to a game tries again on its own: the key is ready a few seconds after the game starts.
+				if (rejoining) g_signal.joinFailCode = 1;
+				else Notice("Your content is still being checked: try again in a few seconds.");
+				return;
+			}
 		}
 		g_lobby = lobby;
 		g_membership++;
+		AnnounceOwnBuild();
 		LogI("steam", "inside room \"%s\" of %s", Data(lobby, "name").c_str(), Data(lobby, "host").c_str());
 		SetPresence();
 		UpdateRoom();
@@ -268,7 +303,8 @@ void OnCallback(int id, const void *data)
 		const uint64 lobby = r->m_ulSteamIDLobby;
 		if (g_pendingJoin.id && lobby == g_pendingJoin.id && r->m_ulSteamIDMember == lobby) ResolvePendingJoin();
 		if (r->m_bSuccess && r->m_ulSteamIDMember == lobby && lobby != g_lobby && lobby != g_spectate.lobby &&
-			(std::find(g_search.friendLobbies.begin(), g_search.friendLobbies.end(), lobby) != g_search.friendLobbies.end() || ListedLobby(lobby)) &&
+			((std::find(g_search.friendLobbies.begin(), g_search.friendLobbies.end(), lobby) != g_search.friendLobbies.end() && Data(lobby, "vis") != "2") ||
+				ListedLobby(lobby)) &&
 			Data(lobby, "imperivm") == "1" && Data(lobby, "v") == kProtocol && Data(lobby, "spec") != "1" &&
 							_strtoui64(Data(lobby, "hostid").c_str(), nullptr, 10) != g_steam.me && !StaleLobby(lobby)) {
 			StoreLobbyEntry(lobby);
@@ -291,10 +327,10 @@ void OnCallback(int id, const void *data)
 				(f & k_EChatMemberStateChangeDisconnected) ? "lost the connection to Steam" : (f & k_EChatMemberStateChangeKicked) ? "kicked" :
 				(f & k_EChatMemberStateChangeBanned) ? "banned" : "left on their own (closed the game or left the room)");
 		}
-		if (r->m_ulSteamIDLobby == g_lobby && (r->m_rgfChatMemberStateChange & leftFlags) &&
-			S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+		if (r->m_ulSteamIDLobby == g_lobby && (r->m_rgfChatMemberStateChange & leftFlags) && OwnLobby()) {
 			DropTransfers(r->m_ulSteamIDUserChanged);
 		}
+		if (r->m_ulSteamIDLobby == g_lobby && (r->m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered)) ForgetArrival(r->m_ulSteamIDUserChanged);
 		AssignNumbers();
 		UpdateRoom();
 		break;
@@ -315,6 +351,10 @@ void OnCallback(int id, const void *data)
 	}
 	case LobbyInvite_t::k_iCallback: {
 		auto *r = static_cast<const LobbyInvite_t *>(data);
+		if (QuietInviter(r->m_ulSteamIDUser)) {
+			LogI("steam", "invitation received from %s, of the ranked match: its room is entered without it", Name(r->m_ulSteamIDUser).c_str());
+			break;
+		}
 		LogI("steam", "invitation received from %s", Name(r->m_ulSteamIDUser).c_str());
 		Notice(Name(r->m_ulSteamIDUser) + Tr(" invited you to a game"));
 		UiSoundPlay(1);
@@ -330,6 +370,7 @@ void OnCallback(int id, const void *data)
 	case SteamNetworkingMessagesSessionRequest_t::k_iCallback: {
 		auto *r = static_cast<const SteamNetworkingMessagesSessionRequest_t *>(data);
 		const uint64 who = r->m_identityRemote.GetSteamID64();
+		if (VoteRemoved(g_lobby, who)) break;
 		bool member = false;
 		if (g_lobby) {
 			const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
@@ -346,6 +387,9 @@ void OnCallback(int id, const void *data)
 	case SteamServersDisconnected_t::k_iCallback:
 		LogW("steam", "this computer lost the connection to the Steam servers (result %d)",
 			static_cast<int>(static_cast<const SteamServersDisconnected_t *>(data)->m_eResult));
+		break;
+	case GameOverlayActivated_t::k_iCallback:
+		DisplaySetSteamOverlay(static_cast<const GameOverlayActivated_t *>(data)->m_bActive != 0);
 		break;
 	case SteamServersConnected_t::k_iCallback:
 		LogI("steam", "this computer is connected to the Steam servers");

@@ -12,10 +12,13 @@
 #include "mods/features.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <mutex>
 #include <cstdint>
 #include "addr/engine.h"
+#include "mods/modpaths.h"
+#include "mods/modtext.h"
 
 namespace {
 typedef unsigned(__fastcall *HasLocalNotes_t)(void *self, void *edx, void *outPath);
@@ -40,41 +43,19 @@ const struct {
 	{"greek", "Ελληνικά"}, {"dutch", "Nederlands"}, {"catalan", "Català"}, {"ukrainian", "Українська"},
 };
 
-std::string Lower(std::string s)
-{
-	for (char &c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return s;
-}
-
-std::string GameDirPath()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using modpaths::GameDir;
+using modpaths::IsDir;
+using modpaths::IsFile;
+using modtext::Lower;
 
 std::string SettingsPath()
 {
-	return GameDirPath() + "\\Settings.ini";
+	return GameDir() + "\\Settings.ini";
 }
 
 std::string ModIniPath()
 {
-	return GameDirPath() + "\\imperivm-mod.ini";
-}
-
-bool IsDir(const std::string &p)
-{
-	const DWORD a = GetFileAttributesA(p.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-bool IsFile(const std::string &p)
-{
-	const DWORD a = GetFileAttributesA(p.c_str());
-	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+	return GameDir() + "\\imperivm-mod.ini";
 }
 
 std::string SettingsName(const std::string &code)
@@ -124,7 +105,7 @@ std::string PakLanguage(const std::string &file)
 
 bool GameHasLanguage(const std::string &code)
 {
-	for (const std::string &f : PakNames(GameDirPath() + "\\local")) {
+	for (const std::string &f : PakNames(GameDir() + "\\local")) {
 		if (PakLanguage(f) == code) return true;
 	}
 	return false;
@@ -414,7 +395,7 @@ std::vector<GameLanguage> LangAvailable()
 		}
 		out.push_back({code, LangDisplayName(code), from});
 	};
-	for (const std::string &f : PakNames(GameDirPath() + "\\local")) add(PakLanguage(f), "");
+	for (const std::string &f : PakNames(GameDir() + "\\local")) add(PakLanguage(f), "");
 	const ModProfile p = ModsLoadProfile(ModsActiveProfileName());
 	for (const std::string &folder : p.mods) {
 		ModInfo m;
@@ -480,7 +461,7 @@ std::string LangLooseFile(const std::string &rel)
 	auto cached = g_looseCache.find(rel);
 	if (cached != g_looseCache.end()) return cached->second;
 	std::string found;
-	const std::string game = GameDirPath() + "\\";
+	const std::string game = GameDir() + "\\";
 	for (size_t i = 0; i < g_looseBases.size(); i++) {
 		const std::string &base = g_looseBases[i];
 		// A language file of a root that replaces the game's is ignored unless its own ruleset is in use (mods/rootrules.h).
@@ -503,18 +484,21 @@ std::vector<std::string> LangPatchFiles()
 	std::vector<std::string> out;
 	std::vector<std::string> dirs = ModsMountedDirs();
 	for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) AddPatchFiles(*it + "\\loc", lang, out);
-	AddPatchFiles(GameDirPath() + "\\imperivm-resurrected\\loc", lang, out);
+	AddPatchFiles(GameDir() + "\\imperivm-resurrected\\loc", lang, out);
 	return out;
 }
 
 namespace {
 std::string RawAttr(const std::string &tag, const char *name)
 {
-	const std::string key = std::string(" ") + name + "=\"";
-	const size_t at = tag.find(key);
-	if (at == std::string::npos) return "";
-	const size_t from = at + key.size(), to = tag.find('"', from);
-	return to == std::string::npos ? "" : tag.substr(from, to - from);
+	// After any blank: game.loc.xml puts result="..." on the next line, after a tab, and a space alone lost nearly every translation.
+	const std::string key = std::string(name) + "=\"";
+	for (size_t at = tag.find(key); at != std::string::npos; at = tag.find(key, at + 1)) {
+		if (at == 0 || !isspace(static_cast<unsigned char>(tag[at - 1]))) continue;
+		const size_t from = at + key.size(), to = tag.find('"', from);
+		return to == std::string::npos ? "" : tag.substr(from, to - from);
+	}
+	return "";
 }
 
 std::multimap<std::string, std::string> FullKeysByText(const std::string &base)
@@ -536,8 +520,19 @@ std::multimap<std::string, std::string> FullKeysByText(const std::string &base)
 
 const char *const kMenuKeys[] = {"Apply", "Reset", "Controls", "Play in window", "Vertical sync",
 	"Trap the mouse in the game", "Show FPS and memory", "Network statistics", "Mute in the background",
-	"Chat and invitation alerts", "Cutscenes", "Use up to 4 GB of memory", "Brightness", "Autosave",
-	"Save when leaving the game", "Language", "Updates", "Monitor", "Multiplayer", "Imperivm League", "Additional content"};
+	"Alerts", "Cutscenes", "Use up to 4 GB of memory", "Brightness", "Autosave",
+	"Save when leaving the game", "Language", "Updates", "Monitor", "Multiplayer", "Imperivm League", "Additional content",
+	// The titles of the chat's ping notifications (built-in patch of data/vxnotifications.xml).
+	"Attack here", "Danger"};
+
+// The game's own texts the mod renames, by their full key so that only these buttons change: the player screen is the
+// player's statistics now, and the game wrote "MultiJugador" in Spanish.
+const char *const kGameTextRenames[][2] = {
+	{"Change player@/Menu/mainmenu.ini:ChangePlayer:Text", "Statistics"},
+	{"Change player@/Menu/mainmenuOpenBeta.ini:ChangePlayer:Text", "Statistics"},
+	{"Multiplayer@/Menu/mainmenu.ini:MultiPlayer:Text", "Multiplayer"},
+	{"Multiplayer@/Menu/mainmenuOpenBeta.ini:MultiPlayer:Text", "Multiplayer"},
+};
 
 bool LangMergeLoc(const std::string &base, const std::vector<std::string> &patches, std::string &out)
 {
@@ -559,7 +554,7 @@ bool LangMergeLoc(const std::string &base, const std::vector<std::string> &patch
 		LogW("language", "game.loc.xml does not end with </translationtable>; the mods' texts are not added to it");
 		return false;
 	}
-	const std::string game = GameDirPath() + "\\";
+	const std::string game = GameDir() + "\\";
 	std::string added;
 	unsigned total = 0;
 	if (ModsLanguage() != "english") {
@@ -569,6 +564,11 @@ bool LangMergeLoc(const std::string &base, const std::vector<std::string> &patch
 			added += "<translationtableentry text=\"" + XmlEscape(key) + "\" result=\"" + XmlEscape(translated) + "\"/>\r\n";
 			total++;
 		}
+	}
+	// Before the content packs, which may still rename them.
+	for (const auto &rename : kGameTextRenames) {
+		added += "<translationtableentry text=\"" + XmlEscape(rename[0]) + "\" result=\"" + XmlEscape(Tr(rename[1])) + "\"/>\r\n";
+		total++;
 	}
 	for (const std::string &path : patches) {
 		const std::string shortName = path.compare(0, game.size(), game) == 0 ? path.substr(game.size()) : path;
@@ -609,6 +609,99 @@ bool LangMergeLoc(const std::string &base, const std::vector<std::string> &patch
 	out = head + "\r\n" + added + tail;
 	LogI("language", "%u mod texts added to game.loc.xml (%u variants with context)", total, variants);
 	return true;
+}
+
+namespace {
+struct GameText {
+	std::string just, context, result;
+};
+
+std::mutex g_gameTextsLock;
+std::vector<GameText> g_gameTexts;
+std::multimap<std::string, size_t> g_gameTextByResult;
+std::map<std::string, size_t> g_gameTextByKey;
+
+std::string Unescaped(const std::string &raw)
+{
+	std::string out;
+	return XmlUnescape(raw, out) ? out : raw;
+}
+}
+
+void LangRememberGameTexts(const std::string &loc)
+{
+	std::vector<GameText> texts;
+	size_t pos = 0;
+	while ((pos = loc.find("<translationtableentry", pos)) != std::string::npos) {
+		const size_t end = loc.find('>', pos);
+		if (end == std::string::npos) break;
+		const std::string tag = loc.substr(pos, end - pos);
+		pos = end;
+		GameText t;
+		const std::string text = Unescaped(RawAttr(tag, "text"));
+		t.just = Unescaped(RawAttr(tag, "justtext"));
+		t.context = Unescaped(RawAttr(tag, "context"));
+		t.result = Unescaped(RawAttr(tag, "result"));
+		if (t.just.empty()) {
+			const size_t at = text.find('@');
+			t.just = text.substr(0, at);
+			if (at != std::string::npos && t.context.empty()) t.context = text.substr(at + 1);
+		}
+		if (!t.just.empty() && !t.result.empty()) texts.push_back(std::move(t));
+	}
+	std::lock_guard<std::mutex> lock(g_gameTextsLock);
+	g_gameTexts.swap(texts);
+	g_gameTextByResult.clear();
+	g_gameTextByKey.clear();
+	for (size_t i = 0; i < g_gameTexts.size(); i++) {
+		const GameText &t = g_gameTexts[i];
+		g_gameTextByResult.emplace(t.result, i);
+		// The later entries are the mods', which replace the game's.
+		g_gameTextByKey[t.context.empty() ? t.just : t.just + "@" + t.context] = i;
+	}
+}
+
+std::string LangGameTextKey(const std::string &shown, const char *context)
+{
+	if (shown.empty()) return shown;
+	const std::string want = context ? context : "";
+	std::lock_guard<std::mutex> lock(g_gameTextsLock);
+	for (const std::string &s : {shown, ValidUtf8(shown) ? std::string() : AnsiToUtf8(shown)}) {
+		if (s.empty()) continue;
+		const auto range = g_gameTextByResult.equal_range(s);
+		const GameText *best = nullptr;
+		int bestRank = -1;
+		for (auto it = range.first; it != range.second; ++it) {
+			const GameText &t = g_gameTexts[it->second];
+			const int rank = t.context == want ? 2 : t.context.empty() ? 1 : 0;
+			if (rank > bestRank) {
+				best = &t;
+				bestRank = rank;
+			}
+		}
+		if (best) return best->context.empty() ? best->just : best->just + "@" + best->context;
+	}
+	// An English game has no table: what it shows is already the key.
+	return want.empty() ? shown : shown + "@" + want;
+}
+
+std::string LangGameTextKeyOfWords(const std::string &words)
+{
+	std::lock_guard<std::mutex> lock(g_gameTextsLock);
+	for (const auto &entry : g_gameTextByKey) {
+		if (entry.first.find('@') == std::string::npos && _stricmp(entry.first.c_str(), words.c_str()) == 0) return entry.first;
+	}
+	return words;
+}
+
+std::string LangGameTextShown(const std::string &key)
+{
+	const size_t at = key.find('@');
+	const std::string just = key.substr(0, at);
+	std::lock_guard<std::mutex> lock(g_gameTextsLock);
+	auto found = g_gameTextByKey.find(key);
+	if (found == g_gameTextByKey.end()) found = g_gameTextByKey.find(just);
+	return found == g_gameTextByKey.end() ? just : g_gameTexts[found->second].result;
 }
 
 namespace {

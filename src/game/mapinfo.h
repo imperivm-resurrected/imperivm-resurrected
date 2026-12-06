@@ -16,6 +16,9 @@ struct MapPlayer {
 	int x = 0;
 	int y = 0;
 	uint32_t color = 0;
+	// Its settlements and its objects on the start map (units, buildings and settlements), to tell a place made to play from one for show.
+	int settlements = 0;
+	int objects = 0;
 };
 
 struct MapInfo {
@@ -23,6 +26,10 @@ struct MapInfo {
 	std::string name;
 	std::string victory;
 	std::string season;
+	// The scenario's own text, as game.xml has it (its "\n" made line breaks).
+	std::string description;
+	// game.xml's single_only: the game leaves these out of the multiplayer selector.
+	bool singleOnly = false;
 	int gameType = 0;
 	int units = 0;
 	std::vector<MapPlayer> players;
@@ -61,5 +68,7 @@ bool BmpAverageColor(const unsigned char *data, size_t size, uint32_t &rgb);
 MapImage MapRender(const MapInfo &info, const std::vector<MapLayerColor> &layers, int maxSide);
 const char *MapSizeName(int units);
 int MapHumanSlots(const MapInfo &info);
+// The text of every sequence script of the scenario (Maps/N/Sequences/*.vs), at most 4 MB in all.
+std::vector<std::string> MapSequenceScripts(const unsigned char *data, size_t size);
 std::vector<std::pair<int, std::string>> MapPlayerLines(const std::string &gameText);
 std::string MapDescriptionBody(const std::string &gameText, bool dropPlayerLines);

@@ -4,13 +4,19 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+
+#include <algorithm>
+#include <cstring>
 #pragma warning(push)
 #pragma warning(disable : 4996 4828)
 #pragma warning(pop)
+#include "core/buildid.h"
 #include "core/guard.h"
+#include "core/syncdiag.h"
 #include "mods/mods.h"
 #include "i18n/tr.h"
 
+#include "net/nettune.h"
 #include "net/patrons.h"
 #include "net/steamnet_internal.h"
 #include "core/version.h"
@@ -24,7 +30,6 @@ void StartSteamOnline()
 
 bool SteamOnlineReady()
 {
-	std::lock_guard<std::mutex> lock(g_lock);
 	return g_ready;
 }
 
@@ -50,7 +55,11 @@ std::map<uint64_t, DWORD> g_avatarAsked;
 
 void LoadAvatar(uint64 id)
 {
-	const int image = S.SteamAPI_ISteamFriends_GetMediumFriendAvatar(g_steam.friends, id);
+	// The big discs of the match and the profile drew the 64 px picture at twice its size: the 184 px one when Steam has it (-1 while it
+	// brings it, asked again shortly), the medium one meanwhile.
+	const int largeImage = S.SteamAPI_ISteamFriends_GetLargeFriendAvatar ? S.SteamAPI_ISteamFriends_GetLargeFriendAvatar(g_steam.friends, id) : 0;
+	const bool large = largeImage > 0;
+	const int image = large ? largeImage : S.SteamAPI_ISteamFriends_GetMediumFriendAvatar(g_steam.friends, id);
 	if (image == 0) {
 		S.SteamAPI_ISteamFriends_RequestUserInformation(g_steam.friends, id, false);
 		return;
@@ -62,6 +71,7 @@ void LoadAvatar(uint64 id)
 	std::vector<uint8_t> rgba(w * h * 4);
 	if (!S.SteamAPI_ISteamUtils_GetImageRGBA(utils, image, rgba.data(), static_cast<int>(rgba.size()))) return;
 	auto a = std::make_shared<OnlineAvatar>();
+	a->large = large || !S.SteamAPI_ISteamFriends_GetLargeFriendAvatar;
 	a->width = static_cast<int>(w);
 	a->height = static_cast<int>(h);
 	a->bgra.resize(w * h);
@@ -76,16 +86,18 @@ void LoadAvatar(uint64 id)
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id)
 {
 	if (!id || !SteamOnlineReady()) return nullptr;
+	std::shared_ptr<const OnlineAvatar> have;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		const auto it = g_avatars.find(id);
-		if (it != g_avatars.end()) return it->second;
+		if (it != g_avatars.end()) have = it->second;
+		if (have && have->large) return have;
 		DWORD &asked = g_avatarAsked[id];
-		if (asked && GetTickCount() - asked < 2000) return nullptr;
+		if (asked && GetTickCount() - asked < 2000) return have;
 		asked = GetTickCount();
 	}
 	Post([id] { LoadAvatar(id); });
-	return nullptr;
+	return have;
 }
 
 void SteamRefreshLobbies()
@@ -142,7 +154,11 @@ void SteamCreateLobby(const OnlineCreateSettings &s)
 		Leave();
 		g_leave.skipRefresh = false;
 		g_creating = s;
-		const ELobbyType type = s.visibility == 1 ? k_ELobbyTypeFriendsOnly : s.visibility == 2 ? k_ELobbyTypePrivate : k_ELobbyTypePublic;
+		// An unlisted room (2) is a public lobby of Steam that this mod lists nowhere ("vis" 2): a Private one is entered only through an
+		// invitation, which no player who comes back to its game has (isteammatchmaking.h), while a public one is entered by its id once
+		// joinable. The host keeps it closed during the game and opens it only to a player of that game it lets back in
+		// (SteamRejoinAllow); anyone else who enters is put out.
+		const ELobbyType type = s.visibility == 1 ? k_ELobbyTypeFriendsOnly : k_ELobbyTypePublic;
 		S.SteamAPI_ISteamMatchmaking_CreateLobby(g_steam.mm, type, std::max(2, std::min(8, s.maxPlayers)));
 	});
 }
@@ -262,11 +278,55 @@ void SteamSendChat(const std::string &text)
 }
 
 namespace {
+std::mutex g_quietMx;
+std::vector<uint64_t> g_quiet;
+}
+
+void SteamQuietInvitesFrom(const std::vector<uint64_t> &players)
+{
+	std::lock_guard<std::mutex> lock(g_quietMx);
+	g_quiet = players;
+}
+
+namespace steamnet_impl {
+bool QuietInviter(uint64_t who)
+{
+	std::lock_guard<std::mutex> lock(g_quietMx);
+	return std::find(g_quiet.begin(), g_quiet.end(), who) != g_quiet.end();
+}
+}
+
+namespace {
 void OpenProfileInClient(uint64_t id)
 {
 	const std::string url = "steam://url/SteamIDPage/" + std::to_string(id);
 	ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
+
+void OpenChatInClient(uint64_t id)
+{
+	const std::string url = "steam://friends/message/" + std::to_string(id);
+	ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	LogI("steam", "chat with a player opened in the Steam client");
+}
+}
+
+void SteamOpenChat(uint64_t id)
+{
+	if (!id) return;
+	if (!SteamOnlineReady()) {
+		OpenChatInClient(id);
+		return;
+	}
+	Post([id] {
+		ISteamUtils *utils = S.SteamAPI_SteamUtils_v011();
+		if (!g_steam.friends || !utils || !S.SteamAPI_ISteamUtils_IsOverlayEnabled(utils)) {
+			OpenChatInClient(id);
+			return;
+		}
+		S.SteamAPI_ISteamFriends_ActivateGameOverlayToUser(g_steam.friends, "chat", id);
+		LogI("steam", "chat with a player opened in the overlay");
+	});
 }
 
 void SteamOpenProfile(uint64_t id)
@@ -280,6 +340,92 @@ void SteamOpenProfile(uint64_t id)
 		ISteamUtils *utils = S.SteamAPI_SteamUtils_v011();
 		if (g_steam.friends && utils && S.SteamAPI_ISteamUtils_IsOverlayEnabled(utils)) S.SteamAPI_ISteamFriends_ActivateGameOverlayToUser(g_steam.friends, "steamid", id);
 		else OpenProfileInClient(id);
+	});
+}
+
+std::vector<uint64_t> SteamFriendIds()
+{
+	static std::mutex mx;
+	static std::vector<uint64_t> friends;
+	static DWORD readAt = 0;
+	static bool asked = false;
+	if (!SteamOnlineReady()) return {};
+	std::lock_guard<std::mutex> lock(mx);
+	if (!asked && (!readAt || GetTickCount() - readAt > 60000)) {
+		asked = true;
+		Post([] {
+			std::vector<uint64_t> list;
+			const int count = g_steam.friends ? S.SteamAPI_ISteamFriends_GetFriendCount(g_steam.friends, k_EFriendFlagImmediate) : 0;
+			for (int i = 0; i < count && i < 500; i++) {
+				const uint64 f = S.SteamAPI_ISteamFriends_GetFriendByIndex(g_steam.friends, i, k_EFriendFlagImmediate);
+				if (f) list.push_back(f);
+			}
+			std::lock_guard<std::mutex> done(mx);
+			if (list.size() != friends.size()) LogI("steam", "%d friends read for the leaderboard", static_cast<int>(list.size()));
+			friends = std::move(list);
+			readAt = GetTickCount();
+			asked = false;
+		});
+	}
+	return friends;
+}
+
+std::vector<SteamFriendInfo> SteamFriendsInfo()
+{
+	static std::mutex mx;
+	static std::vector<SteamFriendInfo> friends;
+	static DWORD readAt = 0;
+	static bool asked = false;
+	if (!SteamOnlineReady()) return {};
+	std::lock_guard<std::mutex> lock(mx);
+	if (!asked && (!readAt || GetTickCount() - readAt > 10000)) {
+		asked = true;
+		Post([] {
+			std::vector<SteamFriendInfo> list;
+			const uint32 app = S.SteamAPI_ISteamUtils_GetAppID(S.SteamAPI_SteamUtils_v011());
+			const int count = g_steam.friends ? S.SteamAPI_ISteamFriends_GetFriendCount(g_steam.friends, k_EFriendFlagImmediate) : 0;
+			for (int i = 0; i < count && i < 500; i++) {
+				const uint64 f = S.SteamAPI_ISteamFriends_GetFriendByIndex(g_steam.friends, i, k_EFriendFlagImmediate);
+				if (!f) continue;
+				SteamFriendInfo x;
+				x.id = f;
+				x.name = Name(f);
+				FriendGameInfo_t gi = {};
+				x.inGame = S.SteamAPI_ISteamFriends_GetFriendGamePlayed(g_steam.friends, f, &gi) && gi.m_gameID.AppID() == app;
+				x.presence = FriendPresenceOf(static_cast<int>(S.SteamAPI_ISteamFriends_GetFriendPersonaState(g_steam.friends, f)), x.inGame);
+				list.push_back(x);
+			}
+			std::sort(list.begin(), list.end(), [](const SteamFriendInfo &a, const SteamFriendInfo &b) {
+				return FriendListBefore(a.presence, a.name, b.presence, b.name);
+			});
+			std::lock_guard<std::mutex> done(mx);
+			friends = std::move(list);
+			readAt = GetTickCount();
+			asked = false;
+		});
+	}
+	return friends;
+}
+
+void SteamOpenWebPage(const std::string &url)
+{
+	if (_strnicmp(url.c_str(), "https://", 8) != 0 && _strnicmp(url.c_str(), "http://", 7) != 0) return;
+	auto browser = [url] {
+		ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		LogI("steam", "web page opened in the browser");
+	};
+	if (!SteamOnlineReady()) {
+		browser();
+		return;
+	}
+	Post([url, browser] {
+		ISteamUtils *utils = S.SteamAPI_SteamUtils_v011();
+		if (!g_steam.friends || !utils || !S.SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage || !S.SteamAPI_ISteamUtils_IsOverlayEnabled(utils)) {
+			browser();
+			return;
+		}
+		S.SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(g_steam.friends, url.c_str(), k_EActivateGameOverlayToWebPageMode_Modal);
+		LogI("steam", "web page opened in the overlay");
 	});
 }
 
@@ -337,11 +483,24 @@ void SteamLeaveForContent(bool strictMap)
 	});
 }
 
+namespace {
+// Sets a value of the room this computer holds, once for each room and value: the game thread publishes the same value again and again.
+void PublishOwned(const char *key, const std::string &value)
+{
+	static std::map<std::string, std::pair<uint64, std::string>> sent;
+	if (!OwnLobby()) return;
+	std::pair<uint64, std::string> &last = sent[key];
+	if (last.first == g_lobby && last.second == value) return;
+	last = {g_lobby, value};
+	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, key, value.c_str());
+}
+}
+
 void SteamSetHosting(bool hosting)
 {
 	if (!SteamOnlineReady()) return;
 	Post([hosting] {
-		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "hosting", hosting ? "1" : "");
 			LogI("steam", "game %s", hosting ? "created in the game: the others can join now" : "closed");
 		}
@@ -356,15 +515,7 @@ void SteamPublishOptions(const std::string &text)
 	if (text == pending && GetTickCount() - pendingTick < 2000) return;
 	pending = text;
 	pendingTick = GetTickCount();
-	Post([text] {
-		static std::string last;
-		static uint64 lastLobby = 0;
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
-		if (text == last && g_lobby == lastLobby) return;
-		last = text;
-		lastLobby = g_lobby;
-		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "opts", text.c_str());
-	});
+	Post([text] { PublishOwned("opts", text); });
 }
 
 void SteamPublishRules(unsigned rules)
@@ -373,15 +524,13 @@ void SteamPublishRules(unsigned rules)
 	char text[16];
 	sprintf_s(text, "%x", rules);
 	const std::string value = text;
-	Post([value] {
-		static std::string last;
-		static uint64 lastLobby = 0;
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
-		if (value == last && g_lobby == lastLobby) return;
-		last = value;
-		lastLobby = g_lobby;
-		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "rules", value.c_str());
-	});
+	Post([value] { PublishOwned("rules", value); });
+}
+
+void SteamPublishTeamColors(bool on)
+{
+	if (!SteamOnlineReady()) return;
+	Post([on] { PublishOwned("tcol", on ? "1" : "0"); });
 }
 
 void SteamPublishCivSets(const std::string &value)
@@ -406,15 +555,7 @@ void SteamPublishSlots(const std::string &text)
 	if (text == pending && GetTickCount() - pendingTick < 2000) return;
 	pending = text;
 	pendingTick = GetTickCount();
-	Post([text] {
-		static std::string last;
-		static uint64 lastLobby = 0;
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
-		if (text == last && g_lobby == lastLobby) return;
-		last = text;
-		lastLobby = g_lobby;
-		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "slots", text.c_str());
-	});
+	Post([text] { PublishOwned("slots", text); });
 }
 
 void SteamPublishSaveColors(const std::string &text)
@@ -426,7 +567,7 @@ void SteamPublishSaveColors(const std::string &text)
 	pending = text;
 	pendingMembership = SteamMembership();
 	Post([text] {
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+		if (!OwnLobby()) return;
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "savecolors", text.c_str());
 	});
 }
@@ -508,15 +649,12 @@ OnlineMapStatus SteamSaveStatus()
 void SteamPublishWatchers(int count)
 {
 	if (!SteamOnlineReady()) return;
-	Post([count] {
-		static int last = -1;
-		static uint64 lastLobby = 0;
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
-		if (count == last && g_lobby == lastLobby) return;
-		last = count;
-		lastLobby = g_lobby;
-		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "watching", count > 0 ? std::to_string(count).c_str() : "");
-	});
+	static int pending = -1;
+	static DWORD pendingTick = 0;
+	if (count == pending && GetTickCount() - pendingTick < 2000) return;
+	pending = count;
+	pendingTick = GetTickCount();
+	Post([count] { PublishOwned("watching", count > 0 ? std::to_string(count) : std::string()); });
 }
 
 int SteamRoomWatchers()
@@ -529,10 +667,16 @@ void SteamSetPlaying(bool playing)
 {
 	if (!SteamOnlineReady()) return;
 	Post([playing] {
-		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "playing", playing ? "1" : "");
 			S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, !playing);
 			g_startedAt = playing ? static_cast<long long>(time(nullptr)) : 0;
+			FILETIME ft;
+			GetSystemTimeAsFileTime(&ft);
+			const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+			g_startedAtMs = playing ? static_cast<long long>((now - 116444736000000000ULL) / 10000ULL) : 0;
+			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
+			VoteMatchStart(g_lobby, g_startedAtMs.load());
 			MirrorSpectators();
 			LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
 		}
@@ -557,7 +701,14 @@ bool SteamSpectatorsOpen(int &delaySeconds)
 
 long long SteamGameStartedAt()
 {
-	return *reinterpret_cast<volatile long long *>(&g_startedAt);
+	return g_startedAt;
+}
+
+long long SteamGameStartedAtMs()
+{
+	if (const long long own = g_startedAtMs) return own;
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_room.info.startedMs;
 }
 
 std::vector<uint64_t> SteamSpectatorIds()
@@ -594,7 +745,7 @@ void SteamKick(uint64_t member)
 {
 	if (!SteamOnlineReady() || !member) return;
 	Post([member] {
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me || member == g_steam.me) return;
+		if (!OwnLobby() || member == g_steam.me || Data(g_lobby, "playing") == "1") return;
 		std::string list = Data(g_lobby, "kick");
 		if (list.empty()) list = ";";
 		const std::string id = std::to_string(member);
@@ -628,7 +779,7 @@ void SteamSetMemberLimit(int n)
 	pending = n;
 	pendingMembership = SteamMembership();
 	Post([n] {
-		if (!g_lobby || S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) != g_steam.me) return;
+		if (!OwnLobby()) return;
 		if (S.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(g_steam.mm, g_lobby) == n) return;
 		S.SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit(g_steam.mm, g_lobby, n);
 		LogI("steam", "the room now admits %d players", n);
@@ -656,6 +807,38 @@ bool SteamTakeSwap(uint64_t &from, std::string &text)
 	text = g_seats.swaps.front().second;
 	g_seats.swaps.pop_front();
 	return true;
+}
+
+void SteamRequestColor(int slot, uint32_t rgb)
+{
+	if (!SteamOnlineReady()) return;
+	Post([slot, rgb] {
+		if (!g_lobby) return;
+		const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
+		if (!owner || owner == g_steam.me) return;
+		char text[32];
+		sprintf_s(text, "%d %06x", slot, rgb & 0xffffff);
+		ShareSend(owner, kShColor, text, strlen(text));
+	});
+}
+
+bool SteamTakeColorRequest(int &slot, uint32_t &rgb)
+{
+	std::lock_guard<std::mutex> lock(g_seats.mx);
+	if (g_seats.colors.empty()) return false;
+	slot = g_seats.colors.front().first;
+	rgb = g_seats.colors.front().second;
+	g_seats.colors.pop_front();
+	return true;
+}
+
+void SteamPublishCustomColors(const std::string &text)
+{
+	if (!SteamOnlineReady()) return;
+	static std::string last;
+	if (text == last) return;
+	last = text;
+	Post([text] { PublishOwned("pcolors", text); });
 }
 
 bool SteamTakeSeatRequest(uint64_t &member, int &slot)
@@ -690,12 +873,28 @@ std::string SteamScenarioModName()
 	return f.size() >= 6 && !f[3].empty() ? f[5] : std::string();
 }
 
-std::string SteamVersionMismatch(const std::string &roomVersion, const std::string &roomRulesLevel)
+std::string SteamVersionMismatch(const std::string &roomVersion, const std::string &roomRulesLevel, const std::string &roomBuild)
 {
 	const std::string mine = ModVersionText();
 	if (roomVersion == mine) {
-		if (roomRulesLevel.empty() || roomRulesLevel == ModsRulesLevel()) return "";
-		LogW("steam", "the room uses %s %s and this build %s", mine.c_str(), roomRulesLevel.c_str(), ModsRulesLevel().c_str());
+		if (BuildSha256().empty() && BuildShaValid(roomBuild)) {
+			return "This game could not read its own mod DLL, so it cannot join rooms that check the build. Reinstall Imperivm Resurrected.";
+		}
+		if (!BuildSha256().empty() && CompareBuilds(BuildSha256(), roomBuild) == BuildMatch::kDifferent) {
+			LogW("steam", "the room runs the build %s and this game %s", BuildShortId(roomBuild).c_str(), BuildShortId(BuildSha256()).c_str());
+			return TrFmt("That room uses another build of Imperivm Resurrected %s. Both must install the same build.", {mine});
+		}
+		const std::string ownLevel = NetRulesLevel();
+		if (roomRulesLevel.empty() || roomRulesLevel == ownLevel) return "";
+		std::string roomRules, roomSim, ownRules, ownSim;
+		SplitRulesLevel(roomRulesLevel, roomRules, roomSim);
+		SplitRulesLevel(ownLevel, ownRules, ownSim);
+		if (roomRules == ownRules) {
+			LogW("steam", "the room's simulation differs from this game's: %s (room %s, here %s)", SimSignatureDiff(roomSim, ownSim).c_str(), roomSim.c_str(),
+				ownSim.c_str());
+			return Tr("That room's host plays with other settings that change the game (Config.ini, or CrashFix in imperivm-mod.ini). Both must use the same ones.");
+		}
+		LogW("steam", "the room uses %s %s and this build %s", mine.c_str(), roomRulesLevel.c_str(), ownLevel.c_str());
 		return TrFmt("That room uses another build of Imperivm Resurrected %s. Both must install the same build.", {mine});
 	}
 	if (roomVersion.empty()) {
@@ -722,12 +921,13 @@ void SteamReportDownloadProgress(uint64_t got, uint64_t total)
 	});
 }
 
-void SteamBroadcastCamera(int player, int x, int y)
+void SteamBroadcastCamera(int player, int x, int y, uint32_t clock)
 {
 	if (!SteamOnlineReady()) return;
-	Post([player, x, y] {
+	Post([player, x, y, clock] {
 		if (!g_lobby) return;
-		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y);
+		// An older version reads the first three numbers and leaves the clock.
+		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(clock);
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
@@ -751,6 +951,7 @@ void SteamRejoinSend(uint64_t peer, uint8_t type, const std::string &data)
 {
 	if (!SteamOnlineReady() || !peer) return;
 	Post([peer, type, data] {
+		if (IsBanned(g_lobby, peer)) return;
 		g_rejoinAllowed.insert(peer);
 		g_share.rejoinOut.push_back({peer, type, data});
 		PumpRejoinOut();
@@ -761,8 +962,9 @@ void SteamRejoinAllow(uint64_t peer)
 {
 	if (!SteamOnlineReady() || !peer) return;
 	Post([peer] {
+		if (IsBanned(g_lobby, peer)) return;
 		g_rejoinAllowed.insert(peer);
-		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me) {
+		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, true);
 			LogI("rejoin", "room open for %s", Name(peer).c_str());
 		}
@@ -790,7 +992,8 @@ void SteamRejoinJoinEnd()
 
 uint64_t SteamRejoinLobby()
 {
-	return g_lobby;
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_room.id;
 }
 
 int SteamLobbyNumberOf(uint64_t id)

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <vector>
 
-#include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
 #include "core/framefreeze.h"
@@ -21,23 +22,36 @@
 #include "core/guard.h"
 #include "core/log.h"
 #include "hooks/displaymode.h"
+#include "game/allycolors.h"
 #include "game/autosave.h"
 #include "ui/modui.h"
 #include "ui/conquestui.h"
 #include "ui/mpui.h"
+#include "ui/diplomacyui.h"
 #include "ui/gamemenuui.h"
+#include "ui/leaguedropui.h"
+#include "ui/leaguesearchui.h"
+#include "ui/mainmenuui.h"
 #include "ui/optionsui.h"
 #include "ui/profileui.h"
 #include "ui/battlesui.h"
+#include "ui/creditsui.h"
+#include "ui/chatui.h"
+#include "ui/helpui.h"
+#include "ui/objectivesui.h"
+#include "net/leagueclient.h"
 #include "net/netdrop.h"
+#include "net/matchvote.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
+#include "ui/uikit.h"
 #include "hooks/media.h"
 #include "app/overlay.h"
 #include "game/cheats.h"
 #include "game/loadcurtain.h"
 #include "game/mapfog.h"
+#include "game/zoomview.h"
 #include "app/render.h"
 #include "hooks/tweaks.h"
 
@@ -54,9 +68,48 @@ typedef int(WINAPI *SetDIBitsToDevice_t)(HDC, int, int, DWORD, DWORD, int, int, 
 SetDIBitsToDevice_t g_origSetDIBitsToDevice = nullptr;
 
 std::mutex g_frameLock;
+// The respawn timers of the big map on g_frame, taken with it (game/zoomview.h).
+std::vector<ZoomMapTimer> g_frameTimers;
+std::vector<ZoomRoute> g_frameRoutes;
 std::vector<uint32_t> g_frame;
 int g_frameW = 0, g_frameH = 0;
 bool g_frameDirty = false;
+// The part of g_frame written since the render thread last brought g_clean up to date, so the copy made under g_frameLock is only that.
+RECT g_frameChanged = {};
+// The render thread's copy of g_frame: synced under the lock, then copied to the image to draw on outside it.
+std::vector<uint32_t> g_clean;
+int g_cleanW = 0, g_cleanH = 0;
+
+void AddFrameChange(const RECT &r)
+{
+	if (r.right <= r.left || r.bottom <= r.top) return;
+	if (g_frameChanged.right <= g_frameChanged.left || g_frameChanged.bottom <= g_frameChanged.top) {
+		g_frameChanged = r;
+		return;
+	}
+	g_frameChanged.left = (std::min)(g_frameChanged.left, r.left);
+	g_frameChanged.top = (std::min)(g_frameChanged.top, r.top);
+	g_frameChanged.right = (std::max)(g_frameChanged.right, r.right);
+	g_frameChanged.bottom = (std::max)(g_frameChanged.bottom, r.bottom);
+}
+
+// With g_frameLock held.
+void SyncCleanLocked()
+{
+	if (g_cleanW != g_frameW || g_cleanH != g_frameH || g_clean.size() != g_frame.size()) {
+		g_clean = g_frame;
+		g_cleanW = g_frameW;
+		g_cleanH = g_frameH;
+	}
+	else if (g_frameChanged.right > g_frameChanged.left && g_frameChanged.bottom > g_frameChanged.top) {
+		const size_t bytes = static_cast<size_t>(g_frameChanged.right - g_frameChanged.left) * 4;
+		for (int y = g_frameChanged.top; y < g_frameChanged.bottom; y++) {
+			const size_t at = static_cast<size_t>(y) * g_frameW + g_frameChanged.left;
+			memcpy(&g_clean[at], &g_frame[at], bytes);
+		}
+	}
+	g_frameChanged = {};
+}
 
 HWND g_hwnd = nullptr;
 HANDLE g_wake = nullptr;
@@ -102,7 +155,8 @@ void BuildLut(uint32_t r, uint32_t g, uint32_t b)
 	LogD("render", "color format R=%04x G=%04x B=%04x", r, g, b);
 }
 
-void BlitToFrame(const BITMAPINFO *bmi, const void *bits, int xDst, int yDst, int w, int h,
+// Returns the part of g_frame it wrote.
+RECT BlitToFrame(const BITMAPINFO *bmi, const void *bits, int xDst, int yDst, int w, int h,
 	int xSrc, int ySrc)
 {
 	const BITMAPINFOHEADER &hdr = bmi->bmiHeader;
@@ -121,25 +175,19 @@ void BlitToFrame(const BITMAPINFO *bmi, const void *bits, int xDst, int yDst, in
 	BuildLut(rMask, gMask, bMask);
 
 	const int topRow = dibH - ySrc - h;
-	for (int y = 0; y < h; y++) {
-		const int dy = yDst + y;
+	// The rows and columns where both the frame and the DIB have the pixel, worked out once instead of for each one.
+	const int y0 = (std::max)({0, -yDst, -topRow}), y1 = (std::min)({h, g_frameH - yDst, dibH - topRow});
+	const int x0 = (std::max)({0, -xDst, -xSrc}), x1 = (std::min)({w, g_frameW - xDst, dibW - xSrc});
+	if (y0 >= y1 || x0 >= x1) return RECT{};
+	for (int y = y0; y < y1; y++) {
 		const int sy = topRow + y;
-		if (dy < 0 || dy >= g_frameH || sy < 0 || sy >= dibH) {
-			continue;
-		}
 		const int memRow = topDown ? sy : (dibH - 1 - sy);
 		const uint16_t *src = reinterpret_cast<const uint16_t *>(
 			static_cast<const uint8_t *>(bits) + static_cast<size_t>(memRow) * stride);
-		uint32_t *dst = &g_frame[static_cast<size_t>(dy) * g_frameW];
-		for (int x = 0; x < w; x++) {
-			const int dx = xDst + x;
-			const int sx = xSrc + x;
-			if (dx < 0 || dx >= g_frameW || sx < 0 || sx >= dibW) {
-				continue;
-			}
-			dst[dx] = g_lut[src[sx]];
-		}
+		uint32_t *dst = &g_frame[static_cast<size_t>(yDst + y) * g_frameW];
+		for (int x = x0; x < x1; x++) dst[xDst + x] = g_lut[src[xSrc + x]];
 	}
+	return RECT{xDst + x0, yDst + y0, xDst + x1, yDst + y1};
 }
 
 const char kShader[] = R"(
@@ -231,8 +279,7 @@ template <class T> void SafeRelease(T *&p)
 	}
 }
 
-DWORD WINAPI RenderThread(LPVOID)
-{
+struct Gpu {
 	ID3D11Device *dev = nullptr;
 	ID3D11DeviceContext *ctx = nullptr;
 	IDXGISwapChain *swap = nullptr;
@@ -244,17 +291,19 @@ DWORD WINAPI RenderThread(LPVOID)
 	ID3D11SamplerState *sampler = nullptr;
 	ID3D11Buffer *cb = nullptr;
 	int texW = 0, texH = 0, bbW = 0, bbH = 0;
-	std::vector<uint32_t> local;
+};
 
+bool CreateGpu(Gpu &g)
+{
 	RECT rc;
 	DisplayRealClientRect(g_hwnd, &rc);
-	bbW = rc.right - rc.left;
-	bbH = rc.bottom - rc.top;
+	g.bbW = rc.right - rc.left;
+	g.bbH = rc.bottom - rc.top;
 
 	DXGI_SWAP_CHAIN_DESC sd = {};
 	sd.BufferCount = 1;
-	sd.BufferDesc.Width = bbW;
-	sd.BufferDesc.Height = bbH;
+	sd.BufferDesc.Width = g.bbW;
+	sd.BufferDesc.Height = g.bbH;
 	sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	sd.OutputWindow = g_hwnd;
@@ -264,14 +313,13 @@ DWORD WINAPI RenderThread(LPVOID)
 
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_10_0;
 	HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-		D3D11_SDK_VERSION, &sd, &swap, &dev, &featureLevel, &ctx);
+		D3D11_SDK_VERSION, &sd, &g.swap, &g.dev, &featureLevel, &g.ctx);
 	if (FAILED(hr)) {
 		LogE("render", "D3D11CreateDeviceAndSwapChain failed (0x%08x); back to GDI", hr);
-		g_failed = true;
-		return 0;
+		return false;
 	}
 	IDXGIFactory *factory = nullptr;
-	if (SUCCEEDED(swap->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void **>(&factory)))) {
+	if (SUCCEEDED(g.swap->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void **>(&factory)))) {
 		factory->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
 		factory->Release();
 	}
@@ -280,35 +328,291 @@ DWORD WINAPI RenderThread(LPVOID)
 	if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vsBlob, &err)) ||
 		FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &psBlob, &err))) {
 		LogE("render", "error compiling shaders: %s", err ? static_cast<const char *>(err->GetBufferPointer()) : "?");
-		g_failed = true;
-		return 0;
+		return false;
 	}
-	dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs);
-	dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps);
+	g.dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g.vs);
+	g.dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &g.ps);
 	SafeRelease(vsBlob);
 	SafeRelease(psBlob);
 
 	D3D11_SAMPLER_DESC smp = {};
 	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	dev->CreateSamplerState(&smp, &sampler);
+	g.dev->CreateSamplerState(&smp, &g.sampler);
 
 	D3D11_BUFFER_DESC cbd = {};
 	cbd.ByteWidth = 32;
 	cbd.Usage = D3D11_USAGE_DYNAMIC;
 	cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	dev->CreateBuffer(&cbd, nullptr, &cb);
+	g.dev->CreateBuffer(&cbd, nullptr, &g.cb);
 
-	LogI("render", "Direct3D 11 ready (backbuffer %dx%d)", bbW, bbH);
-	LogGpu(dev, featureLevel);
+	LogI("render", "Direct3D 11 ready (backbuffer %dx%d)", g.bbW, g.bbH);
+	LogGpu(g.dev, featureLevel);
 	LogOverlayStatus("at Direct3D creation");
+	return true;
+}
+
+void FitBackBuffer(Gpu &g)
+{
+	RECT rc;
+	DisplayRealClientRect(g_hwnd, &rc);
+	const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+	if (cw <= 0 || ch <= 0 || (cw == g.bbW && ch == g.bbH && g.rtv)) return;
+	SafeRelease(g.rtv);
+	if (cw != g.bbW || ch != g.bbH) {
+		// DXGI refuses the resize while a view of the back buffer is still bound to the context.
+		g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+		const HRESULT hr = g.swap->ResizeBuffers(1, cw, ch, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+		if (SUCCEEDED(hr)) {
+			g.bbW = cw;
+			g.bbH = ch;
+		}
+		else {
+			// The old buffer stays and Windows stretches it to the window; the next pass tries again.
+			static bool logged = false;
+			if (!logged) LogW("render", "the back buffer could not be resized to %dx%d (0x%08x)", cw, ch, static_cast<unsigned>(hr));
+			logged = true;
+		}
+	}
+	ID3D11Texture2D *back = nullptr;
+	if (SUCCEEDED(g.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&back))) && back) {
+		g.dev->CreateRenderTargetView(back, nullptr, &g.rtv);
+	}
+	SafeRelease(back);
+}
+
+void FitTexture(Gpu &g, int fw, int fh)
+{
+	if (fw == g.texW && fh == g.texH && g.tex) return;
+	SafeRelease(g.srv);
+	SafeRelease(g.tex);
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = fw;
+	td.Height = fh;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DYNAMIC;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	g.dev->CreateTexture2D(&td, nullptr, &g.tex);
+	g.dev->CreateShaderResourceView(g.tex, nullptr, &g.srv);
+	g.texW = fw;
+	g.texH = fh;
+}
+
+void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw, int fh)
+{
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (FAILED(g.ctx->Map(g.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
+	for (int y = 0; y < fh; y++) {
+		memcpy(static_cast<uint8_t *>(map.pData) + static_cast<size_t>(y) * map.RowPitch,
+			&image[static_cast<size_t>(y) * fw], static_cast<size_t>(fw) * 4);
+	}
+	g.ctx->Unmap(g.tex, 0);
+}
+
+// The cursor is mapped with the same scale and margins (displaymode.cpp), so the two must not differ.
+void PlaceImage(Gpu &g, int fw, int fh)
+{
+	const int scaling = GetConfig().imageScaling;
+	const float s = ImageScale(g.bbW, g.bbH, fw, fh, scaling);
+	const float w = fw * s / g.bbW * 2.0f, h = fh * s / g.bbH * 2.0f;
+	D3D11_MAPPED_SUBRESOURCE map;
+	if (FAILED(g.ctx->Map(g.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
+	float *r = static_cast<float *>(map.pData);
+	r[0] = ImageMargin(g.bbW, fw, s) * 2.0f / g.bbW - 1.0f;
+	r[1] = 1.0f - ImageMargin(g.bbH, fh, s) * 2.0f / g.bbH;
+	r[2] = w;
+	r[3] = h;
+	r[4] = static_cast<float>(fw);
+	r[5] = static_cast<float>(fh);
+	r[6] = ImageSharpness(s, scaling);
+	r[7] = GetConfig().brightness / 100.0f;
+	g.ctx->Unmap(g.cb, 0);
+}
+
+void DrawImage(Gpu &g)
+{
+	if (!g.rtv) return;
+	const float black[4] = {0, 0, 0, 1};
+	g.ctx->ClearRenderTargetView(g.rtv, black);
+	D3D11_VIEWPORT vp = {0, 0, static_cast<float>(g.bbW), static_cast<float>(g.bbH), 0, 1};
+	g.ctx->RSSetViewports(1, &vp);
+	g.ctx->OMSetRenderTargets(1, &g.rtv, nullptr);
+	g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	g.ctx->VSSetShader(g.vs, nullptr, 0);
+	g.ctx->VSSetConstantBuffers(0, 1, &g.cb);
+	g.ctx->PSSetConstantBuffers(0, 1, &g.cb);
+	g.ctx->PSSetShader(g.ps, nullptr, 0);
+	g.ctx->PSSetShaderResources(0, 1, &g.srv);
+	g.ctx->PSSetSamplers(0, 1, &g.sampler);
+	g.ctx->Draw(4, 0);
+}
+
+// What is written on the game's own picture (timers, keys on its buttons) is in the interface's typeface, or Windows' without it.
+const wchar_t *GameOverlayFace()
+{
+	return ui::LoadBrandFonts() ? ui::pal::kFontUi : ui::pal::kFontUiFallback;
+}
+
+void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
+{
+	std::vector<ZoomMapTimer> timers;
+	std::vector<ZoomRoute> routes;
+	{
+		std::lock_guard<std::mutex> lock(g_frameLock);
+		fw = g_frameW;
+		fh = g_frameH;
+		SyncCleanLocked();
+		timers = g_frameTimers;
+		routes = g_frameRoutes;
+	}
+	image = g_clean;
+	ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
+	ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
+	ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+}
+
+// A video frame, the game's image when it changed or a video just ended, or the same image again when the letters of the
+// command bar changed. False when there is nothing new.
+bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &fw, int &fh)
+{
+	if (video) {
+		int vw = 0, vh = 0;
+		if (!MediaTakeVideoFrame(image, vw, vh)) return false;
+		fw = vw;
+		fh = vh;
+		return true;
+	}
+	bool taken = false;
+	std::vector<ZoomMapTimer> timers;
+	std::vector<ZoomRoute> routes;
+	{
+		std::lock_guard<std::mutex> lock(g_frameLock);
+		if (g_frameDirty || wasVideo) {
+			fw = g_frameW;
+			fh = g_frameH;
+			SyncCleanLocked();
+			timers = g_frameTimers;
+			routes = g_frameRoutes;
+			g_frameDirty = false;
+			taken = true;
+		}
+	}
+	if (!taken && ControlsBarKeysChanged()) {
+		std::lock_guard<std::mutex> lock(g_frameLock);
+		if (g_frameW > 0 && !g_frame.empty()) {
+			fw = g_frameW;
+			fh = g_frameH;
+			SyncCleanLocked();
+			timers = g_frameTimers;
+			routes = g_frameRoutes;
+			taken = true;
+		}
+	}
+	if (taken) {
+		// Outside the lock: only the changed part was copied under it, and the game thread doesn't wait for the whole image.
+		image = g_clean;
+		ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
+		ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
+		ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+	}
+	return taken;
+}
+
+struct UiNeeds {
+	bool saves, mods, mp, controls, options, gameMenu, drop, search, diplomacy, conquest, profile, battles, credits, chat, help, objectives, mainMenu;
+	// Something moves on its own and needs every pass, not the 30 a second of a still screen.
+	bool animating = false;
+
+	bool Any() const
+	{
+		return saves || mods || mp || controls || options || gameMenu || drop || search || diplomacy || conquest || profile || battles || credits || chat ||
+			help || objectives || mainMenu;
+	}
+};
+
+// Whether a screen of the mod covers the game's own: the menu screens it draws in place of the game's dialogs.
+bool CoversGameScreen(const UiNeeds &n)
+{
+	return n.mainMenu || n.battles || n.conquest || n.mp || n.saves || n.options || n.profile || n.credits || (n.mods && ModUiIsOpen());
+}
+
+// Going from one of those screens to the next, the game is a moment behind: its dialog for the new screen is made, and drawn, after
+// the mod's screen has gone. The picture on screen is the last one the mod drew until another screen of the mod draws, or the game
+// has drawn twice since (its new screen, whatever covers it), and never longer than this.
+const DWORD kHandOverMaxMs = 1500;
+const int kHandOverGameFrames = 2;
+
+UiNeeds QueryUiNeeds()
+{
+	UiNeeds n;
+	n.saves = SavesUiNeedsDraw();
+	n.mods = ModUiNeedsDraw();
+	n.mp = MpUiNeedsDraw();
+	n.controls = ControlsUiNeedsDraw();
+	n.options = OptionsUiNeedsDraw();
+	n.gameMenu = GameMenuUiNeedsDraw();
+	n.drop = LeagueDropUiNeedsDraw();
+	n.search = LeagueSearchUiNeedsDraw();
+	n.diplomacy = DiplomacyUiNeedsDraw();
+	n.conquest = ConquestUiNeedsDraw();
+	n.profile = ProfileUiNeedsDraw();
+	n.battles = BattlesUiNeedsDraw();
+	n.credits = CreditsUiNeedsDraw();
+	n.chat = ChatUiNeedsDraw();
+	n.help = HelpUiNeedsDraw();
+	n.objectives = ObjectivesUiNeedsDraw();
+	n.mainMenu = MainMenuUiNeedsDraw();
+	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating());
+	return n;
+}
+
+void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
+{
+	Guard("interface drawing", [&] {
+		if (n.mainMenu) {
+			// Back from a cup game the cup's page opens in a moment: the menu is not shown before it, only the page's own background.
+			if (MpUiCupReturnPending()) std::fill(buf, buf + static_cast<size_t>(w) * h, 0xff121110u);
+			else MainMenuUiDraw(buf, w, h);
+		}
+		if (n.chat) ChatUiDraw(buf, w, h);
+		if (n.conquest) ConquestUiDraw(buf, w, h);
+		if (n.battles) BattlesUiDraw(buf, w, h);
+		MpUiDraw(buf, w, h);
+		SavesUiDraw(buf, w, h);
+		if (n.options) OptionsUiDraw(buf, w, h);
+		if (n.diplomacy) DiplomacyUiDraw(buf, w, h);
+		if (n.drop) LeagueDropUiDraw(buf, w, h);
+		if (n.gameMenu) GameMenuUiDraw(buf, w, h);
+		if (n.profile) ProfileUiDraw(buf, w, h);
+		if (n.credits) CreditsUiDraw(buf, w, h);
+		if (n.help) HelpUiDraw(buf, w, h);
+		if (n.objectives) ObjectivesUiDraw(buf, w, h);
+		ModUiDraw(buf, w, h);
+		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content too.
+		if (n.search) LeagueSearchUiDraw(buf, w, h);
+		ControlsUiDraw(buf, w, h);
+	});
+}
+
+DWORD WINAPI RenderThread(LPVOID)
+{
+	Gpu gpu;
+	if (!CreateGpu(gpu)) {
+		g_failed = true;
+		return 0;
+	}
 
 	// CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: Windows 10 1803 and later; older ones fall back to Sleep.
 	HANDLE paceTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS);
 	LARGE_INTEGER paceFreq;
 	QueryPerformanceFrequency(&paceFreq);
 	int64_t paceDeadline = 0;
+	std::vector<uint32_t> local;
 	bool haveFrame = false;
 	int fw = 0, fh = 0;
 	int fps = 0, framesThisSecond = 0;
@@ -318,240 +622,134 @@ DWORD WINAPI RenderThread(LPVOID)
 	DWORD lastUiDraw = 0;
 	bool movieBlack = false;
 	bool wasVideo = false;
-	while (g_running) {
-		const bool vsync = GetConfig().vsync;
-		if (!vsync) {
-			WaitForSingleObject(g_wake, 16);
-		}
-		if (!g_running) {
-			break;
-		}
-		bool newFrame = false;
-		const bool video = MediaVideoActive();
-		if (video) {
-			int vw = 0, vh = 0;
-			if (MediaTakeVideoFrame(local, vw, vh)) {
-				fw = vw;
-				fh = vh;
+	bool coveredBefore = false, handingOver = false;
+	DWORD handOverSince = 0;
+	int handOverFrames = 0;
+	const auto loop = [&] {
+		while (g_running) {
+			const bool vsync = GetConfig().vsync;
+			if (!vsync) {
+				WaitForSingleObject(g_wake, 16);
+			}
+			if (!g_running) {
+				break;
+			}
+			const bool video = MediaVideoActive();
+			bool newFrame = TakeNewFrame(video, wasVideo, local, fw, fh);
+			wasVideo = video;
+			if (MediaMovieShowing()) {
+				if (!movieBlack) {
+					// A movie can already be on screen on the first pass, before the target exists.
+					FitBackBuffer(gpu);
+					if (gpu.rtv) {
+						const float black[4] = {0, 0, 0, 1};
+						gpu.ctx->ClearRenderTargetView(gpu.rtv, black);
+						gpu.swap->Present(0, 0);
+					}
+					movieBlack = true;
+				}
+				Sleep(15);
+				continue;
+			}
+			movieBlack = false;
+			if (!video && LoadCurtainUp()) {
+				Sleep(5);
+				continue;
+			}
+			if (!newFrame && !haveFrame) {
+				Sleep(5);
+				continue;
+			}
+			haveFrame = true;
+
+			if (newFrame) {
+				framesThisSecond++;
+			}
+			DWORD now = GetTickCount();
+			bool overlayTick = false;
+			if (now - secondStart >= 1000) {
+				fps = framesThisSecond;
+				framesThisSecond = 0;
+				secondStart = now;
+				overlayTick = true;
+			}
+			const bool overlay = GetConfig().showPerf || GetConfig().showNet || MatchVoteVisible();
+			const UiNeeds needs = QueryUiNeeds();
+			if (newFrame && !needs.mp) MpUiObserveFrame(local.data(), fw, fh);
+			const bool covered = !video && CoversGameScreen(needs);
+			if (coveredBefore && !covered && !video) {
+				handingOver = true;
+				handOverSince = now;
+				handOverFrames = 0;
+			}
+			coveredBefore = covered;
+			if (handingOver) {
+				if (newFrame) handOverFrames++;
+				if (covered || video || !gpu.tex || fw != gpu.texW || fh != gpu.texH || handOverFrames >= kHandOverGameFrames ||
+					now - handOverSince >= kHandOverMaxMs) {
+					handingOver = false;
+					// What shows next is drawn afresh from the game's latest picture.
+					uiWasOn = true;
+				}
+				else {
+					// The texture keeps the last picture the mod drew.
+					FitBackBuffer(gpu);
+					PlaceImage(gpu, fw, fh);
+					DrawImage(gpu);
+					if (gpu.swap->Present(vsync ? 1 : 0, 0) == DXGI_STATUS_OCCLUDED) Sleep(50);
+					if (!vsync) Sleep(5);
+					continue;
+				}
+			}
+			const bool ui = !video && needs.Any();
+			// The credits and the sliding submenu move on their own: they are drawn on every pass, at the pace of the screen.
+			if (ui && (newFrame || needs.credits || needs.animating || now - lastUiDraw >= 33)) {
+				if (!newFrame) CopyGameFrame(local, fw, fh);
+				DrawUi(needs, local.data(), fw, fh);
+				if (overlay) {
+					DrawPerfOverlay(local.data(), fw, fh, fps, gpu.bbW, gpu.bbH);
+				}
+				lastUiDraw = now;
 				newFrame = true;
 			}
-		}
-		else {
-			{
-				std::lock_guard<std::mutex> lock(g_frameLock);
-				if (g_frameDirty || wasVideo) {
-					fw = g_frameW;
-					fh = g_frameH;
-					local = g_frame;
-					g_frameDirty = false;
-					newFrame = true;
-				}
+			else if (!video && !ui && overlay && (newFrame || overlayTick || uiWasOn || OverlayNeedsRedraw())) {
+				if (!newFrame) CopyGameFrame(local, fw, fh);
+				DrawPerfOverlay(local.data(), fw, fh, fps, gpu.bbW, gpu.bbH);
+				newFrame = true;
 			}
-			if (newFrame) ControlsDrawBarKeys(local.data(), fw, fh);
-			else if (ControlsBarKeysChanged()) {
-				{
-					std::lock_guard<std::mutex> lock(g_frameLock);
-					if (g_frameW > 0 && !g_frame.empty()) {
-						fw = g_frameW;
-						fh = g_frameH;
-						local = g_frame;
-						newFrame = true;
-					}
-				}
-				if (newFrame) ControlsDrawBarKeys(local.data(), fw, fh);
+			else if (!video && !ui && ((!overlay && overlayWasOn) || uiWasOn)) {
+				CopyGameFrame(local, fw, fh);
+				newFrame = true;
 			}
-		}
-		wasVideo = video;
-		if (MediaMovieShowing()) {
-			if (!movieBlack) {
-				const float black[4] = {0, 0, 0, 1};
-				ctx->ClearRenderTargetView(rtv, black);
-				swap->Present(0, 0);
-				movieBlack = true;
-			}
-			Sleep(15);
-			continue;
-		}
-		movieBlack = false;
-		if (!video && LoadCurtainUp()) {
-			Sleep(5);
-			continue;
-		}
-		if (!newFrame && !haveFrame) {
-			Sleep(5);
-			continue;
-		}
-		haveFrame = true;
+			overlayWasOn = overlay;
+			uiWasOn = ui;
 
-		if (newFrame) {
-			framesThisSecond++;
-		}
-		DWORD now = GetTickCount();
-		bool overlayTick = false;
-		if (now - secondStart >= 1000) {
-			fps = framesThisSecond;
-			framesThisSecond = 0;
-			secondStart = now;
-			overlayTick = true;
-		}
-		const bool overlay = GetConfig().showPerf || GetConfig().showNet;
-		if (newFrame && !MpUiNeedsDraw()) MpUiObserveFrame(local.data(), fw, fh);
-		const bool needSaves = SavesUiNeedsDraw(), needMods = ModUiNeedsDraw(), needMp = MpUiNeedsDraw(), needControls = ControlsUiNeedsDraw(), needOptions = OptionsUiNeedsDraw(), needGameMenu = GameMenuUiNeedsDraw(), needConquest = ConquestUiNeedsDraw(), needProfile = ProfileUiNeedsDraw(), needBattles = BattlesUiNeedsDraw();
-		const bool ui = !video && (needSaves || needMods || needMp || needControls || needOptions || needGameMenu || needConquest || needProfile || needBattles);
-		if (ui && (newFrame || now - lastUiDraw >= 33)) {
-			if (!newFrame) {
-				{
-					std::lock_guard<std::mutex> lock(g_frameLock);
-					fw = g_frameW;
-					fh = g_frameH;
-					local = g_frame;
-				}
-				ControlsDrawBarKeys(local.data(), fw, fh);
+			FitBackBuffer(gpu);
+			FitTexture(gpu, fw, fh);
+			if (newFrame) UploadImage(gpu, local, fw, fh);
+			PlaceImage(gpu, fw, fh);
+			DrawImage(gpu);
+			// With vertical sync the monitor sets the pace and the limit is left out.
+			const int limit = vsync ? 0 : GetConfig().fpsLimit;
+			if (limit > 0) {
+				LARGE_INTEGER now;
+				QueryPerformanceCounter(&now);
+				WaitTicks(FramePaceWait(paceDeadline, now.QuadPart, FrameInterval(paceFreq.QuadPart, limit)), paceFreq.QuadPart, paceTimer);
 			}
-			Guard("interface drawing", [&] {
-				if (needConquest) ConquestUiDraw(local.data(), fw, fh);
-				if (needBattles) BattlesUiDraw(local.data(), fw, fh);
-				MpUiDraw(local.data(), fw, fh);
-				SavesUiDraw(local.data(), fw, fh);
-				if (needOptions) OptionsUiDraw(local.data(), fw, fh);
-				if (needGameMenu) GameMenuUiDraw(local.data(), fw, fh);
-				if (needProfile) ProfileUiDraw(local.data(), fw, fh);
-				ModUiDraw(local.data(), fw, fh);
-				ControlsUiDraw(local.data(), fw, fh);
-			});
-			if (overlay) {
-				DrawPerfOverlay(local.data(), fw, fh, fps, bbW, bbH);
+			else {
+				paceDeadline = 0;
 			}
-			lastUiDraw = now;
-			newFrame = true;
+			// Minimized or with the screen locked, Present returns at once instead of waiting for the screen, and the thread would spin.
+			if (gpu.swap->Present(vsync ? 1 : 0, 0) == DXGI_STATUS_OCCLUDED) Sleep(50);
 		}
-		else if (!video && !ui && overlay && (newFrame || overlayTick || uiWasOn || OverlayNeedsRedraw())) {
-			if (!newFrame) {
-				{
-					std::lock_guard<std::mutex> lock(g_frameLock);
-					local = g_frame;
-				}
-				ControlsDrawBarKeys(local.data(), fw, fh);
-			}
-			DrawPerfOverlay(local.data(), fw, fh, fps, bbW, bbH);
-			newFrame = true;
-		}
-		else if (!video && !ui && ((!overlay && overlayWasOn) || uiWasOn)) {
-			{
-				std::lock_guard<std::mutex> lock(g_frameLock);
-				local = g_frame;
-			}
-			newFrame = true;
-			ControlsDrawBarKeys(local.data(), fw, fh);
-		}
-		overlayWasOn = overlay;
-		uiWasOn = ui;
-
-		DisplayRealClientRect(g_hwnd, &rc);
-		int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-		if (cw > 0 && ch > 0 && (cw != bbW || ch != bbH || !rtv)) {
-			SafeRelease(rtv);
-			if (cw != bbW || ch != bbH) {
-				swap->ResizeBuffers(1, cw, ch, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-				bbW = cw;
-				bbH = ch;
-			}
-			ID3D11Texture2D *back = nullptr;
-			swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&back));
-			dev->CreateRenderTargetView(back, nullptr, &rtv);
-			SafeRelease(back);
-		}
-		if (fw != texW || fh != texH || !tex) {
-			SafeRelease(srv);
-			SafeRelease(tex);
-			D3D11_TEXTURE2D_DESC td = {};
-			td.Width = fw;
-			td.Height = fh;
-			td.MipLevels = 1;
-			td.ArraySize = 1;
-			td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-			td.SampleDesc.Count = 1;
-			td.Usage = D3D11_USAGE_DYNAMIC;
-			td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-			td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-			dev->CreateTexture2D(&td, nullptr, &tex);
-			dev->CreateShaderResourceView(tex, nullptr, &srv);
-			texW = fw;
-			texH = fh;
-		}
-		D3D11_MAPPED_SUBRESOURCE map;
-		if (newFrame && SUCCEEDED(ctx->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
-			for (int y = 0; y < fh; y++) {
-				memcpy(static_cast<uint8_t *>(map.pData) + static_cast<size_t>(y) * map.RowPitch,
-					&local[static_cast<size_t>(y) * fw], static_cast<size_t>(fw) * 4);
-			}
-			ctx->Unmap(tex, 0);
-		}
-
-		// The cursor is mapped with the same scale and margins (displaymode.cpp), so the two must not differ.
-		const int scaling = GetConfig().imageScaling;
-		const float s = ImageScale(bbW, bbH, fw, fh, scaling);
-		const float w = fw * s / bbW * 2.0f, h = fh * s / bbH * 2.0f;
-		if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
-			float *r = static_cast<float *>(map.pData);
-			r[0] = ImageMargin(bbW, fw, s) * 2.0f / bbW - 1.0f;
-			r[1] = 1.0f - ImageMargin(bbH, fh, s) * 2.0f / bbH;
-			r[2] = w;
-			r[3] = h;
-			r[4] = static_cast<float>(fw);
-			r[5] = static_cast<float>(fh);
-			r[6] = ImageSharpness(s, scaling);
-			r[7] = GetConfig().brightness / 100.0f;
-			ctx->Unmap(cb, 0);
-		}
-
-		const float black[4] = {0, 0, 0, 1};
-		ctx->ClearRenderTargetView(rtv, black);
-		D3D11_VIEWPORT vp = {0, 0, static_cast<float>(bbW), static_cast<float>(bbH), 0, 1};
-		ctx->RSSetViewports(1, &vp);
-		ctx->OMSetRenderTargets(1, &rtv, nullptr);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-		ctx->VSSetShader(vs, nullptr, 0);
-		ctx->VSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetShader(ps, nullptr, 0);
-		ctx->PSSetShaderResources(0, 1, &srv);
-		ctx->PSSetSamplers(0, 1, &sampler);
-		ctx->Draw(4, 0);
-		// With vertical sync the monitor sets the pace and the limit is left out.
-		const int limit = vsync ? 0 : GetConfig().fpsLimit;
-		if (limit > 0) {
-			LARGE_INTEGER now;
-			QueryPerformanceCounter(&now);
-			WaitTicks(FramePaceWait(paceDeadline, now.QuadPart, FrameInterval(paceFreq.QuadPart, limit)), paceFreq.QuadPart, paceTimer);
-		}
-		else {
-			paceDeadline = 0;
-		}
-		swap->Present(vsync ? 1 : 0, 0);
-	}
+	};
+	// An exception (out of memory copying a frame, say) would end the process from this thread: it is logged and the loop carries on.
+	while (!Guard("render thread", loop) && g_running) Sleep(100);
 	if (paceTimer) CloseHandle(paceTimer);
 	return 0;
 }
 
-}
-
-bool RenderCopyFrame(std::vector<uint32_t> &out, int &w, int &h)
-{
-	std::lock_guard<std::mutex> lock(g_frameLock);
-	if (g_frame.empty() || g_frameW <= 0 || g_frameH <= 0) {
-		return false;
-	}
-	out = g_frame;
-	w = g_frameW;
-	h = g_frameH;
-	return true;
-}
-
-namespace {
-
-int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h, int xSrc, int ySrc,
-	UINT startScan, UINT cLines, const VOID *bits, const BITMAPINFO *bmi, UINT colorUse)
+void GameThreadTicks()
 {
 	AutosaveTick();
 	MediaFrameTick();
@@ -560,13 +758,28 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	MpUiGameThreadTick();
 	OptionsUiGameTick();
 	GameMenuUiGameTick();
+	LeagueDropUiGameTick();
+	LeagueSearchUiGameTick();
+	MainMenuUiGameTick();
+	AllyColorsGameTick();
+	DiplomacyUiGameTick();
 	ConquestUiGameTick();
 	ProfileUiGameTick();
 	BattlesUiGameTick();
+	CreditsUiGameTick();
+	ChatUiGameTick();
+	HelpUiGameTick();
+	ObjectivesUiGameTick();
 	RejoinGameThreadTick();
 	SpectatorGameThreadTick();
 	ZoomFogNoteImage();
-	NetDropTick();
+	LeagueGameThreadTick();
+}
+
+int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h, int xSrc, int ySrc,
+	UINT startScan, UINT cLines, const VOID *bits, const BITMAPINFO *bmi, UINT colorUse)
+{
+	Guard("game thread ticks", [] { GameThreadTicks(); });
 	HWND hwnd = WindowFromDC(hdc);
 	const BITMAPINFOHEADER &hdr = bmi->bmiHeader;
 	bool usable = !g_failed && hwnd && hdr.biBitCount == 16 &&
@@ -577,6 +790,9 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	}
 
 	DisplayAttachWindow(hwnd);
+	// Read on the game thread, which drew the big map; outside the lock, as it takes the game's state.
+	std::vector<ZoomMapTimer> timers = ZoomViewTimers();
+	std::vector<ZoomRoute> routes = ZoomViewRoutes();
 	int cw = 0, ch = 0;
 	DisplayGetLogicalSize(hwnd, cw, ch);
 	{
@@ -585,9 +801,14 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 			g_frameW = cw;
 			g_frameH = ch;
 			g_frame.assign(static_cast<size_t>(cw) * ch, 0xff000000u);
+			AddFrameChange(RECT{0, 0, cw, ch});
 		}
 		const bool frozen = FrameFrozen();
-		if (!frozen) BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc);
+		if (!frozen) {
+			AddFrameChange(BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc));
+			g_frameTimers.swap(timers);
+			g_frameRoutes.swap(routes);
+		}
 		g_frameDirty = true;
 	}
 	OverlayNoteFrame();
@@ -611,10 +832,7 @@ bool InstallRenderHooks()
 	}
 	HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
 	void *target = gdi ? reinterpret_cast<void *>(GetProcAddress(gdi, "SetDIBitsToDevice")) : nullptr;
-	if (!target ||
-		HookCreate(target, reinterpret_cast<void *>(&HookSetDIBitsToDevice),
-			reinterpret_cast<void **>(&g_origSetDIBitsToDevice)) != MH_OK ||
-		HookEnable(target) != MH_OK) {
+	if (!target || !HookInstall(target, &HookSetDIBitsToDevice, &g_origSetDIBitsToDevice)) {
 		LogE("render", "could not intercept SetDIBitsToDevice");
 		return false;
 	}

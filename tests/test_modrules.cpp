@@ -118,7 +118,7 @@ static void Fingerprint()
 	CHECK(three != two);
 	CHECK_EQ(RulesFingerprint({{"mod-a", "aaaa"}, {"mod-b", ""}}), "");
 	CHECK_EQ(RulesFingerprint({{"mod-a", ""}}), "");
-	CHECK_EQ(empty, HashString(std::string(kGameId) + "|sim:3|esq:3|"));
+	CHECK_EQ(empty, HashString(std::string(kGameId) + "|sim:4|esq:3|"));
 }
 
 static void RulesetParts()

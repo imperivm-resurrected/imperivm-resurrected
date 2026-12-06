@@ -8,17 +8,23 @@
 #include <string>
 #include <vector>
 
-bool InstallDisplayModeHooks();
+bool InstallDisplayModeHooks(bool knownExe);
 
 bool DisplayFakeMode(int w, int h, DWORD bpp, bool testOnly);
 
 void DisplayAttachWindow(HWND hwnd);
+// The game's main window once attached; null before.
+HWND DisplayGameWindow();
 
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h);
 
 BOOL DisplayRealClientRect(HWND hwnd, RECT *rc);
 
 void DisplayApplySettings(bool windowModeChanged);
+void DisplaySetResizeHandler(bool (*apply)(int width, int height));
+void DisplayHoldResize(bool hold);
+void DisplaySetWindowCursorCheck(bool (*active)());
+void DisplayRefreshWindowCursor();
 
 typedef LRESULT (*DisplayWindowHandler)(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -27,6 +33,8 @@ void DisplaySetWindowHandler(DisplayWindowHandler handler);
 LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 bool DisplayIsWindowed();
+// Steam's overlay opened or closed over the game: while it is open the game does not hold the cursor.
+void DisplaySetSteamOverlay(bool open);
 
 std::vector<std::string> DisplayMonitorLabels();
 

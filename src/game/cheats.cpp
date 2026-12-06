@@ -10,8 +10,6 @@
 #include <deque>
 #include <set>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include <atomic>
 #include <string>
 #include <vector>
@@ -20,14 +18,15 @@
 #include "game/controls.h"
 #include "game/gameroom.h"
 #include "mods/modoptions.h"
-#include "core/legacy.h"
 #include "core/log.h"
 #include "game/cheats.h"
 #include "game/civs.h"
 #include "game/cmdcheck.h"
+#include "game/gamelayout.h"
 #include "game/gametext.h"
 #include "game/techplan.h"
 #include "game/unitcatalog.h"
+#include "hooks/tweaks.h"
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/net.h"
@@ -40,9 +39,6 @@ namespace {
 const char kPrefix[] = "#CHEAT:";
 const size_t kPrefixLen = sizeof(kPrefix) - 1;
 
-typedef void(__fastcall *ChatSend_t)(void *dlg);
-typedef void *(__fastcall *GetChild_t)(void *dlg, void *edx, int id, const char *cls);
-typedef int(__fastcall *GetText_t)(void *ctrl, void *edx, char *buf, int size);
 typedef bool(__cdecl *Bool_t)();
 typedef int(__cdecl *IsDemo_t)();
 typedef void *(__cdecl *Create_t)();
@@ -51,7 +47,6 @@ typedef void(__fastcall *ThisPtr_t)(void *self, void *edx, void *arg);
 typedef void(__fastcall *RunScript_t)(void *game, void *edx, const char *text);
 typedef void *(__fastcall *FindClass_t)(void *registry, void *edx, const char *name);
 
-ChatSend_t g_origChatSend = nullptr;
 
 void **Vt(void *obj) { return *reinterpret_cast<void ***>(obj); }
 void *Game() { return *reinterpret_cast<void **>(addr::kGame); }
@@ -329,8 +324,7 @@ std::string WithRef(const std::string &text, int x, int y) { return text + ":" +
 std::string WithReference(const std::string &text)
 {
 	int x = 0, y = 0;
-	if (!ReferencePoint(x, y)) return text;
-	return text + ":" + std::to_string(x) + "," + std::to_string(y);
+	return ReferencePoint(x, y) ? WithRef(text, x, y) : text;
 }
 
 const char kAlpha[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-";
@@ -435,7 +429,7 @@ void RunSelectedScript(char letter, int level, int player, const std::vector<std
 bool QueueCheat(const std::string &text)
 {
 	char *game = static_cast<char *>(Game());
-	void *player = game ? *reinterpret_cast<void **>(game + 0x12c8) : nullptr;
+	void *player = game ? layout::LocalPlayer(game) : nullptr;
 	if (!player) return false;
 	void *cmd = reinterpret_cast<Create_t>(addr::kCmdMessageCreate)();
 	if (!cmd) return false;
@@ -445,41 +439,24 @@ bool QueueCheat(const std::string &text)
 	return true;
 }
 
-bool HandleChat(const char *line)
-{
-	std::string text = line;
-	while (!text.empty() && text.back() == ' ') text.pop_back();
-	const size_t sp = text.find(' ');
-	std::string verb = text.substr(0, sp), arg = sp == std::string::npos ? std::string() : text.substr(sp + 1);
-	std::transform(verb.begin(), verb.end(), verb.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
-	verb = LegacyCheatVerb(verb);
-	if (!KnownVerb(verb)) return false;
-	if (!Allowed()) {
-		UiToast("Cheats are not allowed in this game. The host can enable them in the room options.");
-		return true;
-	}
-	const std::string wire = verb == "map" ? std::string() : std::to_string(Amount(arg, 1000));
-	if (!QueueCheat(WithReference(std::string(kPrefix) + verb + ":" + wire))) UiToast("The cheat could not be sent.", true);
-	return true;
-}
-
-void __fastcall HookChatSend(void *dlg)
-{
-	char buf[512] = {};
-	void *ctrl = reinterpret_cast<GetChild_t>(Vt(dlg)[0x7c / 4])(dlg, nullptr, 0x1004, *reinterpret_cast<const char **>(addr::kClassNameCUITextW));
-	if (ctrl && reinterpret_cast<GetText_t>(addr::kGetTextUtf8)(ctrl, nullptr, buf, sizeof(buf)) == 0 && buf[0] == '/' && HandleChat(buf + 1)) return;
-	g_origChatSend(dlg);
-}
 
 std::atomic<bool> g_panelOpen{false};
 std::atomic<bool> g_panelKeyOpened{false};
+// Worked out on the game thread each frame: the render thread draws the panel and must not read the match, which may be ending.
+std::atomic<bool> g_available{false};
+
+bool ReadAvailable()
+{
+	if (!TweaksKnownExe()) return false;
+	char *game = static_cast<char *>(Game());
+	return game && Field<unsigned>(game, layout::kGameClock) > 0 && !GameRoomActive() && !reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() && Allowed();
+}
 
 }
 
 bool CheatsPanelAvailable()
 {
-	char *game = static_cast<char *>(Game());
-	return game && *reinterpret_cast<unsigned *>(game + 0x1258) > 0 && !GameRoomActive() && !reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() && Allowed();
+	return g_available;
 }
 
 bool CheatsPanelOpen() { return g_panelOpen; }
@@ -497,8 +474,9 @@ typedef int(__fastcall *IsKindOfName_t)(void *self, void *edx, const char *name)
 
 const int kClassId = 4, kClassEntity = 0x74, kClassDisplayName = 0x8d4, kClassEditTree = 0x928, kClassRace = 0xb48;
 
+// Built once on the game thread (it reads the class registry and the game's texts), then only read: the names handed out stay valid.
 UnitCatalog g_catalog;
-bool g_catalogReady = false;
+std::atomic<bool> g_catalogReady{false};
 
 void CollectClasses(char *node, char *head, std::vector<char *> &out, int depth)
 {
@@ -545,13 +523,14 @@ bool BuildCatalog()
 	g_catalog = BuildUnitCatalog(input);
 	LogI("cheats", "troops for spawning: %u units in %u groups, from the %u classes the game loaded", static_cast<unsigned>(g_catalog.units.size()),
 		static_cast<unsigned>(g_catalog.groups.size()), static_cast<unsigned>(classes.size()));
+	g_catalogReady.store(true, std::memory_order_release);
 	return true;
 }
 
 const UnitCatalog &Catalog()
 {
-	if (!g_catalogReady) g_catalogReady = BuildCatalog();
-	return g_catalog;
+	static const UnitCatalog empty;
+	return g_catalogReady.load(std::memory_order_acquire) ? g_catalog : empty;
 }
 
 }
@@ -636,6 +615,9 @@ void CheatsRun(int verb, int amount)
 
 void CheatsFrameTick()
 {
+	const bool available = ReadAvailable();
+	g_available = available;
+	if (available && g_panelOpen && !g_catalogReady.load(std::memory_order_acquire)) BuildCatalog();
 	if (g_cheatQueue.empty()) return;
 	const DWORD now = GetTickCount();
 	if (now - g_cheatLastSend < 130) return;
@@ -672,7 +654,7 @@ bool CheatsHandleCommand(void *cmd, const char *text, unsigned size)
 		if (x >= 0 && x < 4000000 && y >= 0 && y < 4000000) ref = std::to_string(x) + ", " + std::to_string(y);
 	}
 	char *who = cmd ? *reinterpret_cast<char **>(static_cast<char *>(cmd) + 4) : nullptr;
-	const int slot = who ? *reinterpret_cast<int *>(who + 8) : -1;
+	const int slot = who ? Field<int>(who, layout::kPlayerId) : -1;
 	if (slot < 0 || slot > 7 || !Game()) {
 		LogW("cheats", "command without a valid player; ignored");
 		return true;
@@ -705,12 +687,4 @@ bool CheatsHandleCommand(void *cmd, const char *text, unsigned size)
 	LogI("cheats", "player %d uses \"%s\": %s", slot + 1, label.c_str(), code.c_str());
 	reinterpret_cast<RunScript_t>(Vt(game)[0xa8 / 4])(game, nullptr, code.c_str());
 	return true;
-}
-
-void InstallCheats(bool knownExe)
-{
-	if (!knownExe) return;
-	const bool ok = HookCreate(reinterpret_cast<void *>(addr::kChatSend), reinterpret_cast<void *>(&HookChatSend), reinterpret_cast<void **>(&g_origChatSend)) == MH_OK &&
-		HookEnable(reinterpret_cast<void *>(addr::kChatSend)) == MH_OK;
-	LogAt(ok ? kLogInfo : kLogError, "cheats", "chat commands: %s", ok ? "ready (/gold, /food and /map in the chat)" : "NOT available");
 }

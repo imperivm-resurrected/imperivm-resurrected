@@ -38,11 +38,14 @@
 	X(SteamAPI_ISteamMatchmaking_JoinLobby) X(SteamAPI_ISteamMatchmaking_LeaveLobby)                       \
 	X(SteamAPI_ISteamMatchmaking_GetLobbyOwner) X(SteamAPI_ISteamMatchmaking_GetNumLobbyMembers)           \
 	X(SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex) X(SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit)  \
-	X(SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit)                                                      \
+	X(SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit) X(SteamAPI_ISteamMatchmaking_SetLobbyOwner)                                                      \
 	X(SteamAPI_ISteamMatchmaking_SendLobbyChatMsg) X(SteamAPI_ISteamMatchmaking_GetLobbyChatEntry)         \
 	X(SteamAPI_ISteamMatchmaking_SetLobbyJoinable) X(SteamAPI_ISteamMatchmaking_RequestLobbyData)           \
+	X(SteamAPI_ISteamMatchmaking_InviteUserToLobby) X(SteamAPI_ISteamMatchmaking_SetLobbyMemberData)         \
+	X(SteamAPI_ISteamMatchmaking_GetLobbyMemberData)                                                       \
 	X(SteamAPI_ISteamFriends_GetFriendCount) X(SteamAPI_ISteamFriends_GetFriendByIndex)                    \
 	X(SteamAPI_ISteamFriends_GetFriendGamePlayed) X(SteamAPI_ISteamFriends_HasFriend)                      \
+	X(SteamAPI_ISteamFriends_GetFriendPersonaState)                                                        \
 	X(SteamAPI_SteamNetworkingUtils_SteamAPI_v004) X(SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess) \
 	X(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32)                                            \
 	X(SteamAPI_SteamNetworkingMessages_SteamAPI_v002) X(SteamAPI_ISteamNetworkingMessages_SendMessageToUser) \
@@ -53,13 +56,20 @@
 	X(SteamAPI_ISteamFriends_GetMediumFriendAvatar) X(SteamAPI_ISteamFriends_RequestUserInformation)       \
 	X(SteamAPI_ISteamUtils_GetImageSize) X(SteamAPI_ISteamUtils_GetImageRGBA)
 
+// Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
+#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar)
+
 namespace steamnet_impl {
 
 const char kProtocol[] = "1";
 
+// SteamQuietInvitesFrom has this player.
+bool QuietInviter(uint64_t who);
+
 struct SteamFns {
 #define DECLARE(name) decltype(&::name) name = nullptr;
 	STEAM_FUNCS(DECLARE)
+	STEAM_OPTIONAL_FUNCS(DECLARE)
 #undef DECLARE
 };
 
@@ -73,7 +83,7 @@ struct SteamHandles {
 };
 extern SteamHandles g_steam;
 extern std::mutex g_lock;
-extern bool g_ready;
+extern std::atomic<bool> g_ready;
 extern std::string g_status;
 extern std::string g_myName;
 struct SteamSignals {
@@ -95,6 +105,8 @@ extern ResyncState g_resync;
 struct LobbySearchState {
 	std::vector<OnlineLobby> lobbies;
 	std::vector<uint64> friendLobbies;
+	// Who of the player's friends each of those rooms was found through.
+	std::map<uint64, std::string> friendInLobby;
 	std::map<uint64, unsigned> dataSerial;
 	bool loading = false;
 	DWORD loadingSince = 0;
@@ -125,6 +137,9 @@ std::string EncodeMods(const std::string &scenModId, int &optional);
 std::string OwnKey();
 std::string OwnHashKey();
 bool IsBanned(uint64 lobby, uint64 id);
+bool VoteRemoved(uint64 lobby, uint64 id);
+void RefreshVoteMatch();
+void VoteMatchStart(uint64 lobby, uint64 match);
 bool StaleLobby(uint64 id);
 OnlineLobby ReadLobby(uint64 id);
 struct PeerStatsState {
@@ -137,12 +152,25 @@ std::string RouteInfo(uint64 peer);
 void LogRouteChange(uint64 peer, const std::string &name, const std::string &route);
 void LogSilence(uint64 peer, const std::string &name, bool playing);
 extern uint64 g_lobby;
-extern long long g_startedAt;
+extern std::atomic<long long> g_startedAt;
+extern std::atomic<long long> g_startedAtMs;
+inline bool OwnLobby()
+{
+	return g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == g_steam.me;
+}
 bool InLobby(uint64 lobby, uint64 who);
 void SetPresence();
+// Every few seconds on the Steam thread: what friends see changes when a ranked search or game starts or ends.
+void RefreshRankedPresence();
+// Every member announces the SHA-256 of its mod DLL as its own data in the room ("irbuild"); the host numbers only those of its build.
+void AnnounceOwnBuild();
+// A member has just entered the host's room: its wait for the build starts now.
+void ForgetArrival(uint64 member);
 void AssignNumbers();
 void RefreshOwnKey();
 void TakeOverHostData();
+OnlineHostTransfer ReadHostTransfer();
+void StepHostTransfer();
 void PublishPlayerList();
 extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;
@@ -185,7 +213,7 @@ const int kShareChannel = 2;
 
 const int kShareChunk = 64 * 1024;
 
-enum : uint8_t { kShReq = 1, kShFile = 2, kShData = 3, kShModEnd = 4, kShDeny = 5, kShDone = 6, kShMapReq = 7, kShMapFile = 8, kShMapEnd = 9, kShCam = 10, kShSeat = 11, kShSwap = 12, kShProgress = 13, kShMapHave = 14 };
+enum : uint8_t { kShReq = 1, kShFile = 2, kShData = 3, kShModEnd = 4, kShDeny = 5, kShDone = 6, kShMapReq = 7, kShMapFile = 8, kShMapEnd = 9, kShCam = 10, kShSeat = 11, kShSwap = 12, kShProgress = 13, kShMapHave = 14, kShColor = 15 };
 static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShMapHave), "content messages out of their range");
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
@@ -203,6 +231,8 @@ struct SeatState {
 	std::mutex mx;
 	std::deque<std::pair<uint64_t, int>> requests;
 	std::deque<std::pair<uint64_t, std::string>> swaps;
+	// A guest's own colour for a slot (slot, 0xRRGGBB; 0 back to the game's), for the host to publish.
+	std::deque<std::pair<int, uint32_t>> colors;
 };
 extern SeatState g_seats;
 void PumpRejoinOut();

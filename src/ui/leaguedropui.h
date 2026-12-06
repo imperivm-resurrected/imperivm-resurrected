@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 THIONG
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#pragma once
+#define NOMINMAX
+#include <windows.h>
+
+#include <cstdint>
+
+// Over a ranked or a cup game: a band at the top for the players who dropped ("Livia has dropped: the AI controls them. They have 4:12
+// to come back") and, in a ranked 2v2, the partner's proposal to surrender, with Yes and No for 30 s; the game goes on under it, and
+// only the vote's buttons take the mouse.
+void LeagueDropUiGameTick();
+bool LeagueDropUiNeedsDraw();
+void LeagueDropUiDraw(uint32_t *buf, int w, int h);
+bool LeagueDropUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);

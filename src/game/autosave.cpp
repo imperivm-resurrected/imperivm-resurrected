@@ -5,30 +5,30 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
-#include "MinHook.h"
-#include "hooks/hookcount.h"
 #include "game/autosave.h"
+#include "game/gamelayout.h"
 #include "core/config.h"
 #include "game/gameroom.h"
 #include "core/log.h"
 #include "mods/savelib.h"
 #include "game/netlink.h"
+#include "game/gamehook.h"
+#include "hooks/tweaks.h"
 #include "i18n/tr.h"
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/net.h"
 #include "addr/world.h"
 #include "core/uiport.h"
+#include "core/winpath.h"
 
 namespace {
-const unsigned kIsPausedSlot = 22;
-
 typedef void *(__cdecl *ProcessRequests_t)();
 typedef void *(__cdecl *BuildPath_t)(void *out);
 typedef void *(__fastcall *Assign_t)(void *self, void *edx, const char *text, unsigned len);
 typedef void(__cdecl *Free_t)(void *);
-typedef int(__fastcall *IsPaused_t)(void *game);
 typedef int(__cdecl *IsDemo_t)();
 
 ProcessRequests_t g_origProcess = nullptr;
@@ -36,7 +36,6 @@ BuildPath_t g_origBuildPath = nullptr;
 int g_inSession = 0;
 DWORD g_lastTick = 0;
 DWORD g_playedMs = 0;
-
 void *__cdecl HookProcessRequests()
 {
 	g_inSession++;
@@ -53,20 +52,10 @@ void *__cdecl HookProcessRequests()
 
 std::string ReadGameString(const char *s)
 {
-	const unsigned size = *reinterpret_cast<const unsigned *>(s + 0x14);
-	const unsigned cap = *reinterpret_cast<const unsigned *>(s + 0x18);
-	const char *text = cap < 0x10 ? s + 4 : *reinterpret_cast<const char *const *>(s + 4);
-	return text && size < 4096 ? std::string(text, size) : std::string();
+	return layout::StringValue(s, 4096);
 }
 
-std::string GameDir()
-{
-	char path[MAX_PATH];
-	GetModuleFileNameA(nullptr, path, MAX_PATH);
-	char *slash = strrchr(path, '\\');
-	if (slash) *slash = 0;
-	return path;
-}
+using winpath::GameDir;
 
 void *__cdecl HookBuildQuickSavePath(void *out)
 {
@@ -117,24 +106,20 @@ bool QuickSaveDir(std::string &dir, std::string &suffix)
 	return true;
 }
 
+void RequestSave(const std::string &path)
+{
+	reinterpret_cast<Assign_t>(addr::kStringAssign)(reinterpret_cast<void *>(addr::kSaveName), nullptr, path.c_str(),
+		static_cast<unsigned>(path.size()));
+	*reinterpret_cast<int *>(addr::kSaveRequest) = 1;
+}
+
 void RequestAutosave()
 {
-	alignas(4) char s[0x1c] = {};
-	reinterpret_cast<BuildPath_t>(addr::kBuildQuickSavePath)(s);
-	const std::string quick = ReadGameString(s);
-	if (*reinterpret_cast<unsigned *>(s + 0x18) >= 0x10) {
-		reinterpret_cast<Free_t>(addr::kGameFree)(*reinterpret_cast<void **>(s + 4));
-	}
-	const size_t slash = quick.find_last_of("/\\");
-	if (quick.empty() || slash == std::string::npos) {
+	std::string dir, suffix;
+	if (!QuickSaveDir(dir, suffix)) {
 		LogW("autosave", "could not tell where to save");
 		return;
 	}
-	const std::string dir = quick.substr(0, slash + 1), file = quick.substr(slash + 1);
-	std::string suffix;
-	const size_t dash = file.find('-');
-	if (file.size() > 4 && file.compare(file.size() - 4, 4, ".snr") == 0) suffix = ".snr";
-	else if (dash != std::string::npos) suffix = file.substr(dash);
 
 	const std::string profile = ProfileOfDir(dir);
 	SaveLibPruneAutosaves(profile, SaveSessionCurrent(), std::max(1, GetConfig().autosaveSlots) - 1);
@@ -152,9 +137,7 @@ void RequestAutosave()
 		}
 	}
 	const std::string path = dir + name + suffix;
-	reinterpret_cast<Assign_t>(addr::kStringAssign)(reinterpret_cast<void *>(addr::kSaveName), nullptr, path.c_str(),
-		static_cast<unsigned>(path.size()));
-	*reinterpret_cast<int *>(addr::kSaveRequest) = 1;
+	RequestSave(path);
 	LogI("autosave", "saving to %s", path.c_str());
 }
 
@@ -165,9 +148,7 @@ std::string AutosaveRequestNamed(const std::string &name)
 	std::string dir, suffix;
 	if (!QuickSaveDir(dir, suffix)) return "";
 	const std::string path = dir + name + suffix;
-	reinterpret_cast<Assign_t>(addr::kStringAssign)(reinterpret_cast<void *>(addr::kSaveName), nullptr, path.c_str(),
-		static_cast<unsigned>(path.size()));
-	*reinterpret_cast<int *>(addr::kSaveRequest) = 1;
+	RequestSave(path);
 	LogI("saves", "quick save requested: %s", path.c_str());
 	return path;
 }
@@ -205,13 +186,6 @@ void __cdecl HookRequestQuit()
 	g_origRequestQuit();
 }
 
-void AutosaveQuitWithoutSaving()
-{
-	g_quitPending = false;
-	if (g_origRequestQuit) g_origRequestQuit();
-	else reinterpret_cast<void(__cdecl *)()>(addr::kRequestQuitToMenu)();
-}
-
 bool AutosaveOnExit()
 {
 	if (!GetConfig().autosave || !GetConfig().autosaveOnExit || !CanAutosaveNow()) return false;
@@ -227,6 +201,11 @@ void AutosaveQuitIfReady()
 	const bool timeout = GetTickCount() - g_quitSince > 15000;
 	if (AutosavePending() && !timeout) return;
 	g_quitPending = false;
+	// RequestQuitToMenu (006cebf0) calls through g_pGame without checking it: the game may have ended during the wait.
+	if (g_inSession <= 0 || !*reinterpret_cast<void **>(addr::kGame)) {
+		LogI("autosave", "exit: the game ended while it was saving; nothing to quit");
+		return;
+	}
 	if (timeout) LogW("autosave", "exit: the save did not finish in 15 s; exiting anyway");
 	g_origRequestQuit();
 }
@@ -251,8 +230,7 @@ void AutosaveTick()
 		g_playedMs = 0;
 		return;
 	}
-	auto isPaused = reinterpret_cast<IsPaused_t>((*reinterpret_cast<void ***>(game))[kIsPausedSlot]);
-	if (isPaused(game)) return;
+	if (TweaksGamePaused(game)) return;
 	g_playedMs += dt;
 	if (g_playedMs >= static_cast<DWORD>(GetConfig().autosaveMinutes) * 60000u) {
 		g_playedMs = 0;
@@ -263,27 +241,20 @@ void AutosaveTick()
 void InstallAutosave(bool knownExe)
 {
 	if (!knownExe) return;
-	void *target = reinterpret_cast<void *>(addr::kProcessPendingGameRequests);
-	if (HookCreate(target, reinterpret_cast<void *>(&HookProcessRequests), reinterpret_cast<void **>(&g_origProcess)) ==
-			MH_OK &&
-		HookEnable(target) == MH_OK) {
+	if (HookFunction(addr::kProcessPendingGameRequests, &HookProcessRequests, &g_origProcess)) {
 		LogI("autosave", "ready");
 	}
 	else {
 		g_origProcess = nullptr;
 		LogE("autosave", "could not hook the game loop");
 	}
-	void *quit = reinterpret_cast<void *>(addr::kRequestQuitToMenu);
-	if (HookCreate(quit, reinterpret_cast<void *>(&HookRequestQuit), reinterpret_cast<void **>(&g_origRequestQuit)) == MH_OK &&
-		HookEnable(quit) == MH_OK) {
+	if (HookFunction(addr::kRequestQuitToMenu, &HookRequestQuit, &g_origRequestQuit)) {
 		LogI("autosave", "on exit, saves after confirmation");
 	}
 	else {
 		g_origRequestQuit = nullptr;
 	}
-	void *build = reinterpret_cast<void *>(addr::kBuildQuickSavePath);
-	if (HookCreate(build, reinterpret_cast<void *>(&HookBuildQuickSavePath), reinterpret_cast<void **>(&g_origBuildPath)) == MH_OK &&
-		HookEnable(build) == MH_OK) {
+	if (HookFunction(addr::kBuildQuickSavePath, &HookBuildQuickSavePath, &g_origBuildPath)) {
 		LogI("autosave", "online games are saved in the %s folder of the profile", kSaveOnlineFolder);
 	}
 }
