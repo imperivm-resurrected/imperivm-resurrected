@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "ui/brandart.h"
+#include "ui/brandtint.h"
 #include "ui/scrim.h"
 #include "ui/theme.h"
 
@@ -187,6 +188,9 @@ void PaintIsotype(Painter &p, int cx, int cy, int h, int alpha)
 		const bool fromTheme = !themed.empty() && LoadPicture(themed, iso.pic);
 		if (!themed.empty() && !fromTheme) LogW("ui", "theme isotype is unreadable or over 4096 pixels; the brand's is used");
 		iso.state = fromTheme || LoadPicture(BrandFile(L"isotype.png"), iso.pic) ? 1 : -1;
+		// The brand's isotype takes the theme's accent; a theme's own isotype is shown as it is.
+		uint32_t accent = 0;
+		if (iso.state > 0 && !fromTheme && theme::Accent(accent)) TintBrandArt(iso.pic, accent);
 		if (iso.state < 0) LogW("ui", "brand/isotype.png is missing or unreadable; the missing pictures stay plain");
 	}
 	if (iso.state < 0 || h <= 0 || iso.pic.h <= 0) return;

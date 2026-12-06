@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,10 @@ std::string Active();
 std::string Name();
 // A number that changes every time Apply changes the look.
 unsigned Serial();
+
+// The theme's red as 0xRRGGBB (its accent, or the `red` it names), false when none is in use or it leaves the brand red. The brand's logo is tinted with it
+// (ui/brandtint.h) unless the theme ships its own.
+bool Accent(uint32_t &rgb);
 
 // The pictures of the theme in use: an absolute path, empty when the theme has none (or none is in use, or the file is too big).
 std::wstring LogoFile();
