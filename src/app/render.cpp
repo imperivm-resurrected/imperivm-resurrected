@@ -19,6 +19,7 @@
 #include "core/imagefit.h"
 #include "game/controls.h"
 #include "ui/controlsui.h"
+#include "ui/tipsui.h"
 #include "core/guard.h"
 #include "core/log.h"
 #include "hooks/displaymode.h"
@@ -525,14 +526,14 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 }
 
 struct UiNeeds {
-	bool saves, mods, mp, controls, options, gameMenu, drop, search, diplomacy, conquest, profile, battles, credits, chat, help, objectives, mainMenu;
+	bool saves, mods, mp, controls, options, gameMenu, drop, search, diplomacy, conquest, profile, battles, credits, chat, help, objectives, mainMenu, tips;
 	// Something moves on its own and needs every pass, not the 30 a second of a still screen.
 	bool animating = false;
 
 	bool Any() const
 	{
 		return saves || mods || mp || controls || options || gameMenu || drop || search || diplomacy || conquest || profile || battles || credits || chat ||
-			help || objectives || mainMenu;
+			help || objectives || mainMenu || tips;
 	}
 };
 
@@ -568,6 +569,7 @@ UiNeeds QueryUiNeeds()
 	n.help = HelpUiNeedsDraw();
 	n.objectives = ObjectivesUiNeedsDraw();
 	n.mainMenu = MainMenuUiNeedsDraw();
+	n.tips = TipsUiNeedsDraw();
 	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating());
 	return n;
 }
@@ -596,6 +598,8 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.help) HelpUiDraw(buf, w, h);
 		if (n.objectives) ObjectivesUiDraw(buf, w, h);
 		ModUiDraw(buf, w, h);
+		// Over the menu and its corner icons.
+		if (n.tips) TipsUiDraw(buf, w, h);
 		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content too.
 		if (n.search) LeagueSearchUiDraw(buf, w, h);
 		ControlsUiDraw(buf, w, h);
@@ -772,6 +776,7 @@ void GameThreadTicks()
 	CreditsUiGameTick();
 	ChatUiGameTick();
 	HelpUiGameTick();
+	TipsUiGameTick();
 	ObjectivesUiGameTick();
 	RejoinGameThreadTick();
 	SpectatorGameThreadTick();

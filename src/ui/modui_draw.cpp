@@ -10,6 +10,7 @@
 #include "game/cheats.h"
 #include "ui/savesui.h"
 #include "ui/support.h"
+#include "ui/tipsui.h"
 #include "ui/controlsui.h"
 #include "addr/state.h"
 
@@ -21,7 +22,7 @@ bool ModUiNeedsDraw()
 {
 	const bool inGame = *reinterpret_cast<void **>(addr::kGame) != nullptr;
 	SpectatorState spState;
-	const bool menu = !inGame && MpUiMainMenuVisible() && !MpUiIsOpen() && !SavesUiIsOpen() && !ControlsUiNeedsDraw();
+	const bool menu = !inGame && MpUiMainMenuVisible() && !MpUiIsOpen() && !SavesUiIsOpen() && !ControlsUiNeedsDraw() && !TipsUiIsOpen();
 	const ToastNow toast = CurrentToast();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_icon.shown = menu && !g_s.open;

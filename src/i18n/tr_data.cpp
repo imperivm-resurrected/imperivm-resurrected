@@ -3874,5 +3874,8 @@ extern const TrRow kTrRows[] = {
 	{"Could not transfer the room to this player.", "No se ha podido ceder la sala a este jugador.", "Impossibile cedere la stanza a questo giocatore."},
 	{"The new host could not reopen the game. Retry from this room.", "El nuevo anfitrión no ha podido abrir la partida. Puedes reintentarlo desde esta sala.", "Il nuovo host non è riuscito a riaprire la partita. Puoi riprovare da questa stanza."},
 	{"Players reconnect automatically and must ready up again. Check seats and player choices before starting.", "Los jugadores se reconectarán y tendrán que volver a marcarse como listos. Revisa los puestos y las opciones de cada jugador antes de empezar.", "I giocatori si ricollegheranno e dovranno confermare di essere pronti. Controlla i posti e le scelte dei giocatori prima di iniziare."},
+	{"Tips", "Consejos", "Consigli"},
+	{"Tip %s of %s", "Consejo %s de %s", "Consiglio %s di %s"},
+	{"There are no tips for this language.", "No hay consejos para este idioma.", "Non ci sono consigli per questa lingua."},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);
