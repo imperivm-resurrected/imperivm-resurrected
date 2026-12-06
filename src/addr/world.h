@@ -171,6 +171,8 @@ inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
 inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 // ClearEntityCache: deletes every entity (and what it holds) of the cache that LoadEntity fills, and empties its two maps.
 inline constexpr uintptr_t kClearEntityCache = 0x00602250;
+// UnloadEntity(name): takes one entity out of that cache by the name it was loaded under: frees what it holds and erases it from both maps.
+inline constexpr uintptr_t kUnloadEntity = 0x006025b0;
 inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
 // BuildColorShadeTable64 (__cdecl, RGB555 colour, ushort[64] out): the 64 shades a player's units are drawn with.
 inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
