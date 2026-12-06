@@ -161,3 +161,20 @@ struct HelpUnitStats {
 enum HelpDamageType { kHelpDamageSlash = 0, kHelpDamagePierce = 1, kHelpDamageSiege = 2 };
 // Missiles and siege: the range is worth showing.
 bool HelpUnitIsRanged(const HelpUnitStats &s);
+
+// The game's tips (currentlang/tips.xml): <tips> holds <tip link="/contents/shortcuts"><text>...</text></tip> elements. The text is UTF-8 (or the
+// Windows code page of an old file), wrapped by hand in the file, and the real files do not always close <tips>. `link` names a help topic.
+struct Tip {
+	std::string text, link;
+	// The mod that brought it; empty for the game's own.
+	std::string source;
+};
+
+constexpr size_t kTipsMaxBytes = 512 * 1024, kTipsMax = 1000, kTipsMaxTextBytes = 2000;
+// Never fails: what cannot be read is skipped. A file over kTipsMaxBytes gives none; at most kTipsMax tips of at most kTipsMaxTextBytes each, with
+// their whitespace folded into single spaces.
+std::vector<Tip> ParseTipsXml(const std::string &xml, const std::string &source);
+// The lists in the order given, as one: a tip whose words an earlier one already has (the mods copy each other's file) is left out.
+std::vector<Tip> MergeTips(const std::vector<std::vector<Tip>> &lists);
+// The tip `step` places from `index`, going round the list; 0 when there are none.
+int TipsStep(int count, int index, int step);
