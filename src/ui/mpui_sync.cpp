@@ -59,6 +59,10 @@ void StartSyncCheck(const OnlineLobby lobby, const std::map<std::string, std::st
 				p.ruleset.pack = folder;
 				p.ruleset.id = m.layer;
 			}
+			// A room whose ruleset is a package with no ruleset of its own: its hash carries a mark the profile has to earn the same way.
+			else if (RoomRulesetIsPackage(lobby.rulesetPackage, m.id, m.layer)) {
+				p.ruleset.pack = folder;
+			}
 		}
 		std::string hash;
 		for (int i = 0; error.empty() && i < 600 && hash.empty(); i++) {

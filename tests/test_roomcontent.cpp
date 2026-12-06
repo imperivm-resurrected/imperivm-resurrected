@@ -113,6 +113,25 @@ void AGuestFollowsTheRoomsRules()
 	CHECK(RoomRulesDecide("aa", "bb", true, kRoomRulesGraceMs) == RoomRulesStep::kLeave);
 }
 
+// A room of the local network has no lobby data a guest could follow: the host keeps its rules once the room is open.
+void ALanRoomKeepsItsRulesetInPlace()
+{
+	CHECK(!RoomMayChangeRulesInPlace(true));
+	CHECK(RoomMayChangeRulesInPlace(false));
+}
+
+// The joiner that restarts for a room whose ruleset is a package without layers must put that package in its profile.
+void APackageRoomRulesetIsFoundByIdWithoutALayer()
+{
+	CHECK(RoomRulesetIsPackage("cgwar", "cgwar", ""));
+	CHECK(RoomRulesetIsPackage("CGWar", "cgwar", ""));
+	CHECK(!RoomRulesetIsPackage("", "cgwar", ""));
+	CHECK(!RoomRulesetIsPackage("cgwar", "other", ""));
+	CHECK(!RoomRulesetIsPackage("cgwar", "cgwar2", ""));
+	// The package that has a ruleset of its own is mounted through its layer.
+	CHECK(!RoomRulesetIsPackage("cgwar", "cgwar", "blue"));
+}
+
 void TheRulesetRowTextNamesThePackAndTheRuleset()
 {
 	CHECK(RoomRulesetText({}).empty());
@@ -137,6 +156,8 @@ int main()
 	TheSyncCheckIgnoresTheCivilizationTable();
 	AnOlderHostPublishesNoHashKey();
 	AGuestFollowsTheRoomsRules();
+	ALanRoomKeepsItsRulesetInPlace();
+	APackageRoomRulesetIsFoundByIdWithoutALayer();
 	TheRulesetRowTextNamesThePackAndTheRuleset();
 	return test::Summary("roomcontent");
 }

@@ -367,6 +367,10 @@ void MpUiGameThreadTick()
 					g_s.classicPending = false;
 					// A game of the local network has no Steam room: nothing to show in Steam, to come back to or to report.
 					if (!g_s.lan) {
+						// For the second-player test (docs/plans/hot-switch-step4-multiplayer.md): both computers must say the same key here.
+						const std::string own = SteamOwnGameplayKey(), room = g_s.room.info.gameplayKey;
+						LogAt(room.empty() || own == room ? kLogInfo : kLogError, "room", "match started: rules key %s, the room's %s (%s)", own.c_str(),
+							room.c_str(), room.empty() ? "room key not known" : own == room ? "same" : "DIFFERENT: this computer will desync");
 						SteamSetPlaying(true);
 						RecordOnlineGame(g_s.room);
 						LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
