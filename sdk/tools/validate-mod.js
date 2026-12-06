@@ -25,8 +25,11 @@ const LEGACY_DIRECTIVES = { principio: 'top', final: 'bottom', antes: 'before', 
 // engine limits (32 images, 32 layers, 8 states, animations 1..28, 64 frames), corrupt .rle files and malformed .pass files.
 // Rulesets (mod.json "rulesets", see rulesets.md): the folders they name are validated apart, each one as a mod root of its own with the
 // folder's path cut off, and the package is checked for repeated or invalid ids, folders that are missing and layers inside one another.
+// Themes (mod.json "themes", see themes.md): ids and folders, theme.json (unknown keys, colours, typefaces), the pictures and font files (sizes, kinds) and the
+// text colours' contrast; a theme's files are not part of the mod's game files and are checked apart.
 // Exits with code 1 if there are errors.
 const fs = require('fs'), path = require('path');
+const themesLib = require('./lib/themes');
 const { spawnSync } = require('child_process');
 
 const args = process.argv.slice(2);
@@ -116,7 +119,11 @@ if (!layerOf) {
 const resolvedRulesets = resolveRulesets(rootJson && Array.isArray(rootJson.rulesets) ? rootJson.rulesets : []);
 const layers = resolvedRulesets.kept;
 const inLayer = f => layers.some(l => f.toLowerCase().startsWith(l.path + '/'));
-const files = walk(modDir).filter(f => !f.startsWith('.') && !inLayer(f));
+// The folders of the declared themes are for the interface of the game's DLL, not for the game: they are left out of the mod's files, like the rulesets.
+const resolvedThemes = themesLib.resolveThemes(rootJson && Array.isArray(rootJson.themes) ? rootJson.themes : []);
+const themeDecls = resolvedThemes.kept;
+const inTheme = f => themeDecls.some(t => f.toLowerCase().startsWith(t.path + '/'));
+const files = walk(modDir).filter(f => !f.startsWith('.') && !inLayer(f) && !inTheme(f));
 const read = rel => fs.readFileSync(path.join(modDir, rel), 'utf8').replace(/^﻿/, '');
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 const lower = s => s.toLowerCase();
@@ -423,6 +430,83 @@ if (!layerOf) {
 	}
 	const stray = files.filter(f => /^rulesets\//i.test(f));
 	if (stray.length) warn(stray[0], 0, `${stray.length} file(s) under rulesets/ are not inside any ruleset declared in mod.json ("rulesets"): they count as part of the package root and change gameplay for everyone`);
+}
+
+// --- themes (mod.json "themes"): ids, folders, theme.json, pictures and typefaces ----------------------------------------------------
+let themeFiles = 0;
+if (!layerOf) {
+	if (rootJson && rootJson.themes !== undefined && !Array.isArray(rootJson.themes)) error('mod.json', 0, '"themes" has to be a list');
+	for (const issue of resolvedThemes.issues) error('mod.json', 0, `themes[${issue.i}]: ${issue.msg}`);
+	for (const t of themeDecls) {
+		const where = `themes[${t.i}] "${t.id}"`;
+		const dir = path.join(modDir, t.path);
+		if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) { error('mod.json', 0, `${where}: the folder ${t.path} does not exist`); continue; }
+		if (t.entry.name === undefined) warn('mod.json', 0, `${where}: "name" is missing: the Options row will show the id`);
+		for (const k of ['name', 'description']) {
+			const v = t.entry[k];
+			if (v && typeof v === 'object') {
+				for (const [lang, text] of Object.entries(v)) if (typeof text !== 'string') error('mod.json', 0, `${where}: "${k}": the text for "${lang}" has to be a string`);
+			}
+			else if (v !== undefined && typeof v !== 'string') error('mod.json', 0, `${where}: "${k}" has to be a string or an object with one string per language`);
+		}
+		const inside = walk(dir);
+		themeFiles += inside.length;
+		let spec = null, looks = 0;
+		const sized = {};
+		for (const rel of inside) {
+			const f = t.path + '/' + rel, kind = themesLib.classifyThemeFile(rel), full = path.join(dir, rel), bytes = fs.statSync(full).size;
+			const ext = path.extname(rel);
+			if (FORBIDDEN.includes(lower(ext))) { error(f, 0, `extension "${ext}" is forbidden (executables and system scripts): the mod would NOT load`); continue; }
+			if (kind === 'game') error(f, 0, 'a theme only feeds the interface of the game\'s DLL: the game never reads this file from here (it changes no gameplay and no game file)');
+			else if (kind === 'other') warn(f, 0, 'the game does not read this file from a theme folder, it only takes up space');
+			else if (kind === 'theme') {
+				looks++;
+				if (bytes > themesLib.THEME_JSON_MAX) { error(f, 0, `theme.json is ${bytes} bytes: the game does not read it over ${themesLib.THEME_JSON_MAX}`); continue; }
+				spec = themesLib.readThemeJson(fs.readFileSync(full, 'utf8'));
+				for (const m of spec.errors) error(f, 0, m);
+				for (const m of spec.warnings) warn(f, 0, m);
+			}
+			else if (['logo', 'isotype', 'backdrop'].includes(kind)) {
+				looks++;
+				if (bytes > themesLib.IMAGE_MAX_BYTES) { error(f, 0, `${bytes >> 20} MB: the game does not open a picture over ${themesLib.IMAGE_MAX_BYTES >> 20} MB`); continue; }
+				const size = themesLib.imageSize(fs.readFileSync(full));
+				if (!size) { error(f, 0, 'not a PNG or JPEG: the game cannot read it'); continue; }
+				if (size.type === 'jpeg' && /\.png$/i.test(rel) || size.type === 'png' && /\.jpg$/i.test(rel)) warn(f, 0, `the file is a ${size.type.toUpperCase()}: it opens, but the extension says the other`);
+				if (size.w > themesLib.IMAGE_MAX_PIXELS || size.h > themesLib.IMAGE_MAX_PIXELS) error(f, 0, `${size.w}x${size.h}: the game does not open a picture over ${themesLib.IMAGE_MAX_PIXELS} pixels on a side`);
+				sized[kind] = size;
+			}
+			else if (kind === 'font') {
+				if (bytes > themesLib.IMAGE_MAX_BYTES) error(f, 0, `${bytes >> 20} MB: the game does not load a font over ${themesLib.IMAGE_MAX_BYTES >> 20} MB`);
+			}
+		}
+		if (inside.filter(r => /^backdrop\.(jpg|png)$/i.test(r)).length > 1) warn(t.path, 0, 'both backdrop.jpg and backdrop.png: the game uses backdrop.jpg');
+		if (!looks) warn(t.path, 0, 'the folder has no theme.json, logo.png, isotype.png or backdrop: the theme looks like the default');
+		if (spec) {
+			// Every font the theme names: its file is inside the folder, is a font, and has the family the theme asks Windows for.
+			for (const [role, f] of Object.entries(spec.fonts)) {
+				if (!f.file) continue;
+				const full = path.join(dir, f.file);
+				if (!fs.existsSync(full)) { error(t.path + '/theme.json', 0, `"fonts.${role}": the file ${f.file} does not exist in the theme's folder`); continue; }
+				const families = themesLib.fontFamilies(fs.readFileSync(full));
+				if (!families) error(t.path + '/' + f.file, 0, 'not a TrueType or OpenType font: the game cannot load it');
+				else if (!families.includes(f.family)) warn(t.path + '/theme.json', 0, `"fonts.${role}": the family "${f.family}" is not one the file declares (${families.join(', ') || 'none'}): Windows would not find it`);
+			}
+			// A text colour that cannot be read over the surfaces it is painted on. Only for what the theme changed.
+			const surfaces = ['bg', 'panel', 'raised'], inks = ['text', 'body', 'textDim', 'caption', 'redText'];
+			for (const ink of inks) {
+				for (const surface of surfaces) {
+					if (!spec.set.has(ink) && !spec.set.has(surface)) continue;
+					const ratio = themesLib.contrast(spec.colors[ink], spec.colors[surface]);
+					if (ratio < 4.5) warn(t.path + '/theme.json', 0, `"${ink}" on "${surface}" has a contrast of ${ratio.toFixed(1)}:1; small text needs 4.5:1 to be read`);
+				}
+			}
+			if ((spec.set.has('onRed') || spec.set.has('red')) && themesLib.contrast(spec.colors.onRed, spec.colors.red) < 4.5) {
+				warn(t.path + '/theme.json', 0, `"onRed" on "red" has a contrast of ${themesLib.contrast(spec.colors.onRed, spec.colors.red).toFixed(1)}:1; the text of the buttons needs 4.5:1`);
+			}
+		}
+	}
+	const stray = files.filter(f => /^themes\//i.test(f));
+	if (stray.length) warn(stray[0], 0, `${stray.length} file(s) under themes/ are not inside any theme declared in mod.json ("themes"): the game treats them as ordinary files of the package`);
 }
 
 // --- extensions and paths ---------------------------------------------------------------------------------------------
@@ -1081,11 +1165,11 @@ for (const l of layers) {
 
 // --- summary ----------------------------------------------------------------------------------------------------------
 if (asJson) {
-	console.log(JSON.stringify({ files: files.length }));
+	console.log(JSON.stringify({ files: files.length + themeFiles }));
 	process.exit(errors ? 1 : 0);
 }
 console.log('');
-const checked = files.length + layerFiles;
+const checked = files.length + layerFiles + themeFiles;
 if (!errors && !warnings) console.log(`OK: ${checked} files checked, no problems.`);
 else console.log(`${checked} files checked: ${errors} errors, ${warnings} warnings.`);
 if (!dataDir) console.log('(Without --data, the tool does not check that the files and scripts the mod refers to exist in the game.)');

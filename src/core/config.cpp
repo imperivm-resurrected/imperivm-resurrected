@@ -233,6 +233,7 @@ void LoadConfig()
 		const uint32_t *preset = kAllyPresets[g_config.allyPalette == 1 ? 1 : 0];
 		for (int i = 0; i < 3; i++) g_config.allyRgb[i] = static_cast<uint32_t>(ini.Clamped("Game", kKeys[i], static_cast<int>(preset[i]), 0, 0xffffff));
 	}
+	g_config.theme = ini.Text("Game", "Theme", "", kDeviceText);
 	g_config.pauseInBackground = ini.Flag("Game", "PauseInBackground", false);
 	g_config.respawnTimers = ini.Flag("Game", "RespawnTimers", true);
 	g_config.zoomExtras = ini.Flag("Map", "ZoomExtras", true);
@@ -340,6 +341,7 @@ void SaveConfig()
 	ini.WriteNumber("Game", "AllySelf", static_cast<int>(g_config.allyRgb[0]));
 	ini.WriteNumber("Game", "AllyAllies", static_cast<int>(g_config.allyRgb[1]));
 	ini.WriteNumber("Game", "AllyEnemies", static_cast<int>(g_config.allyRgb[2]));
+	ini.Write("Game", "Theme", g_config.theme);
 	ini.WriteFlag("Game", "PauseInBackground", g_config.pauseInBackground);
 	ini.WriteFlag("Game", "RespawnTimers", g_config.respawnTimers);
 	ini.WriteFlag("Game", "CrashFix", g_config.crashFix);

@@ -58,6 +58,10 @@ const Spec kSingleSpecs[] = {
 };
 
 const int kIdAdditionalContent = 0x1041, kIdMultiplayer = 0x1003;
+// The pieces of the game's dialog that the menu never paints and nobody should see over it: the tips box (its frame, text, Next and Help). The game keeps
+// them commented out of its own mainmenu.ini and a mod's patch used to bring them back; the patches of the main menu screen are not applied now, so this is
+// for a copy that gets through anyway. Asked by id in each class the menus use: a piece of another class (a picture, a frame) is not found, and not hidden.
+const int kStrayIds[] = {0x1051, 0x1053, 0x1054, 0x1055};
 // A screen asked for a group's submenu to be open when the menu comes back (the multiplayer screen's Back).
 std::atomic<int> g_groupWanted{1};
 const DWORD kLabelsEveryMs = 1000;
@@ -204,6 +208,11 @@ void Sync(void *dlg, bool onShow)
 		readLabels = labels.empty() || GetTickCount() - g_s.labelsAt >= kLabelsEveryMs;
 	}
 	if (readLabels) labels = ReadLabels();
+	if (readLabels) {
+		for (int id : kStrayIds) {
+			if (NativeHideChild(dlg, id)) LogW("ui", "main menu: the game's dialog showed the control 0x%x, which the menu does not paint; hidden", id);
+		}
+	}
 	std::vector<Item> sub = TakeButtons(dlg, kSingleSpecs, hidden, labels);
 	std::vector<Item> main = TakeButtons(dlg, kMainSpecs, hidden, labels);
 	if (main.empty() && sub.empty()) {

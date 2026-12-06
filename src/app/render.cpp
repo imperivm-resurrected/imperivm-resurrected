@@ -25,6 +25,7 @@
 #include "game/allycolors.h"
 #include "game/autosave.h"
 #include "ui/modui.h"
+#include "ui/theme.h"
 #include "ui/conquestui.h"
 #include "ui/mpui.h"
 #include "ui/diplomacyui.h"
@@ -574,6 +575,8 @@ UiNeeds QueryUiNeeds()
 void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 {
 	Guard("interface drawing", [&] {
+		// Before any screen paints: the only place the colours and typefaces of the interface change (ui/theme.h).
+		ui::theme::Apply();
 		if (n.mainMenu) {
 			// Back from a cup game the cup's page opens in a moment: the menu is not shown before it, only the page's own background.
 			if (MpUiCupReturnPending()) std::fill(buf, buf + static_cast<size_t>(w) * h, 0xff121110u);

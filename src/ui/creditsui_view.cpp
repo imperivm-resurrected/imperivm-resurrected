@@ -27,8 +27,8 @@ constexpr int kRailW = 232, kColumnMaxW = 690, kFade = 60;
 constexpr int kLead = 72;
 constexpr int kColumns = 3, kRailLines = 2;
 
-const COLORREF kSubtitle = pal::textDim, kPlain = pal::body, kNoteColor = pal::caption;
-const COLORREF kRailHot = pal::raised, kRailCurrent = pal::selected;
+const COLORREF &kSubtitle = pal::textDim, &kPlain = pal::body, &kNoteColor = pal::caption;
+const COLORREF &kRailHot = pal::raised, &kRailCurrent = pal::selected;
 
 enum RowKind { kRowLine, kRowCells, kRowRule };
 

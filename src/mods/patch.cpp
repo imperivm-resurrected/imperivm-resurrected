@@ -76,9 +76,18 @@ std::vector<BuiltinPatch> UsableBuiltinPatches(bool log)
 using modpaths::GameDir;
 using modtext::Lower;
 
-void AddFound(const std::string &dir, const std::string &folder, bool addOnly, std::map<std::string, std::vector<Source>> &out)
+// `contentPack`: the folder is a mod's, whose patches never reach the main menu screen (the player's own folder is not a mod's).
+void AddFound(const std::string &dir, const std::string &folder, bool addOnly, bool contentPack, std::map<std::string, std::vector<Source>> &out)
 {
-	for (const PatchFileFound &f : PatchWalk(dir, addOnly)) {
+	std::vector<std::string> shell;
+	const std::vector<PatchFileFound> found = PatchWalk(dir, addOnly, contentPack ? &shell : nullptr);
+	if (!shell.empty()) {
+		std::string list;
+		for (const std::string &rel : shell) list += (list.empty() ? "" : ", ") + rel;
+		LogI("content", "main menu: the %zu patches of %s to the game's main menu screen are skipped (%s); a theme is how a mod shows itself there", shell.size(), folder.c_str(),
+			list.c_str());
+	}
+	for (const PatchFileFound &f : found) {
 		Source s;
 		s.folder = folder;
 		s.path = f.path;
@@ -136,9 +145,9 @@ void PatchRebuild()
 					inUse.pack.empty() ? "the game's own" : (inUse.pack + (inUse.id.empty() ? "" : ":" + inUse.id)).c_str());
 			}
 		}
-		AddFound(*it + "\\patches", pack, addOnly, found);
+		AddFound(*it + "\\patches", pack, addOnly, true, found);
 	}
-	AddFound(GameDir() + "\\imperivm-resurrected\\patches", "", false, found);
+	AddFound(GameDir() + "\\imperivm-resurrected\\patches", "", false, false, found);
 	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
 	unsigned files = 0;
 	for (const auto &kv : found) files += static_cast<unsigned>(kv.second.size());

@@ -38,9 +38,10 @@ constexpr int kWideLeftW = 520, kWideSummaryH = 190;
 constexpr int kStripH = 140, kNarrowChartW = 470;
 constexpr int kSegH = 28, kSegPad = 10, kDetailCellH = 44;
 
-const COLORREF kWonColor = RGB(126, 170, 92), kLostColor = pal::redText, kAbandonedColor = pal::disabled, kMuted = pal::caption;
-const COLORREF kSelectedTop = pal::selected, kRowBody = pal::panel, kRowHot = pal::hairline, kCardBody = pal::panel;
-const COLORREF kHead = pal::edgeHot, kRule = pal::hairline;
+const COLORREF kWonColor = RGB(126, 170, 92);
+const COLORREF &kLostColor = pal::redText, &kAbandonedColor = pal::disabled, &kMuted = pal::caption;
+const COLORREF &kSelectedTop = pal::selected, &kRowBody = pal::panel, &kRowHot = pal::hairline, &kCardBody = pal::panel;
+const COLORREF &kHead = pal::edgeHot, &kRule = pal::hairline;
 const char kDash[] = "\xE2\x80\x94";
 
 struct Box {

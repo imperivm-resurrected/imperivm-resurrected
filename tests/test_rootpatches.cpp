@@ -97,6 +97,21 @@ static void WalkGivesTheDecisionToEveryFileBelowTheFolder()
 	// without the decision nothing is add-only; a folder that does not exist has no files
 	for (const PatchFileFound &f : PatchWalk(dir.string(), false)) CHECK(!f.addOnly);
 	CHECK(PatchWalk((dir / "nowhere").string(), true).empty());
+	// a content pack's patch to the main menu screen is left out and named; the other menus' patches stay, and so does the player's own folder
+	Write(dir / "menuini" / "MENUBACK.INI", "x");
+	Write(dir / "data" / "interface" / "menu" / "MainMenu_Scrolling.ini", "x");
+	Write(dir / "menuini" / "MPMENU.INI", "x");
+	std::vector<std::string> skipped;
+	const std::vector<PatchFileFound> pack = PatchWalk(dir.string(), false, &skipped);
+	CHECK_EQ(skipped.size(), size_t(3));
+	bool left = false, kept = false;
+	for (const PatchFileFound &f : pack) {
+		left = left || f.rel == "menuini/mainmenu.ini" || f.rel == "menuini/menuback.ini" || f.rel == "data/interface/menu/mainmenu_scrolling.ini";
+		kept = kept || f.rel == "menuini/mpmenu.ini";
+	}
+	CHECK(!left && kept);
+	CHECK_EQ(pack.size(), size_t(5));
+	CHECK_EQ(PatchWalk(dir.string(), false).size(), size_t(8));
 	fs::remove_all(dir);
 }
 

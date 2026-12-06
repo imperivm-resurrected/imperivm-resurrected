@@ -1,0 +1,33 @@
+{
+  "id": "example-theme",
+  "name": {
+    "spanish": "Ejemplo: tema de la interfaz",
+    "english": "Example: interface theme",
+    "italian": "Esempio: tema dell'interfaccia"
+  },
+  "version": "1.0",
+  "category": "Graphics",
+  "authors": ["Imperivm Resurrected"],
+  "description": {
+    "spanish": "Ejemplo del SDK: un tema para las pantallas del mod (colores dorados sobre azul noche, logotipo, isotipo y fondo). Solo es visual: cada jugador lo elige en Opciones y no cambia la partida.",
+    "english": "SDK example: a theme for the mod's own screens (gold accents on a night blue, a logo, an isotype and a backdrop). It is only visual: each player picks it in Options and it changes nothing in a match.",
+    "italian": "Esempio dell'SDK: un tema per le schermate del mod (accenti dorati su blu notte, un logo, un isotipo e uno sfondo). È solo visivo: ogni giocatore lo sceglie in Opzioni e non cambia la partita."
+  },
+  "redistributable": true,
+  "themes": [
+    {
+      "id": "night-gold",
+      "name": {
+        "spanish": "Oro sobre noche",
+        "english": "Gold on night",
+        "italian": "Oro su notte"
+      },
+      "description": {
+        "spanish": "Acento dorado, fondo azul noche, logotipo propio.",
+        "english": "A gold accent, a night-blue backdrop, its own logo.",
+        "italian": "Un accento dorato, uno sfondo blu notte, un logo proprio."
+      },
+      "path": "themes/night-gold"
+    }
+  ]
+}

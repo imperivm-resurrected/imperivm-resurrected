@@ -20,6 +20,8 @@ void NativeButtonClick(void *dlg, int id);
 // A hidden button is neither drawn nor pressed by the game, and NativeButtonClick still clicks it.
 void NativeButtonSetVisible(void *dlg, int id, bool visible);
 bool NativeWindowVisible(void *window);
+// Hides the dialog's child `id` of any of the kinds the menus use (text, button, picture button) if it is shown; true when it hid one.
+bool NativeHideChild(void *dlg, int id);
 void ToggleGameMenu();
 void EndMenuLoadGame(void *dlg);
 bool GameHasSeveralHumans();

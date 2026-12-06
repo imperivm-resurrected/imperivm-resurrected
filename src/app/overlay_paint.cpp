@@ -22,8 +22,9 @@ namespace {
 
 namespace pal = ui::pal;
 
-const COLORREF kBack = pal::bg;
-const COLORREF kGraphBack = pal::shadow;
+// References, not copies: a theme changes the palette while the game runs.
+const COLORREF &kBack = pal::bg;
+const COLORREF &kGraphBack = pal::shadow;
 const COLORREF kIdleBand = RGB(0x17, 0x16, 0x15);
 const COLORREF kHatch = RGB(0x26, 0x24, 0x22);
 const COLORREF kBarDim = RGB(0x4c, 0x6e, 0x42);

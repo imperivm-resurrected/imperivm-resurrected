@@ -69,6 +69,16 @@ struct ModLayer {
 	std::string gameplayHash;
 };
 
+// A theme the package declares in mod.json "themes" (mods/themes.h): a folder with colours, typefaces and pictures for the DLL's own screens. The
+// player picks one in Options (ui/theme.h); it never reaches the game's files, the lobby or the gameplay hash.
+struct ModTheme {
+	std::string id;
+	std::string name;
+	std::string description;
+	// Inside the package, with '/', no trailing one: themes/<id> unless mod.json says another folder under themes/.
+	std::string path;
+};
+
 struct ModInfo {
 	std::string folder;
 	std::string id;
@@ -124,6 +134,8 @@ struct ModInfo {
 	std::string gameplayHash;
 	std::vector<ModLayer> layers;
 	std::vector<std::string> rulesetProblems;
+	std::vector<ModTheme> themes;
+	std::vector<std::string> themeProblems;
 };
 
 // Whether the root of the package has something that is mounted only under the package's own ruleset: files that replace the game's, or patches that change
@@ -275,6 +287,14 @@ bool ModsHashProgress(uint64_t &done, uint64_t &total);
 std::vector<ModInfo> ModsList();
 std::vector<ModInfo> ModsSummaries();
 bool ModsFind(const std::string &folder, ModInfo &out);
+
+// The themes of the packages the mounted profile loads (ModTheme), in the profile's order. `dir` is the theme's folder, absolute; `key` is what the player's
+// choice stores (mods/themes.h ThemeKey). A package that is installed but not in the mounted profile offers none.
+struct ModsThemeEntry {
+	std::string key, modId, modName, folder, dir;
+	ModTheme theme;
+};
+std::vector<ModsThemeEntry> ModsThemes();
 
 std::vector<std::string> ModsProfileNames();
 ModProfile ModsLoadProfile(const std::string &name);

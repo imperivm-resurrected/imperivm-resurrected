@@ -142,6 +142,17 @@ void NativeButtonSetVisible(void *dlg, int id, bool visible)
 	reinterpret_cast<ModifyFlags_t>(addr::kModifyFlags)(button, nullptr, visible ? kFlagVisible : 0, visible ? 0 : kFlagVisible, 1);
 }
 
+bool NativeHideChild(void *dlg, int id)
+{
+	for (const uintptr_t kind : {addr::kClassNameCUITextW, addr::kClassNameCUIButton, addr::kClassNameCUIImgButton}) {
+		void *child = FindChild(dlg, id, kind);
+		if (!child || !HasFlags(child, kFlagVisible)) continue;
+		reinterpret_cast<ModifyFlags_t>(addr::kModifyFlags)(child, nullptr, 0, kFlagVisible, 1);
+		return true;
+	}
+	return false;
+}
+
 bool NativeWindowVisible(void *window)
 {
 	return window && HasFlags(window, kFlagVisible);

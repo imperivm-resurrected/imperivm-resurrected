@@ -36,8 +36,8 @@ constexpr int kBigW = 52, kBigH = 60, kIconW = 65, kIconH = 76, kSmall = 20, kCa
 constexpr int kLinkRowH = 28, kResultIconW = 40, kResultIconH = 46;
 constexpr int kChipH = 50, kChipGap = 10, kChips = 4, kCellH = 46, kKeyW = 220;
 constexpr int kGroupH = 32, kItemH = 26, kSectionH = 24, kToggleW = 26;
-const COLORREF kPlain = pal::body, kLink = pal::redText, kLinkHot = pal::text, kCurrentBg = pal::selected, kHotBg = pal::raised,
-			   kCardBg = pal::raised, kCardHot = pal::selected;
+const COLORREF &kPlain = pal::body, &kLink = pal::redText, &kLinkHot = pal::text, &kCurrentBg = pal::selected, &kHotBg = pal::raised,
+			   &kCardBg = pal::raised, &kCardHot = pal::selected;
 
 const char *const kIconHealth = "UI/help/health ico.bmp", *const kIconSlash = "UI/help/sattack ico.bmp", *const kIconPierce = "UI/help/pattack ico.bmp",
 				  *const kIconDefense = "UI/help/defense ico.bmp", *const kIconSpeed = "UI/help/speed ico.bmp", *const kIconSight = "UI/help/sight ico.bmp",
@@ -74,9 +74,9 @@ std::string RestLines(const std::string &s)
 // hold the last one.
 HFONT LinkFont(float s)
 {
-	static std::map<int, HFONT> cache;
+	static std::map<std::pair<unsigned, int>, HFONT> cache;
 	const int px = static_cast<int>(15 * s + 0.5f);
-	HFONT &font = cache[px];
+	HFONT &font = cache[{g_fontGeneration.load(), px}];
 	if (!font) {
 		font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, TRUE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			DEFAULT_PITCH, BodyFace());
