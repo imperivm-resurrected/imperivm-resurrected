@@ -296,6 +296,44 @@ void Keys()
 	CHECK(pages.empty());
 }
 
+// The Tips row is one more page of the side bar, with no topic in the file.
+void TipsPage()
+{
+	const HelpDoc doc = ParseHelpXml(kSample);
+	HelpIndex x = BuildHelpIndex(doc);
+	const size_t groups = x.groups.size();
+	HelpAddTipsNav(x, "Tips");
+	CHECK_EQ(static_cast<int>(x.groups.size()), static_cast<int>(groups));
+	CHECK_EQ(x.groups.back().items.back().label, std::string("Tips"));
+	CHECK_EQ(x.groups.back().items.back().topic, kHelpTipsTopic);
+	const int last = static_cast<int>(x.groups.size()) - 1, item = static_cast<int>(x.groups.back().items.size()) - 1;
+	// Whatever tip is shown, the row is the same one.
+	const HelpNavSpot s = HelpNavFor(doc, x, {kHelpTipsTopic, 7, ""});
+	CHECK_EQ(s.group, last);
+	CHECK_EQ(s.item, item);
+	CHECK_EQ(s.section, -1);
+	const std::vector<HelpCrumb> c = HelpCrumbs(doc, x, {kHelpTipsTopic, 7, ""});
+	CHECK_EQ(static_cast<int>(c.size()), 2);
+	CHECK_EQ(c[1].label, std::string("Tips"));
+	CHECK(c[1].place == (HelpPlace{kHelpTipsTopic, 7, ""}));
+	// A file that could not be read: the row stands in a group of its own, and nothing else breaks.
+	const HelpDoc none = ParseHelpXml("");
+	HelpIndex y = BuildHelpIndex(none);
+	HelpAddTipsNav(y, "Tips");
+	CHECK_EQ(static_cast<int>(y.groups.size()), 1);
+	CHECK_EQ(HelpNavFor(none, y, {kHelpTipsTopic, 0, ""}).item, 0);
+	CHECK_EQ(static_cast<int>(HelpCrumbs(none, y, {kHelpTipsTopic, 0, ""}).size()), 2);
+	// The search finds a tip by its words and opens it.
+	const std::vector<HelpRow> rows = {{"Tip 1 of 2", "", "Hold CTRL to group units."}, {"Tip 2 of 2", "Caesar", "Capture the village."}};
+	const std::vector<HelpHit> hits = HelpSearchRows(rows, kHelpTipsTopic, "village");
+	CHECK_EQ(static_cast<int>(hits.size()), 1);
+	CHECK_EQ(hits[0].topic, kHelpTipsTopic);
+	CHECK_EQ(hits[0].section, 1);
+	// A broken or empty help.xml gives an empty document, not a crash.
+	CHECK(ParseHelpXml("<help><topic id=").topics.size() <= 1);
+	CHECK_EQ(static_cast<int>(ParseHelpXml("\x01\x02 not xml").topics.size()), 0);
+}
+
 int main()
 {
 	Parsing();
@@ -306,5 +344,6 @@ int main()
 	History();
 	Counters();
 	Keys();
+	TipsPage();
 	return test::Summary("helpdoc");
 }

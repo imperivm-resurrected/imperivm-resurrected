@@ -583,7 +583,7 @@ struct Builder {
 			const int textW = kContentW - 24 - (b.image.empty() ? 0 : kResultIconW + 14);
 			const std::vector<HelpCrumb> crumbs = HelpCrumbs(c.doc, c.index, place);
 			if (!h.title.empty()) {
-				b.context = c.index.titles[h.topic] + (h.context.empty() ? "" : "  \xE2\x80\xBA  " + h.context);
+				b.context = (h.topic == kHelpTipsTopic ? Tr("Tips") : c.index.titles[h.topic]) + (h.context.empty() ? "" : "  \xE2\x80\xBA  " + h.context);
 			}
 			else {
 				for (size_t i = 1; i + 1 < crumbs.size(); i++) b.context += (b.context.empty() ? "" : "  \xE2\x80\xBA  ") + crumbs[i].label;
@@ -601,6 +601,34 @@ struct Builder {
 		}
 	}
 
+	// One tip at a time, with the page of the help it names.
+	void Tips()
+	{
+		page.title = W(Tr("Tips"));
+		const int count = static_cast<int>(c.tips.size());
+		if (count == 0) {
+			Text(Tr("There are no tips for this language."), false);
+			return;
+		}
+		const int index = std::max(0, std::min(v.place.section, count - 1));
+		const Tip &tip = c.tips[index];
+		Note(TrFmt("Tip %s of %s", {std::to_string(index + 1), std::to_string(count)}));
+		// The source is said only when the list mixes sources: a tag on every tip of the game's own would only be noise.
+		std::set<std::string> sources;
+		for (const Tip &t : c.tips) sources.insert(t.source);
+		if (sources.size() > 1) Note(tip.source.empty() ? Tr("Base game") : tip.source);
+		Text(tip.text, false);
+		const int topic = tip.link.empty() ? -1 : HelpResolve(c.doc, -1, tip.link);
+		if (topic < 0 || topic == c.index.home) return;
+		Block b;
+		b.kind = kKindLink;
+		b.target = Target({topic, -1, std::string()});
+		p.Font(0);
+		b.lines = p.WrapLines(TrFmt("Help page: %s", {c.index.titles[topic]}), 0, kContentW);
+		b.h = LinesHeight(b.lines);
+		Add(b, 16);
+	}
+
 	void Build()
 	{
 		const HelpPlace &pl = v.place;
@@ -608,6 +636,9 @@ struct Builder {
 		if (!pl.query.empty()) {
 			page.title = W(Tr("Search results"));
 			Results();
+		}
+		else if (pl.topic == kHelpTipsTopic) {
+			Tips();
 		}
 		else if (pl.topic < 0 || pl.topic >= n) {
 			page.title = W(Tr("Help"));
@@ -1308,6 +1339,12 @@ void PaintHelpScreen(Painter &p, const View &v, PaintOut &out)
 		PaintTitle(p, W(Tr("Help")));
 	}
 	PaintClose(p, v);
+	if (c && v.place.query.empty() && v.place.topic == kHelpTipsTopic && c->tips.size() > 1) {
+		constexpr int kButtonW = 150, kButtonGap = 12;
+		const int x = kPaneX + kPaneW - 2 * kButtonW - kButtonGap;
+		p.Button(x, kCloseY, kButtonW, kCloseH, Tr("Previous"), kActTip, 0, v.mouseX, v.mouseY);
+		p.Button(x + kButtonW + kButtonGap, kCloseY, kButtonW, kCloseH, Tr("Next"), kActTip, 1, v.mouseX, v.mouseY, true, true);
+	}
 	p.raw = false;
 }
 

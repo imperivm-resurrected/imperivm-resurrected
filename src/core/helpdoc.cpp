@@ -512,6 +512,15 @@ HelpIndex BuildHelpIndex(const HelpDoc &doc)
 	return x;
 }
 
+void HelpAddTipsNav(HelpIndex &index, const std::string &label)
+{
+	if (index.groups.empty()) index.groups.push_back({std::string(), {}});
+	HelpNavItem item;
+	item.topic = kHelpTipsTopic;
+	item.label = label;
+	index.groups.back().items.push_back(item);
+}
+
 bool HelpSplitKey(const std::string &text, std::string &key, std::string &what)
 {
 	if (text.find('\n') != std::string::npos) return false;
@@ -584,6 +593,17 @@ std::vector<HelpCrumb> HelpCrumbs(const HelpDoc &doc, const HelpIndex &index, co
 		out.push_back({place.query, place});
 		return out;
 	}
+	if (place.topic == kHelpTipsTopic) {
+		std::string label;
+		for (const HelpNavGroup &g : index.groups) {
+			for (const HelpNavItem &i : g.items) {
+				if (i.topic == kHelpTipsTopic) label = i.label;
+			}
+		}
+		out.push_back(home);
+		out.push_back({label, place});
+		return out;
+	}
 	if (place.topic < 0 || place.topic >= n) {
 		out.push_back(home);
 		return out;
@@ -618,6 +638,14 @@ std::vector<HelpCrumb> HelpCrumbs(const HelpDoc &doc, const HelpIndex &index, co
 HelpNavSpot HelpNavFor(const HelpDoc &doc, const HelpIndex &index, const HelpPlace &place)
 {
 	if (!place.query.empty()) return {};
+	if (place.topic == kHelpTipsTopic) {
+		for (size_t g = 0; g < index.groups.size(); g++) {
+			for (size_t i = 0; i < index.groups[g].items.size(); i++) {
+				if (index.groups[g].items[i].topic == kHelpTipsTopic) return {static_cast<int>(g), static_cast<int>(i), -1};
+			}
+		}
+		return {};
+	}
 	const std::vector<HelpCrumb> crumbs = HelpCrumbs(doc, index, place);
 	for (auto it = crumbs.rbegin(); it != crumbs.rend(); ++it) {
 		const HelpPlace &c = it->place;
@@ -706,8 +734,9 @@ std::vector<HelpHit> HelpSearchRows(const std::vector<HelpRow> &rows, int topic,
 {
 	std::vector<HelpHit> hits;
 	const std::vector<std::string> tokens = Words(HelpFold(query));
-	if (tokens.empty() || topic < 0) return hits;
-	for (const HelpRow &r : rows) {
+	if (tokens.empty() || (topic < 0 && topic != kHelpTipsTopic)) return hits;
+	for (size_t i = 0; i < rows.size(); i++) {
+		const HelpRow &r = rows[i];
 		const std::string title = HelpFold(r.title), text = HelpFold(r.title + " " + r.context + " " + r.text);
 		int score = 0;
 		bool all = true;
@@ -723,6 +752,8 @@ std::vector<HelpHit> HelpSearchRows(const std::vector<HelpRow> &rows, int topic,
 		if (!all) continue;
 		HelpHit h;
 		h.topic = topic;
+		// The tips: the hit opens the tip it found. The page of keys is one page.
+		h.section = topic == kHelpTipsTopic ? static_cast<int>(i) : -1;
 		h.score = score;
 		h.title = r.title;
 		h.context = r.context;
