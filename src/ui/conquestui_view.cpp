@@ -1147,7 +1147,7 @@ PaintCost PaintScreen(uint32_t *buf, int w, int h, const View &v, int pressActio
 	}
 	PanelRender r(g_screen, buf, w, h);
 	if (!k.valid || key.h != k.key || g_screen.w != pw || g_screen.h != ph) {
-		if (!BeginFullScreen(r, screen)) return cost;
+		if (!BeginFullScreen(r, screen, "conquest")) return cost;
 		Painted fresh = where;
 		fresh.desc = ScreenRect(r.p, L.desc);
 		PaintWhole(r, screen, L, v, crop, pressAction, pressArg, fresh, cost);

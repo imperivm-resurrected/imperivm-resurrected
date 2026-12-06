@@ -731,7 +731,7 @@ template <class Still> void DrawScreen(State &st, Still still, uint32_t *buf, in
 	view.screenW = screen.w;
 	view.screenH = screen.h;
 	PanelRender r(g_canvas, buf, w, h);
-	if (!BeginFullScreen(r, screen)) return;
+	if (!BeginFullScreen(r, screen, "profile")) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	PaintProfileScreen(r.p, view);
 	int chipLeft = 0, chipW = 0;
@@ -834,7 +834,7 @@ void ProfileUiDraw(uint32_t *buf, int w, int h)
 		else if (!g_s.dlg || ProfileDialogOpen() != g_s.dlg) {
 			if (ProfileDialogOpen()) {
 				PanelRender shell(g_canvas, buf, w, h);
-				if (BeginFullScreen(shell, ScreenViewFor(w, h))) shell.End();
+				if (BeginFullScreen(shell, ScreenViewFor(w, h), "profile")) shell.End();
 			}
 			return;
 		}

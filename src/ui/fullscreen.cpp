@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "ui/backdropsource.h"
 #include "ui/brandart.h"
 #include "ui/brandtint.h"
 #include "ui/scrim.h"
@@ -22,25 +23,24 @@
 namespace ui {
 
 namespace {
+// The render thread only (every screen is drawn by DrawUi).
 struct Backdrop {
+	// The picture the choice settled on (empty when flat), and its copies scaled to the sizes in use.
 	Picture map;
-	// 0 not read yet, 1 read, -1 missing.
-	int state = 0;
-	std::vector<uint32_t> scaled;
-	int w = 0, h = 0;
-	// The theme (theme::Serial) the picture was read under, and whether the picture is the theme's own and not the brand's.
-	unsigned theme = 0;
-	bool themed = false;
+	BackdropChoice choice;
+	SizeCache<std::vector<uint32_t>> scaled;
+	// The theme's backdrop file, worked out again only when theme::Serial changes.
+	unsigned serial = 0;
+	bool haveKey = false;
+	BackdropKey key;
+	BackdropReport report;
 };
 Backdrop g_backdrop;
 
 // Cover-scaled with bilinear sampling: the map is a little smaller than 1080p and much smaller than 4K, so most screens enlarge it.
-void ScaleBackdrop(Backdrop &b, int w, int h)
+void ScaleBackdrop(const Picture &m, int w, int h, std::vector<uint32_t> &scaled)
 {
-	const Picture &m = b.map;
-	b.scaled.assign(static_cast<size_t>(w) * h, 0);
-	b.w = w;
-	b.h = h;
+	scaled.assign(static_cast<size_t>(w) * h, 0);
 	const float scale = std::max(static_cast<float>(w) / m.w, static_cast<float>(h) / m.h);
 	const float offX = (m.w - w / scale) / 2, offY = (m.h - h / scale) / 2;
 	if (scale < 1.0f) {
@@ -51,7 +51,7 @@ void ScaleBackdrop(Backdrop &b, int w, int h)
 		for (int y = 0; y <= h; y++) rowFrom[y] = std::max(0, std::min(m.h, static_cast<int>(offY + y / scale + 0.5f)));
 		for (int y = 0; y < h; y++) {
 			const int ya = rowFrom[y], yb = std::max(ya + 1, rowFrom[y + 1]);
-			uint32_t *out = &b.scaled[static_cast<size_t>(y) * w];
+			uint32_t *out = &scaled[static_cast<size_t>(y) * w];
 			for (int x = 0; x < w; x++) {
 				const int xa = from[x], xb = std::max(xa + 1, from[x + 1]);
 				uint32_t sum[3] = {0, 0, 0}, n = 0;
@@ -82,7 +82,7 @@ void ScaleBackdrop(Backdrop &b, int w, int h)
 		const int y0 = static_cast<int>(sy), y1 = std::min(m.h - 1, y0 + 1);
 		const uint32_t fy = static_cast<uint32_t>((sy - y0) * 256);
 		const uint32_t *r0 = &m.px[static_cast<size_t>(y0) * m.w], *r1 = &m.px[static_cast<size_t>(y1) * m.w];
-		uint32_t *out = &b.scaled[static_cast<size_t>(y) * w];
+		uint32_t *out = &scaled[static_cast<size_t>(y) * w];
 		for (int x = 0; x < w; x++) {
 			const uint32_t a = r0[x0[x]], bb = r0[x1[x]], c = r1[x0[x]], d = r1[x1[x]], wx = fx[x];
 			uint32_t px = 0;
@@ -209,43 +209,78 @@ void PaintIsotype(Painter &p, int cx, int cy, int h, int alpha)
 	DeleteDC(mem);
 }
 
-// Reads the picture again when the theme changed, and scales it to w x h. False when there is none.
-bool PrepareBackdrop(int w, int h)
+// The theme's backdrop file and its stamp. Looked at only when theme::Serial changed (a stat per frame is not needed).
+const BackdropKey &CurrentBackdropKey()
 {
 	Backdrop &b = g_backdrop;
-	const unsigned theme = theme::Serial();
-	if (b.state && b.theme != theme) {
-		b.state = 0;
-		b.w = b.h = 0;
-		b.scaled.clear();
+	const unsigned serial = theme::Serial();
+	if (b.haveKey && b.serial == serial) return b.key;
+	b.serial = serial;
+	b.haveKey = true;
+	b.key = BackdropKey();
+	b.key.file = theme::BackdropFile();
+	WIN32_FILE_ATTRIBUTE_DATA info = {};
+	if (!b.key.file.empty() && GetFileAttributesExW(b.key.file.c_str(), GetFileExInfoStandard, &info)) {
+		b.key.mtime = (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+		b.key.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
 	}
-	if (!b.state) {
-		b.theme = theme;
-		const std::wstring themed = theme::BackdropFile();
-		const bool fromTheme = !themed.empty() && LoadPicture(themed, b.map);
-		if (!themed.empty() && !fromTheme) LogW("ui", "theme backdrop is unreadable or over 4096 pixels; the brand's is used");
-		b.themed = fromTheme;
-		b.state = fromTheme || LoadPicture(BrandFile(L"backdrop-map.jpg"), b.map) ? 1 : -1;
-		if (b.state > 0) LogI("ui", "screen backdrop %dx%d", b.map.w, b.map.h);
-		else LogW("ui", "screen backdrop: brand/backdrop-map.jpg is missing or unreadable; the full screens keep their flat background");
-	}
-	if (b.state < 0 || w <= 0 || h <= 0) return false;
-	if (b.w != w || b.h != h) ScaleBackdrop(b, w, h);
-	return true;
+	return b.key;
 }
 
-bool PaintBackdrop(Canvas &canvas)
+// The picture for the theme in use, scaled to w x h; null when it is flat. Read once per theme file (a theme applied again with the same file keeps it).
+// The read is on the render thread, before the frame is painted: no frame is ever painted half-way, and the previous picture stays until the new one is in.
+const std::vector<uint32_t> *PrepareBackdrop(int w, int h)
 {
-	if (!canvas.bits || !PrepareBackdrop(canvas.w, canvas.h)) return false;
+	Backdrop &b = g_backdrop;
+	const BackdropKey &key = CurrentBackdropKey();
+	Picture next;
+	bool decided = false;
+	const BackdropSource source = b.choice.Resolve(key, [&] {
+		const bool ok = LoadPicture(key.file, next);
+		if (!ok) LogW("ui", "theme backdrop is unreadable or over 4096 pixels; the brand's is used");
+		return ok;
+	}, [&] {
+		const bool ok = LoadPicture(BrandFile(L"backdrop-map.jpg"), next);
+		if (!ok) LogW("ui", "screen backdrop: brand/backdrop-map.jpg is missing or unreadable; the full screens keep their flat background");
+		return ok;
+	}, decided);
+	if (decided) {
+		b.map = source == BackdropSource::kFlat ? Picture() : std::move(next);
+		b.scaled.Clear();
+		if (source != BackdropSource::kFlat) LogI("ui", "screen backdrop %dx%d", b.map.w, b.map.h);
+	}
+	if (source == BackdropSource::kFlat || w <= 0 || h <= 0) return nullptr;
+	std::vector<uint32_t> *px = b.scaled.Find(w, h);
+	if (!px) {
+		px = &b.scaled.Add(w, h);
+		ScaleBackdrop(b.map, w, h, *px);
+	}
+	return px;
+}
+
+void NoteBackdropSource(const char *screen, BackdropSource source)
+{
+	if (g_backdrop.report.Changed(screen, source)) LogD("ui", "backdrop source=%s screen=%s", BackdropSourceName(source), screen);
+}
+
+bool PaintBackdrop(Canvas &canvas, const char *screen)
+{
+	if (!canvas.bits) return false;
+	const std::vector<uint32_t> *px = PrepareBackdrop(canvas.w, canvas.h);
+	NoteBackdropSource(screen, px ? g_backdrop.choice.Source() : BackdropSource::kFlat);
+	if (!px) return false;
 	GdiFlush();
-	std::copy(g_backdrop.scaled.begin(), g_backdrop.scaled.end(), canvas.bits);
+	std::copy(px->begin(), px->end(), canvas.bits);
 	return true;
 }
 
 const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h)
 {
-	if (theme::BackdropFile().empty() || !PrepareBackdrop(w, h) || !g_backdrop.themed) return nullptr;
-	return &g_backdrop.scaled;
+	// A theme with no backdrop leaves the game's picture: the brand's is not read for it.
+	const std::vector<uint32_t> *px = CurrentBackdropKey().file.empty() ? nullptr : PrepareBackdrop(w, h);
+	if (px && g_backdrop.choice.Source() != BackdropSource::kTheme) px = nullptr;
+	NoteBackdropSource("main menu", px ? BackdropSource::kTheme : BackdropSource::kGame);
+	return px;
 }
 
 // The header (title, tabs, caption line) is text straight on the backdrop, not on a card: over a theme's picture, which may be light, it stands on the
@@ -263,11 +298,11 @@ static void ScrimHeader(Canvas &c, const ScreenView &view)
 	}
 }
 
-bool BeginFullScreen(PanelRender &r, const ScreenView &view)
+bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen)
 {
 	if (!r.Begin(view.w, view.h, 0, false, view.s)) return false;
-	if (!PaintBackdrop(r.canvas)) r.p.Fill(0, 0, view.w, view.h, pal::bg);
-	else if (g_backdrop.themed) ScrimHeader(r.canvas, view);
+	if (!PaintBackdrop(r.canvas, screen)) r.p.Fill(0, 0, view.w, view.h, pal::bg);
+	else if (g_backdrop.choice.Source() == BackdropSource::kTheme) ScrimHeader(r.canvas, view);
 	return true;
 }
 

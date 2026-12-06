@@ -823,7 +823,7 @@ void OptionsUiDraw(uint32_t *buf, int w, int h)
 			if (OptionsDialogOpen()) {
 				PanelRender shell(g_canvas, buf, w, h);
 				if (*reinterpret_cast<void **>(addr::kGame) == nullptr) {
-					if (BeginFullScreen(shell, ScreenViewFor(w, h))) shell.End();
+					if (BeginFullScreen(shell, ScreenViewFor(w, h), "options")) shell.End();
 				}
 				else if (BeginWindow(shell, kScreenW, kScreenH, 16)) {
 					PaintWindowCard(shell.p, kScreenW, kScreenH);
@@ -843,7 +843,7 @@ void OptionsUiDraw(uint32_t *buf, int w, int h)
 		const ScreenView screen = ScreenViewFor(w, h);
 		view.screenW = screen.w;
 		view.screenH = screen.h;
-		if (!BeginFullScreen(r, screen)) return;
+		if (!BeginFullScreen(r, screen, "options")) return;
 	}
 	else if (!BeginWindow(r, kScreenW, kScreenH, 16)) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});

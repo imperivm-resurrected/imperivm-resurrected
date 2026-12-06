@@ -897,7 +897,7 @@ void BattlesUiDraw(uint32_t *buf, int w, int h)
 	// The canvas can fall a pixel short of the frame, or past it on a narrow one: the page colour fills what it leaves.
 	std::fill(buf, buf + static_cast<size_t>(w) * h, 0xff000000u | PixelOf(pal::bg));
 	PanelRender r(g_canvas, buf, w, h);
-	if (!BeginFullScreen(r, ScreenView{s, screenW, kScreenH})) return;
+	if (!BeginFullScreen(r, ScreenView{s, screenW, kScreenH}, "battles")) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	PaintOut out;
 	PaintBattlesScreen(r.p, screenW, ScreenViewFor(w, h), view, out);

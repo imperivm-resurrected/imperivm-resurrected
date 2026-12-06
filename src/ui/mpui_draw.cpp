@@ -325,7 +325,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		g_s.viewH = st.viewH;
 	}
 	PanelRender r(g_canvas, buf, w, h);
-	if (!BeginFullScreen(r, view)) return;
+	if (!BeginFullScreen(r, view, "multiplayer")) return;
 	r.Focus(st.tabAction, st.tabArg);
 	if (st.mouseDown || GetTickCount() - st.pressTime < 150) {
 		r.p.pressAction = st.pressAction;
