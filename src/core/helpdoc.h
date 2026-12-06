@@ -30,6 +30,8 @@ struct HelpDoc {
 	std::vector<int> roots;
 };
 
+// A help.xml over this is not read: the screen then shows its empty state.
+constexpr size_t kHelpMaxBytes = 4 * 1024 * 1024;
 HelpDoc ParseHelpXml(const std::string &xml);
 // As the game resolves a link: a path of ids among the children of the topic, or from the top with a leading '/'. A link the game
 // would not find still leads to the only topic with that id, if there is one.
@@ -72,6 +74,10 @@ struct HelpIndex {
 };
 
 HelpIndex BuildHelpIndex(const HelpDoc &doc);
+// The Tips page is not a topic of the file: its place has this topic and, as section, the index of the tip shown.
+constexpr int kHelpTipsTopic = -3;
+// A row with that topic at the end of the last group of the side bar (a group of its own when the file gave none, as when it is unreadable).
+void HelpAddTipsNav(HelpIndex &index, const std::string &label);
 // "Espacio - Muestra el mapa": the key and what it does.
 bool HelpSplitKey(const std::string &text, std::string &key, std::string &what);
 // Most of the plain one-line entries of the topic are keys.
@@ -161,3 +167,20 @@ struct HelpUnitStats {
 enum HelpDamageType { kHelpDamageSlash = 0, kHelpDamagePierce = 1, kHelpDamageSiege = 2 };
 // Missiles and siege: the range is worth showing.
 bool HelpUnitIsRanged(const HelpUnitStats &s);
+
+// The game's tips (currentlang/tips.xml): <tips> holds <tip link="/contents/shortcuts"><text>...</text></tip> elements. The text is UTF-8 (or the
+// Windows code page of an old file), wrapped by hand in the file, and the real files do not always close <tips>. `link` names a help topic.
+struct Tip {
+	std::string text, link;
+	// The mod that brought it; empty for the game's own.
+	std::string source;
+};
+
+constexpr size_t kTipsMaxBytes = 512 * 1024, kTipsMax = 1000, kTipsMaxTextBytes = 2000;
+// Never fails: what cannot be read is skipped. A file over kTipsMaxBytes gives none; at most kTipsMax tips of at most kTipsMaxTextBytes each, with
+// their whitespace folded into single spaces.
+std::vector<Tip> ParseTipsXml(const std::string &xml, const std::string &source);
+// The lists in the order given, as one: a tip whose words an earlier one already has (the mods copy each other's file) is left out.
+std::vector<Tip> MergeTips(const std::vector<std::vector<Tip>> &lists);
+// The tip `step` places from `index`, going round the list; 0 when there are none.
+int TipsStep(int count, int index, int step);

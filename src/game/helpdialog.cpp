@@ -171,6 +171,10 @@ bool HelpGameText(std::string &out)
 		LogW("ui", "could not read the game's help text");
 		return false;
 	}
+	if (data.size() > kHelpMaxBytes) {
+		LogW("ui", "help: help.xml is %u bytes, over the limit of %u; not read", static_cast<unsigned>(data.size()), static_cast<unsigned>(kHelpMaxBytes));
+		return false;
+	}
 	out.assign(data.begin(), data.end());
 	return true;
 }

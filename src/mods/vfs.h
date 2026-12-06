@@ -18,6 +18,10 @@ void VfsSetHidden(const std::set<std::string> &paths);
 bool VfsIsHidden(const std::string &rel);
 void InstallHiddenHooks();
 
+// The file from the game's own files, with the patches applied, without the loose files of a mod's language folder (Local\<language>\ in a
+// package) that stand over it when the game opens the same name.
+bool VfsReadGameOwn(const std::string &rel, std::string &out);
+
 // The file as the game has it: without the mod's patches nor the block it puts before the game's credits.
 bool VfsReadUnpatched(const std::string &rel, std::string &out);
 

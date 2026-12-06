@@ -26,6 +26,8 @@ struct Content {
 	std::map<int, HelpUnitStats> stats;
 	std::map<std::string, int> classTopic;
 	HelpCounters counters;
+	// The tips of the game and of each active package, shown as one more page of the side bar; empty: no such row.
+	std::vector<Tip> tips;
 };
 
 // Lower-case path -> picture; null when the game has no such file.
@@ -65,7 +67,7 @@ struct PaintOut {
 	std::vector<std::string> wanted;
 };
 
-enum Action { kActNone = 0, kActGo, kActBack, kActForward, kActClose, kActSearch, kActClearSearch, kActToggle, kActWeb, kActControls };
+enum Action { kActNone = 0, kActGo, kActBack, kActForward, kActClose, kActSearch, kActClearSearch, kActToggle, kActWeb, kActControls, kActTip };
 
 constexpr int kScreenW = 1060, kScreenH = 720;
 
