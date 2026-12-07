@@ -9,6 +9,7 @@
 #include <iterator>
 
 #include "ui/fullscreen.h"
+#include "ui/leagueui.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -49,6 +50,7 @@ const Category kCategories[] = {
 const char *const kGroupLabels[] = {"All", "Humans", "My team", "Rivals"};
 
 constexpr int kPad = 24, kRailW = 216, kMainX = kPad + kRailW + 16, kMainW = kStatsW - kMainX - kPad, kFooterY = 622;
+constexpr BYTE kStatsWindowOpacity = 126, kStatsCardOpacity = 72, kStatsHighlightOpacity = 80;
 
 COLORREF ColorOf(const StatsPlayerInfo &info) { return RGB(info.rgb >> 16 & 255, info.rgb >> 8 & 255, info.rgb & 255); }
 
@@ -106,12 +108,12 @@ void PaintRail(Painter &p, const View &v, const std::vector<const StatsPlayerInf
 		Chip(p, kPad + (i % 2) * (chipW + 6), 92 + (i / 2) * 34, chipW, 28, kGroupLabels[i], v.stats.group == i, kActGroup, i, v);
 	}
 	constexpr int kListY = 166, kRowH = 42;
-	PaintGlassCard(p, kPad, kListY, kRailW, std::max(1, static_cast<int>(players.size())) * kRowH + 4);
+	PaintGlassCard(p, kPad, kListY, kRailW, std::max(1, static_cast<int>(players.size())) * kRowH + 4, kStatsCardOpacity);
 	int y = kListY + 2;
 	for (const StatsPlayerInfo *info : players) {
 		const bool hidden = (v.stats.hidden >> info->index & 1) != 0, inGroup = InGroup(*info, v.stats.group), on = !hidden && inGroup;
 		const bool hot = inGroup && p.Hover(kPad, y, kRailW, kRowH, v.mouseX, v.mouseY);
-		if (hot) p.Fill(kPad + 1, y, kRailW - 2, kRowH, pal::selected);
+		if (hot) PaintTint(p, kPad + 1, y, kRailW - 2, kRowH, pal::selected, kStatsHighlightOpacity);
 		const COLORREF color = ColorOf(*info);
 		if (on) p.Fill(kPad + 12, y + 13, 16, 16, color);
 		else p.Fill(kPad + 12, y + 13, 16, 16, pal::bg);
@@ -158,7 +160,7 @@ int ValueAt(const std::vector<StatsPoint> &points, uint32_t ms, bool &found)
 
 void PaintLines(Painter &p, const View &v, const std::vector<Series> &series, int top, int bottom)
 {
-	PaintGlassCard(p, kMainX, top, kMainW, bottom - top);
+	PaintGlassCard(p, kMainX, top, kMainW, bottom - top, kStatsCardOpacity);
 	// A strip above the plot for its notes, so that no line ever runs under them.
 	constexpr int kNotesH = 24;
 	const int plotX = kMainX + 62, plotW = kMainW - 62 - 18, plotY = top + 12 + kNotesH, plotH = bottom - plotY - 32, notesY = top + 7;
@@ -329,7 +331,7 @@ void PaintBoard(Painter &p, const View &v, std::vector<BoardRow> rows, bool mark
 		return v.stats.sortAscending ? a.values[selected] < b.values[selected] : a.values[selected] > b.values[selected];
 	});
 	const int tableH = kHeadH + std::max(1, static_cast<int>(rows.size())) * kRowH + 4;
-	PaintGlassCard(p, kMainX, top, kMainW, tableH);
+	PaintGlassCard(p, kMainX, top, kMainW, tableH, kStatsCardOpacity);
 	const int colX = kMainX + kPadIn + kNameW, colW = (kMainW - kPadIn * 2 - kNameW - kColGap * 3) / 4;
 	int best[4] = {}, lowest[4] = {};
 	for (int c = 0; c < 4 && !rows.empty(); c++) lowest[c] = rows.front().values[c];
@@ -349,8 +351,8 @@ void PaintBoard(Painter &p, const View &v, std::vector<BoardRow> rows, bool mark
 	for (int c = 0; c < 4; c++) {
 		const int x = colX + c * (colW + kColGap);
 		const bool on = c == selected, hot = !on && p.Hover(x - 6, top, colW + 12, kHeadH, v.mouseX, v.mouseY);
-		if (on) p.Fill(x - 6, top + 1, colW + 12, tableH - 2, pal::raised);
-		else if (hot) p.Fill(x - 6, top + 1, colW + 12, kHeadH - 2, pal::selected);
+		if (on) PaintTint(p, x - 6, top + 1, colW + 12, tableH - 2, pal::raised, kStatsHighlightOpacity);
+		else if (hot) PaintTint(p, x - 6, top + 1, colW + 12, kHeadH - 2, pal::selected, kStatsHighlightOpacity);
 		p.Font(4);
 		p.Text(x, top + 7, colW - 14, 20, category.metrics[c].label, on || hot ? pal::text : pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (on) {
@@ -377,7 +379,7 @@ void PaintBoard(Painter &p, const View &v, std::vector<BoardRow> rows, bool mark
 			const int x = colX + c * (colW + kColGap), percent = best[c] > 0 ? row.values[c] * 100 / best[c] : 0;
 			const bool leader = leads(row, c);
 			if (leader) {
-				p.Fill(x - 6, y + 1, colW + 12, kRowH - 2, pal::selected);
+				PaintTint(p, x - 6, y + 1, colW + 12, kRowH - 2, pal::selected, kStatsHighlightOpacity);
 				p.Frame(x - 6, y + 1, colW + 12, kRowH - 2, pal::redText);
 			}
 			p.Font(leader ? 1 : 3);
@@ -459,7 +461,7 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 	const std::vector<StatsPlayerInfo> shown = ShownPlayers(v, players);
 
 	constexpr int kBannerH = 58;
-	PaintGlassCard(p, kMainX, top, kMainW, kBannerH);
+	PaintGlassCard(p, kMainX, top, kMainW, kBannerH, kStatsCardOpacity);
 	const int winner = StatsWinningTeam(history, all);
 	std::string title = Tr("No winner yet");
 	for (const StatsTeam &team : StatsTeams(all)) {
@@ -476,7 +478,7 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 	const int awardW = (kMainW - kAwardGap * 2) / 3;
 	for (int i = 0; i < 6; i++) {
 		const int x = kMainX + (i % 3) * (awardW + kAwardGap), y = top + kBannerH + kAwardGap + (i / 3) * (kAwardH + kAwardGap);
-		PaintGlassCard(p, x, y, awardW, kAwardH);
+		PaintGlassCard(p, x, y, awardW, kAwardH, kStatsCardOpacity);
 		p.Font(4);
 		p.Text(x + 12, y + 7, awardW - 24, 18, kAwards[i].label, pal::redText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		const int best = StatsBestPlayer(history, shown, kAwards[i].metric);
@@ -492,7 +494,7 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 
 	const int listY = top + kBannerH + kAwardGap + 2 * (kAwardH + kAwardGap), listH = bottom - listY, listW = (kMainW - kAwardGap) / 2;
 	constexpr int kListRow = 24, kListHead = 30;
-	PaintGlassCard(p, kMainX, listY, listW, listH);
+	PaintGlassCard(p, kMainX, listY, listW, listH, kStatsCardOpacity);
 	p.Font(4);
 	p.Text(kMainX + 12, listY + 7, listW - 24, 18, "Ranking", pal::redText);
 	std::vector<StatsPlayerInfo> ranking = shown;
@@ -514,7 +516,7 @@ void PaintSummary(Painter &p, const View &v, const std::vector<const StatsPlayer
 	}
 
 	const int momentsX = kMainX + listW + kAwardGap;
-	PaintGlassCard(p, momentsX, listY, listW, listH);
+	PaintGlassCard(p, momentsX, listY, listW, listH, kStatsCardOpacity);
 	p.Font(4);
 	p.Text(momentsX + 12, listY + 7, listW - 24, 18, "Key moments", pal::redText);
 	const std::vector<StatsElimination> eliminations = StatsEliminations(history, all);
@@ -601,9 +603,21 @@ void FinishChartDrag(View &v, int mouseX)
 	v.stats.zoom = StatsZoom(ChartWindow(v), (startX - left) / width, (mouseX - left) / width, minSpan, ChartLimits(v));
 }
 
+bool BeginStatisticsWindow(PanelRender &r, const View &v)
+{
+	constexpr int kMargin = 8;
+	const int players = static_cast<int>(std::max(v.statsPlayers.size(), v.statsData ? v.statsData->players.size() : size_t{0}));
+	float scale = FitScale(r.w, r.h, kStatsW, kStatsH, kMargin);
+	// The rows above the HUD are a complete canvas with the same stride as the game frame.
+	r.h = StatisticsViewportHeight(r.w, r.h, static_cast<int>(std::lround(kStatsW * scale)), players);
+	if (r.h <= kMargin || r.w <= kMargin) return false;
+	scale = std::min({scale, (r.h - kMargin) / static_cast<float>(kStatsH), (r.w - kMargin) / static_cast<float>(kStatsW)});
+	return BeginWindow(r, kStatsW, kStatsH, kMargin, scale, false);
+}
+
 void PaintStatistics(Painter &p, const View &v)
 {
-	PaintWindowCard(p, kStatsW, kStatsH);
+	PaintGlassCard(p, 0, 0, kStatsW, kStatsH, kStatsWindowOpacity);
 	PaintWindowHeading(p, kStatsW, "Statistics");
 
 	const std::vector<const StatsPlayerInfo *> players = ListedPlayers(v);

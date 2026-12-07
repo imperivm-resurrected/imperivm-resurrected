@@ -164,6 +164,10 @@ bool PatchApply(const std::string &rel, std::string &data)
 	for (const Source &s : sources) {
 		if (s.gameFileSha256.empty()) continue;
 		loadedSha256 = HashString(data);
+		if (std::none_of(sources.begin(), sources.end(), [&](const Source &variant) {
+				return variant.gameFileSha256 == loadedSha256 && !variant.gameFileSha256.empty();
+			}))
+			LogI("patch", "no built-in patch matches this version of %s", rel.c_str());
 		break;
 	}
 	bool changed = false;
@@ -177,10 +181,7 @@ bool PatchApply(const std::string &rel, std::string &data)
 		xml = std::make_unique<XmlPatchRun>(data);
 	}
 	for (const Source &s : sources) {
-		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) {
-			LogI("patch", "built-in fix of %s not applied: the loaded file is not the game's own (a content pack brings its own version)", rel.c_str());
-			continue;
-		}
+		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) continue;
 		if (!isIni && !isXml && !isVs) {
 			AddError(s.folder, rel, Tr("only .xml, .ini and .vs files can be patched"));
 			continue;
@@ -197,7 +198,7 @@ bool PatchApply(const std::string &rel, std::string &data)
 		}
 		else {
 			std::string work = data;
-			ok = isIni ? PatchIniText(work, text, errors, &removed) : PatchScriptText(work, text, errors);
+			ok = isIni ? PatchIniText(work, text, errors, &removed) : PatchScriptText(work, text, errors, !s.gameFileSha256.empty());
 			if (ok) data.swap(work);
 		}
 		for (const std::string &e : errors) AddError(s.folder, rel, e);

@@ -9,6 +9,12 @@ void InstallGameMenuHooks(bool knownExe);
 void *GameMenuVisible();
 void *EndMenuVisible();
 void *StatisticsOpen();
+void SetCoveredStatistics(void *dlg);
+struct StatisticsPaintArea {
+	void *dialog = nullptr;
+	int left = 0, top = 0, right = 0, bottom = 0;
+};
+StatisticsPaintArea CoveredStatistics();
 void *ConfirmOpen();
 std::string ConfirmText();
 

@@ -10,6 +10,7 @@ struct SteamVotePeer {
 	uint64_t id = 0;
 	int number = 0;
 	std::string name, observation, ballot;
+	int pingMs = -1;
 };
 
 struct SteamVoteRoom {

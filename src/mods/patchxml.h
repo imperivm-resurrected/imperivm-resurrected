@@ -35,7 +35,7 @@ bool PatchXmlText(std::string &data, const std::string &patch, std::vector<std::
 
 bool PatchIniText(std::string &data, const std::string &patch, std::vector<std::string> &errors, std::set<std::string> *removed = nullptr);
 
-bool PatchScriptText(std::string &data, const std::string &patch, std::vector<std::string> &errors);
+bool PatchScriptText(std::string &data, const std::string &patch, std::vector<std::string> &errors, bool versionedBuiltin = false);
 
 std::vector<PatchedValue> PatchValues(const std::string &file, const std::string &patch);
 

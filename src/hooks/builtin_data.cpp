@@ -27,6 +27,15 @@ const BuiltinText kPatches[] = {
 		"\t<set select=\"/class\" entity_winter=\"Buildings/RTownhall/RTownhall_w.ent.xml\"/>\n"
 		"</patch>\n",
 		"b06962a1cb46ea51b78de0b9adabc5a3620ec6a598b1d9671fdc97974ff2ff04"},
+	{"data/subai/arena_behavior.vs",
+		"@after level = EnvReadInt(.settlement, \"levels/\" + class);\n"
+		"\t\t// Fand training belongs to the player in Community Mod 12. A captured arena also keeps its local training.\n"
+		"\t\tif (class == \"GTridentWarrior\") {\n"
+		"\t\t\tif (level < 24 && EnvReadString(.player, \"TridentWarrierExp3\") == \"researched\") level = 24;\n"
+		"\t\t\telse if (level < 18 && EnvReadString(.player, \"TridentWarrierExp2\") == \"researched\") level = 18;\n"
+		"\t\t\telse if (level < 12 && EnvReadString(.player, \"TridentWarrierExp1\") == \"researched\") level = 12;\n"
+		"\t\t}\n",
+		"2beedbd677309454d1915cc385dc7958d3873fb2e8ce03bf1def130ef2917ac2"},
 	{"data/subai/hero_hold_position.vs",
 		"@replace if(u.IsAlive())\n"
 		"\t// BestTargetForPos only takes targets inside the hero's own reach (17), while melee units hit from up to 40:\n"
@@ -38,6 +47,14 @@ const BuiltinText kPatches[] = {
 		"\t\t\tif(!.Attack(u)) .GotoAttack(u, 5000, true, 2500);\n"
 		"\t\t\twhile(!.Attack(u))\n",
 		"f9e76d98893e61b9a4bdfef000482251182259ca704c594826e7b96915e79a5a"},
+	{"data/subai/military_ondie.vs",
+		"@replace if (.race==Gaul) continue;\n"
+		"\tif (u == this || !u.IsAlive()) continue;\n",
+		"0e9c43683a81481b063d5f6ad9bff6767ba5727c39775122516659096f8f29de"},
+	{"data/subai/onfinish_research.vs",
+		"@before EnvWriteString(.settlement, name, value);\n"
+		"\t\tif (name == \"levels/GTridentWarrior\" && EnvReadInt(.settlement, name) > Str2Int(value)) continue;\n",
+		"38bd73fbc606f19a77abbbe860899d6089bb29d6edcc923baa334bda137dfca0"},
 	{"data/subai/settlement_behavior_ambient.vs",
 		"@replace if(MapSize >= 32000)\n"
 		"// The game left the villages and forums of large maps (32768) without their villagers and hens, to save the CPU of 2006.\n"
@@ -48,6 +65,17 @@ const BuiltinText kPatches[] = {
 		"\t// Units of players with I1NoSneak set (the converted Imperivm I campaign) never hid on their own in their game.\n"
 		"\tif (.TimeWithoutAttack >= 20000 && EnvReadInt(.player, \"I1NoSneak\") != 1)\n",
 		"8fe330c486b6dcc43edfa055563cca78a85dcf107cc2af9ea495e7bd905538c0"},
+	{"data/subai/unit_attach.vs",
+		"@replace-fragment EnvReadInt(\"modo\") == 1 && IsMultiplayer()\n"
+		"EnvReadInt(\"IR_RoomAttachmentLocked\") == 1\n",
+		"13383873d42866d0c39abb514b792309e4d5f4ceef295bd503935bab0ec61982"},
+	{"data/subai/unit_on_kill.vs",
+		"@replace if (EnvReadString(.player, \"Path of the dead I\") == \"researched\") {\n"
+		"// A captured temple can unlock the higher tiers for a player who never researched tier I.\n"
+		"if (u.inherentlevel < 12) {\n"
+		"@replace else if(level < 4)\n"
+		"\telse if(level < 4 && EnvReadString(.player, \"Path of the dead I\") == \"researched\")\n",
+		"f9568fb8ef2f21dbd79878827c8945cccde9b52fa2e4c344fb9e9a1654151074"},
 	{"data/vxnotifications.xml",
 		"<patch>\n"
 		"\t<add select=\"/notifications\">\n"

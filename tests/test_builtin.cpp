@@ -46,6 +46,21 @@ const BuiltinText *Find(const char *path)
 	return nullptr;
 }
 
+void AwardsWarriorTalesToASurvivingAlly()
+{
+	const BuiltinText *fix = Find("data/subai/military_ondie.vs");
+	CHECK(fix && fix->gameFileSha256);
+	if (!fix || !fix->gameFileSha256) return;
+	CHECK_EQ(std::string(fix->gameFileSha256), "0e9c43683a81481b063d5f6ad9bff6767ba5727c39775122516659096f8f29de");
+	const std::string before = "if (.IsEnemy(u)) continue;\nif (u.AsHero().IsValid())continue;\n";
+	const std::string after = "u.SetLevel(u.inherentlevel + exp);\nbreak;\n";
+	std::string data = before + "if (.race==Gaul) continue;\n" + after;
+	std::vector<std::string> errors;
+	CHECK(PatchScriptText(data, fix->text, errors));
+	CHECK(errors.empty());
+	CHECK_EQ(data, before + "\tif (u == this || !u.IsAlive()) continue;\n" + after);
+}
+
 void AddsThePingNotifications()
 {
 	const BuiltinText *fix = Find("data/vxnotifications.xml");
@@ -79,6 +94,96 @@ void FixesOnlyTheGameGaulTactic()
 	CHECK_EQ(data, std::string("\tbool bHorseshoe = false;\r\n\tint nIncPop = 0;\r\n\twhile(!bHorseshoe || nIncPop<2)\r\n\t{\r\n"));
 }
 
+void UsesTheOriginalCaveCommands()
+{
+	for (const char *path : {"data/subai/hero_teleport.vs", "data/subai/unit_teleport.vs", "data/subai/teleport_force_exit.vs"}) {
+		CHECK(Find(path) == nullptr);
+	}
+}
+
+void UsesTheRoomRuleForOriginalAttachment()
+{
+	const BuiltinText *fix = Find("data/subai/unit_attach.vs");
+	CHECK(fix && fix->gameFileSha256);
+	if (!fix || !fix->gameFileSha256) return;
+	CHECK_EQ(std::string(fix->gameFileSha256), "13383873d42866d0c39abb514b792309e4d5f4ceef295bd503935bab0ec61982");
+
+	std::string source = "if (!hero.IsAlive()) return;\r\n", expected = source;
+	for (int i = 0; i < 8; ++i) {
+		const std::string restriction = " && unitRestriction" + std::to_string(i) + ") return;\r\n";
+		source += "if (EnvReadInt(\"modo\") == 1 && IsMultiplayer()" + restriction;
+		expected += "if (EnvReadInt(\"IR_RoomAttachmentLocked\") == 1" + restriction;
+	}
+	source += "if (IsMultiplayer()) OtherCommand();\r\n";
+	expected += "if (IsMultiplayer()) OtherCommand();\r\n";
+
+	std::string data = source;
+	std::vector<std::string> errors;
+	CHECK(!PatchScriptText(data, fix->text, errors));
+	CHECK(!errors.empty());
+	CHECK_EQ(data, source);
+	errors.clear();
+	CHECK(PatchScriptText(data, fix->text, errors, true));
+	CHECK(errors.empty());
+	CHECK_EQ(data, expected);
+}
+
+void FixesPathOfTheDeadInCommunityMod12()
+{
+	const BuiltinText *fix = Find("data/subai/unit_on_kill.vs");
+	CHECK(fix && fix->gameFileSha256);
+	if (!fix || !fix->gameFileSha256) return;
+	CHECK_EQ(std::string(fix->gameFileSha256), "f9568fb8ef2f21dbd79878827c8945cccde9b52fa2e4c344fb9e9a1654151074");
+	const std::string firstTier = "EnvReadString(.player, \"Path of the dead I\") == \"researched\"";
+	const std::string higherTiers = "\tif (eligibleForThird) u.SetLevel(12);\n\telse if (eligibleForSecond) u.SetLevel(8);\n";
+	std::string data = "if (" + firstTier + ") {\n" + higherTiers + "\telse if(level < 4)\n\t\tu.SetLevel(4);\n}\n";
+	std::vector<std::string> errors;
+	CHECK(PatchScriptText(data, fix->text, errors));
+	CHECK(errors.empty());
+	const std::string expected = "if (u.inherentlevel < 12) {\n" + higherTiers +
+		"\telse if(level < 4 && " + firstTier + ")\n\t\tu.SetLevel(4);\n}\n";
+	CHECK(data.find(expected) != std::string::npos);
+	CHECK(data.find(firstTier) == data.rfind(firstTier));
+}
+
+void HonorsFandTrainingInCapturedArenas()
+{
+	const BuiltinText *arena = Find("data/subai/arena_behavior.vs");
+	const BuiltinText *finish = Find("data/subai/onfinish_research.vs");
+	CHECK(arena && arena->gameFileSha256 && finish && finish->gameFileSha256);
+	if (!arena || !arena->gameFileSha256 || !finish || !finish->gameFileSha256) return;
+	CHECK_EQ(std::string(arena->gameFileSha256), "2beedbd677309454d1915cc385dc7958d3873fb2e8ce03bf1def130ef2917ac2");
+	CHECK_EQ(std::string(finish->gameFileSha256), "38bd73fbc606f19a77abbbe860899d6089bb29d6edcc923baa334bda137dfca0");
+	const std::string local = "level = EnvReadInt(.settlement, \"levels/\" + class);";
+	const std::string train = "newunit.SetLevel(level);";
+	std::string recruitment = local + "\n" + train + "\n";
+	std::vector<std::string> errors;
+	CHECK(PatchScriptText(recruitment, arena->text, errors));
+	CHECK(errors.empty());
+	CHECK(recruitment.find(local) == 0);
+	const size_t unit = recruitment.find("if (class == \"GTridentWarrior\") {");
+	CHECK(unit != std::string::npos);
+	for (int tier = 1; tier <= 3; ++tier) {
+		const std::string level = std::to_string(6 + tier * 6);
+		const std::string check = "level < " + level + " && EnvReadString(.player, \"TridentWarrierExp" +
+			std::to_string(tier) + "\") == \"researched\") level = " + level + ";";
+		const size_t at = recruitment.find(check);
+		CHECK(unit < at && at < recruitment.find(train));
+	}
+	const std::string write = "EnvWriteString(.settlement, name, value);";
+	std::string result = write + "\n";
+	CHECK(PatchScriptText(result, finish->text, errors));
+	CHECK(errors.empty());
+	CHECK_EQ(result, "\t\tif (name == \"levels/GTridentWarrior\" && EnvReadInt(.settlement, name) > Str2Int(value)) continue;\n" + write + "\n");
+}
+
+void KeepsTheActiveGamesResearchMenu()
+{
+	for (const char *path : {"data/subai/antic.vs", "data/subai/verify_research.vs", "data/subai/research.vs", "data/commands/arena.xml"}) {
+		CHECK(Find(path) == nullptr);
+	}
+}
+
 void KeepsTheMenuOfAPack()
 {
 	const BuiltinText *menu = Find("menuini/mainmenu.ini");
@@ -101,7 +206,13 @@ int main()
 {
 	AppliesAnywhere();
 	FixesOnlyTheGameGaulTactic();
+	UsesTheOriginalCaveCommands();
+	UsesTheRoomRuleForOriginalAttachment();
+	FixesPathOfTheDeadInCommunityMod12();
+	HonorsFandTrainingInCapturedArenas();
+	KeepsTheActiveGamesResearchMenu();
 	AddsThePingNotifications();
+	AwardsWarriorTalesToASurvivingAlly();
 	KeepsTheMenuOfAPack();
 	return test::Summary("builtin");
 }

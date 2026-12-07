@@ -73,6 +73,8 @@ bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type,
 // Whether (x, y) is on the map itself: inside the big map's picture when it is open, else on the map view and not on a bar or
 // window of the game. area is the part of the screen around it that is map, to keep a menu inside; why says what is there.
 bool ChatPointOnMap(int x, int y, int *area, const char *&why);
+// Whether the native battlefield, rather than a game window above it, receives input at this pixel.
+bool GameMapWindowAt(int x, int y);
 // A line in the chat for the local player only.
 void ChatAddLocal(const std::string &text);
 void ChatAddLocalEntry(ChatEntry e);

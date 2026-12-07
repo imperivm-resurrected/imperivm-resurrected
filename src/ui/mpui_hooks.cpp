@@ -8,6 +8,7 @@
 #include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "core/log.h"
+#include "net/hosthandoff.h"
 #include "ui/conquestui.h"
 #include "ui/mainmenuui.h"
 #include "ui/modui.h"
@@ -142,6 +143,18 @@ JoinGameByIP_t g_origJoinByIP = nullptr;
 
 int __cdecl HookJoinGameByIP(unsigned ip)
 {
+	const uint32_t handoff = g_autoJoin.active ? g_autoJoin.handoffMembership : 0;
+	if (handoff) {
+		// The engine reads the list selection again when Join is clicked.
+		std::lock_guard<std::mutex> lock(g_lock);
+		const auto dial = CheckHostReconnectDial(handoff, SteamMembership(), HostRoomReconnecting(g_s), ip, HostRoomReconnectAddress(g_s));
+		if (dial == HostReconnectDial::Superseded) return 1;
+		if (dial == HostReconnectDial::Retry) {
+			RetryHostRoomConnection(g_s);
+			LogW("lobby", "native selection changed during host transfer; retrying in the same lobby");
+			return 1;
+		}
+	}
 	LogI("lobby", "connecting to the host", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
 	const DWORD t0 = GetTickCount();
 	g_flow.joinAbort = false;
@@ -158,6 +171,11 @@ int __cdecl HookJoinGameByIP(unsigned ip)
 		const std::string why = g_joinModalText;
 		g_joinModalText.clear();
 		std::lock_guard<std::mutex> lock(g_lock);
+		if (handoff) {
+			if (handoff == SteamMembership() && RetryHostRoomConnection(g_s))
+				LogW("lobby", "native join failed after host transfer; retrying in the same lobby");
+			return r;
+		}
 		g_s.connecting = false;
 		g_autoJoin.active = false;
 		g_autoJoin.selected = 0;

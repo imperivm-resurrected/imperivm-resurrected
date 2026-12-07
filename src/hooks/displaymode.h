@@ -15,6 +15,8 @@ bool DisplayFakeMode(int w, int h, DWORD bpp, bool testOnly);
 void DisplayAttachWindow(HWND hwnd);
 // The game's main window once attached; null before.
 HWND DisplayGameWindow();
+// The hotspot in logical game pixels, while the foreground game's picture is directly under the mouse.
+bool DisplayGameCursor(int &x, int &y);
 
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h);
 
@@ -35,6 +37,7 @@ LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 bool DisplayIsWindowed();
 // Steam's overlay opened or closed over the game: while it is open the game does not hold the cursor.
 void DisplaySetSteamOverlay(bool open);
+bool DisplaySteamOverlayOpen();
 
 std::vector<std::string> DisplayMonitorLabels();
 

@@ -64,8 +64,6 @@ void StoreLobbyEntry(uint64 lobby)
 				l.specLobby = old.specLobby;
 				l.spectators = old.spectators;
 				l.specDelay = old.specDelay;
-				if (!l.started) l.started = old.started;
-				if (l.started || Data(old.specLobby, "playing") == "1") l.playing = true;
 			}
 			old = l;
 			replaced = true;
