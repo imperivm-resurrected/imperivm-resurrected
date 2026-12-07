@@ -826,9 +826,11 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (overridden) {
 		std::string alt = "imperivm-resurrected/" + rel;
 		void *f = g_origOpen(alt.c_str(), mode, err);
-		std::lock_guard<std::mutex> lock(g_lock);
-		if (g_reportedOverrides.insert(rel).second) {
-			LogAt(f ? kLogDebug : kLogWarn, "content", "mod file %s -> %s", rel.c_str(), f ? "replaced by imperivm-resurrected\\" : "could NOT open the imperivm-resurrected\\ version");
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			if (g_reportedOverrides.insert(rel).second) {
+				LogAt(f ? kLogDebug : kLogWarn, "content", "mod file %s -> %s", rel.c_str(), f ? "replaced by imperivm-resurrected\\" : "could NOT open the imperivm-resurrected\\ version");
+			}
 		}
 		if (f) {
 			if (rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, alt.c_str(), mode, err);

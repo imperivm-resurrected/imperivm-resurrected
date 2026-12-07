@@ -40,6 +40,17 @@ std::set<std::string> g_noBase;
 std::map<std::string, std::vector<std::vector<PatchedValue>>> g_resolved;
 std::set<std::string> g_toasted;
 
+constexpr char kHeroTeleport[] = "data/subai/hero_teleport.vs";
+constexpr char kUnitEnter[] = "data/subai/unit_enter.vs";
+constexpr char kTeleportForceExit[] = "data/subai/teleport_force_exit.vs";
+
+bool CommunityCaveScriptsMatch()
+{
+	std::string script;
+	return VfsReadUnpatched(kUnitEnter, script) && HashString(script) == "3ac3dfac6ad3a7f20a8f7291ef04490a5b57d289d34808754969913dbe01152a" &&
+		VfsReadUnpatched(kTeleportForceExit, script) && HashString(script) == "b48c0325d0ca079c8926bcf23959016957db5367a90741dac02c826277e92216";
+}
+
 std::string HiddenFileUsedBy(const std::string &text)
 {
 	for (const char *attr : {"vs=\"", "verify=\""}) {
@@ -125,12 +136,19 @@ void PatchRebuild()
 {
 	std::map<std::string, std::vector<Source>> found;
 	std::vector<std::string> dirs = ModsMountedDirs();
+	bool community12 = false;
 	for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
 		const std::string folder = it->substr(it->find_last_of('\\') + 1);
+		ModInfo pack;
+		if (!community12 && ModsFind(folder, pack)) community12 = ModsIsMod(pack, "community-mod", 0) && pack.version == "12";
 		Walk(*it + "\\patches\\", "", folder, found);
 	}
 	Walk(GameDir() + "\\imperivm-resurrected\\patches\\", "", "", found);
-	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
+	const bool patchCaves = community12 && !found.count(kHeroTeleport) && !found.count(kUnitEnter) && !found.count(kTeleportForceExit);
+	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) {
+		if (b.path == kHeroTeleport && !patchCaves) continue;
+		found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
+	}
 	unsigned files = 0;
 	for (const auto &kv : found) files += static_cast<unsigned>(kv.second.size());
 	const size_t targets = found.size();
@@ -182,6 +200,10 @@ bool PatchApply(const std::string &rel, std::string &data)
 	}
 	for (const Source &s : sources) {
 		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) continue;
+		if (rel == kHeroTeleport && s.path.empty() && !CommunityCaveScriptsMatch()) {
+			LogI("patch", "cave fix skipped: the active cave scripts differ from Community Mod 12");
+			continue;
+		}
 		if (!isIni && !isXml && !isVs) {
 			AddError(s.folder, rel, Tr("only .xml, .ini and .vs files can be patched"));
 			continue;

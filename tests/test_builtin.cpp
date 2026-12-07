@@ -94,11 +94,33 @@ void FixesOnlyTheGameGaulTactic()
 	CHECK_EQ(data, std::string("\tbool bHorseshoe = false;\r\n\tint nIncPop = 0;\r\n\twhile(!bHorseshoe || nIncPop<2)\r\n\t{\r\n"));
 }
 
-void UsesTheOriginalCaveCommands()
+void GathersEachArmyBeforeMovingItsHero()
 {
-	for (const char *path : {"data/subai/hero_teleport.vs", "data/subai/unit_teleport.vs", "data/subai/teleport_force_exit.vs"}) {
-		CHECK(Find(path) == nullptr);
-	}
+	CHECK(Find("data/subai/unit_teleport.vs") == nullptr);
+	CHECK(Find("data/subai/teleport_force_exit.vs") == nullptr);
+	const BuiltinText *fix = Find("data/subai/hero_teleport.vs");
+	CHECK(fix && fix->gameFileSha256);
+	if (!fix || !fix->gameFileSha256) return;
+	CHECK_EQ(std::string(fix->gameFileSha256), "824a22ae4b47eb123d96eacd287dd78c36a412b4d0c03a8086f5c64fa7f5b61a");
+
+	const std::string approach = "while(!.GotoEnter(pt, 0, 1000, false, 2500));\r\n";
+	const std::string solo = "// solo\r\n" + approach;
+	std::string data = "Hero this;\r\nptGoto.SetLen(len);\r\n.army().SetCommand(\"enter\", tel); //the army enters\r\n" + approach +
+		"tel.settlement.AddUnit(this);\r\nbReady = true;\r\n//if (.army()[i].command == \"enter\")\r\nif (!.army()[i].AsUnit.InHolder)\r\n"
+		".army().SetCommand(\"enter\", tel);\r\nSleep(500);\r\ntel.destination.settlement.AddUnit(this);\r\n"
+		"for(i = 0; i < .army().count; i += 1)\r\ntel.destination.settlement.AddUnit(.army()[i].AsUnit);\r\n" + solo;
+	std::vector<std::string> errors;
+	CHECK(PatchScriptText(data, fix->text, errors, true));
+	CHECK(errors.empty());
+	CHECK(data.find("if (soldier.command == \"enter\") continue;") < data.find("soldier.SetCommand("));
+	const size_t arrived = data.find("if (!atEntrance.Contains(soldier))");
+	const size_t copy = data.find("convoy.AddList(.army())");
+	const size_t enter = data.find("tel.settlement.AddUnit(this)");
+	const size_t exit = data.find("tel.destination.settlement.AddUnit(this)");
+	const size_t troops = data.find("tel.destination.settlement.AddUnit(convoy[i].AsUnit)");
+	CHECK(arrived < copy && copy < enter && enter < exit && exit < troops && troops != std::string::npos);
+	CHECK(data.find("Sleep(", copy) == std::string::npos);
+	CHECK_EQ(data.substr(data.size() - solo.size()), solo);
 }
 
 void UsesTheRoomRuleForOriginalAttachment()
@@ -206,7 +228,7 @@ int main()
 {
 	AppliesAnywhere();
 	FixesOnlyTheGameGaulTactic();
-	UsesTheOriginalCaveCommands();
+	GathersEachArmyBeforeMovingItsHero();
 	UsesTheRoomRuleForOriginalAttachment();
 	FixesPathOfTheDeadInCommunityMod12();
 	HonorsFandTrainingInCapturedArenas();
