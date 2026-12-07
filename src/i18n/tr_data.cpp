@@ -302,6 +302,7 @@ extern const TrRow kTrRows[] = {
 	{"not a JSON object", "no es un objeto JSON", "non è un oggetto JSON"},
 	{", with loose files", ", con archivos sueltos", ", con file sciolti"},
 	{"That cannot be uninstalled", "No se puede desinstalar eso", "Non si può disinstallare"},
+	{"This content pack is included with Imperivm Resurrected", "Este paquete está incluido en Imperivm Resurrected", "Questo pacchetto è incluso in Imperivm Resurrected"},
 	{" uninstalled", " desinstalado", " disinstallato"},
 	{" (it is loaded)", " (está cargado)", " (è caricato)"},
 	{" will be uninstalled when the game restarts", " se desinstalará al reiniciar el juego", " verrà disinstallato al riavvio del gioco"},

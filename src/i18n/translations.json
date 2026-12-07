@@ -295,6 +295,7 @@
 {"en":"not a JSON object","es":"no es un objeto JSON","it":"non è un oggetto JSON"},
 {"en":", with loose files","es":", con archivos sueltos","it":", con file sciolti"},
 {"en":"That cannot be uninstalled","es":"No se puede desinstalar eso","it":"Non si può disinstallare"},
+{"en":"This content pack is included with Imperivm Resurrected","es":"Este paquete está incluido en Imperivm Resurrected","it":"Questo pacchetto è incluso in Imperivm Resurrected"},
 {"en":" uninstalled","es":" desinstalado","it":" disinstallato"},
 {"en":" (it is loaded)","es":" (está cargado)","it":" (è caricato)"},
 {"en":" will be uninstalled when the game restarts","es":" se desinstalará al reiniciar el juego","it":" verrà disinstallato al riavvio del gioco"},

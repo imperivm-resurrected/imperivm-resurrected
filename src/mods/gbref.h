@@ -26,6 +26,7 @@ std::string GbCatalogId(uint64_t key);
 uint64_t GbKeyFromUrl(const std::string &url);
 uint64_t GbKeyFromJson(const Json &o);
 void GbKeyToJson(Json &o, uint64_t key);
+bool GbHiddenSubmission(uint64_t key, const Json *submission = nullptr);
 std::vector<GbPicture> GbPictures(const Json &submission, bool webp);
 // Who made a submission, from its profile page's credits: the names of the first group that has any (GameBanana puts the key or the
 // original authors first), each once. Empty when the credits name nobody: then only the uploader is known.

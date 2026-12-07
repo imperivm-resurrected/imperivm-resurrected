@@ -9,6 +9,7 @@
 #include "i18n/tr.h"
 #include "core/guard.h"
 #include "core/log.h"
+#include "mods/communityv12.h"
 #include "mods/folderlist.h"
 #include "mods/folderswap.h"
 
@@ -142,6 +143,7 @@ void ModsApplyPendingSwaps()
 			nw.find_first_of("\\/") != std::string::npos || old.find_first_of("\\/") != std::string::npos) {
 			continue;
 		}
+		if (communityv12::Installed(nw) || communityv12::Installed(old)) continue;
 		const std::string nwPath = ModsDir() + "\\" + nw, oldPath = ModsDir() + "\\" + old;
 		if (GetFileAttributesA(nwPath.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
 		std::string backup;
@@ -239,6 +241,7 @@ void ModsApplyPendingUninstalls()
 {
 	std::vector<std::string> left;
 	for (const std::string &folder : PendingUninstalls()) {
+		if (communityv12::Installed(folder)) continue;
 		const std::string path = ModsDir() + "\\" + folder;
 		const bool exists = GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 		if (exists && !MoveToRemoved(folder)) {
@@ -414,6 +417,7 @@ bool ModsDeleteMap(const std::string &scenarioPath, std::string &message)
 
 std::string ModsUninstall(const std::string &folder)
 {
+	if (communityv12::Installed(folder)) return Tr("This content pack is included with Imperivm Resurrected");
 	if (folder.empty() || folder.find_first_of("\\/") != std::string::npos || folder[0] == '_' || folder[0] == '.') {
 		return "That cannot be uninstalled";
 	}

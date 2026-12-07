@@ -95,7 +95,7 @@ void PaintDropList(Painter &p, const State &st)
 		anchor = {ax, ay - 1, ax + 1, ay};
 	}
 	for (int i = 0; i < n; i++) {
-		if ((st.drop == kDropModMenu || st.drop == kDropRowMenu) && i + 1 == n) items[i].color = pal::bad;
+		if ((st.drop == kDropModMenu || st.drop == kDropRowMenu) && i + 1 == n && texts[i] != "Open folder") items[i].color = pal::bad;
 		if (st.drop == kDropMenu && i + 1 == n) items[i].color = pal::bad;
 		if (st.drop == kDropProfile && (i == 1 || i + 1 == n)) items[i].color = pal::redText;
 	}
@@ -1251,7 +1251,7 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 	if (by.empty() && io) by = io->author;
 	p.Font(3);
 	const int lineH = 22;
-	if (m->gbId) {
+	if (m->gbId && !m->bundled) {
 		const int iw = 160, ih = 90;
 		PaintIoImage(p, dx, y, iw, ih, io ? io->logoUrl : "");
 		p.Frame(dx, y, iw, ih, pal::lineStrong);
@@ -1300,7 +1300,7 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 	const int textBottom = mainY - 12;
 	if (textBottom - y > 50) {
 		std::string notes, noteVersion;
-		if (m->gbId) GbChangelog(m->gbId, m->version, notes, noteVersion);
+		if (m->gbId && !m->bundled) GbChangelog(m->gbId, m->version, notes, noteVersion);
 		p.Fill(dx, y + 10, dw, 1, pal::hairline);
 		const bool own = !m->description.empty() && (m->hasManifest || !io || io->descriptionHtml.empty());
 		PaintRich(p, st, dx, y + 18, dw, textBottom - y - 18, own || !io ? "" : io->descriptionHtml,
@@ -1315,17 +1315,17 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 		p.Text(dx, mainY, dw, btnH, "It will be uninstalled when the game restarts", pal::bad);
 	}
 	else {
-		const bool repair = m->noGameFiles && m->gbId && !hasUpdate;
+		const bool repair = m->noGameFiles && m->gbId && !m->bundled && !hasUpdate;
 		const int mainW = hasUpdate || repair ? 190 : dw;
 		p.Button(dx, mainY, mainW, btnH, active ? "Disable" : "Enable", kSetActive, 0, mx, my, !st.busy, !active);
 		if (hasUpdate) p.Button(dx + mainW + 8, mainY, dw - mainW - 8, btnH, Tr("Update to version ") + update.version, kUpdateMod, 0, mx, my, !st.dl.active, true);
 		if (repair) p.Button(dx + mainW + 8, mainY, dw - mainW - 8, btnH, "Reinstall from GameBanana", kReinstall, 0, mx, my, !st.dl.active, true);
 	}
-	const int moreW = 48;
-	const int pageW = m->gbId ? 170 : 0;
-	p.Button(dx, btnY, dw - moreW - 8 - (pageW ? pageW + 8 : 0), btnH, "Open folder", kOpenMod, 0, mx, my, true, false, 0);
+	const int moreW = m->bundled ? 0 : 48;
+	const int pageW = m->gbId && !m->bundled ? 170 : 0;
+	p.Button(dx, btnY, dw - (moreW ? moreW + 8 : 0) - (pageW ? pageW + 8 : 0), btnH, "Open folder", kOpenMod, 0, mx, my, true, false, 0);
 	if (pageW) p.Button(dx + dw - moreW - 8 - pageW, btnY, pageW, btnH, "GameBanana", kOpenSource, 0, mx, my, io && !io->page.empty(), false, 0);
-	if (!pending) {
+	if (!pending && moreW) {
 		p.Button(dx + dw - moreW, btnY, moreW, btnH, "...", kDropOpen, kDropModMenu, mx, my, !st.busy, false, 0);
 		if (st.drop == kDropModMenu || st.drop == kDropVersions) g_drop.anchor = {dx + dw - 200, btnY, dx + dw, btnY + btnH};
 	}

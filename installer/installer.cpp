@@ -92,9 +92,9 @@ const Text kInstallFailed = {L"La instalación no se ha completado. Revisa los d
 const Text kUninstallFailed = {L"No se han podido quitar todos los archivos del mod. Cierra los programas que los usen e inténtalo de nuevo.",
 	L"Some mod files could not be removed. Close any program that uses them and try again.", L"Non è stato possibile rimuovere tutti i file della mod. Chiudi i programmi che li usano e riprova."};
 const Text kBadPayload = {L"Este instalador está dañado o incompleto. Descárgalo de nuevo.", L"This installer is damaged or incomplete. Download it again.", L"Questo installatore è danneggiato o incompleto. Scaricalo di nuovo."};
-const Text kConfirmUninstall = {L"¿Quitar el mod? winmm.dll, steam_api.dll y la carpeta imperivm-resurrected se moverán a la papelera. Tus partidas, mapas y ajustes se conservan.",
-	L"Remove the mod? winmm.dll, steam_api.dll and the imperivm-resurrected folder will be moved to the Recycle Bin. Your saves, maps and settings are kept.",
-	L"Rimuovere la mod? winmm.dll, steam_api.dll e la cartella imperivm-resurrected verranno spostati nel Cestino. Salvataggi, mappe e impostazioni restano."};
+const Text kConfirmUninstall = {L"¿Quitar Resurrected? Sus archivos y la copia incluida de Community Mod v12 se moverán a la papelera. Tus partidas, mapas y ajustes se conservan.",
+	L"Remove Resurrected? Its files and the bundled copy of Community Mod v12 will be moved to the Recycle Bin. Your saves, maps and settings are kept.",
+	L"Rimuovere Resurrected? I suoi file e la copia inclusa di Community Mod v12 verranno spostati nel Cestino. Salvataggi, mappe e impostazioni restano."};
 
 std::wstring g_report;
 HWND g_step = nullptr, g_progress = nullptr;
@@ -849,6 +849,8 @@ void DoUninstall()
 		const std::wstring p = g_game + L"\\" + name;
 		if (Exists(p)) from += p + L'\0';
 	}
+	const std::wstring bundled = g_game + L"\\mods\\resurrected-community-v12";
+	if (Exists(bundled + L"\\.resurrected-community-v12")) from += bundled + L'\0';
 	bool ok = true;
 	if (!from.empty()) {
 		from.push_back(L'\0');

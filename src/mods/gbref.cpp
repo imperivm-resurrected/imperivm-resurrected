@@ -8,10 +8,13 @@
 #include <cstring>
 
 #include "core/json.h"
+#include "mods/communityv12.h"
 
 namespace {
 const char kModsField[] = "gamebanana";
 const char kSoundsField[] = "gamebananaSound";
+constexpr uint64_t kFeronidasMember = 6051099;
+constexpr uint64_t kOldCommunityModPage = 726223;
 
 uint64_t RowFromNumber(double n)
 {
@@ -85,6 +88,13 @@ void GbKeyToJson(Json &o, uint64_t key)
 	o.obj.erase(std::remove_if(o.obj.begin(), o.obj.end(), [](const std::pair<std::string, Json> &kv) { return kv.first == kModsField || kv.first == kSoundsField; }),
 		o.obj.end());
 	o.Set(GbIsSound(key) ? kSoundsField : kModsField, Json::MakeNumber(static_cast<double>(GbRow(key))));
+}
+
+bool GbHiddenSubmission(uint64_t key, const Json *submission)
+{
+	if (key == communityv12::kGbId || key == kOldCommunityModPage) return true;
+	const Json *submitter = submission ? submission->Get("_aSubmitter") : nullptr;
+	return submitter && RowFromNumber(submitter->GetNumber("_idRow")) == kFeronidasMember;
 }
 
 std::vector<std::string> GbCreditedAuthors(const Json &profile)

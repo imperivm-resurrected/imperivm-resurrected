@@ -10,6 +10,7 @@
 #include "MinHook.h"
 #include "core/legacy.h"
 #include "core/guard.h"
+#include "mods/communityv12.h"
 #include "mods/fingerprint.h"
 #include "mods/gbref.h"
 #include "mods/modvars.h"
@@ -209,6 +210,13 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	ModInfo m;
 	m.folder = folder;
 	ReadManifest(m);
+	if (m.id == "community-mod" && m.version == "12" && communityv12::Installed(folder)) {
+		m.bundled = true;
+		m.gbId = communityv12::kGbId;
+		m.gbFile = communityv12::kGbFile;
+		m.sourceUrl.clear();
+		m.redistributable = false;
+	}
 	const std::string base = ModsDir() + "\\" + folder;
 	Walk(base, "", files);
 	const std::string lang = LanguageLower();

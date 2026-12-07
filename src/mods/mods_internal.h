@@ -81,6 +81,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files);
 bool PatchTextOf(const std::string &folder, const std::string &target, std::string &out);
 void StartHashing();
 ModProfile ReadProfileFile(const std::string &path);
+void ModsSelectBundledDefault();
 ClashReport ClashesOf(const ModProfile &p, const std::vector<ModInfo> &all);
 void PrepareRleMmp(const ModProfile &p, const std::vector<ModInfo> &all);
 std::string RleProblemOf(const std::string &folder);

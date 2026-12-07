@@ -7,6 +7,7 @@
 #include "i18n/tr.h"
 #include "core/legacy.h"
 #include "core/guard.h"
+#include "mods/communityv12.h"
 #include "mods/modvars.h"
 
 #include "mods/mods_internal.h"
@@ -159,6 +160,34 @@ void ForgetCachedProfile(const std::string &path)
 	std::lock_guard<std::mutex> lock(g_profilesLock);
 	g_profiles.erase(Lower(path));
 }
+}
+
+void mods_impl::ModsSelectBundledDefault()
+{
+	const std::string ini = IniPath();
+	char selection[256] = {};
+	if (GetPrivateProfileStringA("Mods", "Profile", "", selection, sizeof(selection), ini.c_str())) return;
+	ModInfo m;
+	if (!ModsFind(communityv12::kFolder, m) || !m.bundled || !m.forbidden.empty()) return;
+
+	const std::string base = "Community Mod v12";
+	for (int n = 1; n <= 999; n++) {
+		const std::string name = n == 1 ? base : base + " " + std::to_string(n);
+		const std::string path = ProfilesDir() + "\\" + SafeFileName(name) + ".json";
+		if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+			const ModProfile saved = ReadProfileCached(path);
+			if (saved.name != name || !ModsSameSet(saved.mods, {m.folder})) continue;
+		}
+		else {
+			ModProfile profile;
+			profile.name = name;
+			profile.mods = {m.folder};
+			if (!ModsSaveProfile(profile)) break;
+		}
+		if (WritePrivateProfileStringA("Mods", "Profile", name.c_str(), ini.c_str())) return;
+		break;
+	}
+	LogE("content", "could not select the bundled Community Mod v12 profile");
 }
 
 std::vector<std::string> ModsProfileNames()

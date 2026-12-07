@@ -1,5 +1,5 @@
 // Builds the files of a release in one folder and verifies them: the mod zip, version.json signed for the in-game updater and the installer.
-//   node tools/build-release.js --dll build/winmm.dll --steam-api <steam_api.dll> --out <folder> [--key <updates-private.pem>] [--repo owner/name]
+//   node tools/build-release.js --dll build/winmm.dll --steam-api <steam_api.dll> --community-mod <12R archive> --out <folder> [--key <updates-private.pem>] [--repo owner/name]
 // The private key is the file of --key or, without it, the PEM text in the environment variable UPDATES_PRIVATE_KEY (the publish workflow
 // takes it from the secret of the release environment). The notes are release-notes/<version>.md. The installer needs build/installer-stub.exe
 // (installer/build.bat). The publish workflow runs it on GitHub; dll/publish-version.js runs it on the maintainer's PC.
@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { packInstaller } = require('../installer/pack.js');
+const community = require('./community-v12.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const STEAM_API_SHA256 = '1cb8b7cb77923762d4e49b27e44295369a79e93b5d4282c5e840b268d28fe771';
@@ -18,10 +19,11 @@ const option = (name, fallback) => { const i = args.indexOf(name); return i >= 0
 const fail = (message) => { console.error('ERROR: ' + message); process.exit(1); };
 const dll = option('--dll');
 const steamApi = option('--steam-api');
+const communityArchive = option('--community-mod');
 const out = option('--out');
 const keyFile = option('--key');
 const repo = option('--repo', 'THIONG/imperivm-resurrected');
-if (!dll || !steamApi || !out) fail('usage: node tools/build-release.js --dll <winmm.dll> --steam-api <steam_api.dll> --out <folder> [--key <pem>] [--repo owner/name]');
+if (!dll || !steamApi || !communityArchive || !out) fail('usage: node tools/build-release.js --dll <winmm.dll> --steam-api <steam_api.dll> --community-mod <12R archive> --out <folder> [--key <pem>] [--repo owner/name]');
 if (process.platform !== 'win32') fail('it needs Windows (tar.exe makes the zip)');
 const outDir = path.resolve(out);
 const rel = path.relative(outDir, ROOT);
@@ -43,17 +45,20 @@ if (!fs.existsSync(dll)) fail(dll + ' is missing: build first');
 if (!fs.existsSync(steamApi)) fail(steamApi + ' is missing');
 const steamHash = crypto.createHash('sha256').update(fs.readFileSync(steamApi)).digest('hex');
 if (steamHash !== STEAM_API_SHA256) fail(`steam_api.dll has SHA-256 ${steamHash}, not the one of every release so far: if Valve's file changed on purpose, update STEAM_API_SHA256`);
+community.verifyArchive(communityArchive);
 
+const tarExe = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
 fs.rmSync(outDir, { recursive: true, force: true });
 const stage = path.join(outDir, 'content');
 fs.mkdirSync(stage, { recursive: true });
 fs.copyFileSync(dll, path.join(stage, 'winmm.dll'));
 fs.copyFileSync(steamApi, path.join(stage, 'steam_api.dll'));
 fs.cpSync(path.join(ROOT, 'mod'), path.join(stage, 'imperivm-resurrected'), { recursive: true });
+community.stageArchive(communityArchive, path.join(stage, community.directory), tarExe);
 
 const zipName = `imperivm-resurrected-${version}.zip`;
 const zip = path.join(out, zipName);
-execFileSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-c', '-f', zip, '-C', stage, 'winmm.dll', 'steam_api.dll', 'imperivm-resurrected']);
+execFileSync(tarExe, ['-a', '-c', '-f', zip, '-C', stage, 'winmm.dll', 'steam_api.dll', 'imperivm-resurrected']);
 fs.rmSync(stage, { recursive: true, force: true });
 
 const setupName = `imperivm-resurrected-setup-${version}.exe`;

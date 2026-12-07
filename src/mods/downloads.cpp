@@ -24,6 +24,7 @@
 #include "mods/mods.h"
 #include "mods/mappack.h"
 #include "mods/catalogfilter.h"
+#include "mods/communityv12.h"
 #include "mods/folderswap.h"
 #include "mods/gbdownload.h"
 #include "mods/gbcache.h"
@@ -40,6 +41,7 @@ namespace {
 const uint64_t kMaxDownload = 4ull << 30;
 const size_t kMaxJson = 8u << 20;
 const size_t kMapHeaderBytes = 64 * 1024;
+const char kGbUnavailable[] = "the content is not available";
 
 std::string GameDir()
 {
@@ -590,15 +592,23 @@ void GbFillDetails(GbMod &r, const Json &p, bool sound)
 	r.details = true;
 }
 
-std::string GbFetchMod(uint64_t id, GbMod &out, int64_t ttl = kDetailTtl)
+std::string GbFetchProfile(uint64_t id, int64_t ttl, Json &j)
 {
-	Json j;
+	if (GbHiddenSubmission(id)) return kGbUnavailable;
 	const std::string err = HttpGetJsonCached(std::string(GbApiBase()) + GbApiPath(id) + "/ProfilePage", ttl, j);
 	if (!err.empty()) return err;
 	if (!j.Get("_idRow")) return j.GetString("_sErrorCode", "empty response");
-	if (j.GetBool("_bIsTrashed", false) || j.GetBool("_bIsWithheld", false) || j.GetBool("_bIsPrivate", false)) {
-		return "the content is not available";
+	if (GbHiddenSubmission(id, &j) || j.GetBool("_bIsTrashed", false) || j.GetBool("_bIsWithheld", false) || j.GetBool("_bIsPrivate", false)) {
+		return kGbUnavailable;
 	}
+	return "";
+}
+
+std::string GbFetchMod(uint64_t id, GbMod &out, int64_t ttl = kDetailTtl)
+{
+	Json j;
+	const std::string err = GbFetchProfile(id, ttl, j);
+	if (!err.empty()) return err;
 	GbFillDetails(out, j, GbIsSound(id));
 	return "";
 }
@@ -620,6 +630,8 @@ std::string GbListSection(bool sound, std::vector<GbMod> &out, bool &net)
 		if (!recs) return j.GetString("_sErrorCode", "empty response");
 		if (recs->arr.empty() && page == 1) GbCacheRemove(CacheRoot() + "\\api", url);
 		for (const Json &m : recs->arr) {
+			const uint64_t row = static_cast<uint64_t>(m.GetNumber("_idRow"));
+			if (!row || GbHiddenSubmission(sound ? GbSoundKey(row) : row, &m)) continue;
 			GbMod r;
 			GbFillSummary(r, m, sound);
 			if (r.id && seen.insert(r.id).second) out.push_back(r);
@@ -650,6 +662,7 @@ void ReadGb(std::vector<CatalogEntry> &out, std::string &errors)
 		if (std::find_if(out.begin(), out.end(), [&](const CatalogEntry &e) { return e.gbId == m.gbId; }) != out.end()) continue;
 		GbMod r;
 		const std::string err = GbFetchMod(m.gbId, r, g_catalogTtl);
+		if (err == kGbUnavailable) continue;
 		if (!err.empty()) {
 			errors += (errors.empty() ? "" : "; ") + std::string("GameBanana ") + GbKeyText(m.gbId) + ": " + err;
 			continue;
@@ -1109,6 +1122,7 @@ bool PlaceModRoot(const std::string &root, const std::string &archive, const Cat
 	const std::string version = manifest.GetString("version");
 	std::string folder, best;
 	for (const ModInfo &m : ModsList()) {
+		if (m.bundled) continue;
 		const bool sameMod = (!id.empty() && _stricmp(m.id.c_str(), id.c_str()) == 0) || (info.gbId && m.gbId == info.gbId);
 		if (!sameMod) continue;
 		if (info.aside) {
@@ -1122,7 +1136,13 @@ bool PlaceModRoot(const std::string &root, const std::string &archive, const Cat
 			best = m.version;
 		}
 	}
-	if (!info.replaceFolder.empty() && IsDir(ModsDir() + "\\" + info.replaceFolder)) folder = info.replaceFolder;
+	if (!info.replaceFolder.empty() && IsDir(ModsDir() + "\\" + info.replaceFolder)) {
+		if (communityv12::Installed(info.replaceFolder)) {
+			msg = "This content pack is included with Imperivm Resurrected";
+			return false;
+		}
+		folder = info.replaceFolder;
+	}
 	if (folder.empty()) {
 		const std::string base = SafeFolder(info.aside && !version.empty() ? name + " " + version : name);
 		folder = base;
@@ -1380,6 +1400,7 @@ uint64_t Enqueue(const Job &job)
 
 uint64_t DlInstalledGbFile(const ModInfo &m)
 {
+	if (m.bundled) return m.gbFile;
 	uint64_t file = 0, date = 0;
 	return m.gbId && InstalledSource(m.folder, m.gbId, file, date) ? file : 0;
 }
@@ -1452,6 +1473,10 @@ bool DlFindUpdate(const std::string &modId, const std::string &installedVersion,
 
 void DlInstallEntry(const CatalogEntry &e)
 {
+	if (GbHiddenSubmission(e.gbId)) {
+		Finish(false, Tr(kGbUnavailable));
+		return;
+	}
 	Job j{Job::Entry, e, ""};
 	Enqueue(j);
 }
@@ -1532,6 +1557,7 @@ void DlApplyPendingInstalls()
 	do {
 		std::string n = fd.cFileName;
 		if (n == "." || n == ".." || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+		if (communityv12::Installed(n)) continue;
 		const std::string target = ModsDir() + "\\" + n;
 		std::string backup;
 		if (IsDir(target)) {
@@ -1669,10 +1695,13 @@ void RunSearch(GbQuery q, uint64_t serial)
 		for (GbMod &m : r.mods) {
 			threads.push_back(SafeThread([&m] {
 				GbMod full = m;
-				if (GbFetchMod(m.id, full).empty()) m = full;
+				const std::string err = GbFetchMod(m.id, full);
+				if (err.empty()) m = std::move(full);
+				else if (err == kGbUnavailable) m.id = 0;
 			}));
 		}
 		for (std::thread &t : threads) t.join();
+		r.mods.erase(std::remove_if(r.mods.begin(), r.mods.end(), [](const GbMod &m) { return !m.id; }), r.mods.end());
 	}
 	std::lock_guard<std::mutex> lock(g_ioLock);
 	if (serial == g_ioWanted) g_ioResults = std::move(r);
@@ -1834,7 +1863,7 @@ void RunGbInstall(GbMod m)
 		if (err.empty() && fresh.hasFile) {
 			m = fresh;
 		}
-		else if (!m.details || !m.hasFile) {
+		else if (err == kGbUnavailable || !m.details || !m.hasFile) {
 			Finish(false, TrFmt("Could not request %s from GameBanana", {m.name}) + (err.empty() ? "" : ": " + Tr(err)));
 			return;
 		}
@@ -1854,8 +1883,7 @@ void FetchGbFiles(uint64_t id, int64_t ttl = kDetailTtl)
 	auto r = std::make_shared<GbFiles>();
 	r->loading = false;
 	Json j;
-	std::string err = HttpGetJsonCached(std::string(GbApiBase()) + GbApiPath(id) + "/ProfilePage", ttl, j);
-	if (err.empty() && !j.Get("_idRow")) err = j.GetString("_sErrorCode", "empty response");
+	const std::string err = GbFetchProfile(id, ttl, j);
 	if (!err.empty()) {
 		r->error = err;
 		LogW("download", "gamebanana: could not read the versions of %s (%s)", GbKeyText(id).c_str(), err.c_str());
@@ -1905,7 +1933,11 @@ void FetchGbFiles(uint64_t id, int64_t ttl = kDetailTtl)
 
 void RunGbInstallVersion(GbMod m, GbFile f)
 {
-	if (!m.details) GbFetchMod(m.id, m, kFreshTtl);
+	const std::string err = GbFetchMod(m.id, m, kFreshTtl);
+	if (err == kGbUnavailable || (!err.empty() && !m.details)) {
+		Finish(false, Tr(err));
+		return;
+	}
 	CatalogEntry e = m.entry;
 	e.version = f.version;
 	e.bytes = f.bytes;
@@ -2049,6 +2081,7 @@ bool NewerFileOfSameVersion(const ModInfo &m, CatalogEntry &out)
 
 bool DlUpdateFor(const ModInfo &m, const std::vector<ModInfo> &installed, CatalogEntry &out)
 {
+	if (m.bundled || GbHiddenSubmission(m.gbId)) return false;
 	if (!DlFindUpdate(m.id, m.version, out, m.gbId) && !NewerFileOfSameVersion(m, out)) return false;
 	for (const ModInfo &o : installed) {
 		if (o.folder != m.folder && ModsSameMod(o, m) && !UpdateIsNewer(out.version, o.version)) return false;
@@ -2063,7 +2096,12 @@ void DlUpdateMod(const std::string &folder, const CatalogEntry &e)
 		entry.replaceFolder = folder;
 		if (entry.gbId) {
 			GbMod g;
-			if (GbFetchMod(entry.gbId, g, kFreshTtl).empty()) {
+			const std::string err = GbFetchMod(entry.gbId, g, kFreshTtl);
+			if (err == kGbUnavailable) {
+				Finish(false, Tr(kGbUnavailable));
+				return;
+			}
+			if (err.empty()) {
 				InstallGbDependencies(g);
 				if (g.hasFile) {
 					const std::string localId = entry.id;
@@ -2100,7 +2138,7 @@ void FetchGbInfo(uint64_t id)
 
 std::shared_ptr<const GbMod> GbInfo(uint64_t id)
 {
-	if (!id) return nullptr;
+	if (!id || GbHiddenSubmission(id)) return nullptr;
 	std::lock_guard<std::mutex> lock(g_ioLock);
 	const auto it = g_ioInfo.find(id);
 	if (it != g_ioInfo.end() && it->second && it->second->id) return it->second;

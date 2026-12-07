@@ -890,7 +890,8 @@ std::vector<std::pair<std::string, int>> RowMenu(const State &st)
 	if (n == 1) {
 		out.push_back({"Open folder", kMenuFolder});
 		const ModInfo *m = FindModIn(st.mods, targets[0]);
-		if (m && m->gbId) out.push_back({"GameBanana page", kMenuPage});
+		if (m && m->gbId && !m->bundled) out.push_back({"GameBanana page", kMenuPage});
+		if (m && m->bundled) return out;
 	}
 	out.push_back({n == 1 ? "Uninstall..." : TrFmt("Uninstall %s...", {std::to_string(n)}), kMenuUninstall});
 	return out;
@@ -902,6 +903,7 @@ std::vector<std::pair<std::string, int>> ModMenu(const State &st)
 	const Row *sel = SelectedRow(st);
 	if (!sel) return out;
 	const ModInfo *m = FindModIn(st.mods, sel->folder);
+	if (m && m->bundled) return out;
 	if (m && m->gbId) out.push_back({"Other versions...", kMenuVersions});
 	out.push_back({"Uninstall...", kMenuUninstall});
 	return out;

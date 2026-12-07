@@ -43,6 +43,7 @@ struct ModInfo {
 	std::vector<std::string> authors;
 	bool redistributable = false;
 	bool hasManifest = false;
+	bool bundled = false;
 	std::string manifestError;
 	std::vector<ModDependency> requires;
 	std::vector<std::string> incompatible;

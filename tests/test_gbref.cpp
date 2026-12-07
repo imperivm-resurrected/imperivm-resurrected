@@ -137,6 +137,20 @@ void ASameVersionReuploadIsAnUpdate()
 	CHECK(!GbSameVersionNewFile(1, 200, 2000, 0, 0));
 }
 
+void HiddenSubmissionsUseTheAccountAndKnownPages()
+{
+	Json hidden, other;
+	CHECK(Json::Parse(R"({"_aSubmitter":{"_idRow":6051099,"_sName":"Author renamed"}})", hidden));
+	CHECK(Json::Parse(R"({"_aSubmitter":{"_idRow":6051100,"_sName":"Another author"}})", other));
+	CHECK(GbHiddenSubmission(730058));
+	CHECK(GbHiddenSubmission(726223, &other));
+	CHECK(!GbHiddenSubmission(GbSoundKey(730058), &other));
+	CHECK(GbHiddenSubmission(700000, &hidden));
+	CHECK(GbHiddenSubmission(GbSoundKey(700000), &hidden));
+	CHECK(!GbHiddenSubmission(700000, &other));
+	CHECK(!GbHiddenSubmission(700000));
+}
+
 int main()
 {
 	ModsKeepTheirPlainNumber();
@@ -146,5 +160,6 @@ int main()
 	SourcesRoundTrip();
 	ASameVersionReuploadIsAnUpdate();
 	AuthorsFromTheCredits();
+	HiddenSubmissionsUseTheAccountAndKnownPages();
 	return test::Summary("gbref");
 }

@@ -45,7 +45,8 @@ void AskUninstall(const std::vector<std::string> &folders)
 {
 	std::vector<std::string> targets;
 	for (const std::string &folder : folders) {
-		if (!Pending(g_s, folder) && FindMod(folder)) targets.push_back(folder);
+		const ModInfo *m = FindMod(folder);
+		if (m && !m->bundled && !Pending(g_s, folder)) targets.push_back(folder);
 	}
 	if (targets.empty()) return;
 	g_s.uninstallTargets = targets;

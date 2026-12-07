@@ -31,6 +31,8 @@ build.bat
 
 The result is `build\winmm.dll`. To try it, close the game and copy it to the game folder. `CMakeLists.txt` builds the same DLL (`IMPERIVM_BUILD_DLL`) and the tests (`IMPERIVM_BUILD_TESTS`).
 
+The publish workflow obtains the pinned Community Mod v12 archive from the release team's supplied artifact URL (`COMMUNITY_V12_SOURCE_URL` in the `release` environment). For a local release build, pass the approved archive to `tools/build-release.js --community-mod`. The build verifies its SHA-256 and stages its content as ordinary release files. See [the reference and release checks](docs/plans/community-mod-v12.md).
+
 ## Checking a change
 
 ```

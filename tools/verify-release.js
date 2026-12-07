@@ -14,9 +14,11 @@
 // build-release.js runs it on the folder it prepares; the release workflow runs it on the files downloaded from the release.
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const community = require('./community-v12.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const args = process.argv.slice(2);
@@ -103,6 +105,19 @@ ${dllHash}`);
   for (const e of entries) {
     if (e !== 'winmm.dll' && e !== 'steam_api.dll' && !e.startsWith('imperivm-resurrected/')) bad(`${zipName} holds ${e}, only winmm.dll, steam_api.dll and imperivm-resurrected/ may go in`);
     if (e.includes('..') || path.isAbsolute(e) || e.includes(':')) bad(`${zipName} has an unsafe path: ${e}`);
+  }
+  const marker = `${community.directory}/${community.marker}`;
+  if (entries.filter((e) => e === marker).length !== 1) {
+    bad(`${zipName} must contain one ${marker}`);
+  } else if (problems.length === 0) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ir-v12-verify-'));
+    try {
+      execFileSync(tarExe, ['-x', '-f', zipPath, '-C', scratch, community.directory]);
+      const actual = fs.readFileSync(path.join(scratch, marker), 'utf8').trim();
+      if (actual !== community.archiveSha256) bad('Community Mod v12: the archive identity differs from the reference');
+      community.verifyContent(path.join(scratch, community.directory));
+    } catch (e) { bad(e.message); }
+    finally { fs.rmSync(scratch, { recursive: true, force: true }); }
   }
 }
 

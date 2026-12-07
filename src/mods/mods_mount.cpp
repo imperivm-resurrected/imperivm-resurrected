@@ -6,6 +6,7 @@
 #include <set>
 #include <algorithm>
 #include "MinHook.h"
+#include "mods/communityv12.h"
 #include "mods/downloads.h"
 #include "mods/lang.h"
 #include "i18n/tr.h"
@@ -162,7 +163,9 @@ void MountProfileLayers(void *list)
 	DlApplyPendingInstalls();
 	DlCleanLeftovers();
 	ModsApplyPendingUninstalls();
+	communityv12::Install();
 	ModsScan();
+	ModsSelectBundledDefault();
 	ModsPruneMissing();
 	std::string name = ModsActiveProfileName();
 	if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {

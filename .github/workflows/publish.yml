@@ -121,10 +121,25 @@ jobs:
           name: build
           path: build
 
+      - name: Fetch the pinned Community Mod v12 release input
+        shell: pwsh
+        env:
+          COMMUNITY_V12_SOURCE_URL: ${{ secrets.COMMUNITY_V12_SOURCE_URL }}
+        run: |
+          $source = $env:COMMUNITY_V12_SOURCE_URL
+          if (!$source -or $source -notmatch '^https://') {
+            throw 'Set the release environment secret COMMUNITY_V12_SOURCE_URL to a direct HTTPS URL for the approved 12R archive.'
+          }
+          if (([uri]$source).Host -match '(^|\.)gamebanana\.com$') {
+            throw 'Use the release team’s Community Mod v12 artifact source.'
+          }
+          curl.exe --fail --silent --show-error --proto '=https' --retry 3 --max-time 180 --output build/community-v12.rar $source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Zip, signed version.json and installer (verified with tools/verify-release.js)
         env:
           UPDATES_PRIVATE_KEY: ${{ secrets.UPDATES_PRIVATE_KEY }}
-        run: node tools/build-release.js --dll build/winmm.dll --steam-api build/steam_api.dll --out release
+        run: node tools/build-release.js --dll build/winmm.dll --steam-api build/steam_api.dll --community-mod build/community-v12.rar --out release
 
       - name: Linker map, to read the crash logs of this build
         shell: pwsh
