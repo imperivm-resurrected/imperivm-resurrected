@@ -295,6 +295,7 @@ void UpdateRoom()
 		const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
 		room.owner = owner == g_steam.me;
 		room.contentSync = g_lobby == g_pendingJoin.syncLobby;
+		ReadReadyUltimatum(room, owner);
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			OnlineMember m;

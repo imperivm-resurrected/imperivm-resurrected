@@ -854,8 +854,24 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
 
+	if (st.readyUltimatumLeftMs >= 0) {
+		const int seconds = (st.readyUltimatumLeftMs + 999) / 1000;
+		PaintScreenInfo(p, l, TrFmt("Warned guests who are still not ready will be removed in %d s.", {std::to_string(seconds)}), pal::bad);
+		return;
+	}
+	ScreenLayout infoLayout = l;
+	if (st.canRequestReady) {
+		const std::string label = Tr("Request ready (30 s)");
+		const int w = GhostButtonWidth(p, label, false), h = l.infoH + 8, x = l.w - l.margin - w, y = l.infoY - 4;
+		PaintGhostButton(p, x, y, w, h, label, kGRequestReady, false, true, mx, my);
+		infoLayout.w -= w + 16;
+		if (p.Hover(x, y, w, h, mx, my) || p.focusAction == kGRequestReady) {
+			PaintScreenInfo(p, infoLayout, Tr("Guests have 30 seconds to get ready before being removed from the room."), pal::bad);
+			return;
+		}
+	}
 	if (f.withoutSlot) {
-		PaintScreenInfo(p, l, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
+		PaintScreenInfo(p, infoLayout, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
 		return;
 	}
 	std::string info;
@@ -876,7 +892,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 		PaintScreenInfo(p, shifted, info);
 		return;
 	}
-	PaintScreenInfo(p, l, info);
+	PaintScreenInfo(p, infoLayout, info);
 }
 
 }
@@ -1273,7 +1289,9 @@ void PaintGameRoom(Painter &p, const State &st)
 	const bool browsing = BrowsingRooms(st);
 	if (browsing) {
 		const ScreenLayout header = ScreenLayoutFor(st.viewW, st.viewH, false);
-		const int right = PaintHeaderActions(p, header, {{Tr("Back to room"), kBackToRoom, true}}, st.mouseX, st.mouseY);
+		const std::string back = st.readyUltimatumLeftMs >= 0 ?
+			TrFmt("Back to room (%d s)", {std::to_string((st.readyUltimatumLeftMs + 999) / 1000)}) : Tr("Back to room");
+		const int right = PaintHeaderActions(p, header, {{back, kBackToRoom, true}}, st.mouseX, st.mouseY);
 		PaintScreenTitle(p, header, "Rooms", {}, right, st.mouseX, st.mouseY);
 	}
 	else PaintRoomHeader(p, st, f, l);

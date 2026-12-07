@@ -40,6 +40,7 @@ void MpUiGameThreadTick()
 		GameRoomUseOnlineName(SteamOnlinePlayerName());
 	}
 	GameRoomTick();
+	TickRoomReadyUltimatum();
 	if (!g_hostAfter.savePath.empty()) {
 		if (GetTickCount() - g_hostAfter.time > 300000) {
 			g_hostAfter.savePath.clear();

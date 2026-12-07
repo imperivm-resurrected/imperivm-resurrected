@@ -501,6 +501,7 @@ void DoAction(int action, int arg)
 		RankedReadyPressed();
 		break;
 	}
+	case kGRequestReady: RequestRoomReady(g_s); break;
 	case kGStart: {
 		const GameRoomSnapshot snap = GameRoomGet();
 		if (snap.scenarioMissing) {

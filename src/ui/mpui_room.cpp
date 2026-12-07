@@ -314,6 +314,13 @@ bool LocalReady(const GameRoomSnapshot &g)
 	return false;
 }
 
+bool IsReadyUltimatumRoom(const State &st)
+{
+	if (!st.game.active || !st.game.online || st.inOnlineGame || st.startingCover || st.changingHost || st.leftByUser) return false;
+	if (!st.room.id) return st.lan;
+	return !st.room.contentSync && !st.room.info.spectate && !st.room.info.playing && st.room.info.leagueTag.empty() && st.room.transfer.key.empty();
+}
+
 std::string RoomConfigKey(const OnlineLobby &l)
 {
 	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + (l.teamColors ? "1" : "0");

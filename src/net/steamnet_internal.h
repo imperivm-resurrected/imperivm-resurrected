@@ -57,7 +57,7 @@
 	X(SteamAPI_ISteamUtils_GetImageSize) X(SteamAPI_ISteamUtils_GetImageRGBA)
 
 // Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
-#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar)
+#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime)
 
 namespace steamnet_impl {
 
@@ -174,6 +174,7 @@ void PublishPlayerList();
 extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;
 void UpdateRoom();
+void ReadReadyUltimatum(OnlineRoom &room, uint64 owner);
 void AddChatLine(uint64_t id, const std::string &who, const std::string &text);
 struct LeaveState {
 	DWORD at = 0;

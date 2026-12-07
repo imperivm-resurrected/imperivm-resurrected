@@ -119,6 +119,8 @@ struct OnlineHostTransfer {
 struct OnlineRoom {
 	OnlineHostTransfer transfer;
 	uint64_t id = 0;
+	uint64_t readyUltimatumUntil = 0;
+	unsigned readyUltimatumSeq = 0;
 	int bannedPresent = 0;
 	OnlineLobby info;
 	std::vector<OnlineMember> members;
@@ -273,6 +275,12 @@ void SteamPublishCustomColors(const std::string &text);
 // The host sends the start countdown (ms >= 0) or its cancellation (ms < 0) to the other members of its Steam room. False when
 // this PC is not the owner of a Steam room.
 bool SteamSendRoomCountdown(unsigned seq, int ms);
+// The owner publishes a 30-second ready deadline, or clears it with a negative duration.
+bool SteamSendReadyUltimatum(uint64_t room, unsigned seq, int ms);
+// The owner's publication succeeded for this request. A failed publication must never cause a kick.
+bool SteamReadyUltimatumPublished(uint64_t room, unsigned seq);
+// Milliseconds left on the published clock, 0 for the owner at expiry, -1 when no warning is showing.
+int SteamReadyUltimatumLeftMs(uint64_t room);
 std::string SteamTakeNotice();
 std::string SteamOwnGameplayKey();
 RoomContent SteamRoomContent(const OnlineLobby &lobby, const std::string &ownKey, bool strictMap = false, bool watching = false);

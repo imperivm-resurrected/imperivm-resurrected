@@ -262,6 +262,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		GameRoomSnapshot snap = GameRoomGet();
 		const bool justClosed = !snap.active && g_s.game.active && (g_s.startingCover || (g_s.gameWasActive && !g_s.leftByUser));
 		if (!justClosed) g_s.game = std::move(snap);
+		g_s.canRequestReady = !justClosed && CanRequestRoomReady(g_s);
+		g_s.readyUltimatumLeftMs = justClosed ? -1 : RoomReadyUltimatumLeftMs(g_s);
 		ApplyPredicted(g_s.game, g_s.predicted);
 		ApplySeatDisplay(g_s.game);
 		ApplySaveLook(g_s.game);

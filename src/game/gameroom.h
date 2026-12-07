@@ -27,6 +27,8 @@ unsigned GameRuleMask();
 struct GameRoomSlot {
 	bool used = false;
 	bool local = false;
+	// On the host, the connection occupying this seat. Zero for local, AI and joining players.
+	uint64_t session = 0;
 	std::string name;
 	int type = 0;
 	int color = 0;
@@ -67,6 +69,7 @@ inline constexpr char kModOptionKeyPrefix[] = "mod:";
 
 struct GameRoomSnapshot {
 	bool active = false;
+	uint64_t roomEpoch = 0;
 	bool host = false;
 	bool online = false;
 	bool busy = false;
@@ -113,6 +116,8 @@ void GameRoomSetRace(int slot, int index);
 void GameRoomSetSlotItem(int slot, int index);
 void GameRoomSetSlotType(int slot, int type);
 void GameRoomKick(int slot);
+// Game thread only. Checks the current room, connection and ready flag immediately before removal.
+bool GameRoomKickUnreadyNow(uint64_t roomEpoch, uint64_t session);
 void GameRoomPlayerLeft(const std::string &name);
 void GameRoomSetSiteFlags(unsigned bits);
 void GameRoomSetRules(unsigned bits);
@@ -180,6 +185,10 @@ struct GameRoomChatLine {
 	int minute = 0;
 };
 void GameRoomSendChat(const std::string &who, const std::string &text);
+// On the game thread, send the LAN warning before its 30 seconds start.
+bool GameRoomSendReadyWarningNow(uint64_t roomEpoch, const std::string &text);
+void GameRoomEndReadyWarningNow(uint64_t roomEpoch);
+int GameRoomLanReadyLeftMs(uint64_t roomEpoch);
 // The lines of the open room; `serial` grows with each new one.
 std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial);
 void GameRoomUseOnlineName(const std::string &name);

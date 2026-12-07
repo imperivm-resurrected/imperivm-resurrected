@@ -67,7 +67,7 @@ enum Action {
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
-	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry,
+	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry, kGRequestReady,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -515,6 +515,8 @@ struct State {
 	int dropKind = 0, dropIndex = 0, dropScroll = 0;
 	ScrollDrag dropBar;
 	int roomTab = 0;
+	bool canRequestReady = false;
+	int readyUltimatumLeftMs = -1;
 	bool browseRooms = false;
 	std::string roomNameInput;
 	RankedScreen ranked;
@@ -731,6 +733,11 @@ void SetTeamTo(int slot, int team);
 int CountdownLeftMs();
 void RenameRoom(const std::string &name);
 void StartRoomCountdown();
+bool IsReadyUltimatumRoom(const State &st);
+bool CanRequestRoomReady(const State &st);
+void RequestRoomReady(const State &st);
+int RoomReadyUltimatumLeftMs(const State &st);
+void TickRoomReadyUltimatum();
 extern ListGeom g_syncGeomOut;
 void PaintSyncConfirm(Painter &p, const State &st);
 void PaintSyncProgress(Painter &p, const State &st);
