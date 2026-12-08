@@ -24,6 +24,7 @@
 #include "game/diplomacyrules.h"
 #include "game/gamelayout.h"
 #include "game/mapfog.h"
+#include "game/povfog.h"
 #include "game/quickicons.h"
 #include "game/respawnsites.h"
 #include "game/zoomview.h"
@@ -385,7 +386,9 @@ void DrawRespawnTimers()
 
 void __fastcall HookZoomDraw(void *self, void *edx, void *surface, int unused)
 {
-	g_origDraw(self, edx, surface, unused);
+	// OnDraw is a method of the window base, at +0x9c in CVXZoomMap.
+	ZoomFogBeforeDraw(static_cast<char *>(self) - 0x9c);
+	WithPovFog([&] { g_origDraw(self, edx, surface, unused); });
 	if (g_failed) return;
 	__try {
 		// The chat's map ping reads the geometry too, so it is kept with the extras turned off.
@@ -393,7 +396,7 @@ void __fastcall HookZoomDraw(void *self, void *edx, void *surface, int unused)
 		MeasureScale();
 		DrawRespawnTimers();
 		__try {
-			CollectRoutes();
+			WithPovFog([] { CollectRoutes(); });
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER) {
 			g_routes.clear();

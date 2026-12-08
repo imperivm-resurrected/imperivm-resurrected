@@ -41,6 +41,7 @@
 #include "game/cmdcheck.h"
 #include "game/gamelayout.h"
 #include "game/povzoom.h"
+#include "game/povfog.h"
 
 namespace {
 const unsigned kMagic = 0x76787367;
@@ -1797,6 +1798,7 @@ void SpectatorGameThreadTick()
 	for (const auto &msg : pov) AcceptPov(msg);
 	ViewerTick(msgs);
 	FollowTick();
+	PovFogFollow(Game(), g_ctl.broadcast && !g_sk.reloading ? g_follow.player : -1);
 	if (PovZoomFollow(Game(), g_follow.hasPov ? g_follow.player : -1, g_follow.hasPov && g_follow.pov.strategicMap)) {
 		std::lock_guard<std::mutex> lock(g_followMx);
 		g_follow.paused = true;

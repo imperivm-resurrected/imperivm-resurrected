@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "game/gamelayout.h"
 #include "game/mapfog.h"
+#include "game/povfog.h"
 #include "game/gamehook.h"
 #include "addr/engine.h"
 #include "addr/state.h"
@@ -49,6 +50,7 @@ struct FogCache {
 };
 FogCache g_cache;
 bool g_overlayFromCache = false;
+bool g_viewerChanged = false, g_resampleViewer = false;
 
 // The index of the player among the game's 16, as the exploration reads it.
 unsigned IndexOfPlayer(const char *game, const char *player)
@@ -160,6 +162,11 @@ int DarkenLocked(const FogPass &pass)
 	}
 	else {
 		toDo = std::max(1, std::min(slices - nextSlice, static_cast<int>((now - gridTick) / 16)));
+	}
+	if (g_resampleViewer) {
+		nextSlice = 0;
+		toDo = slices;
+		g_resampleViewer = false;
 	}
 	gridTick = now;
 	g_exploredN = g_visibleN = 0;
@@ -358,7 +365,7 @@ int FogWideColumns(void *zoom, int x0, int y0, int x1, int y1)
 	char *vis = game ? At<char *>(game, 0x44d4) : nullptr;
 	void *exploration = map ? At<void *>(map, 0xb0) : nullptr;
 	const unsigned playerIndex = player ? IndexOfPlayer(game, player) : 8;
-	const bool fogOn = vis && At<int>(vis, 0xd4) != 0 && exploration && playerIndex <= 7;
+	const bool fogOn = vis && (At<int>(vis, 0xd4) || At<int>(vis, 0xd8)) && exploration && playerIndex <= 7;
 	const unsigned short fogColor = At<unsigned short>(zoom, 0x30);
 	const int step = 8, gw = (x1 - x0) / step + 1;
 	// Only the game thread draws the fog, on every refresh of a wide zoom map: the buffer keeps its memory between them.
@@ -474,7 +481,7 @@ void __fastcall HookCenterOn(void *view, void *edx, int *pos, int *x)
 	}
 }
 
-void *__fastcall HookRebuild(void *self)
+void *RebuildWithFog(void *self)
 {
 	if (!g_forcing) {
 		g_zoomThis = self;
@@ -482,6 +489,7 @@ void *__fastcall HookRebuild(void *self)
 	}
 	g_overlayFromCache = false;
 	void *r = g_origRebuild(self);
+	if (!r) g_viewerChanged = false;
 	if (!FogOn() || r != nullptr) return r;
 	const DWORD t0 = GetTickCount();
 	const int asked = SafeDarken(self);
@@ -489,6 +497,11 @@ void *__fastcall HookRebuild(void *self)
 	if (asked == -2) LogE("game", "map fog: ERROR, disabled");
 	else if (asked > 0 && g_calls++ < 20) LogD("game", "map fog: %d points queried, %d explored, %d in view, %lu ms", asked, g_exploredN, g_visibleN, GetTickCount() - t0);
 	return r;
+}
+
+void *__fastcall HookRebuild(void *self)
+{
+	return WithPovFog([&] { return RebuildWithFog(self); });
 }
 
 void *ForceRebuild(void *self)
@@ -516,6 +529,22 @@ void InvalidateZoomWindow()
 }
 
 void ZoomFogNoteImage() { g_images++; }
+
+void ZoomFogViewerChanged()
+{
+	g_cache.valid = false;
+	g_viewerChanged = true;
+	g_resampleViewer = true;
+}
+
+void ZoomFogBeforeDraw(void *zoom)
+{
+	if (g_viewerChanged && zoom == g_zoomThis && g_origRebuild && !g_forcing) {
+		g_forcing = true;
+		ForceRebuild(zoom);
+		g_forcing = false;
+	}
+}
 
 long long ZoomFogGameThreadTick()
 {
