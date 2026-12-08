@@ -1366,7 +1366,11 @@ void PaintRules(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 	ry += 32;
 	row(Tr(swiss ? "Format" : "Bracket"),
 		FormatText(d) + ", " + TrFmt(d.Teams() ? "%s to %s teams" : "%s to %s players", {std::to_string(d.minEntries), std::to_string(d.maxEntries)}));
-	if (d.Teams()) {
+	if (d.Teams() && d.teamDraw) {
+		row(Tr("Teams"), Tr("Everyone signs up alone; when the check-in closes, the strongest by Glory is paired with the weakest"));
+		row(Tr("Check-in and room"), Tr("Each player checks in; side A's captain, the stronger of the pair, opens the room"));
+	}
+	else if (d.Teams()) {
 		row(Tr("Teams"), Tr("A captain and the partner they invite; if either withdraws, the team withdraws"));
 		row(Tr("Check-in and room"), Tr("Either player checks the team in; side A's captain opens the room"));
 	}

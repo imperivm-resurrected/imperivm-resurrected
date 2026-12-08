@@ -2182,6 +2182,8 @@
 {"en":"A captain and the partner they invite; if either withdraws, the team withdraws","es":"Un capitán y el compañero que invita; si cualquiera se retira, se retira el equipo","it":"Un capitano e il compagno che invita; se uno dei due si ritira, si ritira la squadra"},
 {"en":"Check-in and room","es":"Check-in y sala","it":"Check-in e stanza"},
 {"en":"Either player checks the team in; side A's captain opens the room","es":"Cualquiera de los dos hace el check-in; el capitán del lado A abre la sala","it":"Uno qualsiasi dei due fa il check-in; il capitano del lato A apre la stanza"},
+{"en":"Everyone signs up alone; when the check-in closes, the strongest by Glory is paired with the weakest","es":"Cada uno se inscribe solo; al cerrar el check-in, el de más Gloria va con el de menos","it":"Ognuno si iscrive da solo; alla chiusura del check-in, chi ha più Gloria va con chi ne ha meno"},
+{"en":"Each player checks in; side A's captain, the stronger of the pair, opens the room","es":"Cada jugador hace su check-in; el capitán del lado A, el de más Gloria de la pareja, abre la sala","it":"Ogni giocatore fa il check-in; il capitano del lato A, quello con più Gloria della coppia, apre la stanza"},
 {"en":"Series","es":"Series","it":"Serie"},
 {"en":"Best of %s; the final, best of %s","es":"Al mejor de %s; la final, al mejor de %s","it":"Al meglio di %s; la finale, al meglio di %s"},
 {"en":"Best of %s; the grand final and its reset, best of %s","es":"Al mejor de %s; la gran final y su desempate, al mejor de %s","it":"Al meglio di %s; la gran finale e il suo spareggio, al meglio di %s"},

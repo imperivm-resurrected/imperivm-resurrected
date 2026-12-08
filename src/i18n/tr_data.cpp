@@ -2189,6 +2189,8 @@ extern const TrRow kTrRows[] = {
 	{"A captain and the partner they invite; if either withdraws, the team withdraws", "Un capitán y el compañero que invita; si cualquiera se retira, se retira el equipo", "Un capitano e il compagno che invita; se uno dei due si ritira, si ritira la squadra"},
 	{"Check-in and room", "Check-in y sala", "Check-in e stanza"},
 	{"Either player checks the team in; side A's captain opens the room", "Cualquiera de los dos hace el check-in; el capitán del lado A abre la sala", "Uno qualsiasi dei due fa il check-in; il capitano del lato A apre la stanza"},
+	{"Everyone signs up alone; when the check-in closes, the strongest by Glory is paired with the weakest", "Cada uno se inscribe solo; al cerrar el check-in, el de más Gloria va con el de menos", "Ognuno si iscrive da solo; alla chiusura del check-in, chi ha più Gloria va con chi ne ha meno"},
+	{"Each player checks in; side A's captain, the stronger of the pair, opens the room", "Cada jugador hace su check-in; el capitán del lado A, el de más Gloria de la pareja, abre la sala", "Ogni giocatore fa il check-in; il capitano del lato A, quello con più Gloria della coppia, apre la stanza"},
 	{"Series", "Series", "Serie"},
 	{"Best of %s; the final, best of %s", "Al mejor de %s; la final, al mejor de %s", "Al meglio di %s; la finale, al meglio di %s"},
 	{"Best of %s; the grand final and its reset, best of %s", "Al mejor de %s; la gran final y su desempate, al mejor de %s", "Al meglio di %s; la gran finale e il suo spareggio, al meglio di %s"},
