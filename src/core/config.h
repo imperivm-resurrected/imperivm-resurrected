@@ -63,7 +63,7 @@ struct Config {
 	bool fixVoices = true;
 	bool onlineAlerts = true;
 	// [Sound] AlertVolume: how loud the online alerts are (the horn, the chat's and the rooms' tones), 1 to 100.
-	int alertVolume = 100;
+	int alertVolume = 50;
 
 	float scrollSpeed = 1.0f;
 	bool autosave = true;
@@ -97,7 +97,7 @@ struct Config {
 
 	int masterVolume = 100;
 	int natureVolume = -1;
-	int conversationVolume = 100;
+	int conversationVolume = 50;
 	std::string outputDevice;
 
 	// [League]: the server's address (empty: the public one) and the account linked to this computer. The token is kept encrypted

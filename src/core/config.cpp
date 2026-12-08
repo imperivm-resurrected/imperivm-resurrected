@@ -200,12 +200,12 @@ void LoadConfig()
 	g_config.modernAudio = ini.Flag("Sound", "ModernAudio", true);
 	g_config.fixVoices = ini.Flag("Sound", "FixVoices", true);
 	g_config.onlineAlerts = ini.Flag("Sound", "OnlineAlerts", true);
-	g_config.alertVolume = ini.Clamped("Sound", "AlertVolume", 100, 1, 100);
+	g_config.alertVolume = ini.Clamped("Sound", "AlertVolume", 50, 1, 100);
 	g_config.masterVolume = ini.Clamped("Sound", "MasterVolume", 100, 0, 100);
 	g_config.natureVolume = ini.Number("Sound", "NatureVolume", -1);
 	if (g_config.natureVolume < 1 || g_config.natureVolume > 100) g_config.natureVolume = -1;
-	g_config.conversationVolume = ini.Number("Sound", "ConversationVolume", 100);
-	if (g_config.conversationVolume < 1 || g_config.conversationVolume > 100) g_config.conversationVolume = 100;
+	g_config.conversationVolume = ini.Number("Sound", "ConversationVolume", 50);
+	if (g_config.conversationVolume < 1 || g_config.conversationVolume > 100) g_config.conversationVolume = 50;
 	g_config.outputDevice = ini.Text("Sound", "OutputDevice", "", kDeviceText);
 
 	g_config.scrollSpeed = static_cast<float>(atof(ini.Text("Game", "ScrollSpeed", "1.0", kShortText).c_str()));

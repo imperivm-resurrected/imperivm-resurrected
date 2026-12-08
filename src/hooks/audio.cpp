@@ -45,7 +45,7 @@ void ApplyLevels()
 	volume(manager, nullptr, kTypeAmbient2, nature);
 	// The game never applies its Conversations option nor a volume to them: they always played at full volume.
 	reinterpret_cast<EnableType_t>(addr::kSoundEnableType)(manager, nullptr, kTypeConversation, g_conversationsOn ? 1 : 0);
-	volume(manager, nullptr, kTypeConversation, static_cast<unsigned short>(SoundTypeVolume(c.conversationVolume, 100)));
+	volume(manager, nullptr, kTypeConversation, static_cast<unsigned short>(SoundTypeVolume(c.conversationVolume, 50)));
 	reinterpret_cast<UpdateChannelVolumes_t>(addr::kUpdateChannelVolumes)(manager);
 }
 
