@@ -861,8 +861,8 @@ bool Bloodlust()
 	return g_bloodlustUntil && GameNow() < g_bloodlustUntil;
 }
 
-// CVXUnit: its order (std::string +0x110); a hero's formation (CVXFormObj +0x2b0), whose class is at +0x18.
-const size_t kOrder = 0x110, kHeroFormation = 0x2b0, kFormationClass = 0x18;
+// CVXUnit: its order (a std::string at +0x10c, its text at +0x110 and capacity at +0x124: RecalcStats 005d9df0); a hero's formation (CVXFormObj +0x2b0), whose class is at +0x18.
+const size_t kOrder = 0x10c, kHeroFormation = 0x2b0, kFormationClass = 0x18;
 typedef const void *(__fastcall *FindFormationClass_t)(const void *db, void *edx, const char *name);
 
 const void *FormationDb()
@@ -907,6 +907,9 @@ FormationBonus FormationOf(const void *unit)
 
 // A hero of a campaign's class starts in its campaign's default formation (Imperivm I's Horse Wings) where gbr.exe gives
 // formations.xml's (Front): its CVXHero ctor and PostLoad build the formation with the table's default name.
+// CVXFormationDB: the default formation's name, a std::string at +4 (its text at +8, its capacity at +0x1c, as CVXHero's
+// ctor 0052ffd0 reads it).
+const size_t kFormationDbDefault = 4;
 typedef void *(__fastcall *FormObjCtor_t)(void *self, void *edx, void *hero, const char *name, int a, int b, int vbase);
 FormObjCtor_t g_origFormObjCtor = nullptr;
 
@@ -915,7 +918,7 @@ void *__fastcall HookFormObjCtor(void *self, void *edx, void *hero, const char *
 	LoadStats();
 	const int g = hero ? GameOf(hero) : 0;
 	const void *db = FormationDb();
-	if (g && name && db && !g_games[g].defaultFormation.empty() && GameStringAt(static_cast<const char *>(db) + 8) == name &&
+	if (g && name && db && !g_games[g].defaultFormation.empty() && GameStringAt(static_cast<const char *>(db) + kFormationDbDefault) == name &&
 		reinterpret_cast<FindFormationClass_t>(addr::kFormationFindClass)(db, nullptr, g_games[g].defaultFormation.c_str()))
 		name = g_games[g].defaultFormation.c_str();
 	return g_origFormObjCtor(self, edx, hero, name, a, b, vbase);
