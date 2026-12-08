@@ -80,6 +80,7 @@ struct OnlineLobby {
 	int spectators = 0;
 	int watching = 0;
 	int specDelay = 0;
+	// Unix seconds at the start of the match ("t0"). Hosts with the Steam server clock use it.
 	long long started = 0;
 	// When the host started the game, in milliseconds since 1970 ("t0ms"): the same for every player, for the league's report.
 	long long startedMs = 0;
@@ -89,6 +90,9 @@ struct OnlineLobby {
 	// room copies it, so a broadcast replays the drops as the game ran them.
 	bool dropAi = false;
 };
+
+// Wall time since this match started, or -1 when the room has no known game clock.
+long long NetLobbyElapsedMs(const OnlineLobby &lobby);
 
 struct OnlineMember {
 	uint64_t id = 0;
@@ -119,6 +123,8 @@ struct OnlineHostTransfer {
 struct OnlineRoom {
 	OnlineHostTransfer transfer;
 	uint64_t id = 0;
+	uint64_t readyUltimatumUntil = 0;
+	unsigned readyUltimatumSeq = 0;
 	int bannedPresent = 0;
 	OnlineLobby info;
 	std::vector<OnlineMember> members;
@@ -260,6 +266,8 @@ bool SteamTakeWrongPassword();
 bool SteamTakeCreateFailed();
 // The local player's camera to the room's other members, with the match's clock: for the saved games and for the spectators.
 void SteamBroadcastCamera(int player, int x, int y, uint32_t clock);
+uint64_t SteamPovRoom(uint64_t &host);
+void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire);
 void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
 void SteamPublishSlots(const std::string &text);
@@ -273,6 +281,12 @@ void SteamPublishCustomColors(const std::string &text);
 // The host sends the start countdown (ms >= 0) or its cancellation (ms < 0) to the other members of its Steam room. False when
 // this PC is not the owner of a Steam room.
 bool SteamSendRoomCountdown(unsigned seq, int ms);
+// The owner publishes a 30-second ready deadline, or clears it with a negative duration.
+bool SteamSendReadyUltimatum(uint64_t room, unsigned seq, int ms);
+// The owner's publication succeeded for this request. A failed publication must never cause a kick.
+bool SteamReadyUltimatumPublished(uint64_t room, unsigned seq);
+// Milliseconds left on the published clock, 0 for the owner at expiry, -1 when no warning is showing.
+int SteamReadyUltimatumLeftMs(uint64_t room);
 std::string SteamTakeNotice();
 std::string SteamOwnGameplayKey();
 RoomContent SteamRoomContent(const OnlineLobby &lobby, const std::string &ownKey, bool strictMap = false, bool watching = false);

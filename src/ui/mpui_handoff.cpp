@@ -2,19 +2,24 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/mpui_internal.h"
+#include "addr/state.h"
+#include "core/log.h"
 #include "core/names.h"
 #include "net/hosthandoff.h"
+#include "net/vnet.h"
 
 namespace {
 struct NativeTransfer {
 	uint64_t room = 0;
+	uint32_t membership = 0;
 	std::string key;
 	RoomSetup setup;
 	bool closed = false, launched = false, applying = false, finished = false;
 	DWORD lastClose = 0, seatsSince = 0, seatTick = 0;
 	int originalSeat = -1;
 	uint32_t custom[8] = {};
-	DWORD reconnectAt = 0, requestAt = 0;
+	HostGuestReconnect reconnect;
+	DWORD requestAt = 0;
 	GameRoomSlot slots[8];
 } move;
 
@@ -73,17 +78,30 @@ bool RestoreSeats(State &st, const GameRoomSnapshot &g)
 	return ready;
 }
 
-void RestoreGuest(const State &st, bool active)
+void RestoreGuest(State &st, bool active)
 {
-	if (!move.reconnectAt) return;
-	if (move.room != st.room.id || st.inOnlineGame || GetTickCount() - move.reconnectAt >= 70000) {
+	if (!move.reconnect.room) return;
+	if (!move.reconnect.Matches(st.room.id, SteamMembership()) || st.inOnlineGame || st.room.info.playing || st.room.owner ||
+		*reinterpret_cast<void **>(addr::kGame) != nullptr) {
 		move = {};
 		return;
 	}
-	if (!active) return;
+	if (!active) {
+		// The native room can briefly open and close on a failed attempt. Its closure must not leave our Steam lobby.
+		const bool stalled = st.autoEntered && !g_flow.inJoin &&
+			(!st.connecting || GetTickCount() - st.connectStart >= 65000);
+		if (st.gameWasActive || stalled) {
+			RetryHostRoomConnection(st);
+			LogW("lobby", "transferred room did not stay open; retrying in the same lobby");
+		}
+		st.gameWasActive = false;
+		st.gameClosedAt = st.closedRoomGen = 0;
+		st.startingCover = false;
+		return;
+	}
 	const GameRoomSnapshot g = GameRoomGet();
 	if (g.host || !g.online || g.busy || g.localSlot < 0 || g.localSlot >= 8 || !g.slots[g.localSlot].used) return;
-	if (!LocalReady(g)) {
+	if (!LocalReady(g) && move.originalSeat >= 0 && move.originalSeat < 8) {
 		const GameRoomSlot &seat = g.slots[move.originalSeat];
 		if (g.localSlot != move.originalSeat && seat.exists && !seat.used && seat.type == 0) {
 			if (!move.requestAt) {
@@ -96,8 +114,44 @@ void RestoreGuest(const State &st, bool active)
 		RestoreChoices(g.localSlot, move.slots[move.originalSeat], g);
 		if (move.custom[move.originalSeat] && !st.room.info.teamColors) SteamRequestColor(g.localSlot, move.custom[move.originalSeat]);
 	}
+	LogI("lobby", "reconnected to the game room after host transfer (slot %d)", g.localSlot + 1);
 	move = {};
 }
+}
+
+bool HostRoomReconnecting(const State &st)
+{
+	return move.reconnect.Matches(st.room.id, SteamMembership()) && !st.room.owner && !st.inOnlineGame && !st.room.info.playing;
+}
+
+bool HostReconnectMayStart(const State &st)
+{
+	return !HostRoomReconnecting(st) || move.reconnect.CanAttempt(GetTickCount());
+}
+
+uint32_t HostRoomReconnectAddress(const State &st)
+{
+	for (const OnlineMember &m : st.room.members) {
+		if (m.owner && !m.me && m.number > 0 && m.number <= 65535) return VnetRoomAddress(m.number);
+	}
+	return 0;
+}
+
+bool RetryHostRoomConnection(State &st)
+{
+	if (!HostRoomReconnecting(st)) return false;
+	move.reconnect.Failed(GetTickCount());
+	g_autoJoin = {};
+	st.classicPending = st.connecting = st.autoEntered = false;
+	return true;
+}
+
+void CancelHostRoomReconnect(State &st)
+{
+	if (!move.reconnect.room) return;
+	move = {};
+	// LeaveLobby is asynchronous. Do not let the next paint restart a cancelled join.
+	st.autoEntered = true;
 }
 
 bool CanTransferHost(const State &st)
@@ -152,7 +206,7 @@ bool StepHostRoom(State &st, bool active)
 				g_flow.hostPending = false;
 				st.classicPending = false;
 			}
-			if (move.closed && !st.room.owner && move.originalSeat >= 0 && move.originalSeat < 8) move.reconnectAt = GetTickCount();
+			if (move.closed && !st.room.owner) move.reconnect = {move.room, move.membership};
 			else move = {};
 		}
 		RestoreGuest(st, active);
@@ -162,6 +216,7 @@ bool StepHostRoom(State &st, bool active)
 	if (st.room.id != move.room || t.key != move.key) {
 		move = {};
 		move.room = st.room.id;
+		move.membership = SteamMembership();
 		move.key = t.key;
 		const GameRoomSnapshot snap = GameRoomGet();
 		if (snap.active) move.originalSeat = snap.localSlot;

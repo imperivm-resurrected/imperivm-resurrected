@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <algorithm>
 #include <atomic>
 
@@ -19,6 +20,7 @@
 #include "game/gamelayout.h"
 #include "game/gamemodes.h"
 #include "hooks/gamefiles.h"
+#include "hooks/gamestate.h"
 #include "mods/mods.h"
 #include "mods/lang.h"
 #include "mods/modoptions.h"
@@ -26,6 +28,7 @@
 #include "game/netlink.h"
 #include "game/roomprefs.h"
 #include "game/roomcountdown.h"
+#include "game/roomreadyultimatum.h"
 #include "hooks/alerts.h"
 #include "game/roomname.h"
 #include "game/gamehook.h"
@@ -72,6 +75,12 @@ int __cdecl HookClickSound(void *msg)
 ThisOnly_t g_origDtor = nullptr;
 
 void *g_dlg = nullptr;
+uint64_t g_roomEpoch = 0;
+RoomGuestSessions g_guestSessions;
+typedef int(__cdecl *NetUiCallback_t)(void *, int, int, int);
+NetUiCallback_t g_origNetUiCallback = nullptr;
+bool g_trackGuestSessions = false;
+thread_local int g_nativeChatSender = -1;
 void *g_picker = nullptr;
 int g_scenarioRace[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 typedef void(__fastcall *UpdateRow_t)(void *, void *, unsigned);
@@ -659,6 +668,31 @@ bool SlotHandshaking(int row)
 	return *reinterpret_cast<void **>(record + 0x1d) != nullptr && *reinterpret_cast<int *>(record + 8) == 0;
 }
 
+uint64_t GuestSession(void *shell, int slot)
+{
+	if (!shell || !g_trackGuestSessions) return 0;
+	const int player = *(static_cast<signed char *>(g_dlg) + 0xa0 + slot);
+	if (player < 0 || player >= 8) return 0;
+	const char *players = *reinterpret_cast<char **>(static_cast<char *>(shell) + 8);
+	if (!players) return 0;
+	const char *record = players + player * 0x21;
+	const uintptr_t connection = *reinterpret_cast<const uintptr_t *>(record + 0x1d);
+	return g_guestSessions.Observe(player, connection);
+}
+
+int __cdecl HookNetUiCallback(void *shell, int event, int from, int player)
+{
+	// CNGameShell reports a new player (1), a removal (10) and a lost connection (13) even between two snapshots.
+	const bool current = g_dlg && shell == *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
+	if (current && (event == 1 || event == 10 || event == 13)) g_guestSessions.Forget(player);
+	// Event 5 carries the actual sender. The game's lookup of a visible seat returns zero for an unknown player.
+	const int previous = g_nativeChatSender;
+	g_nativeChatSender = current && event == 5 ? from : -1;
+	const int result = g_origNetUiCallback(shell, event, from, player);
+	g_nativeChatSender = previous;
+	return result;
+}
+
 // The players' twelve colours of the last room, kept (and saved once they change) for when no room is open.
 std::mutex g_paletteLock;
 uint32_t g_palette[12] = {};
@@ -685,6 +719,7 @@ void TakeSnapshot()
 	GameRoomSnapshot s;
 	if (g_dlg) {
 		s.active = true;
+		s.roomEpoch = g_roomEpoch;
 		s.host = reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg) != 0;
 		{
 			static void *defaultsFor = nullptr;
@@ -694,7 +729,8 @@ void TakeSnapshot()
 				GameRoomRefreshChoices();
 			}
 		}
-		s.online = *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228) != nullptr;
+		void *shell = *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
+		s.online = shell != nullptr;
 		s.roomName = s.online ? NetRoomName() : std::string();
 		if (s.online && s.host && s.roomName.empty()) {
 			char lan[kLanDescName];
@@ -725,6 +761,7 @@ void TakeSnapshot()
 			slot.team = team;
 			slot.bonus = extra;
 			slot.local = i == s.localSlot;
+			if (s.host && slot.used && type == 3 && !slot.local && !slot.joining) slot.session = GuestSession(shell, i);
 			const int base = (i + 1) << 12;
 			void *raceCombo = Combo(g_dlg, base | 0x22);
 			slot.raceNames = ComboItems(raceCombo);
@@ -1038,6 +1075,8 @@ void __fastcall HookOnShow(void *dlg)
 		g_countdown.clock.Reset();
 	}
 	g_dlg = dlg;
+	++g_roomEpoch;
+	g_guestSessions = {};
 	GameRoomChatClear();
 	g_optionsLogged = false;
 	g_optionsSeenFor = nullptr;
@@ -1312,13 +1351,18 @@ EnvGetInt_t g_origEnvGetInt = nullptr;
 
 long __fastcall HookEnvGetInt(void *env, void *edx, const char *key)
 {
-	if ((ModRulesActive() & kRuleFreeAttach) && key) {
-		if (strcmp(key, "modo") == 0) return 0;
-		if (strcmp(key, "GM_FreeAttachment") == 0) return 1;
+	if (key) {
+		// The stock script's IsMultiplayer() tests for remote peers, which can disappear mid-match.
+		const bool stockLock = strcmp(key, "IR_RoomAttachmentLocked") == 0;
+		const bool lock = stockLock || strcmp(key, "GM_LockedAttachment") == 0 || strcmp(key, "modo") == 0;
+		if (lock || strcmp(key, "GM_FreeAttachment") == 0) {
+			const std::optional<bool> freeAttach = GameIsMultiplayer() ?
+				std::optional<bool>((ModRulesActive() & kRuleFreeAttach) != 0) : GameReplayFreeAttachment();
+			if (freeAttach.has_value()) return lock ? !*freeAttach : *freeAttach;
+			if (stockLock) return 0;
+		}
 	}
-	const long value = g_origEnvGetInt(env, edx, key);
-	if (value == 0 && key && strcmp(key, "modo") == 0) return 1;
-	return value;
+	return g_origEnvGetInt(env, edx, key);
 }
 
 typedef void(__fastcall *ThisVoid_t)(void *self);
@@ -1617,6 +1661,8 @@ std::mutex g_chatLock;
 std::vector<GameRoomChatLine> g_chatLines;
 uint32_t g_chatSerial = 0;
 std::deque<std::pair<std::string, DWORD>> g_chatSent;
+LanReadyNotice g_lanReadyNotice;
+uint64_t g_lanReadySent = 0;
 const size_t kChatMax = 200;
 
 int LocalMinute()
@@ -1655,10 +1701,12 @@ void __fastcall HookPostChat(void *dlg, void *edx, int slot, const char *text)
 	g_origPostChat(dlg, edx, slot, text);
 	if (dlg != g_dlg || !text || !*text) return;
 	const char *name = ChatSlotName(dlg, slot);
-	const std::string line(text, strnlen(text, kChatMax));
+	std::string line(text, strnlen(text, kChatMax));
 	{
 		std::lock_guard<std::mutex> lock(g_chatLock);
 		const DWORD now = GetTickCount();
+		if (g_lanReadyNotice.Read(g_roomEpoch, g_nativeChatSender, line, now) &&
+			(line.empty() || slot == reinterpret_cast<IntThis_t>(addr::kGetLocalSlot)(dlg))) return;
 		while (!g_chatSent.empty() && now - g_chatSent.front().second > 5000) g_chatSent.pop_front();
 		for (auto it = g_chatSent.begin(); it != g_chatSent.end(); ++it) {
 			if (it->first != line) continue;
@@ -1668,17 +1716,33 @@ void __fastcall HookPostChat(void *dlg, void *edx, int slot, const char *text)
 	}
 	AddChatLine(name ? name : "?", line);
 }
+
+void RememberSentChat(const std::string &who, const std::string &line)
+{
+	AddChatLine(who, line);
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	g_chatSent.push_back({line, GetTickCount()});
+}
+
+bool SendChatNow(void *shell, const std::string &line)
+{
+	// CNGameShell broadcasts as the local player, counts the bytes and returns null when every send succeeded.
+	return reinterpret_cast<ShellSendChat_t>(addr::kShellSendChat)(shell, nullptr, line.c_str(), 0xffff, 0xffff) == nullptr;
+}
+
+void *ReadyRequestShell(uint64_t roomEpoch)
+{
+	if (!g_dlg || g_roomEpoch != roomEpoch || g_gameRunning || g_prefsKept || g_keepAsked || g_lockOn ||
+		!reinterpret_cast<IntThis_t>(addr::kIsHostOrOffline)(g_dlg)) return nullptr;
+	return *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
+}
 }
 
 void GameRoomSendChat(const std::string &who, const std::string &text)
 {
 	if (text.empty()) return;
 	const std::string line = text.substr(0, kChatMax);
-	AddChatLine(who, line);
-	{
-		std::lock_guard<std::mutex> lock(g_chatLock);
-		g_chatSent.push_back({line, GetTickCount()});
-	}
+	RememberSentChat(who, line);
 	Queue([line] {
 		if (!g_dlg) return;
 		void *shell = *reinterpret_cast<void **>(static_cast<char *>(g_dlg) + 0x8228);
@@ -1686,9 +1750,34 @@ void GameRoomSendChat(const std::string &who, const std::string &text)
 			LogW("room", "chat: no network game to send it through");
 			return;
 		}
-		// To all players (0xffff); the length 0xffff makes the game count it.
-		reinterpret_cast<ShellSendChat_t>(addr::kShellSendChat)(shell, nullptr, line.c_str(), 0xffff, 0xffff);
+		SendChatNow(shell, line);
 	});
+}
+
+bool GameRoomSendReadyWarningNow(uint64_t roomEpoch, const std::string &text)
+{
+	void *shell = ReadyRequestShell(roomEpoch);
+	const std::string line = kLanReadyStart + text;
+	if (!shell || text.empty() || line.size() > kChatMax) return false;
+	g_lanReadySent = roomEpoch;
+	if (!SendChatNow(shell, line)) return false;
+	const int local = reinterpret_cast<IntThis_t>(addr::kGetLocalSlot)(g_dlg);
+	const char *name = ChatSlotName(g_dlg, local);
+	AddChatLine(name ? name : "?", text);
+	return true;
+}
+
+void GameRoomEndReadyWarningNow(uint64_t roomEpoch)
+{
+	if (!roomEpoch || g_lanReadySent != roomEpoch) return;
+	g_lanReadySent = 0;
+	if (void *shell = ReadyRequestShell(roomEpoch)) SendChatNow(shell, kLanReadyEnd);
+}
+
+int GameRoomLanReadyLeftMs(uint64_t roomEpoch)
+{
+	std::lock_guard<std::mutex> lock(g_chatLock);
+	return g_lanReadyNotice.LeftMs(roomEpoch, GetTickCount());
 }
 
 void GameRoomChatClear()
@@ -1696,6 +1785,8 @@ void GameRoomChatClear()
 	std::lock_guard<std::mutex> lock(g_chatLock);
 	g_chatLines.clear();
 	g_chatSent.clear();
+	g_lanReadyNotice = {};
+	g_lanReadySent = 0;
 	g_chatSerial++;
 }
 
@@ -1709,6 +1800,10 @@ std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial)
 void GameRoomInstall(bool knownExe)
 {
 	if (!knownExe) return;
+	g_trackGuestSessions = HookFunction(addr::kNetUiCallback, &HookNetUiCallback, &g_origNetUiCallback);
+	if (!g_trackGuestSessions) {
+		LogW("room", "ready requests disabled: cannot track room connections");
+	}
 	if (!HookFunction(addr::kPostChatAsSlot, &HookPostChat, &g_origPostChat)) LogW("room", "chat: local network rooms cannot show the chat");
 	const bool ok = HookFunction(addr::kMpGameOnShow, &HookOnShow, &g_origOnShow) &&
 		HookFunction(addr::kMpGameDtor, &HookDtor, &g_origDtor) &&
@@ -2452,6 +2547,24 @@ void GameRoomKick(int slot)
 		LogD("room", "kicking the player in slot %d", slot + 1);
 		RemoveHumanFromSlot(slot);
 	});
+}
+
+bool GameRoomKickUnreadyNow(uint64_t roomEpoch, uint64_t session)
+{
+	void *shell = ReadyRequestShell(roomEpoch);
+	if (!shell || !session) return false;
+	const int local = reinterpret_cast<IntThis_t>(addr::kGetLocalSlot)(g_dlg);
+	for (int slot = 0; slot < 8; ++slot) {
+		if (slot == local || GuestSession(shell, slot) != session) continue;
+		const char *name = nullptr;
+		int type = 0, color = 0, ready = 0, race = 0, team = 0, extra = 0;
+		if (!reinterpret_cast<GetSlotInfo_t>(addr::kGetSlotInfo)(g_dlg, nullptr, slot, &name, &type, &color, &ready, &race, &team, &extra) ||
+			type != 3 || ready || SlotHandshaking(slot)) return false;
+		LogI("room", "ready deadline expired: removing the unready player from slot %d", slot + 1);
+		RemoveHumanFromSlot(slot);
+		return true;
+	}
+	return false;
 }
 
 void GameRoomPlayerLeft(const std::string &name)

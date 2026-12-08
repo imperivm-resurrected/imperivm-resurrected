@@ -71,6 +71,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "game/mapfog.h"
+#include "game/povfog.h"
 #include "game/quickicons.h"
 #include "game/noteicons.h"
 #include "game/objectives.h"
@@ -265,6 +266,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallChat(knownExe);
 		ChatUiInstall();
 		InstallZoomFog(knownExe);
+		InstallPovFog(knownExe);
 		InstallQuickIcons(knownExe);
 		InstallNoteIcons(knownExe);
 		InstallObjectives(knownExe);

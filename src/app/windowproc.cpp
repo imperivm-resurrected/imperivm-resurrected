@@ -12,6 +12,7 @@
 #include "game/cheats.h"
 #include "game/controls.h"
 #include "game/loadcurtain.h"
+#include "game/playerpov_capture.h"
 #include "game/zoomview.h"
 #include "hooks/audio.h"
 #include "hooks/displaymode.h"
@@ -53,6 +54,7 @@ void RunGameQueue()
 		AutosaveQuitIfReady();
 		TweaksResolutionTick();
 		MpUiGameThreadTick();
+		GameMenuUiSyncStatisticsControls();
 		ProfileUiPublicTick();
 		MainMenuUiGameTick();
 		RejoinMenuTick();
@@ -164,8 +166,16 @@ LRESULT GameWindowHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	MpUiSetGameWindow(hwnd);
 	// A screen that waits for the player is not a loading one.
 	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp()) LoadCurtainLift("the player acts");
-	if (OverlayHandleMouse(hwnd, msg, wp, lp)) return 0;
-	if (InterfaceTakes(hwnd, msg, wp, lp)) return 0;
+	if ((msg == WM_ACTIVATEAPP && !wp) || msg == WM_KILLFOCUS || msg == WM_MOUSELEAVE || msg == WM_CANCELMODE ||
+		(msg == WM_CAPTURECHANGED && lp && reinterpret_cast<HWND>(lp) != hwnd))
+		PlayerPovHide();
+	if (OverlayHandleMouse(hwnd, msg, wp, lp) || InterfaceTakes(hwnd, msg, wp, lp)) {
+		if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) PlayerPovHide();
+		return 0;
+	}
+	if (msg >= WM_MOUSEMOVE && msg <= WM_RBUTTONDBLCLK) {
+		PlayerPovMouse(msg, static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+	}
 	LRESULT result = 0;
 	if (GameInputTakes(hwnd, msg, wp, lp, result)) return result;
 	if (DisplayMessageTakes(hwnd, msg, wp, lp)) return 0;

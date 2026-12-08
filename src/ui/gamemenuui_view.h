@@ -10,6 +10,8 @@
 #include "game/gamestats.h"
 #include "ui/uikit.h"
 
+namespace ui { struct PanelRender; }
+
 namespace gamemenuui {
 
 enum Action { kActNone, kActButton, kActYes, kActNo, kActCategory, kActView, kActMetric, kActZoomOut, kActGroup, kActPlayer, kActChartArea };
@@ -50,6 +52,7 @@ constexpr int kStatsClose = 8;
 int MenuHeight(const View &v);
 void PaintMenu(ui::Painter &p, const View &v);
 void PaintConfirm(ui::Painter &p, const View &v);
+bool BeginStatisticsWindow(ui::PanelRender &r, const View &v);
 void PaintStatistics(ui::Painter &p, const View &v);
 void FinishChartDrag(View &v, int mouseX);
 

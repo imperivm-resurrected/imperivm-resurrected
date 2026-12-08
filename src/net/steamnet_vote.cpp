@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/steamnet_internal.h"
 #include "net/steamnet_vote.h"
+#include "core/lagvote.h"
 
 #include <algorithm>
 #include <array>
@@ -128,7 +129,8 @@ SteamVoteRoom ReadRoom()
 			[id, number](const RoomMember &m) { return m.id == id && m.number == number; })) return {};
 		found |= 1u << slot;
 		sawOwner |= id == room.owner;
-		room.peers.push_back({id, number, Name(id), MemberValue(n.lobby, id, "lagobs"), MemberValue(n.lobby, id, "lagballot")});
+		room.peers.push_back({id, number, Name(id), MemberValue(n.lobby, id, "lagobs"), MemberValue(n.lobby, id, "lagballot"),
+			id == room.self ? -1 : NetStatOf(id).ping});
 	}
 	if (found != n.active || !sawOwner) return {};
 	room.election = Data(n.lobby, "lagvote");
@@ -260,7 +262,7 @@ void SteamVoteTick()
 		g_exclusions.CancelPending();
 		MatchVoteTick({});
 	}
-	else if (g_lobby == lastLobby && now - polled < 1000) return;
+	else if (g_lobby == lastLobby && now - polled < lagvote::kPingPollMs) return;
 	lastLobby = g_lobby;
 	polled = now;
 	const SteamVoteRoom room = ReadRoom();
@@ -288,6 +290,9 @@ bool SteamVoteRemove(uint64_t lobby, uint64_t match, uint64_t target)
 		!std::equal(room.peers.begin(), room.peers.end(), g_votingRoom->peers.begin(),
 			[](const SteamVotePeer &a, const SteamVotePeer &b) { return a.id == b.id && a.number == b.number; }) ||
 		std::none_of(room.peers.begin(), room.peers.end(), [target](const SteamVotePeer &p) { return p.id == target; })) return false;
+	for (const auto &p : room.peers) {
+		if (p.id != room.self && (p.pingMs < 0 || (p.pingMs > lagvote::kHighPingMs) != (p.id == target))) return false;
+	}
 	const std::string epoch = std::to_string(match);
 	const std::string old = Data(lobby, "lagout");
 	const std::string ids = old.compare(0, epoch.size() + 1, epoch + ";") == 0 ? old.substr(epoch.size()) : "";

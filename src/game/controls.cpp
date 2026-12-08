@@ -1972,3 +1972,47 @@ bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom)
 		return false;
 	}
 }
+
+namespace {
+int CurrentBarButtons(RECT *rects, int *ids)
+{
+	const uintptr_t game = *reinterpret_cast<uintptr_t *>(addr::kGame);
+	return game && g_cmdBarGame == game && g_cmdBar ? BarButtons(g_cmdBar, rects, ids, 64) : 0;
+}
+}
+
+uint16_t ControlsPovCommandAt(int x, int y)
+{
+	RECT rects[64];
+	int ids[64];
+	const int count = CurrentBarButtons(rects, ids);
+	for (int i = 0; i < count; ++i) {
+		if (ids[i] >= 0 && ids[i] < 65535 && PtInRect(&rects[i], POINT{x, y})) return static_cast<uint16_t>(ids[i] + 1);
+	}
+	return 0;
+}
+
+bool ControlsPovCommandRect(uint16_t command, int &left, int &top, int &right, int &bottom)
+{
+	if (!command) return false;
+	RECT rects[64];
+	int ids[64];
+	const int count = CurrentBarButtons(rects, ids);
+	for (int i = 0; i < count; ++i) {
+		if (ids[i] != command - 1) continue;
+		left = rects[i].left;
+		top = rects[i].top;
+		right = rects[i].right;
+		bottom = rects[i].bottom;
+		return right > left && bottom > top;
+	}
+	return false;
+}
+
+std::string ControlsPovCommandName(uint16_t command)
+{
+	if (!command) return {};
+	const size_t index = command - 1;
+	const auto it = std::lower_bound(g_orders.begin(), g_orders.end(), index, [](const Order &order, size_t i) { return order.index < i; });
+	return it != g_orders.end() && it->index == index ? it->display : std::string();
+}

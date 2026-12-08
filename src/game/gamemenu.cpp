@@ -5,7 +5,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #include "addr/state.h"
 #include "addr/ui.h"
@@ -29,6 +31,8 @@ typedef int(__fastcall *ConfirmSetup_t)(void *dlg, void *edx, const char *text, 
 ConfirmSetup_t g_origConfirmSetup = nullptr;
 void *g_confirm = nullptr;
 std::string g_confirmText;
+void *g_coveredStatistics = nullptr;
+std::vector<void *> g_hiddenStatsChildren;
 
 int __fastcall HookConfirmSetup(void *dlg, void *edx, const char *text, void *owner)
 {
@@ -40,6 +44,11 @@ int __fastcall HookConfirmSetup(void *dlg, void *edx, const char *text, void *ow
 bool HasFlags(void *window, unsigned flags)
 {
 	return reinterpret_cast<HasFlags_t>(addr::kWindowHasFlags)(window, nullptr, flags);
+}
+
+void SetVisible(void *window, bool visible)
+{
+	reinterpret_cast<ModifyFlags_t>(addr::kModifyFlags)(window, nullptr, visible ? kFlagVisible : 0, visible ? 0 : kFlagVisible, 1);
 }
 
 bool IsVisibleOfKind(char *w, uintptr_t nameAddr)
@@ -103,6 +112,39 @@ void *EndMenuVisible() { return VisibleWindowOfKind(addr::kClassNameCVXUIEndGame
 
 void *StatisticsOpen() { return *reinterpret_cast<void **>(addr::kStatisticsDlg); }
 
+StatisticsPaintArea CoveredStatistics()
+{
+	if (!g_coveredStatistics || g_coveredStatistics != StatisticsOpen()) return {};
+	// The native window stores four inclusive screen coordinates.
+	const short *bounds = reinterpret_cast<const short *>(static_cast<const char *>(g_coveredStatistics) + 0x10);
+	return {g_coveredStatistics, bounds[0], bounds[1], bounds[2] + 1, bounds[3] + 1};
+}
+
+void SetCoveredStatistics(void *dlg)
+{
+	if (!dlg && !g_coveredStatistics) return;
+	void *current = StatisticsOpen();
+	if (current != g_coveredStatistics) {
+		g_hiddenStatsChildren.clear();
+		g_coveredStatistics = nullptr;
+	}
+	if (dlg == g_coveredStatistics || (dlg && dlg != current)) return;
+	// The dialog itself is transparent and retains modal input. Its frames, labels and buttons are children.
+	for (char *child = *reinterpret_cast<char **>(static_cast<char *>(current) + 0x20); child; child = *reinterpret_cast<char **>(child + 0x18)) {
+		if (dlg) {
+			if (!HasFlags(child, kFlagVisible)) continue;
+			g_hiddenStatsChildren.push_back(child);
+			SetVisible(child, false);
+		}
+		else if (std::find(g_hiddenStatsChildren.begin(), g_hiddenStatsChildren.end(), child) != g_hiddenStatsChildren.end()) {
+			SetVisible(child, true);
+		}
+	}
+	g_coveredStatistics = dlg;
+	if (!dlg) g_hiddenStatsChildren.clear();
+	reinterpret_cast<void(__fastcall *)(void *, void *, int, int)>(addr::kInvalidateRect)(current, nullptr, 0, 1);
+}
+
 void *ConfirmOpen()
 {
 	if (!g_origConfirmSetup) return nullptr;
@@ -139,7 +181,7 @@ void NativeButtonSetVisible(void *dlg, int id, bool visible)
 {
 	void *button = FindChild(dlg, id, addr::kClassNameCUIButton);
 	if (!button) return;
-	reinterpret_cast<ModifyFlags_t>(addr::kModifyFlags)(button, nullptr, visible ? kFlagVisible : 0, visible ? 0 : kFlagVisible, 1);
+	SetVisible(button, visible);
 }
 
 bool NativeWindowVisible(void *window)

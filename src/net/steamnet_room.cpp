@@ -295,6 +295,7 @@ void UpdateRoom()
 		const uint64 owner = S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby);
 		room.owner = owner == g_steam.me;
 		room.contentSync = g_lobby == g_pendingJoin.syncLobby;
+		ReadReadyUltimatum(room, owner);
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			OnlineMember m;
@@ -591,8 +592,7 @@ void SpecSet(const char *k, const std::string &v)
 {
 	std::string &old = g_spectate.sent[k];
 	if (old == v) return;
-	old = v;
-	S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_spectate.lobby, k, v.c_str());
+	if (S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_spectate.lobby, k, v.c_str())) old = v;
 }
 
 void MainSet(const char *k, const std::string &v)
@@ -629,6 +629,11 @@ void CloseSpectators()
 		g_spectate.wanted = false;
 	}
 	if (g_spectate.lobby) {
+		if (S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_spectate.lobby) == g_steam.me) {
+			SpecSet("playing", "");
+			SpecSet("t0", "");
+			SpecSet("t0ms", "");
+		}
 		S.SteamAPI_ISteamMatchmaking_LeaveLobby(g_steam.mm, g_spectate.lobby);
 		LogI("steam", "spectator room closed");
 		{
@@ -638,7 +643,6 @@ void CloseSpectators()
 		if (OwnLobby()) {
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "sl", "");
 			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "sd", "");
-			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0", "");
 		}
 	}
 	g_spectate.sent.clear();
@@ -656,14 +660,12 @@ void MirrorSpectators()
 	if (g_spectate.wanted && !g_spectate.lobby && !g_spectate.creating && g_lobby) OpenSpectators(g_spectate.delay, g_spectate.visibility);
 	if (!g_spectate.lobby) return;
 	if (!OwnLobby()) return;
-	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "scen", "pw", "vis", "irver", "irlvl", "irbuild", "mods", "slots", "plist", "pids", "opts", "rules", "save", "playing", "modsv", "nopt", "drop"};
+	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "scen", "pw", "vis", "irver", "irlvl", "irbuild", "mods", "slots", "plist", "pids", "opts", "rules", "save", "t0", "t0ms", "playing", "modsv", "nopt", "drop"};
 	for (const char *k : kCopy) SpecSet(k, Data(g_lobby, k));
 	SpecSet("main", std::to_string(g_lobby));
 	SpecSet("delay", std::to_string(g_spectate.delay));
-	SpecSet("t0", g_startedAt ? std::to_string(g_startedAt) : "");
 	MainSet("sl", std::to_string(g_spectate.lobby));
 	MainSet("sd", std::to_string(g_spectate.delay));
-	MainSet("t0", g_startedAt ? std::to_string(g_startedAt) : "");
 	static DWORD lastBeat = 0;
 	if (GetTickCount() - lastBeat > 30000) {
 		lastBeat = GetTickCount();
@@ -684,8 +686,11 @@ void FoldSpectator(OnlineLobby &row, const OnlineLobby &s)
 	row.specLobby = s.id;
 	row.spectators = s.spectators;
 	row.specDelay = s.specDelay;
-	if (s.started) row.started = s.started;
-	if (s.started || Data(s.id, "playing") == "1") row.playing = true;
+	// The main room can already be waiting for another game while its spectator mirror is still catching up.
+	if (row.playing && s.playing && !row.started && !row.startedMs) {
+		row.started = s.started;
+		row.startedMs = s.startedMs;
+	}
 }
 
 void MergeSpectateLobbies(std::vector<OnlineLobby> &list)
@@ -711,7 +716,6 @@ void MergeSpectateLobbies(std::vector<OnlineLobby> &list)
 		s.spectate = false;
 		s.specOnly = true;
 		s.specLobby = s.id;
-		s.playing = Data(s.id, "playing") == "1" || s.started != 0;
 		rest.push_back(s);
 	}
 	list = std::move(rest);

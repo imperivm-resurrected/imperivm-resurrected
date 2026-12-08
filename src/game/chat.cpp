@@ -805,9 +805,11 @@ bool SameWindow(const char *a, const char *b)
 	}
 }
 
+}
+
 // The game's own answer to "which window is here" (CWindow::FindDeepestWindowAt 00632130, slot 15, from the root): the top bar,
 // the command bar and every dialog sit over the map view, so a point on them does not reach it.
-bool MapViewAt(int x, int y)
+bool GameMapWindowAt(int x, int y)
 {
 	__try {
 		char *root = *reinterpret_cast<char **>(addr::kUIRoot);
@@ -820,7 +822,6 @@ bool MapViewAt(int x, int y)
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return false;
 	}
-}
 }
 
 bool ChatPointOnMap(int x, int y, int *area, const char *&why)
@@ -842,13 +843,13 @@ bool ChatPointOnMap(int x, int y, int *area, const char *&why)
 	area[1] = m.viewTop;
 	area[2] = m.viewRight;
 	area[3] = m.haveBar ? std::min(m.viewBottom, m.barTop) : m.viewBottom;
-	if (x < area[0] || x >= area[2] || y < area[1] || y >= area[3] || !MapViewAt(x, y)) {
+	if (x < area[0] || x >= area[2] || y < area[1] || y >= area[3] || !GameMapWindowAt(x, y)) {
 		why = "over the game's interface";
 		return false;
 	}
 	// The top bar covers the top of the map view: the map starts where the game finds the view again.
 	for (int top = area[1]; top < y; top += 4) {
-		if (MapViewAt(x, top)) {
+		if (GameMapWindowAt(x, top)) {
 			area[1] = top;
 			break;
 		}

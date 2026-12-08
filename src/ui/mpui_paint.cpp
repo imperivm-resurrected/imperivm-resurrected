@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
-#include <ctime>
-
 #include "ui/colorwheel.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/teamcolors.h"
+#include "core/tournament.h"
 #include "core/config.h"
 #include "core/names.h"
 #include "mods/modoptions.h"
@@ -103,6 +102,12 @@ LobbyLayout LobbyLayoutFor(int w, int h)
 	l.detailW = std::max(420, std::min(560, inner * 3 / 10));
 	l.tableW = inner - l.detailW - kCardGap;
 	return l;
+}
+
+std::string PlayingTimeLabel(const OnlineLobby &g)
+{
+	const long long elapsed = NetLobbyElapsedMs(g);
+	return elapsed < 0 ? Tr("In game") : TrFmt("%s of play", {TourneyClock(elapsed / 1000 * 1000)});
 }
 }
 
@@ -213,8 +218,10 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	// Who hosts it and how full it is, under its name.
 	p.Font(3);
 	p.raw = true;
-	p.Text(x, y, w, 22, TrFmt("Hosted by %s", {g.host}) + "  \xC2\xB7  " + (g.playing ? Tr("In game") : TrFmt("%s of %s players", {std::to_string(g.players), std::to_string(g.maxPlayers)})),
-		pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const std::string host = TrFmt("Hosted by %s", {g.host});
+	const std::string details = g.playing ? PlayingTimeLabel(g) + "  \xC2\xB7  " + host :
+		host + "  \xC2\xB7  " + TrFmt("%s of %s players", {std::to_string(g.players), std::to_string(g.maxPlayers)});
+	p.Text(x, y, w, 22, details, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.raw = false;
 	y += 26;
 
@@ -492,12 +499,11 @@ void PaintPassPrompt(Painter &p, const State &st)
 
 // The line under a room's name: the saved game it continues or the game being played, a Steam friend in it (`friends` sorted), its
 // password, and its spectators.
-std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &friends, long long nowMs)
+std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &friends)
 {
 	std::vector<std::string> parts;
 	if (g.playing) {
-		const long long minutes = g.startedMs > 0 ? (nowMs - g.startedMs) / 60000 : -1;
-		parts.push_back(minutes >= 0 && minutes < 24 * 60 ? TrFmt("Playing for %s min", {std::to_string(minutes)}) : Tr("In game"));
+		parts.push_back(PlayingTimeLabel(g));
 		if (g.spectators > 0) parts.push_back(TrFmt("%s watching", {std::to_string(g.spectators)}));
 	}
 	else if (!g.saveName.empty()) parts.push_back(TrFmt("Continues the saved game \"%s\"", {g.saveName}));
@@ -675,7 +681,6 @@ void PaintList(Painter &p, const State &st)
 	// Whose rooms have a Steam friend in them.
 	std::vector<uint64_t> friends = SteamFriendIds();
 	std::sort(friends.begin(), friends.end());
-	const long long nowMs = static_cast<long long>(std::time(nullptr)) * 1000;
 	int cursor = rowsTop;
 	{
 		PaneSpec spec;
@@ -730,7 +735,7 @@ void PaintList(Painter &p, const State &st)
 			p.Text(cx[0] + 2 + lockW, nameY, cx[1] - cx[0] - 12 - lockW, nameH, g.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.Font(3);
 			p.raw = true;
-			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends, nowMs), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.raw = false;
 			p.Font(0);
 			const PatronInfo hostPatron = PatronOf(g.owner);

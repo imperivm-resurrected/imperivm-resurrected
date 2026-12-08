@@ -24,6 +24,7 @@
 #include "game/diplomacyrules.h"
 #include "game/gamelayout.h"
 #include "game/mapfog.h"
+#include "game/povfog.h"
 #include "game/quickicons.h"
 #include "game/respawnsites.h"
 #include "game/zoomview.h"
@@ -207,16 +208,22 @@ bool ObjectPosition(char *object, int &x, int &y)
 	return true;
 }
 
+bool ProjectedToPicture(int x, int y, int w, int h, int &screenX, int &screenY)
+{
+	int pixel[2] = {};
+	return ZoomProjectedToPixel(x, y, pixel) &&
+		RespawnProjectAxis(pixel[0], 0, w - 1, g_geo.left, g_geo.right, screenX) &&
+		RespawnProjectAxis(pixel[1], 0, h - 1, g_geo.top, g_geo.bottom, screenY);
+}
+
 // A world point on the picture of the big map, as the respawn timers are placed.
 bool WorldToPicture(void *map, int wx, int wy, int w, int h, float &x, float &y)
 {
 	unsigned position[] = {static_cast<unsigned>(wx), static_cast<unsigned>(wy)};
 	const unsigned height = reinterpret_cast<Height_t>(addr::kGetHeightAt)(map, nullptr, position);
 	const int projectedY = ((wy * 0xb5) >> 8) - static_cast<int>(height);
-	int pixel[2] = {};
-	if (!ZoomProjectedToPixel(wx, projectedY, pixel)) return false;
 	int px = 0, py = 0;
-	if (!RespawnProjectAxis(pixel[0], 0, w - 1, g_geo.left, g_geo.right, px) || !RespawnProjectAxis(pixel[1], 0, h - 1, g_geo.top, g_geo.bottom, py)) return false;
+	if (!ProjectedToPicture(wx, projectedY, w, h, px, py)) return false;
 	x = static_cast<float>(px);
 	y = static_cast<float>(py);
 	return true;
@@ -379,7 +386,9 @@ void DrawRespawnTimers()
 
 void __fastcall HookZoomDraw(void *self, void *edx, void *surface, int unused)
 {
-	g_origDraw(self, edx, surface, unused);
+	// OnDraw is a method of the window base, at +0x9c in CVXZoomMap.
+	ZoomFogBeforeDraw(static_cast<char *>(self) - 0x9c);
+	WithPovFog([&] { g_origDraw(self, edx, surface, unused); });
 	if (g_failed) return;
 	__try {
 		// The chat's map ping reads the geometry too, so it is kept with the extras turned off.
@@ -387,7 +396,7 @@ void __fastcall HookZoomDraw(void *self, void *edx, void *surface, int unused)
 		MeasureScale();
 		DrawRespawnTimers();
 		__try {
-			CollectRoutes();
+			WithPovFog([] { CollectRoutes(); });
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER) {
 			g_routes.clear();
@@ -578,8 +587,6 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 }
 
-bool ZoomViewOpen() { return !g_failed && ZoomOpen(); }
-
 std::vector<ZoomMapTimer> ZoomViewTimers()
 {
 	if (g_failed || !ZoomOpen()) return {};
@@ -645,6 +652,9 @@ bool ZoomShownNow()
 		return false;
 	}
 }
+
+bool ZoomViewOpen() { return !g_failed && g_geo.valid && (ZoomOpen() || ZoomShownNow()); }
+bool ZoomViewAcceptsMouse() { return ZoomViewOpen() && !OtherUiOpen(); }
 
 std::vector<ZoomRoute> ZoomViewRoutes()
 {
@@ -908,7 +918,7 @@ void ZoomViewSetClickHook(ZoomClickFn fn) { g_clickHook = fn; }
 
 bool ZoomViewScreenPoint(int x, int y, int *point)
 {
-	if (g_failed || !ZoomOpen() || !InsideBitmap(x, y)) return false;
+	if (!ZoomViewOpen() || !InsideBitmap(x, y)) return false;
 	int rect[4];
 	__try {
 		if (!ProjectedRect(x, y, x, y, rect)) return false;
@@ -923,29 +933,9 @@ bool ZoomViewScreenPoint(int x, int y, int *point)
 
 bool ZoomViewPointOnScreen(int px, int py, int *x, int *y)
 {
-	if (g_failed || !ZoomOpen()) return false;
+	if (!ZoomViewOpen()) return false;
 	int width = 0, height = 0;
-	if (!ZoomBitmapSize(&width, &height) || width < 2 || height < 2) return false;
-	// The picture is the map seen from above: the world goes straight across it, so two corners give the scale.
-	int a[2] = {}, b[2] = {};
-	if (!ZoomPixelToWorld(0, 0, a) || !ZoomPixelToWorld(width - 1, height - 1, b) || b[0] == a[0] || b[1] == a[1]) return false;
-	// The point's y is the world's, shortened by the view (181/256) and raised by the ground's height there; one guess of the height
-	// is close enough for a label.
-	int worldY = py * 256 / 0xb5;
-	void *map = *reinterpret_cast<void **>(addr::kMap);
-	if (map && px >= 0 && worldY >= 0) {
-		__try {
-			unsigned position[2] = {static_cast<unsigned>(px), static_cast<unsigned>(worldY)};
-			const unsigned ground = reinterpret_cast<Height_t>(addr::kGetHeightAt)(map, nullptr, position);
-			worldY = (py + static_cast<int>(ground)) * 256 / 0xb5;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER) {
-		}
-	}
-	const int spanX = g_geo.right - g_geo.left, spanY = g_geo.bottom - g_geo.top;
-	*x = g_geo.left + (px - a[0]) * spanX / (b[0] - a[0]);
-	*y = g_geo.top + (worldY - a[1]) * spanY / (b[1] - a[1]);
-	return *x >= g_geo.left && *x <= g_geo.right && *y >= g_geo.top && *y <= g_geo.bottom;
+	return ZoomBitmapSize(&width, &height) && ProjectedToPicture(px, py, width, height, *x, *y);
 }
 
 void ZoomViewGameTick()

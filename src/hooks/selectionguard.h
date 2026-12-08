@@ -6,3 +6,5 @@ void InstallSelectionGuard(bool knownExe);
 // Called as the game sets up the selection bars for a player (a world was just created): empties the effective selection
 // when it still holds objects of a world that is gone.
 void DropStaleEffectiveSelection(void *manager);
+// The live map object in this slot. The engine retains stale pointers when it recycles a handle.
+char *SelectionMapObject(unsigned short handle);
