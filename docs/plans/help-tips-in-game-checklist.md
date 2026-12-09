@@ -42,8 +42,11 @@ Language Spanish (or Italian) in Options, restart, no package active.
 
 ## 2. No mod, English (HD)
 
-- The **Help** row is there (it is the full help now) but English has no `help.xml` either: the screen shows an empty state (*The game's help could not be read.*), with no **Tips** row, and does not crash. Close works.
-- Log: `tips: the game has no tips.xml for this language`.
+- The **Help** row is there. HD's English has no `help.xml`, so the engine's own English help is the base: the same groups as the Spanish one (Basics, Lists...) and 225 topics, no **Tips** row (English has no tips either). No crash. Close works.
+- The home page starts with the line *This English help is an unreviewed translation of the game's Spanish help.* It is in English only: switch to Spanish or Italian and the line is not there.
+- Log: `help: the game has no help.xml for this language`, then `tips: the game has no tips.xml for this language`.
+- Take `imperivm-resurrected\help\english.xml` away and open it again: the empty state of before (*The game's help could not be read.*) and the log says `help: imperivm-resurrected\help\english.xml is missing; English has no base help`. No crash.
+- French (or another language the game has no help for): no base, no note: only the packages' groups, or the empty state with no packages.
 
 ## 3. With Caesar Mod (or Greek Civilization, which ships the same English file)
 
@@ -95,7 +98,7 @@ Spanish or Italian with the game's own help, then English (no game help). Use tw
 - Search a word that only one package has: its page is found, and opens. A word the game and a package both have: both hits.
 - F1 in a match shows the same groups, and the unit pages of the game keep their numbers. The page of keys is still the player's keys.
 - Disable one package in *Additional content* without restarting: the screen drops its group the next time it opens.
-- English: no game help, so the contents page has only the packages' groups (and **Tips** first, if there are tips).
+- English: the engine's own help is the base (see 2), then the packages' groups. A package that ships the same English file as the engine's (Greek Civilization 4.2, AsvrMod VII) has only its **About**; Caesar's and the Community Mod's own copies differ, so they keep their pages.
 - Pictures of the packages show (BMP, 52x60 or 20x20 for `*ico.bmp`).
 
 ### A mod's help in a language that is not the active one
@@ -112,6 +115,27 @@ Spanish or Italian with the game's own help, then English (no game help). Use tw
 
 - Empty, `not xml <<<`, no topic, over 4 MB: no group for it, the game's help and the other packages' are as before, and one `W` line: `help: help.xml of <package> has no topic that could be read; skipped` or `... is N bytes, over the limit of 4194304; skipped`. No crash.
 - With English and only a broken one: the empty state, as before.
+
+## 5c. About page of every package, and a file shown once
+
+Use the profile of the 13 big mods (or any five: one with a `help.xml`, one without, one with no `description`).
+
+### An About page for each package, in each language
+
+- Main menu > Help: one group per active package, in the order of the profile, titled with its `name`. A package with no `help.xml` (CGWAR, Greek 1.8, Imperivm Legacy, MCI, Mediterranevm...) is there too, with one row: **About**.
+- Open **About** in English, Spanish and Italian (change the language in Options and restart): the labels follow (*Version*, *Authors* / *Autores* / *Autori*, *License* / *Licencia* / *Licenza*, *Civilizations* / *Civilizaciones* / *Civiltà*) and the description is the one the Content screen shows for that language. A description that exists only in Spanish shows in Spanish in the other languages (the Content screen does the same).
+- The civilizations line has the right number and the names of the package's civilizations (a package without civilizations has no such line). A package with themes or `requires` shows them.
+- The Website line opens the browser when clicked. A `mod.json` whose `sources.url` is not `http(s)://...` shows the text and does not click.
+- A package with **no description** (and maybe no version): the page still opens and shows what it has; with only a name it says *This package gives no more details about itself.*
+- Search for a word of a package's description or for its author: the About page is found, and opens, under the package's group.
+- A package with a `help.xml` of the language: **About** is the first row of its group and the file's pages follow in the same group (not a second group).
+- A `mod.json` with strange text (a very long description, control characters, `<b>` or `&amp;`, an author list of hundreds): the page opens, the text is plain and cut, nothing crashes.
+
+### Two packages with the same help file
+
+- Take two packages that ship the same `help.xml` (Greek Civilization Mod 4.2 and AsvrMod VII ship the same English one; or copy one file to a second package under another name). Only the first has its pages; the second keeps its **About**.
+- English with no mods but one of them: that package's file is the engine's own, so it is shown once too (as the base). Log: `help: <package>'s help.xml is the same as the engine's; shown once`, and for two packages `... is the same as <the first>'s; shown once`.
+- Change one letter of the second copy: it is a different file and its pages are back in a group of its own.
 
 ## 6. With a theme (#97)
 

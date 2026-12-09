@@ -484,11 +484,129 @@ void Packs()
 	CHECK_EQ(static_cast<int>(BuildHelpIndex(topics).groups.size()), 2);
 }
 
+std::vector<HelpEntry> About(const std::string &version)
+{
+	HelpEntry heading, v;
+	heading.text = "About";
+	heading.large = heading.hcenter = true;
+	v.text = "Version: " + version;
+	return {heading, v};
+}
+
+// The engine's help as the base, an About page for each package, and a file shown once.
+void PackAbout()
+{
+	std::vector<std::string> notes;
+	// The engine's help is the base where the game has none: its groups come first, and its note is the first line of the home page.
+	HelpBase engine;
+	engine.text = kSample;
+	engine.source = "the engine";
+	engine.note = "Unreviewed translation.";
+	const HelpDoc base = HelpLoad(engine, {}, notes);
+	CHECK(notes.empty());
+	CHECK_EQ(base.topics[0].entries[0].text, std::string("Unreviewed translation."));
+	CHECK_EQ(static_cast<int>(base.topics[0].entries.size()), static_cast<int>(ParseHelpXml(kSample).topics[0].entries.size()) + 1);
+	const HelpIndex bx = BuildHelpIndex(base);
+	// The note is a line, not a row: the groups are the sample's two.
+	CHECK_EQ(static_cast<int>(bx.groups.size()), 2);
+	CHECK_EQ(bx.groups[0].label, std::string("Basics"));
+	CHECK_EQ(bx.gameGroups, -1);
+	CHECK_EQ(static_cast<int>(HelpSearch(base, bx, "unreviewed").size()), 1);
+	// No note, no line (the game's own help).
+	const HelpDoc game = HelpLoad(kSample, {}, notes);
+	CHECK_EQ(static_cast<int>(game.topics[0].entries.size()), static_cast<int>(base.topics[0].entries.size()) - 1);
+
+	// A package whose file is the engine's own: shown once, and the log names it. Its About page stays.
+	notes.clear();
+	const HelpDoc same = HelpLoad(engine, {{"Asvr", kSample, About("7")}, {"Plain", kSample}}, notes);
+	CHECK_EQ(static_cast<int>(notes.size()), 2);
+	CHECK_EQ(notes[0], std::string("help: Asvr's help.xml is the same as the engine's; shown once"));
+	CHECK_EQ(notes[1], std::string("help: Plain's help.xml is the same as the engine's; shown once"));
+	const HelpIndex sx = BuildHelpIndex(same);
+	CHECK_EQ(static_cast<int>(sx.groups.size()), 3);
+	CHECK_EQ(sx.groups[2].label, std::string("Asvr"));
+	CHECK_EQ(static_cast<int>(sx.groups[2].items.size()), 1);
+	CHECK_EQ(sx.groups[2].items[0].label, std::string("About"));
+
+	// The same file as the game's, and as an earlier package's; the one that differs by a byte stays.
+	notes.clear();
+	const std::string caesar = Pack("Caesar");
+	const HelpDoc once = HelpLoad(kSample, {{"Greek", caesar}, {"Copy", caesar}, {"Same as game", kSample}, {"Near", caesar + " "}}, notes);
+	// Greek and Near share the paths of the sample's fog page (a note each); Copy and Same as game are not read again.
+	CHECK_EQ(static_cast<int>(notes.size()), 4);
+	CHECK_EQ(notes[1], std::string("help: Copy's help.xml is the same as Greek's; shown once"));
+	CHECK_EQ(notes[2], std::string("help: Same as game's help.xml is the same as the game's; shown once"));
+	const HelpIndex ox = BuildHelpIndex(once);
+	CHECK_EQ(static_cast<int>(ox.groups.size()), 2 + 2);
+	CHECK_EQ(ox.groups[2].label, std::string("Greek"));
+	CHECK_EQ(ox.groups[3].label, std::string("Near"));
+
+	// About and help.xml are one group: About first, then the file's rows, and the page of the package is the group's title.
+	notes.clear();
+	const HelpDoc both = HelpLoad(kSample, {{"Caesar", caesar, About("1.2")}}, notes);
+	const HelpIndex bothx = BuildHelpIndex(both);
+	CHECK_EQ(static_cast<int>(bothx.groups.size()), 3);
+	CHECK_EQ(bothx.groups[2].label, std::string("Caesar"));
+	CHECK_EQ(static_cast<int>(bothx.groups[2].items.size()), 3);
+	CHECK_EQ(bothx.groups[2].items[0].label, std::string("About"));
+	CHECK_EQ(bothx.groups[2].items[1].label, std::string("Caesar fog"));
+	const int about = bothx.groups[2].items[0].topic, fog = bothx.groups[2].items[1].topic;
+	CHECK_EQ(both.topics[about].parent, both.topics[fog].parent);
+	CHECK_EQ(bothx.titles[both.topics[about].parent], std::string("Caesar"));
+	CHECK_EQ(bothx.titles[about], std::string("About"));
+	const std::vector<HelpCrumb> trail = HelpCrumbs(both, bothx, {about, -1, ""});
+	CHECK_EQ(static_cast<int>(trail.size()), 3);
+	CHECK_EQ(trail[1].label, std::string("Caesar"));
+	// The search finds the About text, in the page of the package.
+	const std::vector<HelpHit> found = HelpSearch(both, bothx, "version 1.2");
+	CHECK_EQ(static_cast<int>(found.size()), 1);
+	CHECK_EQ(found[0].topic, about);
+	// The game's links and the game's group are as before.
+	CHECK_EQ(bothx.gameGroups, 2);
+	CHECK_EQ(HelpResolve(both, -1, "/contents/fog"), Find(both, "fog"));
+
+	// No help.xml: the group is the About page alone, and the package's page leads to it.
+	notes.clear();
+	const HelpDoc only = HelpLoad(kSample, {{"Legacy", "", About("3")}, {"Nothing", ""}}, notes);
+	// A package with neither About nor a readable file has no group, and says so once.
+	CHECK_EQ(static_cast<int>(notes.size()), 1);
+	CHECK(notes[0].find("Nothing") != std::string::npos);
+	const HelpIndex lx = BuildHelpIndex(only);
+	CHECK_EQ(static_cast<int>(lx.groups.size()), 3);
+	CHECK_EQ(lx.groups[2].label, std::string("Legacy"));
+	CHECK_EQ(static_cast<int>(lx.groups[2].items.size()), 1);
+	CHECK_EQ(lx.groups[2].items[0].label, std::string("About"));
+	CHECK_EQ(lx.titles[only.topics[lx.groups[2].items[0].topic].parent], std::string("Legacy"));
+	// Without help in the game or the engine (French), the packages are all there is.
+	const HelpDoc fr = HelpLoad("", {{"One", "", About("1")}, {"Two", Pack("Two"), About("2")}}, notes);
+	const HelpIndex fx = BuildHelpIndex(fr);
+	CHECK_EQ(static_cast<int>(fx.groups.size()), 2);
+	CHECK_EQ(static_cast<int>(fx.groups[1].items.size()), 3);
+
+	// A package with an intro and no links keeps its row for the page, after About.
+	notes.clear();
+	const HelpDoc intro = HelpLoad(kSample, {{"Solo", "<help><topic id=\"x\"><entry>Only text.</entry></topic></help>", About("4")}}, notes);
+	const HelpIndex ix = BuildHelpIndex(intro);
+	CHECK_EQ(static_cast<int>(ix.groups.back().items.size()), 2);
+	CHECK_EQ(ix.groups.back().items[0].label, std::string("About"));
+	CHECK_EQ(ix.groups.back().items[1].label, std::string("Solo"));
+	// A file that cannot be read does not take the About page with it.
+	notes.clear();
+	const HelpDoc broken = HelpLoad(kSample, {{"Broken", "not xml <<<", About("5")}}, notes);
+	CHECK_EQ(static_cast<int>(notes.size()), 1);
+	CHECK_EQ(static_cast<int>(BuildHelpIndex(broken).groups.back().items.size()), 1);
+	// Packages with the same name do not mix their About pages.
+	notes.clear();
+	const HelpDoc twins = HelpLoad(kSample, {{"Twin", "", About("1")}, {"Twin", "", About("2")}}, notes);
+	CHECK_EQ(static_cast<int>(BuildHelpIndex(twins).groups.size()), 4);
+	CHECK_EQ(static_cast<int>(HelpSearch(twins, BuildHelpIndex(twins), "version 2").size()), 1);
+}
+
 // 20 packages of a few hundred topics each: building the document and the index stays well under what the player would notice.
 void PacksBuildTime()
 {
 	std::vector<HelpText> packs;
-	for (int i = 0; i < 20; i++) packs.push_back({"Mod " + std::to_string(i), Pack("Mod" + std::to_string(i), 400)});
+	for (int i = 0; i < 20; i++) packs.push_back({"Mod " + std::to_string(i), Pack("Mod" + std::to_string(i), 400), About(std::to_string(i))});
 	std::vector<std::string> notes;
 	const ULONGLONG t0 = GetTickCount64();
 	const HelpDoc doc = HelpLoad(kSample, packs, notes);
@@ -513,6 +631,7 @@ int main()
 	Keys();
 	TipsPage();
 	Packs();
+	PackAbout();
 	PacksBuildTime();
 	return test::Summary("helpdoc");
 }
