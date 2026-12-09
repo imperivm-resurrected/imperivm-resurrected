@@ -348,7 +348,8 @@ void PublishVolumeFiles(const ModProfile &p)
 			for (const std::string &path : loose) {
 				if (RootRefuses(skip, path)) continue;
 				// Keyed by the real path, so gameres/icons/x.bmp and ui/icons/x.bmp of two packs compete in the packs' order.
-				if (VolumeCovers(path)) files->emplace(VolumeRealPath(path), "mods/" + m.folder + "/" + sub + path);
+				if (IsServedByVolume(path)) files->emplace(VolumeRealPath(path), "mods/" + m.folder + "/" + sub + path);
+				else if (VolumeCovers(path) && IsMenuShellFile(path)) LogI("content", "main menu: a content pack's mods/%s/%s%s is not used, the game's is", m.folder.c_str(), sub.c_str(), path.c_str());
 			}
 		};
 		if (const ModLayer *layer = ModsActiveLayer(p, m)) add(layer->loosePaths, layer->path + "/", std::unordered_set<std::string>());

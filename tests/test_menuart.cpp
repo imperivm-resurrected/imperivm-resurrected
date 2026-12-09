@@ -236,11 +236,34 @@ static void MenuShell()
 	CHECK(!IsMenuShellFile("mainmenu.ini"));
 	CHECK(!IsMenuShellFile("maps/menu/mainmenu.bmp"));
 	CHECK(!IsMenuShellFile(""));
+	// The game's own mainmenu.ini misspells the pictures it names.
+	CHECK(IsMenuShellFile("currentlang/menubackgroind.bmp"));
+	CHECK(IsMenuShellFile("CurrentLang/Loge.bmp"));
+}
+
+// What a pack's loose files give through a volume (the lookup that opens "mods/<pack>/..." itself): Asvr's whole INIs and pictures, and the shared buttons.
+static void VolumeServing()
+{
+	CHECK(!IsServedByVolume("data/interface/menu/mainmenu.ini"));
+	CHECK(!IsServedByVolume("data/interface/menu/menuback.ini"));
+	CHECK(!IsServedByVolume("ui/menu/menubackground.bmp"));
+	CHECK(!IsServedByVolume("ui/menu/logo.bmp"));
+	CHECK(!IsServedByVolume("menuini/mainmenu.ini"));
+	CHECK(!IsServedByVolume("menures/logo.bmp"));
+	CHECK(IsServedByVolume("ui/menu/button.bmp"));
+	CHECK(IsServedByVolume("ui/menu/frame.bmp"));
+	CHECK(IsServedByVolume("menures/tapal.bmp"));
+	CHECK(IsServedByVolume("data/interface/menu/mpmenu.ini"));
+	CHECK(IsServedByVolume("data/interface/menu/template.ini"));
+	CHECK(IsServedByVolume("ui/icons/x.bmp"));
+	// Not in a volume at all: the loose layers serve it (CurrentLang\GENERALS.bmp is only asked by the INI that is no longer read).
+	CHECK(!IsServedByVolume("currentlang/generals.bmp"));
 }
 
 int main()
 {
 	MenuShell();
+	VolumeServing();
 	Shrink();
 	Cover();
 	Enlarge();

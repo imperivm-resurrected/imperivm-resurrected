@@ -989,8 +989,9 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 		const std::string alt = LangLooseFile(rel);
 		if (!alt.empty() && (f = g_origOpen(alt.c_str(), mode, err)) != nullptr) opened = alt;
 	}
-	if (!f && reading) {
-		// gameres/icons/x.bmp of a mod: the game's own file would win, because the loose layers only see the volume's real path (ui/icons/x.bmp)
+	if (!f && reading && !menuShell) {
+		// gameres/icons/x.bmp of a mod: the game's own file would win, because the loose layers only see the volume's real path (ui/icons/x.bmp).
+		// Not for the main menu screen: this opens the pack's file by its own path, which the game folder serves even though RoOpen refused the layers.
 		if (const std::string *volume = ModsVolumeFile(rel)) {
 			if ((f = g_origOpen(volume->c_str(), mode, err)) != nullptr) opened = *volume;
 		}
