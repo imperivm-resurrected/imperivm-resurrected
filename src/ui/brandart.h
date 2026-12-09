@@ -20,5 +20,7 @@ std::wstring ModArtFile(const wchar_t *folder, const wchar_t *name);
 std::wstring BrandFile(const wchar_t *name);
 // Decodes a PNG or JPEG with WIC: false when it is missing, unreadable or larger than 4096 pixels on a side.
 bool LoadPicture(const std::wstring &file, Picture &out);
+// The same for a theme's scrolling strip, with the limits of core/scroll.h: 16384 pixels on the long side, 4096 on the short one, 16 Mpixels (64 MB decoded).
+bool LoadStrip(const std::wstring &file, Picture &out);
 
 }

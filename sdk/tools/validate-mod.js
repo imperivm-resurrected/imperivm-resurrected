@@ -451,7 +451,7 @@ if (!layerOf) {
 		}
 		const inside = walk(dir);
 		themeFiles += inside.length;
-		let spec = null, looks = 0;
+		let spec = null, looks = 0, hasStrip = false;
 		const sized = {};
 		for (const rel of inside) {
 			const f = t.path + '/' + rel, kind = themesLib.classifyThemeFile(rel), full = path.join(dir, rel), bytes = fs.statSync(full).size;
@@ -466,20 +466,28 @@ if (!layerOf) {
 				for (const m of spec.errors) error(f, 0, m);
 				for (const m of spec.warnings) warn(f, 0, m);
 			}
-			else if (['logo', 'isotype', 'backdrop'].includes(kind)) {
+			else if (['logo', 'isotype', 'backdrop', 'scroll'].includes(kind)) {
 				looks++;
 				if (bytes > themesLib.IMAGE_MAX_BYTES) { error(f, 0, `${bytes >> 20} MB: the game does not open a picture over ${themesLib.IMAGE_MAX_BYTES >> 20} MB`); continue; }
 				const size = themesLib.imageSize(fs.readFileSync(full));
 				if (!size) { error(f, 0, 'not a PNG or JPEG: the game cannot read it'); continue; }
 				if (size.type === 'jpeg' && /\.png$/i.test(rel) || size.type === 'png' && /\.jpg$/i.test(rel)) warn(f, 0, `the file is a ${size.type.toUpperCase()}: it opens, but the extension says the other`);
-				if (size.w > themesLib.IMAGE_MAX_PIXELS || size.h > themesLib.IMAGE_MAX_PIXELS) error(f, 0, `${size.w}x${size.h}: the game does not open a picture over ${themesLib.IMAGE_MAX_PIXELS} pixels on a side`);
+				if (kind === 'scroll') {
+					if (!themesLib.scrollFits(size.w, size.h)) error(f, 0, `${size.w}x${size.h}: the scrolling strip is read up to ${themesLib.SCROLL_MAX_LONG} pixels on the long side, ${themesLib.SCROLL_MAX_SHORT} on the short one and ${themesLib.SCROLL_MAX_PIXELS >> 20} Mpixels (64 MB decoded)`);
+					else if (size.w < size.h) warn(f, 0, `${size.w}x${size.h}: the strip scrolls sideways and is scaled to the window's height, so it is meant to be wider than it is tall`);
+				}
+				else if (size.w > themesLib.IMAGE_MAX_PIXELS || size.h > themesLib.IMAGE_MAX_PIXELS) error(f, 0, `${size.w}x${size.h}: the game does not open a picture over ${themesLib.IMAGE_MAX_PIXELS} pixels on a side`);
 				sized[kind] = size;
+				if (kind === 'scroll') hasStrip = true;
 			}
 			else if (kind === 'font') {
 				if (bytes > themesLib.IMAGE_MAX_BYTES) error(f, 0, `${bytes >> 20} MB: the game does not load a font over ${themesLib.IMAGE_MAX_BYTES >> 20} MB`);
 			}
 		}
 		if (inside.filter(r => /^backdrop\.(jpg|png)$/i.test(r)).length > 1) warn(t.path, 0, 'both backdrop.jpg and backdrop.png: the game uses backdrop.jpg');
+		if (inside.filter(r => /^scroll\.(jpg|png)$/i.test(r)).length > 1) warn(t.path, 0, 'both scroll.jpg and scroll.png: the game uses scroll.jpg');
+		if (spec && spec.scroll && !hasStrip) warn(t.path + '/theme.json', 0, '"scroll" is set but the folder has no scroll.jpg or scroll.png: the backdrop shows still');
+		if (hasStrip && !(spec && spec.scroll)) warn(t.path, 0, 'scroll.jpg/png is not used: theme.json has no "scroll" key (add {"scroll": {"speed": 30}})');
 		if (!looks) warn(t.path, 0, 'the folder has no theme.json, logo.png, isotype.png or backdrop: the theme looks like the default');
 		if (spec) {
 			// Every font the theme names: its file is inside the folder, is a font, and has the family the theme asks Windows for.

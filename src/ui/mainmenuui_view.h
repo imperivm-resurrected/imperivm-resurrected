@@ -60,5 +60,8 @@ struct View {
 // The isotype and the logotype from imperivm-resurrected\brand, read once: false when either is missing or unreadable.
 bool LoadBrandArt();
 void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<ui::Hit> &hits);
+// Whether the theme's scrolling backdrop moves now (core/scroll.h Advances): it has a strip that moves and read, `menuOnTop` (no other screen covers the
+// menu) and the game's window is not minimised. The render thread.
+bool ScrollMoves(bool menuOnTop);
 
 }
