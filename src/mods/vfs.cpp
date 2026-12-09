@@ -757,6 +757,19 @@ void *OpenPatched(void *original, const std::string &rel, const char *path, unsi
 	return g_origOpen(path, mode, err);
 }
 
+// A sprite descriptor (.mmp) of a pack whose graphics tail shares rle.mmp with others (mods/mods.h ModsRleMoved): the game gets a copy with the offsets moved into the window of
+// that tail. The file the engine opened says which pack's it is; anything that is not one of them is given back as it was.
+void *OpenRleMoved(void *original, const std::string &rel, const char *path, unsigned mode, void *err)
+{
+	const std::vector<char> raw = ReadAllAndClose(original);
+	const std::string moved = ModsRleMoved(rel, std::string(raw.begin(), raw.end()));
+	if (!moved.empty()) {
+		if (void *m = g_origOpen(moved.c_str(), mode, err)) return m;
+		LogW("content", "graphics: could not open the moved copy %s of %s; the file is used as it is", moved.c_str(), rel.c_str());
+	}
+	return g_origOpen(path, mode, err);
+}
+
 bool PackArchive(const std::string &rel, unsigned mode)
 {
 	const bool writing = (mode & 2) != 0, creating = (mode & 0xc) != 0;
@@ -1030,6 +1043,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (f && reading && !t_unpatched && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
 	if (reading && rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, opened.c_str(), mode, err);
 	if (reading && PatchHas(rel)) f = OpenPatched(f, rel, opened.c_str(), mode, err);
+	if (reading && f && !t_unpatched && rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".mmp") == 0 && ModsRleMovesFile(rel)) f = OpenRleMoved(f, rel, opened.c_str(), mode, err);
 	if (reading && (rel == "menuini/template.ini" || rel == "data/interface/menu/template.ini")) f = OpenMenuTemplate(f, opened.c_str(), mode, err);
 	if (reading && f && IsMenuIni(rel) && rel.find("template") == std::string::npos) f = OpenMenuIni(f, rel, opened.c_str(), mode, err);
 	if (reading && f && IsBarArt(rel)) f = OpenBarArt(f, rel, opened.c_str(), mode, err);

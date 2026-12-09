@@ -548,6 +548,11 @@ const std::string *ModsChosenFile(const std::string &rel);
 // The file of a mounted pack (or of its ruleset) that answers a name with a translated volume in front ("gameres/icons/x.bmp"; see
 // mods/volumes.h), as the VFS name that opens it ("mods/<pack>/.../gameres/icons/x.bmp"), or nullptr. rel is lowercase.
 const std::string *ModsVolumeFile(const std::string &rel);
+// [Mods] MultiTail=1 (mods/rletail.h, docs/plans/multi-rle-tail.md): several packs' graphics tails share rle.mmp, each in a window of its own, so the sprite descriptors (.mmp files)
+// of a pack whose tail is not in the first window get their offsets moved when the game opens them. rel is the game path the engine asked for. Whether the name is one of those files:
+bool ModsRleMovesFile(const std::string &rel);
+// ...and, given the bytes of the file the engine got (one of the packs'), the VFS path of a copy with the offsets moved, or "" if it is to be used as it is.
+std::string ModsRleMoved(const std::string &rel, const std::string &served);
 // Whether a file of the root of the pack in this folder replaces a file of the game and is ignored under the ruleset that is mounted (see
 // mods/rootrules.h): then whoever serves mod files by name has to leave it and let the game's own be opened. rel is a game path.
 bool ModsRootFileIgnored(const std::string &folder, const std::string &rel);

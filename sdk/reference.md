@@ -30,7 +30,7 @@ A mod is a folder in `mods\`. Folders starting with `.` or `_` are ignored. With
 | `local\<language>.pak` | Language pack (also `<language>_something.pak`). Only the one for the game's language is mounted | Depends on its contents |
 | `hidden.txt` | Game files the mod hides, one path per line; the ones after `[language]` are only hidden with that language. For old mods that removed files by replacing the game's packs; `shrink-mod.js` writes it | Yes, if it hides gameplay files |
 | `rulesets\<id>\…` | A ruleset: a folder laid out like a mod root that is only mounted when a room chooses it. Declared in `mod.json` (`rulesets`). See [Rulesets](rulesets.md) | Yes |
-| `rle.mmp.tail` | The mod's graphics: what it changes in or adds to the game's `rle.mmp`, which goes after it, with the fingerprint of the game's `rle.mmp` it was made for. `shrink-mod.js` writes it. Only one active pack can have it | No |
+| `rle.mmp.tail` | The mod's graphics: what it changes in or adds to the game's `rle.mmp`, which goes after it, with the fingerprint of the game's `rle.mmp` it was made for. `shrink-mod.js` writes it. Only one active pack can have it (several with `[Mods] MultiTail=1`, see below) | No |
 | `movies\…` | Cutscenes (`PlayMovie`): they are looked up in the active packs first, in load order | No |
 | `gameres\…` | Loose interface images ([Images](images.md)) | No |
 | Any other path | Loose file with the same path as in the game | No |
@@ -252,6 +252,7 @@ It's in the game folder. It's read at startup.
 | `[Debug]` | `DumpAtStartup` | comma-separated paths | empty | Copies those files to `mod-dump\` at startup, without waiting for the game to open them |
 | `[Mods]` | `Override` | `0` or `1` | `1` | Enables `<game>\mod\<path>` as a file replacement |
 | `[Mods]` | `LayerIndex` | `0` or `1` | `1` | Opening a game file asks the list of files each mounted package had when the game started before asking the disk, which makes loads with many packages much faster. A file you add to a package's folder while the game runs is seen after the next restart or ruleset switch; set `0` while you work on a package to see it at once |
+| `[Mods]` | `MultiTail` | `0` or `1` | `0` | Experimental, not tried in a game yet. Packages whose **root** has an `rle.mmp.tail` can be enabled together: each tail gets a window of its own after the game's `rle.mmp` and the `.rle.mmp` sprite files of the other tails are given to the game with their offsets moved (the files on disk do not change). Needs every `.rle.mmp` of those packages loose (not inside a `.pak`) and in the RLE2 kind that `shrink-mod.js` writes; otherwise the packs keep the "only one tail" problem. A change applies on restart |
 | `[Mods]` | `Profile` | profile name, `Original` or `No profile` | `Original` | Profile the game starts with (`No profile` is "My content" in the manager). The content manager changes it; a change applies on restart |
 
 ## 10. Limits
