@@ -160,10 +160,9 @@ Aaron Bernabeu
 - **Plain text.** A line longer than 90 characters, such as a copyright notice, is drawn as normal centred text.
 
 A file that doesn't follow these rules still shows: its lines are drawn centred, one after another. The scrolling speed is `PixPerSec` in the `[CreditsDescription]` section of `menuini\CreditsMenu.ini`. The images the original screen could show when a word was typed in it aren't drawn.
-=======
 ## Help
 
-The help screen (F1) reads `currentlang\help.xml` in the player's language, with your mod's `Local\<language>\help.xml` or patches applied, and lays it out from its structure. The format is the game's: nested `<topic id>` elements, each with its `<entry>` elements (`font="large"`, `hcenter`, `vcenter`, `image`, `link`, `vspacing`). What the screen does with it:
+The help screen (F1, and the main menu's **Help** row) reads the game's own `currentlang\help.xml` in the player's language (with the `patches\currentlang\help.xml` of the active packages applied) and adds the help of each active package after it, then lays it all out from its structure. The format is the game's: nested `<topic id>` elements, each with its `<entry>` elements (`font="large"`, `hcenter`, `vcenter`, `image`, `link`, `vspacing`). What the screen does with it:
 
 - **Side bar.** The first topic is the contents. Each `font="large"` entry in it starts a group, and the links under it are the group's rows.
 - **Listings.** A topic with two or more `font="large"` headings, each followed by links that have an `image` and a one-line text, is a listing (the units and the structures, one heading per civilization). Its row in the side bar opens into one row per heading, and each heading is a page that shows its links as a grid of cards.
@@ -174,6 +173,18 @@ The help screen (F1) reads `currentlang\help.xml` in the player's language, with
 - **Search** looks in the titles and in every entry that isn't a link.
 
 Anything else is shown in the order of the file: headings, paragraphs (an empty line between them), pictures with their text, and empty entries as space.
+
+### Your package's help adds to the game's
+
+A package's `help.xml` **never replaces** the game's help: its pages are one more group in the side bar, titled with the package's `name` (`mod.json`), after the game's groups and after the groups of the packages mounted before it. The game's topics, links and search results stay as they are.
+
+- **Where the file goes:** `Local\<language>\help.xml`. Only the file of the language the player is using is read, with no fallback: help in another language is ignored (like `tips.xml`). A `currentlang\help.xml` in the package root (outside `Local\`) is not added: it is the old way, a replacement of the game's file, and it is not tested with this change. Use `Local\`.
+- **How to write it:** the same format as the game's. The first `<topic>` is your contents page. Its links (`link`) become the rows of your group, in order, and the page itself is titled with your package's name (its first large heading is the page's text). A contents page with no links, or one with text of its own, gets a first row with the package's name that opens it. Other topics are reached by links, and the search finds every one.
+- **Links:** a link in your file is looked up in your file first (`/contents/rules/duel`, or just `duel`), so another package that also has a `contents` topic cannot take it over. A link your file cannot resolve then looks in the game's help, so you can point to a page of the game (`/contents/units/RHastatus`).
+- **Same ids as the game's or another package's:** nothing is merged or lost. Each file keeps its own topics, so two `contents/fog` pages are two pages, each one in its own group. What they share is only the link by path that comes from outside a file (a tip's `link`, a unit's `help=` in the classes): it goes to the first one, the game's, then the packages in mount order. The log says it once for each package (`help: topic /contents/fog of <package> hidden by <package> for links by path`). A package can't replace one topic of the game's help; to change a game page, use a patch to `currentlang\help.xml` (see [Patches](patches.md)).
+- **Pictures** (`image="..."`) are looked up in the game's files as always: BMP, first pixel transparent, 52x60 box or 20x20 for names ending `ico.bmp`. Put your own under your package's folder. Two packages with a picture of the same path share the file that is mounted first, so give yours a path of its own (`gameres\icons\<package>\...`).
+- **If it is broken:** a file that is empty, not XML, with no topic, over 4 MB, or with more than 20000 topics is skipped with one line in the log (`help: help.xml of <package> ...`) and the game's help is not touched. All packages together are read up to 16 MB.
+- **English:** the game has no English help. With English, the contents page is empty and has one group for each package with help; the **Tips** row (if there are tips) is a group of its own, first.
 
 ## Tips
 

@@ -16,8 +16,6 @@ int HelpDialogTopic(void *dlg);
 std::string HelpDialogTopicPath(void *dlg);
 bool HelpDialogClose(void *dlg);
 
-// currentlang/help.xml in the player's language, as the game reads it: from the mods and packs, with their patches.
-bool HelpGameText(std::string &out);
 // data/CounterUnits.xml, the counters the computer players recruit.
 bool HelpCounterText(std::string &out);
 // A picture of the help (UI/icons/*.bmp) through the game's files.

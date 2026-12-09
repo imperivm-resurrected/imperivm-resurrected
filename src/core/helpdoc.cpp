@@ -413,6 +413,128 @@ int HelpResolve(const HelpDoc &doc, int from, const std::string &link)
 	return -1;
 }
 
+namespace {
+
+// The path of each topic as the game writes it, lower case: "/contents/units/rhastatus".
+std::vector<std::string> TopicPaths(const HelpDoc &d)
+{
+	std::vector<std::string> out(d.topics.size());
+	for (size_t i = 0; i < d.topics.size(); i++) {
+		const int p = d.topics[i].parent;
+		out[i] = (p >= 0 && p < static_cast<int>(i) ? out[p] : std::string()) + "/" + Lower(d.topics[i].id);
+	}
+	return out;
+}
+
+// Adds the package's file under the home of `out`. sources: the topic paths seen so far and the source that has each.
+void Graft(HelpDoc &out, std::map<std::string, std::string> &sources, const HelpDoc &d, const std::string &name, std::vector<std::string> &notes)
+{
+	if (out.topics.empty()) {
+		HelpTopic home;
+		home.id = "contents";
+		out.topics.push_back(home);
+		out.roots.push_back(0);
+	}
+	if (out.gameTopics < 0) {
+		out.gameTopics = static_cast<int>(out.topics.size());
+		out.packEntries = static_cast<int>(out.topics[out.roots[0]].entries.size());
+	}
+	const int home = out.roots[0], base = static_cast<int>(out.topics.size()), h = d.roots[0];
+	const std::vector<std::string> paths = TopicPaths(d);
+	int clashes = 0;
+	std::string first, other;
+	for (size_t i = 0; i < paths.size(); i++) {
+		if (static_cast<int>(i) == h) continue;
+		const auto seen = sources.emplace(paths[i], name);
+		if (!seen.second && seen.first->second != name && clashes++ == 0) {
+			first = paths[i];
+			other = seen.first->second;
+		}
+	}
+	if (clashes > 0) {
+		notes.push_back("help: topic " + first + " of " + name + " hidden by " + other + " for links by path" + (clashes > 1 ? " (and " + std::to_string(clashes - 1) + " more)" : "") +
+			"; every page stays in its own group");
+	}
+	std::vector<HelpTopic> added = d.topics;
+	for (size_t i = 0; i < added.size(); i++) {
+		HelpTopic &t = added[i];
+		t.parent = static_cast<int>(i) == h ? home : t.parent >= 0 ? base + t.parent : base + h;
+		for (int &c : t.children) c += base;
+		for (HelpEntry &e : t.entries) {
+			// Not resolved in its own file: the sources before it, as a path.
+			if (e.target < 0 && !e.web && !e.link.empty()) e.target = HelpResolve(out, -1, e.link);
+			else if (e.target >= 0) e.target += base;
+		}
+	}
+	// The package's contents page: its home, titled with its name. Its links are the rows of the group in the game's contents.
+	HelpTopic &page = added[h];
+	page.id = name;
+	bool intro = false;
+	std::vector<HelpEntry> rows;
+	for (const HelpEntry &e : page.entries) {
+		if (e.target == base + h) continue;
+		if (e.target >= 0 || e.web) rows.push_back(e);
+		else if (!e.large && !e.text.empty() && e.link.empty()) intro = true;
+	}
+	HelpEntry title;
+	title.text = name;
+	title.large = title.hcenter = true;
+	page.entries.insert(page.entries.begin(), title);
+	// The other topics under <help> hang from the package's page.
+	for (const int r : d.roots) {
+		if (r != h) page.children.push_back(base + r);
+	}
+	if (rows.empty() || intro) {
+		HelpEntry self;
+		self.text = name;
+		self.link = name;
+		self.target = base + h;
+		rows.insert(rows.begin(), self);
+	}
+	out.topics.insert(out.topics.end(), added.begin(), added.end());
+	out.topics[home].children.push_back(base + h);
+	std::vector<HelpEntry> &entries = out.topics[home].entries;
+	entries.push_back(title);
+	entries.insert(entries.end(), rows.begin(), rows.end());
+}
+
+}
+
+HelpDoc HelpLoad(const std::string &gameText, const std::vector<HelpText> &packs, std::vector<std::string> &notes)
+{
+	HelpDoc out;
+	if (gameText.size() <= kHelpMaxBytes) out = ParseHelpXml(gameText);
+	else notes.push_back("help: help.xml of the game is " + std::to_string(gameText.size()) + " bytes, over the limit of " + std::to_string(kHelpMaxBytes) + "; not read");
+	std::map<std::string, std::string> sources;
+	{
+		const std::vector<std::string> paths = TopicPaths(out);
+		for (const std::string &p : paths) sources.emplace(p, "the game");
+	}
+	size_t total = 0;
+	for (const HelpText &p : packs) {
+		if (p.text.size() > kHelpMaxBytes) {
+			notes.push_back("help: help.xml of " + p.name + " is " + std::to_string(p.text.size()) + " bytes, over the limit of " + std::to_string(kHelpMaxBytes) + "; skipped");
+			continue;
+		}
+		if (total + p.text.size() > kHelpMaxPackBytes) {
+			notes.push_back("help: help.xml of " + p.name + " would pass the " + std::to_string(kHelpMaxPackBytes) + " bytes read from all packages; skipped");
+			continue;
+		}
+		total += p.text.size();
+		const HelpDoc d = ParseHelpXml(p.text);
+		if (d.topics.empty()) {
+			notes.push_back("help: help.xml of " + p.name + " has no topic that could be read; skipped");
+			continue;
+		}
+		if (d.topics.size() > kHelpMaxTopics) {
+			notes.push_back("help: help.xml of " + p.name + " has " + std::to_string(d.topics.size()) + " topics, over the limit of " + std::to_string(kHelpMaxTopics) + "; skipped");
+			continue;
+		}
+		Graft(out, sources, d, p.name, notes);
+	}
+	return out;
+}
+
 HelpIndex BuildHelpIndex(const HelpDoc &doc)
 {
 	HelpIndex x;
@@ -439,7 +561,8 @@ HelpIndex BuildHelpIndex(const HelpDoc &doc)
 			if (e.target >= 0 && !e.image.empty() && e.text.find('\n') == std::string::npos) pictureLinks++;
 			else if (!e.text.empty()) others++;
 		}
-		if (secs.size() >= 2 && pictureLinks >= static_cast<int>(secs.size()) && pictureLinks * 3 >= (pictureLinks + others) * 2) x.sections[t] = secs;
+		// With packages, the home is never a listing: their picture links would turn it into one.
+		if (!(t == x.home && doc.packEntries >= 0) && secs.size() >= 2 && pictureLinks >= static_cast<int>(secs.size()) && pictureLinks * 3 >= (pictureLinks + others) * 2) x.sections[t] = secs;
 	}
 	for (int l = 0; l < n; l++) {
 		for (size_t s = 0; s < x.sections[l].size(); s++) {
@@ -489,11 +612,18 @@ HelpIndex BuildHelpIndex(const HelpDoc &doc)
 			}
 		}
 	}
-	for (int t = 0; t < n && x.keys < 0; t++) {
+	// Only the game's own topics can be the page of keys: it is replaced by the player's real keys.
+	for (int t = 0; t < (doc.gameTopics >= 0 ? doc.gameTopics : n) && x.keys < 0; t++) {
 		if (HelpIsKeyTopic(doc, t)) x.keys = t;
 	}
 	if (x.home >= 0) {
-		for (const HelpEntry &e : doc.topics[x.home].entries) {
+		const std::vector<HelpEntry> &homeEntries = doc.topics[x.home].entries;
+		for (size_t at = 0; at < homeEntries.size(); at++) {
+			const HelpEntry &e = homeEntries[at];
+			if (static_cast<int>(at) == doc.packEntries) {
+				x.gameGroups = 0;
+				for (const HelpNavGroup &g : x.groups) x.gameGroups += g.items.empty() ? 0 : 1;
+			}
 			if (e.large && !e.text.empty()) {
 				x.groups.push_back({FirstLine(e.text), {}});
 				continue;
@@ -514,11 +644,16 @@ HelpIndex BuildHelpIndex(const HelpDoc &doc)
 
 void HelpAddTipsNav(HelpIndex &index, const std::string &label)
 {
-	if (index.groups.empty()) index.groups.push_back({std::string(), {}});
+	// The row ends the game's own groups, before the packages' ones; with none of the game's it gets a group of its own, first.
+	const int own = index.gameGroups >= 0 ? std::min(index.gameGroups, static_cast<int>(index.groups.size())) : static_cast<int>(index.groups.size());
+	if (own == 0) {
+		index.groups.insert(index.groups.begin(), HelpNavGroup());
+		if (index.gameGroups >= 0) index.gameGroups = 1;
+	}
 	HelpNavItem item;
 	item.topic = kHelpTipsTopic;
 	item.label = label;
-	index.groups.back().items.push_back(item);
+	index.groups[own == 0 ? 0 : own - 1].items.push_back(item);
 }
 
 bool HelpSplitKey(const std::string &text, std::string &key, std::string &what)

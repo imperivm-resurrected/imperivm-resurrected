@@ -164,21 +164,6 @@ bool HelpDialogClose(void *dlg)
 	return true;
 }
 
-bool HelpGameText(std::string &out)
-{
-	std::vector<char> data;
-	if (!ReadGameFile("CurrentLang/help.xml", 1, data)) {
-		LogW("ui", "could not read the game's help text");
-		return false;
-	}
-	if (data.size() > kHelpMaxBytes) {
-		LogW("ui", "help: help.xml is %u bytes, over the limit of %u; not read", static_cast<unsigned>(data.size()), static_cast<unsigned>(kHelpMaxBytes));
-		return false;
-	}
-	out.assign(data.begin(), data.end());
-	return true;
-}
-
 bool HelpCounterText(std::string &out)
 {
 	std::vector<char> data;
