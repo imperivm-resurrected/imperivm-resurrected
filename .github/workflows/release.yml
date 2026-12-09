@@ -84,29 +84,6 @@ jobs:
       - name: Back to draft (a release that failed verification must not be the latest one)
         run: gh release edit "$TAG" --draft --repo "$GITHUB_REPOSITORY"
 
-  virustotal:
-    needs: assets
-    runs-on: ubuntu-latest
-    environment: virustotal
-    permissions:
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      VT_API_KEY: ${{ secrets.VT_API_KEY }}
-    steps:
-      - name: Download the mod zip and the installer of this release
-        run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'imperivm-resurrected-[0-9]*.zip' --dir vt
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'imperivm-resurrected-setup-*.exe' --dir vt || echo "No installer in $TAG"
-
-      - name: Upload them to VirusTotal (the website links to the report by SHA-256)
-        run: |
-          for file in vt/*; do
-            sha256sum "$file"
-            curl -sS --fail-with-body -X POST https://www.virustotal.com/api/v3/files -H "x-apikey: $VT_API_KEY" -F "file=@$file"
-          done
-
   discord:
     needs: assets
     if: github.event_name == 'release' || inputs.announce
