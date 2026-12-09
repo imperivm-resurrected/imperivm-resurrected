@@ -16,5 +16,7 @@ void MainMenuUiOpenMultiplayerGroup();
 bool MainMenuUiNeedsDraw();
 // While the submenu slides, the menu is drawn on every pass of the screen, not at the pace of a still menu.
 bool MainMenuUiAnimating();
+// While the theme's scrolling backdrop moves (ui/mainmenuui_view.h), the menu is drawn at a steady 30 a second. The render thread asks.
+bool MainMenuUiScrolling();
 void MainMenuUiDraw(uint32_t *buf, int w, int h);
 bool MainMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);

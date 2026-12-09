@@ -29,6 +29,8 @@ const char kThemesFolder[] = "themes/";
 // The files of a theme folder. Every one is optional.
 const char kThemeFile[] = "theme.json", kThemeLogo[] = "logo.png", kThemeIsotype[] = "isotype.png";
 const char *const kThemeBackdrops[] = {"backdrop.jpg", "backdrop.png"};
+// The strip of the scrolling main-menu backdrop (theme.json "scroll"): a JPEG or PNG, with the size limits of core/scroll.h instead of the 4096 pixels of the others.
+const char *const kThemeScrolls[] = {"scroll.jpg", "scroll.png"};
 // theme.json is read whole: a longer one is refused. The pictures are decoded by ui::LoadPicture (4096 pixels a side at most) and a file over this many
 // bytes is not opened.
 const size_t kThemeFileMax = 64 * 1024;
@@ -59,6 +61,9 @@ struct ThemeFonts {
 struct ThemeSpec {
 	std::vector<std::pair<std::string, uint32_t>> colors;
 	ThemeFonts fonts;
+	// theme.json "scroll": the speed of the strip (core/scroll.h SafeSpeed: pixels a second of a 768-high menu, negative the other way), when the theme has the key.
+	bool hasScroll = false;
+	double scrollSpeed = 0;
 	std::vector<std::string> warnings;
 	// False when the text is not a JSON object at all.
 	bool readable = false;

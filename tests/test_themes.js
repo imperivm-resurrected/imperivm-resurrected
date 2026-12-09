@@ -30,6 +30,36 @@ for (const file of ['../x.ttf', '/x.ttf', 'C:\\x.ttf', 'x.exe']) {
 	assert.strictEqual(themes.readThemeJson(JSON.stringify({ fonts: { body: { family: 'A', file } } })).errors.length, 1, file);
 }
 
+// The scrolling strip: the SDK's numbers are the ones of src/core/scroll.h, and the same cases as tests/test_scroll.cpp ThemeJsonSaysHowItScrolls.
+{
+	const h = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'scroll.h'), 'utf8');
+	const num = name => Number(h.match(new RegExp(name + '\\s*=\\s*([0-9.]+)'))[1]);
+	assert.strictEqual(themes.SCROLL_DEFAULT_SPEED, num('kDefaultSpeed'));
+	assert.strictEqual(themes.SCROLL_MAX_SPEED, num('kMaxSpeed'));
+	assert.strictEqual(themes.SCROLL_MAX_LONG, num('kMaxLongSide'));
+	assert.strictEqual(themes.SCROLL_MAX_SHORT, num('kMaxShortSide'));
+	assert.ok(/kMaxPixels = 16ll \* 1024 \* 1024/.test(h) && themes.SCROLL_MAX_PIXELS === 16 * 1024 * 1024);
+	const sp = text => themes.readThemeJson(text);
+	assert.deepStrictEqual(sp('{"scroll":{"speed":30}}').scroll, { speed: 30 });
+	assert.strictEqual(sp('{"scroll":{"speed":30}}').warnings.length + sp('{"scroll":{"speed":30}}').errors.length, 0);
+	assert.deepStrictEqual(sp('{"scroll":{}}').scroll, { speed: 30 });
+	assert.deepStrictEqual(sp('{"scroll":{"speed":-45.5}}').scroll, { speed: -45.5 });
+	assert.deepStrictEqual(sp('{"scroll":{"speed":99999}}').scroll, { speed: 1000 });
+	assert.strictEqual(sp('{"scroll":{"speed":-99999}}').warnings.length, 1);
+	for (const bad of ['1e999', '"fast"', '[1]', 'null', 'true', '{}']) {
+		const r = sp('{"scroll":{"speed":' + bad + '}}');
+		assert.deepStrictEqual(r.scroll, { speed: 30 }, bad);
+		assert.strictEqual(r.warnings.length, 1, bad);
+	}
+	assert.strictEqual(sp('{"scroll":{"speed":30,"image":"x","axis":"y"}}').warnings.length, 2);
+	for (const bad of ['30', '"x"', '[]', 'null']) assert.strictEqual(sp('{"scroll":' + bad + '}').scroll, null, bad);
+	assert.strictEqual(sp('{"accent":"#d9b44a"}').scroll, null);
+	assert.ok(themes.scrollFits(8192, 768) && themes.scrollFits(16384, 1024) && themes.scrollFits(4096, 4096));
+	assert.ok(!themes.scrollFits(16385, 768) && !themes.scrollFits(8192, 4097) && !themes.scrollFits(0, 5) && !themes.scrollFits(16384, 1025));
+	assert.strictEqual(themes.classifyThemeFile('scroll.jpg'), 'scroll');
+	assert.strictEqual(themes.classifyThemeFile('Scroll.PNG'), 'scroll');
+}
+
 // The ids and folders: the same cases as tests/test_themes.cpp DeclarationsFollowTheRulesetRules.
 const res = themes.resolveThemes([{ id: 'caesar' }, { id: 'Bad Id' }, { id: 'caesar', path: 'themes/other' }, { id: 'escape', path: '../x' }, { id: 'outside', path: 'rulesets/x' },
 	{ id: 'night', path: 'themes/dark/night' }, { id: 'dark', path: 'themes/dark' }, { id: 'plain', path: 'Themes\\plain\\' }, { id: '' }]);
@@ -71,13 +101,18 @@ if (fs.existsSync(archivo)) assert.ok(themes.fontFamilies(fs.readFileSync(archiv
 	write('themes/bad/data/const.ini', '[A]\nB=1\n');
 	write('themes/bad/tool.exe', 'MZ');
 	write('themes/stray/x.png', 'x');
+	// A strip of 20000x100 (over the long side), a scroll key with no picture, and a picture with no key.
+	const pngOf = (w, h) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from('IHDR'), (() => { const b = Buffer.alloc(17); b.writeUInt32BE(w, 0); b.writeUInt32BE(h, 4); return b; })()]);
+	write('themes/bad/scroll.png', pngOf(20000, 100));
+	write('themes/ok/scroll.png', pngOf(8192, 768));
 	const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'sdk', 'tools', 'validate-mod.js'), root], { encoding: 'utf8' });
 	const out = r.stdout;
 	for (const want of [
 		'themes[2]: the id "Bad Id" is not valid', 'themes[3]: the id "ok" is used by another theme', 'the folder themes/gone does not exist',
 		'"colors.bg": expected a colour', '"colors.wat": not a colour', '"extra": unknown key', '"fonts.body": the file nofile.ttf does not exist',
 		'5000x10: the game does not open a picture over 4096', 'not a PNG or JPEG', 'a theme only feeds the interface', 'extension ".exe" is forbidden',
-		'"text" on "bg" has a contrast', 'themes/stray/x.png', 'are not inside any theme declared']) {
+		'"text" on "bg" has a contrast', 'themes/stray/x.png', 'are not inside any theme declared',
+		'20000x100: the scrolling strip is read up to 16384', 'scroll.jpg/png is not used: theme.json has no "scroll" key']) {
 		assert.ok(out.includes(want), `the validator did not say: ${want}\n${out}`);
 	}
 	assert.strictEqual(r.status, 1);

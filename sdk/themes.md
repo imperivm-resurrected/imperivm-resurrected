@@ -39,9 +39,10 @@ Everything in it is optional. A theme with only a `theme.json`, or only a `backd
 | `logo.png` | A wide picture (the brand's logotype is 960x212). On the main menu it takes the place of the brand's logotype, fitted in the same box. Transparent PNG. |
 | `isotype.png` | A square-ish mark (the brand's is 480x443). On the main menu it takes the place of the brand's isotype, and it is the mark of a picture that is missing on the full screens. Transparent PNG. |
 | `backdrop.jpg` or `backdrop.png` | A picture for the whole screen. It is scaled to cover the screen and shows under the full screens (their cards are the panel colour, a little see-through). Dark and quiet works best. Over the full screens' header (title, tabs, caption line) the picture is darkened by a scrim, whatever it is, so that text not on a card stays legible. The main menu keeps the game's own picture. |
+| `scroll.jpg` or `scroll.png` | A wide strip that **scrolls sideways behind the main menu**, below. Only used when `theme.json` has a `scroll` key. |
 | `*.ttf`, `*.otf` | Typeface files `theme.json` names. |
 
-Pictures are read by the game's own picture loader: PNG or JPEG, **up to 4096 pixels on a side** and 16 MB. A picture that cannot be read is skipped, and the brand's is used in its place (the log says so). Files are only read from the theme's folder, never from the game's files, and a theme cannot hold files the game itself would read (`data\`, `units\`, `.pak`...): the validator makes that an error.
+Pictures are read by the game's own picture loader: PNG or JPEG (not BMP: convert it), **up to 4096 pixels on a side** and 16 MB; the scrolling strip has its own, larger limits (below). A picture that cannot be read is skipped, and the brand's is used in its place (the log says so). Files are only read from the theme's folder, never from the game's files, and a theme cannot hold files the game itself would read (`data\`, `units\`, `.pak`...): the validator makes that an error.
 
 ## theme.json
 
@@ -60,6 +61,23 @@ Pictures are read by the game's own picture loader: PNG or JPEG, **up to 4096 pi
 
 Any other key is ignored, and the validator warns.
 
+### A scrolling main menu: `scroll`
+
+The game's own `BmpScroll` control (the moving panorama of the AsvrMod VII and Greek Mod main menus) as a theme feature. In `theme.json`:
+
+```json
+{ "scroll": { "speed": 30 } }
+```
+
+and a `scroll.jpg` (or `scroll.png`) in the theme's folder. On the **main menu only**, the strip takes the place of the `backdrop` picture: it moves left, endlessly, behind the menu, under the same dark scrim over the list. The full screens (Options, rooms...) keep `backdrop.jpg`/`.png`, still. A theme with a `scroll` and no `backdrop` is fine: the full screens then use the brand's.
+
+- **`speed`**: pixels a second **on the game's 1024x768 menu**, the unit of the game's `Speed = 30`. Default 30. Positive moves the picture to the left, negative to the right, 0 holds it still. The game scales the strip to the window's height and the speed with it, so it covers the same share of the screen at 720p, 1080p and 4K; a strip of any height scrolls the same way (30 on a strip 8192 wide is a lap in about 4.5 minutes at 768 pixels of window height, 3 at 1080). Cut to ±1000, and a value that is not a number is 30; the validator warns for both.
+- **The strip's size**: it is scaled to the window's height, so make it **as tall as the screen you design for** (768 or 1080 pixels; taller is only memory) and **as wide as you like**: 16384 pixels on the long side, 4096 on the short one and **16 Mpixels** at most (a 16384x1024 strip decoded is 64 MB). The limit is higher than the 4096 of the other pictures because a panorama needs it, and it is a memory limit: the game is a 32-bit program, and the strip stays decoded while the theme is chosen. An 8192x768 strip is 25 MB. Over the limit the strip is skipped (the log says so) and the `backdrop` shows still.
+- **Seamless wrap**: the strip repeats, its last column next to its first, so the two edges must match. Copy the first screen-width of the picture to its end, or paint the join. If the strip is narrower than the window it repeats more than once. Make it a **JPEG** (quality 85 to 90 is a few MB for 8192x768; a PNG of a photograph is 10 times that, and files over 16 MB are not read).
+- **It moves only when it can be seen**: while the main menu is the screen on top and the game's window is not minimised. Under another screen (Options, a room, Help...) or minimised it stands still and costs nothing, and it picks up where it was. It is drawn 30 times a second, from a clock and not from a frame count, so a slow frame does not slow it. There is no setting to turn it off: the game has no reduced-motion option (set `speed` to a small number if you want it calm).
+- **Older game builds**: a build without this feature ignores the `scroll` key (the log says `scroll: unknown key, ignored`) and the strip file, and shows `backdrop` still. Ship a `backdrop.jpg` as well.
+- The picture on the main menu is only the picture: a title or logo over it is the theme's `logo.png`, which stays where it is, not part of the strip.
+
 ### The colours
 
 Surfaces, from the window to the controls: `bg` (the page), `panel` (cards), `raised`, `selected`, `field`, `button`, `buttonHover`, `shadow`, and the secondary buttons `well`, `wellHover`, `wellOn`. Lines: `hairline`, `edge`, `lineStrong`, `edgeHot`. Text, from the brightest to the faintest: `text`, `body`, `textDim`, `caption`, `disabled`; `onRed` is the text on a `red` fill and `onLight` on a light one. The accent: `red` (fills: primary buttons, the open switch), `redPressed`, `redText` (red text and icons on dark), `redLocked` (a switch that is on but cannot be changed). State: `ok`, `bad`, `warn`.
@@ -70,7 +88,7 @@ Small text needs a **4.5:1 contrast** over the surface it is on. The validator w
 
 ## What it looks like in the game
 
-- **Main menu**: the theme's logo and isotype in the place of the brand's (the brand's own, in the accent's hue, where the theme ships none), its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With no theme chosen the menu is the default look, with any mod enabled.
+- **Main menu**: the theme's logo and isotype in the place of the brand's (the brand's own, in the accent's hue, where the theme ships none), its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With a `scroll` strip, the picture moves (below). With no theme chosen the menu is the default look, with any mod enabled.
 - **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, 86 % of the page colour at full strength, fading out below the caption line; the brand's own dark backdrop gets none.
 - **Windows in a match**: the palette only.
 - Not themed: the game's own pictures (the match, the command bar, the help pictures), the league's ranks and emblems, the colours of players, and the few colours painted in a fixed value (some chat colours, the green and red of results). A few screens use fixed RGB values for details; those stay as they are.
@@ -81,7 +99,7 @@ Small text needs a **4.5:1 contrast** over the surface it is on. The validator w
 
 ## Validating
 
-`node tools/validate-mod.js <mod folder>` ([guide](validating.md)) checks the declaration (ids, paths, folders), `theme.json` (JSON, colours, typefaces, unknown keys), the pictures (PNG or JPEG, 4096 pixels, 16 MB) and font files (a real font, with the family you name), game files inside a theme folder, and the contrast of text colours.
+`node tools/validate-mod.js <mod folder>` ([guide](validating.md)) checks the declaration (ids, paths, folders), `theme.json` (JSON, colours, typefaces, unknown keys), the pictures (PNG or JPEG, 4096 pixels, 16 MB; the scrolling strip 16384 x 4096 and 16 Mpixels), the `scroll` key and its speed and font files (a real font, with the family you name), game files inside a theme folder, and the contrast of text colours.
 
 ## Limits
 

@@ -51,6 +51,8 @@ bool Accent(uint32_t &rgb);
 std::wstring LogoFile();
 std::wstring IsotypeFile();
 std::wstring BackdropFile();
+// The strip of the scrolling main-menu backdrop (scroll.jpg or scroll.png), empty when the theme has none, and its speed (core/scroll.h).
+std::wstring ScrollFile(double &speed);
 
 }
 }

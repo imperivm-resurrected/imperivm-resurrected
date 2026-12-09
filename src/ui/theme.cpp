@@ -30,13 +30,16 @@ using mods_impl::kThemeFileMax;
 using mods_impl::kThemeImageMax;
 using mods_impl::kThemeIsotype;
 using mods_impl::kThemeLogo;
+using mods_impl::kThemeScrolls;
 
 const DWORD kRecheckMs = 1000;
 
 // What is in use. Written by Apply (the render thread) under the lock; read by any thread under it.
 struct Applied {
 	std::string key, name;
-	std::wstring logo, isotype, backdrop;
+	std::wstring logo, isotype, backdrop, scroll;
+	// theme.json "scroll": the speed of the strip (core/scroll.h); the strip itself is `scroll`, empty when the theme asks for none or has no file for it.
+	double scrollSpeed = 0;
 	// The theme's red (0xRRGGBB): its accent, or the `red` it names. Not set when the theme leaves the brand red.
 	bool hasAccent = false;
 	uint32_t accent = 0;
@@ -117,6 +120,7 @@ Loaded Load(const ModsThemeEntry &e)
 	out.applied.name = e.theme.name;
 	out.dir = Wide(e.dir) + L"\\";
 	const std::wstring file = out.dir + Wide(kThemeFile);
+	bool wantsScroll = false;
 	if (Exists(file)) {
 		const std::string text = ReadText(file, kThemeFileMax);
 		const mods_impl::ThemeSpec spec = mods_impl::ThemeParse(text);
@@ -124,6 +128,8 @@ Loaded Load(const ModsThemeEntry &e)
 		for (const std::string &w : spec.warnings) LogW("ui", "theme %s: %s: %s", e.key.c_str(), kThemeFile, w.c_str());
 		out.colors = spec.colors;
 		out.fonts = spec.fonts;
+		wantsScroll = spec.hasScroll;
+		out.applied.scrollSpeed = spec.scrollSpeed;
 		for (const auto &c : spec.colors) {
 			if (c.first == "red") {
 				out.applied.hasAccent = true;
@@ -145,6 +151,13 @@ Loaded Load(const ModsThemeEntry &e)
 	picture(kThemeIsotype, out.applied.isotype);
 	for (const char *name : kThemeBackdrops) {
 		if (picture(name, out.applied.backdrop)) break;
+	}
+	// The strip is read only when theme.json asks for it ("scroll"): a picture that happens to be in the folder does not start moving.
+	if (wantsScroll) {
+		for (const char *name : kThemeScrolls) {
+			if (picture(name, out.applied.scroll)) break;
+		}
+		if (out.applied.scroll.empty()) LogW("ui", "theme %s: theme.json has \"scroll\" but the folder has no %s or %s of up to %u MB; the backdrop is used", e.key.c_str(), kThemeScrolls[0], kThemeScrolls[1], static_cast<unsigned>(kThemeImageMax >> 20));
 	}
 	return out;
 }
@@ -340,6 +353,13 @@ std::wstring BackdropFile()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_applied.backdrop;
+}
+
+std::wstring ScrollFile(double &speed)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	speed = g_applied.scrollSpeed;
+	return g_applied.scroll;
 }
 
 }
