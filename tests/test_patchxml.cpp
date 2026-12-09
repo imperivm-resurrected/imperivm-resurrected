@@ -805,8 +805,48 @@ static void SkippedOpsOfAPatchForAGameFile()
 	CHECK_EQ(PatchSkippedOps("data/commands/rbarracks.xml", kCommands, "<patch><set").size(), size_t(0));
 }
 
+// Two packs add a FormationClass of the same name: the game frees all it has read and then crashes, so only the last one may reach the file.
+static void FormationDuplicatesKeepTheLast()
+{
+	const std::string base = "<formations>\n\t<FormationClass Name=\"Front\" Width=\"2\"/>\n</formations>\n";
+	const auto add = [](const char *name, const char *width) {
+		return std::string("<patch><add select=\"/formations\"><FormationClass Name=\"") + name + "\" Width=\"" + width + "\"><Class Name=\"Unit\"/></FormationClass></add></patch>";
+	};
+	std::vector<PatchInput> in(3);
+	in[0].text = add("Hilera", "1");
+	in[1].text = add("Cucaracha", "10");
+	in[2].text = add("Hilera", "7");
+	std::string data = base;
+	std::vector<PatchOutcome> out;
+	CHECK(PatchApplyAll("data/formations.xml", data, in, out));
+	CHECK(out[0].dropped.empty());
+	CHECK(out[1].dropped.empty());
+	CHECK_EQ(out[2].dropped.size(), size_t(1));
+	CHECK_EQ(out[2].dropped[0], std::string("Hilera"));
+	CHECK(Contains(data, "Name=\"Front\""));
+	CHECK(Contains(data, "Name=\"Cucaracha\""));
+	CHECK(Contains(data, "Name=\"Hilera\" Width=\"7\""));
+	CHECK(Lacks(data, "Name=\"Hilera\" Width=\"1\""));
+	size_t n = 0;
+	for (size_t at = data.find("Name=\"Hilera\""); at != std::string::npos; at = data.find("Name=\"Hilera\"", at + 1)) n++;
+	CHECK_EQ(n, size_t(1));
+
+	// No duplicate, or another file: nothing dropped.
+	data = base;
+	in.resize(2);
+	CHECK(PatchApplyAll("data/formations.xml", data, in, out));
+	CHECK(out[0].dropped.empty() && out[1].dropped.empty());
+	data = base;
+	in.assign(2, PatchInput());
+	in[0].text = add("Hilera", "1");
+	in[1].text = add("Hilera", "2");
+	CHECK(PatchApplyAll("data/other.xml", data, in, out));
+	CHECK(out[1].dropped.empty());
+}
+
 int main()
 {
+	FormationDuplicatesKeepTheLast();
 	XmlSet();
 	XmlAdd();
 	XmlRemoveReplace();
