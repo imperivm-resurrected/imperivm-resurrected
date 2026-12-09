@@ -17,6 +17,7 @@ namespace {
 struct Owner {
 	size_t mod;
 	bool loose;
+	uint64_t hash;
 };
 
 struct Shared {
@@ -179,10 +180,15 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 			const std::string key = mods_impl::RootGamePath(p);
 			if (DeadMenuPath(key)) continue;
 			const bool isLoose = std::binary_search(loose.begin(), loose.end(), p);
+			const auto known = ordered[i].hash.find(p);
+			const uint64_t hash = known == ordered[i].hash.end() ? 0 : known->second;
 			std::vector<Owner> &list = owners[key];
 			spelling.emplace(key, p);
-			if (!list.empty() && list.back().mod == i) list.back().loose = list.back().loose || isLoose;
-			else list.push_back({i, isLoose});
+			if (!list.empty() && list.back().mod == i) {
+				list.back().loose = list.back().loose || isLoose;
+				if (list.back().hash != hash) list.back().hash = 0;
+			}
+			else list.push_back({i, isLoose, hash});
 		}
 	}
 	std::vector<Shared> shared;
@@ -201,8 +207,13 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 				break;
 			}
 		}
+		// The same bytes in two packs are one file: they make no pair, no winner and no problem. A path whose owners are all the same is not shown.
+		const auto same = [](const Owner &x, const Owner &y) { return x.hash != 0 && x.hash == y.hash; };
+		const auto winner = std::find_if(s.owners.begin(), s.owners.end(), [&](const Owner &w) { return w.mod == s.fallback; });
+		if (std::all_of(s.owners.begin(), s.owners.end(), [&](const Owner &w) { return same(w, s.owners[0]); })) continue;
 		for (size_t x = 0; x < s.owners.size(); x++) {
 			for (size_t y = x + 1; y < s.owners.size(); y++) {
+				if (same(s.owners[x], s.owners[y])) continue;
 				ClashPair &pr = pairs[Key(s.owners[x].mod, s.owners[y].mod)];
 				pr.files++;
 				if (s.kind == kClashGameplay) pr.gameplay++;
@@ -211,7 +222,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 		}
 		if (s.kind == kClashGameplay) {
 			for (const Owner &l : s.owners) {
-				if (l.mod != s.fallback && !Declared(ordered[s.fallback], ordered[l.mod])) pairs[Key(s.fallback, l.mod)].problem = true;
+				if (l.mod != s.fallback && !same(*winner, l) && !Declared(ordered[s.fallback], ordered[l.mod])) pairs[Key(s.fallback, l.mod)].problem = true;
 			}
 		}
 		shared.push_back(std::move(s));

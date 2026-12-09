@@ -6,6 +6,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "mods/patchxml.h"
@@ -67,6 +68,9 @@ struct ModLayer {
 	unsigned fileCount = 0;
 	uint64_t totalBytes = 0;
 	std::string gameplayHash;
+	// The content hash of each loose file (ClashHashOf of its SHA-256), by the path the clash uses (the keys of loosePaths). Filled when the files are hashed, a
+	// moment after the scan; a file with no entry is unknown to the clash.
+	std::unordered_map<std::string, uint64_t> fileHash;
 };
 
 // A theme the package declares in mod.json "themes" (mods/themes.h): a folder with colours, typefaces and pictures for the DLL's own screens. The
@@ -104,6 +108,7 @@ struct ModInfo {
 
 	std::vector<std::string> paths;
 	std::vector<std::string> loosePaths;
+	std::unordered_map<std::string, uint64_t> fileHash;
 	// The loose files of the root that replace a file of the game, in a package with civilizations (see mods/rootrules.h). They apply only
 	// under a ruleset of this package; anywhere else they are ignored. Lowercase, "/", sorted.
 	std::vector<std::string> globalLoose;

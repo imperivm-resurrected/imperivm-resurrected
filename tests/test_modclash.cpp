@@ -6,7 +6,13 @@
 #include <string>
 #include <vector>
 
+#include <unordered_map>
+
+#include "mods/fingerprint.h"
 #include "mods/modclash.h"
+
+using mods_impl::ClashHashOf;
+using mods_impl::LooseFileHashes;
 
 namespace {
 
@@ -498,8 +504,127 @@ void MenuSkinValuesAreNotNotices()
 	CHECK_EQ(c ? c->values[0].file : std::string(), kept);
 }
 
+ClashMod Hashed(const std::string &id, std::vector<std::pair<std::string, uint64_t>> files)
+{
+	ClashMod m = Mod(id, {});
+	for (const auto &f : files) {
+		m.loose.push_back(f.first);
+		m.paths.push_back(f.first);
+		m.hash[f.first] = f.second;
+	}
+	return m;
+}
+
+void IdenticalBytesAreNotAClash()
+{
+	// Three packs with the same copy of a gameplay file and of a picture: no pair, no winner, no problem.
+	const std::vector<std::pair<std::string, uint64_t>> same = {{"data/randommap/a.rm.xml", 7}, {"ui/icons/x.bmp", 9}};
+	const ClashReport r = ClashAnalyze({Hashed("a", same), Hashed("b", same), Hashed("c", same)}, {});
+	CHECK(r.files.empty());
+	CHECK(r.pairs.empty());
+}
+
+void DifferentBytesAreAClashAsBefore()
+{
+	const ClashReport r = ClashAnalyze({Hashed("a", {{"data/units.xml", 1}}), Hashed("b", {{"data/units.xml", 2}})}, {});
+	CHECK_EQ(r.files.size(), static_cast<size_t>(1));
+	CHECK(Pair(r, "a", "b")->problem);
+	CHECK_EQ(Used(r, "data/units.xml"), std::string("a-folder"));
+	// Unknown is different: no hash at all, hash 0, and a file inside a pak.
+	const ClashReport none = ClashAnalyze({Mod("a", {"data/units.xml"}), Mod("b", {"data/units.xml"})}, {});
+	CHECK(Pair(none, "a", "b")->problem);
+	const ClashReport zero = ClashAnalyze({Hashed("a", {{"data/units.xml", 0}}), Hashed("b", {{"data/units.xml", 0}})}, {});
+	CHECK(Pair(zero, "a", "b")->problem);
+	ClashMod packed = Hashed("b", {});
+	packed.paths.push_back("data/units.xml");
+	packed.hash["data/units.xml"] = 5;
+	const ClashReport pak = ClashAnalyze({Hashed("a", {{"data/units.xml", 5}}), packed}, {});
+	CHECK(Pair(pak, "a", "b") == nullptr);
+}
+
+void IdenticalThenOneDiffers()
+{
+	// a and b share one copy, c has another: only c's pairs count, and c is blamed whoever serves the file.
+	const ClashReport r = ClashAnalyze({Hashed("a", {{"data/units.xml", 1}}), Hashed("b", {{"data/units.xml", 1}}), Hashed("c", {{"data/units.xml", 2}})}, {});
+	CHECK(Pair(r, "a", "b") == nullptr);
+	CHECK(Pair(r, "a", "c")->problem);
+	CHECK(Pair(r, "b", "c") != nullptr);
+	CHECK_EQ(Pair(r, "a", "c")->files, 1);
+	const ClashReport last = ClashAnalyze({Hashed("c", {{"data/units.xml", 2}}), Hashed("a", {{"data/units.xml", 1}}), Hashed("b", {{"data/units.xml", 1}})}, {});
+	CHECK(Pair(last, "c", "a")->problem);
+	CHECK(Pair(last, "c", "b")->problem);
+	CHECK(Pair(last, "a", "b") == nullptr);
+}
+
+void IdenticalAcrossSpellingAndCase()
+{
+	const ClashReport r = ClashAnalyze({Hashed("a", {{"gameres/icons/x.bmp", 4}}), Hashed("b", {{"ui/icons/x.bmp", 4}})}, {});
+	CHECK(r.files.empty());
+	const ClashMod upper = Hashed("b", {{"UI\\Icons\\X.bmp", 4}});
+	CHECK(ClashAnalyze({Hashed("a", {{"ui/icons/x.bmp", 4}}), upper}, {}).files.empty());
+	CHECK_EQ(ClashAnalyze({Hashed("a", {{"ui/icons/x.bmp", 4}}), Hashed("b", {{"UI\\Icons\\X.bmp", 5}})}, {}).files.size(), static_cast<size_t>(1));
+}
+
+void EmptyAndTwiceListedFiles()
+{
+	// An empty file has a hash like any other (ClashHashOf of the SHA-256 of nothing); two packs with one are the same.
+	const uint64_t empty = ClashHashOf("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+	CHECK(empty != 0);
+	CHECK(ClashAnalyze({Hashed("a", {{"sounds/a.wav", empty}}), Hashed("b", {{"sounds/a.wav", empty}})}, {}).files.empty());
+	// One file listed twice in a pack, or under two spellings with different hashes (unknown), is no clash with itself and no match with a copy.
+	ClashMod twice = Hashed("a", {{"data/units.xml", 3}});
+	twice.paths.push_back("data/units.xml");
+	CHECK(ClashAnalyze({twice, Hashed("b", {{"data/units.xml", 3}})}, {}).files.empty());
+	CHECK(ClashAnalyze({Hashed("a", {{"gameini/x.ini", 3}, {"data/interface/x.ini", 4}}), Hashed("b", {{"data/interface/x.ini", 3}})}, {}).files.size() == 1);
+}
+
+void MenuSkinStaysOutEvenWhenDifferent()
+{
+	const ClashReport r = ClashAnalyze({Hashed("a", {{"ui/menu/x.bmp", 1}}), Hashed("b", {{"ui/menu/x.bmp", 2}})}, {});
+	CHECK(r.files.empty());
+}
+
+void ThousandPacksOfThousandPaths()
+{
+	// 1000 packs x 1000 paths, 100 shared by all with one hash and 100 with a hash of their own: the scan and the report stay fast.
+	std::vector<ClashMod> mods;
+	for (int i = 0; i < 1000; i++) {
+		std::vector<std::pair<std::string, uint64_t>> files;
+		for (int k = 0; k < 800; k++) files.push_back({"mod" + std::to_string(i) + "/f" + std::to_string(k) + ".bmp", static_cast<uint64_t>(k + 1)});
+		for (int k = 0; k < 100; k++) files.push_back({"shared/same" + std::to_string(k) + ".bmp", 77});
+		for (int k = 0; k < 100; k++) files.push_back({"shared/own" + std::to_string(k) + ".bmp", static_cast<uint64_t>(i + 1)});
+		mods.push_back(Hashed("p" + std::to_string(i), files));
+	}
+	const DWORD start = GetTickCount();
+	const ClashReport r = ClashAnalyze(mods, {});
+	const DWORD took = GetTickCount() - start;
+	CHECK_EQ(r.files.size(), static_cast<size_t>(100));
+	CHECK(took < 60000);
+}
+
+void HashesOfLooseFiles()
+{
+	const std::unordered_map<std::string, std::string> sha = {{"units/a.xml", "00000000000000ff11"}, {"local/english/voices/v.ogg", "abcdef0123456789aa"}, {"units/zero.xml", ""}, {"units/short.xml", "ab"}};
+	const auto h = LooseFileHashes({"units/a.xml", "currentlang/voices/v.ogg", "units/zero.xml", "units/short.xml", "units/missing.xml"}, sha, "english");
+	CHECK_EQ(h.size(), static_cast<size_t>(2));
+	CHECK_EQ(h.at("units/a.xml"), static_cast<uint64_t>(0xff));
+	CHECK_EQ(h.at("currentlang/voices/v.ogg"), ClashHashOf("abcdef0123456789"));
+	CHECK(LooseFileHashes({"currentlang/voices/v.ogg"}, sha, "spanish").empty());
+	CHECK_EQ(ClashHashOf("zz00000000000000"), static_cast<uint64_t>(0));
+	CHECK_EQ(ClashHashOf("0000000000000000aa"), static_cast<uint64_t>(0));
+	CHECK(ClashHashOf("0000000000000001") != ClashHashOf("0000000000000002"));
+}
+
 int main()
 {
+	IdenticalBytesAreNotAClash();
+	DifferentBytesAreAClashAsBefore();
+	IdenticalThenOneDiffers();
+	IdenticalAcrossSpellingAndCase();
+	EmptyAndTwiceListedFiles();
+	MenuSkinStaysOutEvenWhenDifferent();
+	ThousandPacksOfThousandPaths();
+	HashesOfLooseFiles();
 	MenuSkinPathsNeverClash();
 	MenuSkinValuesAreNotNotices();
 	VolumeNamesAreTheSamePath();

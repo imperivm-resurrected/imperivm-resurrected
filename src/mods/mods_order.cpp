@@ -104,9 +104,19 @@ ClashMod ClashModOf(const ModInfo &m, const ModLayer *layer, const std::vector<s
 		c.paths.erase(std::remove_if(c.paths.begin(), c.paths.end(), gone), c.paths.end());
 		c.loose.erase(std::remove_if(c.loose.begin(), c.loose.end(), gone), c.loose.end());
 	}
+	for (const std::string &p : c.loose) {
+		const auto h = m.fileHash.find(p);
+		if (h != m.fileHash.end()) c.hash[p] = h->second;
+	}
 	if (layer) {
 		AddUnique(c.paths, layer->paths);
 		AddUnique(c.loose, layer->loosePaths);
+		// A file of the ruleset in use is the one served over the root's at the same path: its hash replaces the root's, or none if it is not known.
+		for (const std::string &p : layer->loosePaths) {
+			const auto h = layer->fileHash.find(p);
+			if (h != layer->fileHash.end()) c.hash[p] = h->second;
+			else c.hash.erase(p);
+		}
 	}
 	for (const ModDependency &d : m.requires) c.declares.push_back(d.id);
 	c.declares.insert(c.declares.end(), m.loadAfter.begin(), m.loadAfter.end());

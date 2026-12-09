@@ -579,6 +579,7 @@ void HashPending(std::vector<ModHashWork> &mods, const std::vector<PendingHash> 
 
 void HashMods()
 {
+	const std::string lang = LanguageLower();
 	std::vector<ModHashWork> mods;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -614,6 +615,9 @@ void HashMods()
 		// over its files with the folder's prefix cut off.
 		std::vector<FingerprintFile> prints;
 		std::map<std::string, std::vector<FingerprintFile>> layerPrints;
+		// The SHA-256 of every file by its path in the package root, and in each ruleset: what the clash compares two packs' files by.
+		std::unordered_map<std::string, std::string> rootSha;
+		std::map<std::string, std::unordered_map<std::string, std::string>> layerSha;
 		for (size_t i = 0; i < w.files.size(); i++) {
 			const ScanFile &f = w.files[i];
 			Json c = Json::MakeObject();
@@ -622,6 +626,8 @@ void HashMods()
 			cacheFiles.Set(f.rel, c);
 			prints.push_back({f.rel, w.shas[i], f.gameplay && f.layer.empty()});
 			if (!f.layer.empty()) layerPrints[f.layer].push_back({f.rel.substr(f.layerStrip), w.shas[i], f.gameplay});
+			if (f.layer.empty()) rootSha[f.rel] = w.shas[i];
+			else layerSha[f.layer][f.rel.substr(f.layerStrip)] = w.shas[i];
 		}
 		const Fingerprint print = ComputeFingerprint(prints);
 		newCache.Set("fingerprint", Json::MakeString(print.all));
@@ -638,10 +644,16 @@ void HashMods()
 			if (m.folder == w.folder) {
 				m.hash = print.all;
 				m.gameplayHash = print.gameplay;
-				for (ModLayer &l : m.layers) l.gameplayHash = layerHashes[l.id];
+				m.fileHash = LooseFileHashes(m.loosePaths, rootSha, lang);
+				for (ModLayer &l : m.layers) {
+					l.gameplayHash = layerHashes[l.id];
+					l.fileHash = LooseFileHashes(l.loosePaths, layerSha[l.id], lang);
+				}
 			}
 		}
 	}
+	// The cards' conflicts were worked out without the hashes (or with the ones of the last start): they are made again with these.
+	ModsBumpSerial();
 	g_hashTotal = 0;
 	LogD("content", "fingerprints computed (%u mods; %u files read, %.0f MB in %.1f s)", static_cast<unsigned>(mods.size()),
 		static_cast<unsigned>(pending.size()), total / 1048576.0, (GetTickCount() - started) / 1000.0);
