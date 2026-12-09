@@ -12,12 +12,18 @@ const PALETTE = {
 };
 // The typefaces a theme may change.
 const FONT_ROLES = ['body', 'ui', 'uiStrong', 'display'];
-const THEME_KEYS = ['accent', 'colors', 'fonts', 'description', '$schema'];
+const THEME_KEYS = ['accent', 'colors', 'fonts', 'scroll', 'description', '$schema'];
+// The scrolling main-menu strip (theme.json "scroll"): the rules of src/core/scroll.h.
+const SCROLL_DEFAULT_SPEED = 30, SCROLL_MAX_SPEED = 1000;
+const SCROLL_MAX_LONG = 16384, SCROLL_MAX_SHORT = 4096, SCROLL_MAX_PIXELS = 16 * 1024 * 1024;
 const THEME_JSON_MAX = 64 * 1024;
 const IMAGE_MAX_PIXELS = 4096;
 const IMAGE_MAX_BYTES = 16 << 20;
 const ID_RE = /^[a-z0-9_-]{1,24}$/;
-const IMAGES = { 'logo.png': 'logo', 'isotype.png': 'isotype', 'backdrop.jpg': 'backdrop', 'backdrop.png': 'backdrop' };
+const IMAGES = { 'logo.png': 'logo', 'isotype.png': 'isotype', 'backdrop.jpg': 'backdrop', 'backdrop.png': 'backdrop', 'scroll.jpg': 'scroll', 'scroll.png': 'scroll' };
+
+// Whether a picture of w x h fits the strip's limits (src/core/scroll.h PictureFits).
+const scrollFits = (w, h) => w > 0 && h > 0 && Math.max(w, h) <= SCROLL_MAX_LONG && Math.min(w, h) <= SCROLL_MAX_SHORT && w * h <= SCROLL_MAX_PIXELS;
 
 function parseColor(text) {
 	return typeof text === 'string' && /^#[0-9a-fA-F]{6}$/.test(text) ? parseInt(text.slice(1), 16) : null;
@@ -52,7 +58,7 @@ function contrast(a, b) {
 
 // The colours a theme.json ends up with (what the game does): the defaults, the accent, then the named ones. Also reports the mistakes.
 function readThemeJson(text) {
-	const out = { errors: [], warnings: [], colors: Object.assign({}, PALETTE), fonts: {}, files: [], set: new Set() };
+	const out = { errors: [], warnings: [], colors: Object.assign({}, PALETTE), fonts: {}, files: [], set: new Set(), scroll: null };
 	let j;
 	try { j = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { out.errors.push('theme.json is not valid JSON: ' + e.message); return out; }
 	if (!j || typeof j !== 'object' || Array.isArray(j)) { out.errors.push('theme.json has to be a JSON object'); return out; }
@@ -90,6 +96,16 @@ function readThemeJson(text) {
 					}
 				}
 				out.fonts[role] = { family: f.family, file: f.file };
+			}
+		}
+		else if (key === 'scroll') {
+			if (!v || typeof v !== 'object' || Array.isArray(v)) { out.warnings.push('"scroll": expected an object like {"speed": 30}, the game ignores it'); continue; }
+			out.scroll = { speed: SCROLL_DEFAULT_SPEED };
+			for (const [k, value] of Object.entries(v)) {
+				if (k !== 'speed') { out.warnings.push(`"scroll.${k}": unknown key, the game ignores it`); continue; }
+				if (typeof value !== 'number' || !Number.isFinite(value)) { out.warnings.push(`"scroll.speed": expected a number of pixels a second; the game uses ${SCROLL_DEFAULT_SPEED}`); continue; }
+				out.scroll.speed = Math.max(-SCROLL_MAX_SPEED, Math.min(SCROLL_MAX_SPEED, value));
+				if (out.scroll.speed !== value) out.warnings.push(`"scroll.speed": cut to ${SCROLL_MAX_SPEED} pixels a second, either way`);
 			}
 		}
 	}
@@ -175,4 +191,4 @@ function classifyThemeFile(rel) {
 	return 'other';
 }
 
-module.exports = { PALETTE, FONT_ROLES, THEME_KEYS, THEME_JSON_MAX, IMAGE_MAX_PIXELS, IMAGE_MAX_BYTES, parseColor, accentColors, contrast, readThemeJson, imageSize, fontFamilies, resolveThemes, classifyThemeFile };
+module.exports = { SCROLL_DEFAULT_SPEED, SCROLL_MAX_SPEED, SCROLL_MAX_LONG, SCROLL_MAX_SHORT, SCROLL_MAX_PIXELS, scrollFits, PALETTE, FONT_ROLES, THEME_KEYS, THEME_JSON_MAX, IMAGE_MAX_PIXELS, IMAGE_MAX_BYTES, parseColor, accentColors, contrast, readThemeJson, imageSize, fontFamilies, resolveThemes, classifyThemeFile };

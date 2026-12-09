@@ -534,6 +534,16 @@ bool MainMenuUiAnimating()
 	return g_s.shown && g_s.view.subChangedAt && MenuClockMs() - g_s.view.subChangedAt < kMenuAnimMs;
 }
 
+bool MainMenuUiScrolling()
+{
+	bool onTop = false;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		onTop = g_s.shown && g_s.view.interactive;
+	}
+	return ScrollMoves(onTop);
+}
+
 void MainMenuUiDraw(uint32_t *buf, int w, int h)
 {
 	View view;

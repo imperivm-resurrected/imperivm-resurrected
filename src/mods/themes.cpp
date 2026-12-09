@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -14,6 +15,7 @@
 #include "core/json.h"
 #include "core/palette.h"
 #include "core/pathsafe.h"
+#include "core/scroll.h"
 #include "mods/modrules.h"
 #include "mods/rulesets.h"
 
@@ -208,6 +210,26 @@ ThemeSpec ThemeParse(const std::string &text)
 				}
 				*family = name;
 				if (!file.empty() && std::find(spec.fonts.files.begin(), spec.fonts.files.end(), file) == spec.fonts.files.end()) spec.fonts.files.push_back(file);
+			}
+		}
+		else if (key == "scroll") {
+			if (v.type != Json::Object) {
+				spec.warnings.push_back("scroll: expected an object like {\"speed\": 30}");
+				continue;
+			}
+			spec.hasScroll = true;
+			spec.scrollSpeed = scroll::kDefaultSpeed;
+			for (const auto &s : v.obj) {
+				if (s.first != "speed") {
+					spec.warnings.push_back("scroll." + s.first + ": unknown key, ignored");
+					continue;
+				}
+				if (s.second.type != Json::Number || !std::isfinite(s.second.num)) {
+					spec.warnings.push_back("scroll.speed: expected a number of pixels a second; " + std::to_string(static_cast<int>(scroll::kDefaultSpeed)) + " is used");
+					continue;
+				}
+				spec.scrollSpeed = scroll::SafeSpeed(s.second.num);
+				if (spec.scrollSpeed != s.second.num) spec.warnings.push_back("scroll.speed: cut to " + std::to_string(static_cast<int>(scroll::kMaxSpeed)) + " pixels a second, either way");
 			}
 		}
 		else if (key != "description" && key != "$schema") {

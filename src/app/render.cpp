@@ -528,6 +528,9 @@ struct UiNeeds {
 	bool saves, mods, mp, controls, options, gameMenu, drop, search, diplomacy, conquest, profile, battles, credits, chat, help, objectives, mainMenu;
 	// Something moves on its own and needs every pass, not the 30 a second of a still screen.
 	bool animating = false;
+	// The main menu's scrolling backdrop moves: it is drawn 30 a second by the performance counter. The 33 ms test below counts GetTickCount's steps of 15.6 ms,
+	// so by itself it draws every third one, 21 a second.
+	bool scrolling = false;
 
 	bool Any() const
 	{
@@ -569,6 +572,7 @@ UiNeeds QueryUiNeeds()
 	n.objectives = ObjectivesUiNeedsDraw();
 	n.mainMenu = MainMenuUiNeedsDraw();
 	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating());
+	n.scrolling = n.mainMenu && MainMenuUiScrolling();
 	return n;
 }
 
@@ -623,6 +627,7 @@ DWORD WINAPI RenderThread(LPVOID)
 	bool overlayWasOn = false;
 	bool uiWasOn = false;
 	DWORD lastUiDraw = 0;
+	int64_t lastScrollDraw = 0;
 	bool movieBlack = false;
 	bool wasVideo = false;
 	bool coveredBefore = false, handingOver = false;
@@ -706,7 +711,12 @@ DWORD WINAPI RenderThread(LPVOID)
 			}
 			const bool ui = !video && needs.Any();
 			// The credits and the sliding submenu move on their own: they are drawn on every pass, at the pace of the screen.
-			if (ui && (newFrame || needs.credits || needs.animating || now - lastUiDraw >= 33)) {
+			LARGE_INTEGER scrollNow;
+			QueryPerformanceCounter(&scrollNow);
+			const int64_t scrollMs = scrollNow.QuadPart * 1000 / paceFreq.QuadPart;
+			const bool scrollDue = needs.scrolling && scrollMs - lastScrollDraw >= 30;
+			if (ui && (newFrame || needs.credits || needs.animating || scrollDue || now - lastUiDraw >= 33)) {
+				if (scrollDue) lastScrollDraw = scrollMs;
 				if (!newFrame) CopyGameFrame(local, fw, fh);
 				DrawUi(needs, local.data(), fw, fh);
 				if (overlay) {
