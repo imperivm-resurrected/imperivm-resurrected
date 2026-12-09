@@ -226,6 +226,117 @@ void ThemeJsonSaysHowItScrolls()
 	CHECK_EQ(std::string(mods_impl::kThemeScrolls[1]), std::string("scroll.png"));
 }
 
+void RectIsCheckedAndCut()
+{
+	Rect r;
+	bool cut = false;
+	const double ok[4] = {0.2, 0.1, 0.6, 0.5};
+	CHECK(SafeRect(ok, r, cut));
+	CHECK(!cut);
+	CHECK_EQ(r.x, 0.2);
+	CHECK_EQ(r.h, 0.5);
+	// Over the picture's edge: cut to it, with a word. Larger than 1: the whole picture.
+	const double over[4] = {-0.5, 0.5, 2.0, 2.0};
+	CHECK(SafeRect(over, r, cut));
+	CHECK(cut);
+	CHECK_EQ(r.x, 0.0);
+	CHECK_EQ(r.w, 1.0);
+	CHECK_EQ(r.y, 0.5);
+	CHECK_EQ(r.h, 0.5);
+	const double whole[4] = {0, 0, 1, 1};
+	CHECK(SafeRect(whole, r, cut) && !cut);
+	// Zero, negative, tiny, outside, NaN, infinity: no rect.
+	const double zero[4] = {0.1, 0.1, 0, 0.5}, neg[4] = {0.1, 0.1, -0.5, 0.5}, tiny[4] = {0.1, 0.1, 0.005, 0.5}, outside[4] = {1.5, 0.1, 0.5, 0.5};
+	const double barely[4] = {0.995, 0.1, 0.5, 0.5}, nan[4] = {0.1, std::nan(""), 0.5, 0.5}, inf[4] = {0.1, 0.1, std::numeric_limits<double>::infinity(), 0.5};
+	for (const double *bad : {zero, neg, tiny, outside, barely, nan, inf}) {
+		const double v[4] = {bad[0], bad[1], bad[2], bad[3]};
+		CHECK(!SafeRect(v, r, cut));
+	}
+}
+
+void RectFollowsTheBackdrop()
+{
+	// A 2000 x 1000 picture, the rect its middle half: x 0.25..0.75, y 0.25..0.75.
+	const Rect r{0.25, 0.25, 0.5, 0.5};
+	Viewport v;
+	// The window of the picture's own shape: the rect is the same share of it, at any size.
+	CHECK(ViewportFor(r, 2000, 1000, 1920, 960, v));
+	CHECK(v == (Viewport{480, 240, 960, 480, 480, 0, 0}));
+	CHECK(ViewportFor(r, 2000, 1000, 3840, 1920, v));
+	CHECK(v == (Viewport{960, 480, 1920, 960, 960, 0, 0}));
+	// A taller window (4:3 over a 2:1 picture): the picture is scaled to the height and its sides cropped (cover), the rect moves with it.
+	// scale 1, crop (2000 - 1024) / 2 = 488 on each side: the rect is 500 - 488 = 12 to 1500 - 488 = 1012.
+	CHECK(ViewportFor(r, 2000, 1000, 1024, 1000, v));
+	CHECK_EQ(v.x, 12);
+	CHECK_EQ(v.w, 1000);
+	CHECK_EQ(v.cutLeft, 0);
+	CHECK_EQ(v.y, 250);
+	CHECK_EQ(v.fullH, 500);
+	// Its right side is cropped too: the part inside the window, and the strip still scaled to the rect's whole height.
+	CHECK(ViewportFor(Rect{0.1, 0.25, 0.8, 0.5}, 2000, 1000, 1000, 1000, v));
+	CHECK_EQ(v.x, 0);
+	CHECK_EQ(v.w, 1000);
+	CHECK_EQ(v.cutLeft, 500 - 200);
+	CHECK_EQ(v.fullH, 500);
+	// A wider window (ultrawide over a 2:1 picture): scaled to the width, top and bottom cropped. 4000 x 1000: scale 2, picture 4000 x 2000, crop 500 on top.
+	CHECK(ViewportFor(Rect{0.25, 0.1, 0.5, 0.8}, 2000, 1000, 4000, 1000, v));
+	CHECK_EQ(v.x, 1000);
+	CHECK_EQ(v.w, 2000);
+	CHECK_EQ(v.y, 0);
+	CHECK_EQ(v.cutTop, 300);
+	CHECK_EQ(v.h, 1000);
+	CHECK_EQ(v.fullH, 1600);
+	// A rect wholly in the cropped part: nothing to paint there.
+	CHECK(!ViewportFor(Rect{0.25, 0.0, 0.5, 0.2}, 2000, 1000, 4000, 1000, v));
+	// Unusable sizes.
+	CHECK(!ViewportFor(r, 0, 1000, 100, 100, v));
+	CHECK(!ViewportFor(r, 2000, 1000, 0, 100, v));
+	CHECK(!ViewportFor(r, 2000, 1000, 100, -1, v));
+	// The whole picture is the whole window when they have the same shape.
+	CHECK(ViewportFor(Rect{0, 0, 1, 1}, 2000, 1000, 1000, 500, v));
+	CHECK(v == (Viewport{0, 0, 1000, 500, 500, 0, 0}));
+	// What it gives never leaves the window.
+	for (int w : {100, 640, 1024, 1920, 2560, 3440, 3840}) {
+		for (int h : {100, 480, 768, 1080, 1440, 2160}) {
+			if (!ViewportFor(Rect{0.1, 0.2, 0.7, 0.6}, 1344, 756, w, h, v)) continue;
+			CHECK(v.x >= 0 && v.y >= 0 && v.w > 0 && v.h > 0 && v.x + v.w <= w && v.y + v.h <= h);
+			CHECK(v.fullH >= v.h && v.cutLeft >= 0 && v.cutTop >= 0);
+		}
+	}
+}
+
+void ThemeJsonSaysWhereItScrolls()
+{
+	using mods_impl::ThemeParse;
+	auto spec = ThemeParse("{\"scroll\": {\"speed\": 30, \"rect\": [0.25, 0.1, 0.5, 0.8]}}");
+	CHECK(spec.hasScroll && spec.hasScrollRect);
+	CHECK_EQ(spec.scrollRect.x, 0.25);
+	CHECK_EQ(spec.scrollRect.h, 0.8);
+	CHECK_EQ(spec.scrollSpeed, 30.0);
+	CHECK_EQ(spec.warnings.size(), size_t(0));
+	// No rect: as before.
+	spec = ThemeParse("{\"scroll\": {\"speed\": 30}}");
+	CHECK(spec.hasScroll && !spec.hasScrollRect);
+	CHECK_EQ(spec.warnings.size(), size_t(0));
+	// Over the edge: cut, with a word, still on.
+	spec = ThemeParse("{\"scroll\": {\"rect\": [-0.1, 0, 2, 1]}}");
+	CHECK(spec.hasScroll && spec.hasScrollRect);
+	CHECK_EQ(spec.scrollRect.x, 0.0);
+	CHECK_EQ(spec.scrollRect.w, 1.0);
+	CHECK_EQ(spec.warnings.size(), size_t(1));
+	// Not a usable rect: a word, and the scroll is off (the still backdrop shows whole), speed or not.
+	for (const char *bad : {"[0, 0, 0, 1]", "[0, 0, -1, 1]", "[0, 0, 0.001, 1]", "[2, 0, 1, 1]", "[0, 0, 1e999, 1]", "[0, 0, 1]", "[0, 0, 1, 1, 1]", "[]", "{}", "\"x\"", "null",
+			"5", "[\"0\", 0, 1, 1]", "[null, 0, 1, 1]"}) {
+		spec = ThemeParse(std::string("{\"scroll\": {\"speed\": 30, \"rect\": ") + bad + "}}");
+		CHECK(!spec.hasScroll);
+		CHECK(!spec.hasScrollRect);
+		CHECK_EQ(spec.warnings.size(), size_t(1));
+	}
+	// The order of the keys does not matter.
+	spec = ThemeParse("{\"scroll\": {\"rect\": [9, 9, 9, 9], \"speed\": 30}}");
+	CHECK(!spec.hasScroll);
+}
+
 }
 
 int main()
@@ -238,5 +349,8 @@ int main()
 	TheStripRunsOnlyWhereItIsSeen();
 	PicturesWithinTheLimits();
 	ThemeJsonSaysHowItScrolls();
+	RectIsCheckedAndCut();
+	RectFollowsTheBackdrop();
+	ThemeJsonSaysWhereItScrolls();
 	return test::Summary("scroll");
 }

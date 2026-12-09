@@ -40,6 +40,9 @@ struct Applied {
 	std::wstring logo, isotype, backdrop, scroll;
 	// theme.json "scroll": the speed of the strip (core/scroll.h); the strip itself is `scroll`, empty when the theme asks for none or has no file for it.
 	double scrollSpeed = 0;
+	// theme.json "scroll"."rect": where in the backdrop picture the strip moves (core/scroll.h Rect); the whole window when not set.
+	bool hasScrollRect = false;
+	scroll::Rect scrollRect;
 	// The theme's red (0xRRGGBB): its accent, or the `red` it names. Not set when the theme leaves the brand red.
 	bool hasAccent = false;
 	uint32_t accent = 0;
@@ -130,6 +133,8 @@ Loaded Load(const ModsThemeEntry &e)
 		out.fonts = spec.fonts;
 		wantsScroll = spec.hasScroll;
 		out.applied.scrollSpeed = spec.scrollSpeed;
+		out.applied.hasScrollRect = spec.hasScrollRect;
+		out.applied.scrollRect = spec.scrollRect;
 		for (const auto &c : spec.colors) {
 			if (c.first == "red") {
 				out.applied.hasAccent = true;
@@ -360,6 +365,13 @@ std::wstring ScrollFile(double &speed)
 	std::lock_guard<std::mutex> lock(g_lock);
 	speed = g_applied.scrollSpeed;
 	return g_applied.scroll;
+}
+
+bool ScrollRect(scroll::Rect &rect)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	rect = g_applied.scrollRect;
+	return g_applied.hasScrollRect && !g_applied.scroll.empty();
 }
 
 }

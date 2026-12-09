@@ -162,6 +162,7 @@ ThemeSpec ThemeParse(const std::string &text)
 	spec.readable = true;
 	std::vector<std::pair<std::string, uint32_t>> named;
 	for (const auto &kv : j.obj) {
+		bool rectBad = false;
 		const std::string &key = kv.first;
 		const Json &v = kv.second;
 		if (key == "accent") {
@@ -214,12 +215,31 @@ ThemeSpec ThemeParse(const std::string &text)
 		}
 		else if (key == "scroll") {
 			if (v.type != Json::Object) {
-				spec.warnings.push_back("scroll: expected an object like {\"speed\": 30}");
+				spec.warnings.push_back("scroll: expected an object like {\"speed\": 30} (optionally with \"rect\")");
 				continue;
 			}
 			spec.hasScroll = true;
 			spec.scrollSpeed = scroll::kDefaultSpeed;
 			for (const auto &s : v.obj) {
+				if (s.first == "rect") {
+					double q[4] = {0, 0, 0, 0};
+					bool numbers = s.second.type == Json::Array && s.second.arr.size() == 4;
+					for (size_t i = 0; numbers && i < 4; i++) {
+						numbers = s.second.arr[i].type == Json::Number;
+						if (numbers) q[i] = s.second.arr[i].num;
+					}
+					bool cut = false;
+					if (!numbers || !scroll::SafeRect(q, spec.scrollRect, cut)) {
+						// Not a part of the picture to move in: the strip over the whole window would hide the frame the author drew the rect for.
+						spec.warnings.push_back("scroll.rect: expected [x, y, width, height] as fractions of the backdrop picture, at least 0.01 each and inside it; the scroll is off, the backdrop shows still");
+						rectBad = true;
+					}
+					else {
+						spec.hasScrollRect = true;
+						if (cut) spec.warnings.push_back("scroll.rect: the part outside the backdrop picture is cut");
+					}
+					continue;
+				}
 				if (s.first != "speed") {
 					spec.warnings.push_back("scroll." + s.first + ": unknown key, ignored");
 					continue;
@@ -230,6 +250,10 @@ ThemeSpec ThemeParse(const std::string &text)
 				}
 				spec.scrollSpeed = scroll::SafeSpeed(s.second.num);
 				if (spec.scrollSpeed != s.second.num) spec.warnings.push_back("scroll.speed: cut to " + std::to_string(static_cast<int>(scroll::kMaxSpeed)) + " pixels a second, either way");
+			}
+			if (rectBad) {
+				spec.hasScroll = false;
+				spec.hasScrollRect = false;
 			}
 		}
 		else if (key != "description" && key != "$schema") {

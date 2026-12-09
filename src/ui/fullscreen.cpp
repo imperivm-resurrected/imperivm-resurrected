@@ -283,6 +283,15 @@ const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h)
 	return px;
 }
 
+bool ThemeBackdropSize(int &w, int &h)
+{
+	const Backdrop &b = g_backdrop;
+	if (b.choice.Source() != BackdropSource::kTheme || b.map.w <= 0 || b.map.h <= 0) return false;
+	w = b.map.w;
+	h = b.map.h;
+	return true;
+}
+
 // The header (title, tabs, caption line) is text straight on the backdrop, not on a card: over a theme's picture, which may be light, it stands on the
 // scrim (ui/scrim.h) from the top of the screen to the bottom of the caption line, fading out below. The brand's own backdrop is dark and gets none.
 static void ScrimHeader(Canvas &c, const ScreenView &view)

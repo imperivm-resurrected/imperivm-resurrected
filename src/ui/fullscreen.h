@@ -19,6 +19,8 @@ bool PaintBackdrop(Canvas &canvas, const char *screen);
 // The theme's own backdrop (ui/theme.h), cover-scaled to w x h as 0x00RRGGBB, kept until the size or the theme changes; null when the theme in use has
 // none or it is unreadable. The render thread only. For the screens that paint over the game's frame and not over a canvas of their own (the main menu).
 const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h);
+// The size of the picture ThemeBackdropPixels scaled (what a fraction of the picture, like theme.json's scroll rect, is a fraction of); false when it gave none.
+bool ThemeBackdropSize(int &w, int &h);
 
 // Starts a frame on the whole screen, in the units of `view`, with the backdrop (or the page colour without it) under everything. `screen` as in PaintBackdrop.
 bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen);

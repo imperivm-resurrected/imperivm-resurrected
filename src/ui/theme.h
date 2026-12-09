@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include "core/scroll.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -53,6 +54,8 @@ std::wstring IsotypeFile();
 std::wstring BackdropFile();
 // The strip of the scrolling main-menu backdrop (scroll.jpg or scroll.png), empty when the theme has none, and its speed (core/scroll.h).
 std::wstring ScrollFile(double &speed);
+// Where in the theme's backdrop picture the strip moves (theme.json "scroll"."rect", fractions of the picture), false for the whole window.
+bool ScrollRect(scroll::Rect &rect);
 
 }
 }
