@@ -306,7 +306,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	m.folder = folder;
 	ReadManifest(m);
 	const std::string base = ModsDir() + "\\" + folder;
-	Walk(base, "", files);
+	Walk(base, "", files, 0, &m.linkedFolders);
 	const std::string lang = LanguageLower();
 	std::vector<RulesetDecl> decls;
 	for (const ModLayer &l : m.layers) decls.push_back({l.id, l.path});

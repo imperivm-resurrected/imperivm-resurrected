@@ -37,6 +37,7 @@ bool __cdecl HookIsNewUpdateAvailable()
 		last = n;
 		LogI("ui", "main menu update indicator: %d content packs have an update", n);
 		VfsLogStats();
+		VfsLogPhase("boot to the main menu");
 	}
 	return n > 0;
 }

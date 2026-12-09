@@ -19,6 +19,10 @@
 #include "mods/menuart.h"
 #include "mods/vfs.h"
 #include "mods/volumes.h"
+#include "mods/layerindex.h"
+#include "mods/vfsstats.h"
+#include "core/config.h"
+#include <memory>
 
 #include "mods/mods_internal.h"
 
@@ -33,6 +37,29 @@ struct RootRefusalMap {
 	std::map<std::string, std::unordered_set<std::string>> byFolder;
 };
 std::atomic<const RootRefusalMap *> g_refusals{nullptr};
+
+// What each mounted loose layer has, by layer object (made again with the layers, see PublishLayerIndex). A layer without an entry goes to the disk for everything.
+std::mutex g_indexLock;
+std::map<void *, std::shared_ptr<const LayerFileIndex>> g_layerIndex;
+
+// The index said "not here" and the disk had the file: the index is not used again until the next publish... which is made from the same scan, so not at all.
+std::atomic<bool> g_indexDropped{false};
+
+void DropLayerIndex(const char *path)
+{
+	if (g_indexDropped.exchange(true)) return;
+	LogE("content", "loose layer index: it said a layer does not have %s but the disk does; the index is off for this session (set [Mods] LayerIndex=0 and tell us)", path);
+	std::lock_guard<std::mutex> lock(g_indexLock);
+	g_layerIndex.clear();
+}
+
+std::shared_ptr<const LayerFileIndex> IndexOfLayer(void *layer)
+{
+	if (g_indexDropped.load()) return nullptr;
+	std::lock_guard<std::mutex> lock(g_indexLock);
+	const auto it = g_layerIndex.find(layer);
+	return it == g_layerIndex.end() ? nullptr : it->second;
+}
 
 void *__fastcall RoOpen(void *self, void *edx, const char *path, unsigned mode, void *err)
 {
@@ -56,7 +83,27 @@ void *__fastcall RoOpen(void *self, void *edx, const char *path, unsigned mode, 
 			return reinterpret_cast<Open_t>(g_readOnly.origTransOpen)(self, edx, "refused.by.rootrules", mode, err);
 		}
 	}
-	return reinterpret_cast<Open_t>(g_readOnly.origTransOpen)(self, edx, path, mode, err);
+	// The layer has no file of that name in the folder the scan listed: no need to ask the disk (with 13 packs, 13 failed opens per file the engine opens).
+	// The first few answers, and one in 512 after them, are checked against the disk anyway: if the disk has the file, the index is wrong about this machine
+	// (the layer reads names another way than the folder on disk), the file is served and the index is dropped for the session.
+	bool checking = false;
+	if (path) {
+		const std::shared_ptr<const LayerFileIndex> index = IndexOfLayer(self);
+		if (index && index->Has(path) == LayerHas::kNo) {
+			static std::atomic<unsigned> answers{0};
+			const unsigned n = answers++;
+			checking = n < 32 || n % 512 == 0;
+			if (!checking) {
+				vfsstats::LayerIndexed();
+				return nullptr;
+			}
+		}
+	}
+	const long long start = vfsstats::NowUs();
+	void *file = reinterpret_cast<Open_t>(g_readOnly.origTransOpen)(self, edx, path, mode, err);
+	vfsstats::LayerDisk(file != nullptr, vfsstats::NowUs() - start);
+	if (checking && file) DropLayerIndex(path);
+	return file;
 }
 const char *__fastcall RoFail1(void *, void *, const char *) { return kReadOnlyError; }
 const char *__fastcall RoFail2(void *, void *, const char *, const void *) { return kReadOnlyError; }
@@ -336,6 +383,42 @@ void PublishRootRefusals(const ModProfile &p)
 	g_refusals.store(map);
 }
 
+// shortcut: the index is the scan made when the layer was mounted; a file a modder adds to a mounted folder while the game runs is seen after the next
+// switch or restart (or with [Mods] LayerIndex=0), upgrade by watching the folders if that is ever asked for.
+void PublishLayerIndex(const ModProfile &p)
+{
+	std::map<void *, std::shared_ptr<const LayerFileIndex>> made;
+	if (GetConfig().layerIndex && !g_indexDropped.load()) {
+		auto add = [&](const std::string &folder, const std::string &sub) {
+			void *layer = nullptr;
+			{
+				std::lock_guard<std::mutex> lock(g_lock);
+				const auto it = g_mount.looseLayers.find(Lower("mods/" + folder + "/" + sub));
+				if (it != g_mount.looseLayers.end()) layer = it->second;
+			}
+			std::vector<std::string> files;
+			if (layer && ModsFolderFiles(folder, sub, files)) made[layer] = std::make_shared<const LayerFileIndex>(files);
+		};
+		for (const std::string &folder : p.mods) {
+			ModInfo m;
+			if (!ModsFind(folder, m) || !m.forbidden.empty() || m.linkedFolders) continue;
+			if (const ModLayer *layer = ModsActiveLayer(p, m)) {
+				if (layer->hasLoose) add(m.folder, layer->path + "/");
+			}
+			if (m.hasLoose) add(m.folder, "");
+		}
+	}
+	size_t names = 0;
+	const size_t layers = made.size();
+	for (const auto &kv : made) names += kv.second->Size();
+	{
+		std::lock_guard<std::mutex> lock(g_indexLock);
+		g_layerIndex.swap(made);
+	}
+	LogI("content", "loose layers indexed: %u layers, %u names (an open asks the index before the disk%s)", static_cast<unsigned>(layers),
+		static_cast<unsigned>(names), GetConfig().layerIndex ? "" : "; switched off by [Mods] LayerIndex=0");
+}
+
 void PublishVolumeFiles(const ModProfile &p)
 {
 	auto *files = new std::map<std::string, std::string>();
@@ -527,6 +610,7 @@ void MountProfileLayers(void *list)
 	PublishVolumeFiles(p);
 	PublishLayerDiag(p);
 	PublishFileSources(p);
+	PublishLayerIndex(p);
 	PatchRebuild();
 	LogValueClashes(p);
 	ModsRebuildFeatures();
@@ -540,6 +624,18 @@ bool ModsRootFileIgnored(const std::string &folder, const std::string &rel)
 	if (!refusals) return false;
 	const auto it = refusals->byFolder.find(Lower(folder));
 	return it != refusals->byFolder.end() && RootRefuses(it->second, rel);
+}
+
+bool ModsLayerLacks(const std::string &vfsPrefix, const std::string &rel)
+{
+	void *layer = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		const auto it = g_mount.looseLayers.find(Lower(vfsPrefix));
+		if (it != g_mount.looseLayers.end()) layer = it->second;
+	}
+	const std::shared_ptr<const LayerFileIndex> index = layer ? IndexOfLayer(layer) : nullptr;
+	return index && index->Has(rel) == LayerHas::kNo;
 }
 
 const std::string *ModsVolumeFile(const std::string &rel)
@@ -643,6 +739,7 @@ bool ModsApplyWithoutRestart()
 	PublishRootRefusals(active);
 	PublishVolumeFiles(active);
 	PublishFileSources(active);
+	PublishLayerIndex(active);
 	return failed.empty();
 }
 

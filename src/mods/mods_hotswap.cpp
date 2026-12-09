@@ -461,6 +461,7 @@ bool ModsSwapMountedRuleset(const ModRuleset &wanted)
 		PublishVolumeFiles(now);
 		PublishLayerDiag(now);
 		PublishFileSources(now);
+		PublishLayerIndex(now);
 	}
 	for (void (*hook)() : SwapHooks()) hook();
 	std::vector<std::string> files;
