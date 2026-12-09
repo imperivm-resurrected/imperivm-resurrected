@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "mods/modrules.h"
+#include "mods/rootrules.h"
 
 namespace {
 
@@ -18,6 +19,7 @@ struct Owner {
 };
 
 struct Shared {
+	std::string key;
 	std::string path;
 	int kind = kClashCosmetic;
 	std::vector<Owner> owners;
@@ -153,21 +155,32 @@ std::vector<RulesetShared> RulesetCompare(const std::vector<RulesetClashMod> &ru
 ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector<ClashChoice> &choices, const std::vector<ClashFileChoice> &fileChoices)
 {
 	const size_t n = ordered.size();
+	// The key is the path the engine looks a file up by (lowercase, "/", the volume turned into its real folder: gameres/x.bmp is ui/x.bmp), so
+	// two packs that spell it differently still share it. The spelling shown is the first owner's.
 	std::map<std::string, std::vector<Owner>> owners;
+	std::map<std::string, std::string> spelling;
 	for (size_t i = 0; i < n; i++) {
 		std::vector<std::string> loose = ordered[i].loose;
 		std::sort(loose.begin(), loose.end());
 		std::vector<std::string> paths = ordered[i].paths;
 		std::sort(paths.begin(), paths.end());
 		paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
-		for (const std::string &p : paths) owners[p].push_back({i, std::binary_search(loose.begin(), loose.end(), p)});
+		for (const std::string &p : paths) {
+			const std::string key = mods_impl::RootGamePath(p);
+			const bool isLoose = std::binary_search(loose.begin(), loose.end(), p);
+			std::vector<Owner> &list = owners[key];
+			spelling.emplace(key, p);
+			if (!list.empty() && list.back().mod == i) list.back().loose = list.back().loose || isLoose;
+			else list.push_back({i, isLoose});
+		}
 	}
 	std::vector<Shared> shared;
 	std::map<std::pair<size_t, size_t>, ClashPair> pairs;
 	for (auto &o : owners) {
 		if (o.second.size() < 2) continue;
 		Shared s;
-		s.path = o.first;
+		s.key = o.first;
+		s.path = spelling[o.first];
 		s.kind = ClashKindOf(o.first);
 		s.owners = std::move(o.second);
 		s.fallback = s.owners[0].mod;
@@ -212,7 +225,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 	}
 	std::map<std::string, std::string> fileUse;
 	for (const ClashFileChoice &c : fileChoices) {
-		if (!c.path.empty() && !c.use.empty()) fileUse[mods_impl::NormPath(c.path)] = Folded(c.use);
+		if (!c.path.empty() && !c.use.empty()) fileUse[mods_impl::RootGamePath(c.path)] = Folded(c.use);
 	}
 	for (const Shared &s : shared) {
 		size_t used = s.fallback;
@@ -229,7 +242,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 				if (next == used) break;
 				used = next;
 			}
-			const auto chosen = fileUse.find(mods_impl::NormPath(s.path));
+			const auto chosen = fileUse.find(s.key);
 			if (chosen != fileUse.end()) {
 				for (const Owner &w : s.owners) {
 					if (w.loose && Folded(ordered[w.mod].id) == chosen->second) {

@@ -443,8 +443,36 @@ void CosmeticFilesAreNotAlternatives()
 	CHECK(RulesetCompare({}).empty());
 }
 
+void VolumeNamesAreTheSamePath()
+{
+	// gameres/ is the volume of ui/: the engine looks both up as ui/x.bmp, so two packs that spell it differently share the file.
+	const ClashReport r = ClashAnalyze({Mod("a", {"gameres/icons/x.bmp"}), Mod("b", {"UI\\Icons\\X.bmp"})}, {});
+	CHECK_EQ(r.files.size(), static_cast<size_t>(1));
+	CHECK_EQ(r.files[0].path, std::string("gameres/icons/x.bmp"));
+	CHECK(Pair(r, "a", "b") != nullptr);
+	CHECK_EQ(Used(r, "gameres/icons/x.bmp"), std::string("a-folder"));
+	// Both spellings in one pack are one file of that pack, not a clash with itself.
+	const ClashReport own = ClashAnalyze({Mod("a", {"gameres/icons/x.bmp", "ui/icons/x.bmp"}), Mod("b", {"gameres/icons/y.bmp"})}, {});
+	CHECK(own.files.empty());
+	CHECK(own.pairs.empty());
+	// A gameplay file stays gameplay under its alias.
+	const ClashReport rules = ClashAnalyze({Mod("a", {"gameini/x.ini"}), Mod("b", {"data/interface/x.ini"})}, {});
+	CHECK_EQ(rules.files.size(), static_cast<size_t>(1));
+}
+
+void FileChoiceFollowsTheVolumeName()
+{
+	ClashFileChoice choice;
+	choice.path = "ui/icons/x.bmp";
+	choice.use = "b";
+	const ClashReport r = ClashAnalyze({Mod("a", {"gameres/icons/x.bmp"}), Mod("b", {"ui/icons/x.bmp"})}, {}, {choice});
+	CHECK_EQ(Used(r, "gameres/icons/x.bmp"), std::string("b-folder"));
+}
+
 int main()
 {
+	VolumeNamesAreTheSamePath();
+	FileChoiceFollowsTheVolumeName();
 	RulesetsOfOtherPacksAreAlternatives();
 	RulesetsOfOnePackAreNotCompared();
 	RulesetsShareValuesToo();
