@@ -312,6 +312,10 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	for (const ModLayer &l : m.layers) decls.push_back({l.id, l.path});
 	std::vector<LayerScan> scans(m.layers.size() + 1);
 	unsigned documents = 0;
+	// The root's loose files that have a game path, and, by language folder, the "currentlang/..." name of what is in local/<lang>/ (G4: the global files of
+	// every language, not only the game's).
+	std::vector<std::string> rootLoose;
+	std::map<std::string, std::vector<std::string>> rootByLanguage;
 	auto addLanguage = [&](const std::string &code) {
 		for (const ModLanguage &l : m.languages) {
 			if (l.code == code) return;
@@ -406,6 +410,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 			const size_t slash = rel.find('/', 6);
 			const std::string code = rel.substr(6, slash - 6);
 			addLanguage(code);
+			if (owner < 0) rootByLanguage[code].push_back("currentlang/" + rel.substr(slash + 1));
 			if (code == lang) {
 				s.paths.insert("currentlang/" + rel.substr(slash + 1));
 				s.loose.insert("currentlang/" + rel.substr(slash + 1));
@@ -440,6 +445,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 		s.hasLoose = true;
 		s.paths.insert(rel);
 		s.loose.insert(rel);
+		if (owner < 0) rootLoose.push_back(rel);
 		f.gameplay = IsGameplayPath(rel);
 		f.content = IsContentPath(rel);
 		s.content = s.content || f.content;
@@ -510,6 +516,9 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	// What the root replaces of the game: in a rules package (one with civilizations is always one), whose root is its ruleset. The game's files are
 	// read only if there is something to compare.
 	if (m.kind == kModRules && !m.loosePaths.empty()) m.globalLoose = RootGlobalFiles(m.loosePaths, GameFiles());
+	if (m.kind == kModRules && (!rootLoose.empty() || !rootByLanguage.empty())) {
+		m.globalAll = RootGlobalFilesAllLanguages(rootLoose, rootByLanguage, GameFiles());
+	}
 	ScanRootPatches(m, files);
 	return m;
 }
@@ -643,6 +652,32 @@ void HashMods()
 					l.fileHash = LooseFileHashes(l.loosePaths, layerSha[l.id], lang);
 				}
 			}
+		}
+	}
+	// What of each package's root that replaces the game's is the game's own file byte for byte (so it changes nothing). Read from the game's paks here, in the
+	// background, only for those files: a few hundred at most.
+	for (const ModHashWork &w : mods) {
+		std::vector<RootGlobalFile> any;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			for (const ModInfo &m : g_mods) {
+				if (m.folder == w.folder) any = m.globalAll;
+			}
+		}
+		std::unordered_map<std::string, std::string> sha;
+		for (size_t i = 0; i < w.files.size(); i++) sha[w.files[i].rel] = w.shas[i];
+		std::vector<std::string> same;
+		for (const RootGlobalFile &g : any) {
+			const std::string rel = RootGlobalFileRel(g);
+			const auto mine = sha.find(rel);
+			if (mine == sha.end() || mine->second.empty()) continue;
+			if (GameFileHash(g.path, g.lang) == mine->second) same.push_back(rel);
+		}
+		std::lock_guard<std::mutex> lock(g_lock);
+		for (ModInfo &m : g_mods) {
+			if (m.folder != w.folder) continue;
+			m.globalSame = same;
+			m.globalChecked = true;
 		}
 	}
 	// The cards' conflicts were worked out without the hashes (or with the ones of the last start): they are made again with these.

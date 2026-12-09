@@ -16,6 +16,11 @@ const GameFileSet &GameFiles();
 
 // The text of one of the game's own files under data/ (a real path as GameFiles has it: "data/commands/rbarracks.xml"), read from the pak that holds it. False if
 // the game has no such file. Used to tell what a patch adds from what it changes before the engine has opened anything.
+// The SHA-256 (hex) of one of the game's own files, as a game path (GameFiles' form), read from the pak that holds it or from the game's loose folders. language is
+// the folder a "currentlang/" file is for ("spanish": the game keeps each language's in its own local\ pak), or "" for the file the game has whatever the
+// language. "" if the game has no such file or it cannot be read.
+std::string GameFileHash(const std::string &realPath, const std::string &language);
+
 bool GameFileText(const std::string &realPath, std::string &out);
 
 }

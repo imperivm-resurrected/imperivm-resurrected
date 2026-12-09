@@ -341,12 +341,25 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		if (out.problems.size() > before) reported.push_back(a->folder);
 	}
 	if (!m->forbidden.empty()) return out;
-	if (!m->globalLoose.empty()) {
-		std::string names;
-		for (size_t i = 0; i < m->globalLoose.size() && i < 3; i++) names += (names.empty() ? "" : ", ") + m->globalLoose[i];
-		const std::string count = std::to_string(m->globalLoose.size());
-		if (RootIgnoredOf(p, *m).empty()) out.rootNotes.push_back(TrFmt("%s files of its root replace the game's: they apply because a ruleset of this pack is in use (%s)", {count, names}));
-		else out.rootNotes.push_back(TrFmt("%s files of its root replace the game's and are ignored: they apply only when a ruleset of this pack is chosen (%s)", {count, names}));
+	if (!m->globalLoose.empty() || !m->globalAll.empty()) {
+		const auto namesOf = [](const std::vector<std::string> &list) {
+			std::string names;
+			for (size_t i = 0; i < list.size() && i < 3; i++) names += (names.empty() ? "" : ", ") + list[i];
+			return names;
+		};
+		if (RootGlobalApplies(m->folder, p.ruleset.pack)) {
+			out.rootNotes.push_back(TrFmt("%s files of its root replace the game's: they apply because a ruleset of this pack is in use (%s)", {std::to_string(m->globalLoose.size()), namesOf(m->globalLoose)}));
+		}
+		else if (m->globalChecked) {
+			// Over every language the package has files for, so the number does not move with the game's language. The files that are the game's own bytes change
+			// nothing (a note); the rest are rules that are lost (a problem).
+			const RootIgnoredSummary lost = RootIgnoredSummarize(m->globalAll, m->globalSame);
+			if (!lost.differ.empty()) out.problems.push_back(TrFmt("%s rule files of this package are ignored: they replace the game's, and only a ruleset of this pack can apply them (%s)", {std::to_string(lost.differ.size()), namesOf(lost.differ)}));
+			if (!lost.same.empty()) out.rootNotes.push_back(TrFmt("%s files of its root are the game's own, byte for byte: they change nothing and can be taken out (%s)", {std::to_string(lost.same.size()), namesOf(lost.same)}));
+		}
+		else if (!m->globalLoose.empty()) {
+			out.rootNotes.push_back(TrFmt("%s files of its root replace the game's and are ignored: they apply only when a ruleset of this pack is chosen (%s)", {std::to_string(m->globalLoose.size()), namesOf(m->globalLoose)}));
+		}
 	}
 	if (m->globalPatchOps) {
 		std::string names;

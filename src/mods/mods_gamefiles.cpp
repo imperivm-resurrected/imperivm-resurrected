@@ -5,10 +5,14 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cctype>
 #include <map>
 #include <mutex>
+#include <vector>
 
 #include "core/log.h"
+#include "core/sha256.h"
 #include "mods/mods_internal.h"
 #include "mods/pak.h"
 
@@ -35,6 +39,15 @@ struct PakRef {
 	uint32_t offset = 0, size = 0;
 };
 std::map<std::string, PakRef> g_dataRefs;
+// Every name of the game's paks, by "<language>\n<name>": the language of a local\ pak (its file name up to the first '_' or '.'), "" for Packs\.
+std::map<std::string, PakRef> g_allRefs;
+
+std::string LanguageOfPak(const std::string &fileName)
+{
+	std::string out = fileName.substr(0, fileName.find_first_of("_."));
+	for (char &c : out) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	return out;
+}
 
 void AddPakNames(const std::string &dir, bool onlyCurrentLang, GameFileSet &out, unsigned &paks)
 {
@@ -49,6 +62,7 @@ void AddPakNames(const std::string &dir, bool onlyCurrentLang, GameFileSet &out,
 			const std::string name = RootGamePath(e.name);
 			if (!onlyCurrentLang || name.compare(0, 12, "currentlang/") == 0) out.insert(name);
 			if (!onlyCurrentLang && name.compare(0, 5, "data/") == 0) g_dataRefs[name] = {dir + "\\" + fd.cFileName, e.offset, e.size};
+			if (!onlyCurrentLang || name.compare(0, 12, "currentlang/") == 0) g_allRefs[(onlyCurrentLang ? LanguageOfPak(fd.cFileName) : std::string()) + "\n" + name] = {dir + "\\" + fd.cFileName, e.offset, e.size};
 		}
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
@@ -75,6 +89,33 @@ const GameFileSet &GameFiles()
 	static std::once_flag once;
 	std::call_once(once, [] { files = Load(); });
 	return files;
+}
+
+std::string GameFileHash(const std::string &realPath, const std::string &language)
+{
+	GameFiles();
+	auto ref = g_allRefs.end();
+	if (!language.empty()) ref = g_allRefs.find(language + "\n" + realPath);
+	if (ref == g_allRefs.end()) ref = g_allRefs.find("\n" + realPath);
+	if (ref == g_allRefs.end()) {
+		std::string disk = GameDir() + "\\" + realPath;
+		std::replace(disk.begin(), disk.end(), '/', '\\');
+		return HashFile(disk);
+	}
+	HANDLE h = CreateFileA(ref->second.pak.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return "";
+	Sha256 sha;
+	std::vector<char> buffer(1 << 20);
+	bool ok = SetFilePointer(h, static_cast<LONG>(ref->second.offset), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER;
+	for (uint32_t left = ref->second.size; ok && left > 0;) {
+		DWORD got = 0;
+		const DWORD want = left < buffer.size() ? left : static_cast<DWORD>(buffer.size());
+		ok = ReadFile(h, buffer.data(), want, &got, nullptr) && got == want;
+		if (ok) sha.Add(buffer.data(), got);
+		left -= want;
+	}
+	CloseHandle(h);
+	return ok ? sha.Hex() : "";
 }
 
 bool GameFileText(const std::string &realPath, std::string &out)

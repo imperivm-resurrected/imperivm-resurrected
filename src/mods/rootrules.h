@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <map>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -37,6 +38,29 @@ const char kSaveRulesetPackageField[] = "rulesetPackage";
 // Whether the package entry is what is mounted, as opposed to the game's own rules: the ruleset names this package with no layer, and the package has
 // global root files (without them the entry mounts nothing more than the game's own rules, and is not worth recording).
 bool RootEntryMounted(const std::string &packFolder, const std::string &rulesetPack, const std::string &rulesetLayer, bool packHasGlobal, bool packHasLayers);
+
+// A global root file and the language folder it is in: lang is "" for a file that does not depend on the language, or the folder's name for
+// local/<lang>/x, which the game sees as currentlang/x only when <lang> is the game's language. path is as RootGlobalFiles gives it.
+struct RootGlobalFile {
+	std::string path;
+	std::string lang;
+};
+
+// The global files of the root for every language the package has files for, not only the game's current one: rootLoose are the loose files that do not depend
+// on the language, byLanguage the "currentlang/..." names of each local/<lang>/ folder. The count does not move when the player changes the game's language.
+// Sorted by language, then path; a file of a language folder is listed under that language even if another language has one at the same path.
+std::vector<RootGlobalFile> RootGlobalFilesAllLanguages(const std::vector<std::string> &rootLoose, const std::map<std::string, std::vector<std::string>> &byLanguage,
+	const GameFileSet &game);
+
+// Where the file is in its package folder ("local/<lang>/x" for a language one).
+std::string RootGlobalFileRel(const RootGlobalFile &f);
+
+// What the ignored files of a package come to, to tell the player: the game paths (no repeats) of the ones that are rules that are lost (differ) and of the ones that
+// are the game's own bytes (same), which change nothing. sameRels are the RootGlobalFileRel of the files found to be byte for byte the game's.
+struct RootIgnoredSummary {
+	std::vector<std::string> differ, same;
+};
+RootIgnoredSummary RootIgnoredSummarize(const std::vector<RootGlobalFile> &all, const std::vector<std::string> &sameRels);
 
 // Whether the global files of the package are mounted: the ruleset in use belongs to it. rulesetPack is empty for the game's own rules.
 bool RootGlobalApplies(const std::string &packFolder, const std::string &rulesetPack);

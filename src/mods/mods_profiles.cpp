@@ -70,6 +70,8 @@ static void ModsScanUnguarded()
 					m.hash = old.hash;
 					m.gameplayHash = old.gameplayHash;
 					m.fileHash = old.fileHash;
+					m.globalSame = old.globalSame;
+					m.globalChecked = old.globalChecked;
 					for (ModLayer &l : m.layers) {
 						if (const ModLayer *was = ModsFindLayer(old, l.id)) {
 							l.gameplayHash = was->gameplayHash;

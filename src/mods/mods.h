@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "mods/patchxml.h"
+#include "mods/rootrules.h"
 
 inline constexpr int kScriptApiVersion = 7;
 
@@ -112,6 +113,12 @@ struct ModInfo {
 	// The loose files of the root that replace a file of the game, in a package with civilizations (see mods/rootrules.h). They apply only
 	// under a ruleset of this package; anywhere else they are ignored. Lowercase, "/", sorted.
 	std::vector<std::string> globalLoose;
+	// The same for every language the package has files for, not only the game's current one (globalLoose has just that one's), so what the card says does not
+	// move with the language. globalSame: the rel of those that are byte for byte the game's own (compared once, in the background, after the scan): they change
+	// nothing. globalChecked says the comparison was made.
+	std::vector<mods_impl::RootGlobalFile> globalAll;
+	std::vector<std::string> globalSame;
+	bool globalChecked = false;
 	// The patches of the root that change what the game has (mods/rootrules.h, PatchPolicy): the files ("patches/<target>", lowercase) with at least one
 	// operation that would be skipped, how many operations that is, and the first few as "<target>: <operation>". Same rule as globalLoose.
 	std::vector<std::string> globalPatchFiles;
