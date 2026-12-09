@@ -8,6 +8,7 @@
 #include <set>
 #include <utility>
 
+#include "mods/menuart.h"
 #include "mods/modrules.h"
 #include "mods/rootrules.h"
 
@@ -25,6 +26,13 @@ struct Shared {
 	std::vector<Owner> owners;
 	size_t fallback = 0;
 };
+
+// The menu skin and the main menu screen are the themes' now (docs/plans/skins-after-ui-redesign.md): a pack's copy is never what the player sees, so two
+// packs that both carry one are not sharing anything. The same rules as the root files and the menu patches use (mods/rootrules.h, mods/menuart.h).
+bool DeadMenuPath(const std::string &path)
+{
+	return mods_impl::RootIsMenuSkin(mods_impl::RootGamePath(path)) || IsMenuShellFile(path);
+}
 
 std::string Folded(const std::string &s)
 {
@@ -77,7 +85,9 @@ std::vector<ValueClash> ValueClashes(const std::vector<ClashMod> &ordered)
 	std::map<ValueKey, std::vector<std::pair<size_t, const PatchedValue *>>> setters;
 	for (size_t i = 0; i < ordered.size(); i++) {
 		std::map<ValueKey, const PatchedValue *> last;
-		for (const PatchedValue &v : ordered[i].values) last[{v.file, v.key}] = &v;
+		for (const PatchedValue &v : ordered[i].values) {
+			if (!DeadMenuPath(v.file)) last[{v.file, v.key}] = &v;
+		}
 		for (const auto &kv : last) setters[kv.first].push_back({i, kv.second});
 	}
 	std::map<std::pair<size_t, size_t>, ValueClash> lost;
@@ -167,6 +177,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 		paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
 		for (const std::string &p : paths) {
 			const std::string key = mods_impl::RootGamePath(p);
+			if (DeadMenuPath(key)) continue;
 			const bool isLoose = std::binary_search(loose.begin(), loose.end(), p);
 			std::vector<Owner> &list = owners[key];
 			spelling.emplace(key, p);

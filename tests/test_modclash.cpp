@@ -469,8 +469,39 @@ void FileChoiceFollowsTheVolumeName()
 	CHECK_EQ(Used(r, "gameres/icons/x.bmp"), std::string("b-folder"));
 }
 
+void MenuSkinPathsNeverClash()
+{
+	// The themes replaced the menu skin: none of these is shared, whatever the bytes, the spelling or the kind (data/ is gameplay).
+	const std::vector<std::string> skin = {"ui/menu/button.bmp", "gameres/menu/frame.bmp", "menures/logo.bmp", "currentlang/menubackground.bmp",
+		"currentlang/help.xml", "currentlang/tips.xml", "data/interface/menu/template.ini", "menuini/mainmenu.ini", "local/spanish/menubackground.bmp"};
+	const ClashReport r = ClashAnalyze({Mod("a", skin), Mod("b", skin), Mod("c", skin)}, {});
+	CHECK(r.files.empty());
+	CHECK(r.pairs.empty());
+	// Next to them, a real shared file still shows.
+	std::vector<std::string> more = skin;
+	more.push_back("ui/icons/x.bmp");
+	const ClashReport mixed = ClashAnalyze({Mod("a", more), Mod("b", more)}, {});
+	CHECK_EQ(mixed.files.size(), static_cast<size_t>(1));
+	CHECK_EQ(mixed.files[0].path, std::string("ui/icons/x.bmp"));
+	CHECK_EQ(Pair(mixed, "a", "b")->files, 1);
+	CHECK(!Pair(mixed, "a", "b")->problem);
+}
+
+void MenuSkinValuesAreNotNotices()
+{
+	const std::string kept = "editorini/uniticons.ini";
+	const ClashReport r = ClashAnalyze({Patcher("a", {Set("RectWH", "1", "menuini/template.ini"), Set("RectWH", "1", "data/interface/menu/mainmenu.ini"), Set("Icon", "1", kept)}),
+		Patcher("b", {Set("RectWH", "2", "menuini/template.ini"), Set("RectWH", "2", "data/interface/menu/mainmenu.ini"), Set("Icon", "2", kept)})}, {});
+	const ValueClash *c = Lost(r, "a", "b");
+	CHECK(c != nullptr);
+	CHECK_EQ(c ? c->values.size() : 0, static_cast<size_t>(1));
+	CHECK_EQ(c ? c->values[0].file : std::string(), kept);
+}
+
 int main()
 {
+	MenuSkinPathsNeverClash();
+	MenuSkinValuesAreNotNotices();
 	VolumeNamesAreTheSamePath();
 	FileChoiceFollowsTheVolumeName();
 	RulesetsOfOtherPacksAreAlternatives();
