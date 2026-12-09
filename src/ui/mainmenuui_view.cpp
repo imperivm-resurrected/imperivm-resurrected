@@ -69,15 +69,21 @@ std::vector<uint32_t> g_themeBackdrop;
 int g_themeBackdropW = 0, g_themeBackdropH = 0, g_themeBackdropSolid = 0;
 unsigned g_themeBackdropSerial = 0;
 
-// The theme's scrolling strip (theme.json "scroll", core/scroll.h), decoded when theme::Serial changes, and the painter's state: a ring of the window's size
-// holding the columns in view, scaled from the strip as they come in (a whole scaled strip would be 200 MB at 4K in a 32-bit game). Render thread only.
+// The theme's scrolling strip (theme.json "scroll", core/scroll.h), decoded when theme::Serial changes, and the painter's state: a ring of the strip's
+// viewport (the window, or the part of it the theme's "rect" covers) holding the columns in view, scaled from the strip as they come in (a whole scaled
+// strip would be 200 MB at 4K in a 32-bit game). Render thread only.
 Picture g_strip;
 double g_stripSpeed = 0;
+// theme.json "scroll"."rect": the part of the backdrop picture the strip moves in, when the theme has one.
+bool g_stripHasRect = false;
+scroll::Rect g_stripRect;
 struct Scroller {
 	std::vector<uint32_t> ring;
 	// Per row of the ring: the strip's rows it mixes and the weight of the second, 0 to 256. Made with the ring.
 	std::vector<int> row0, row1, rowWeight;
 	int w = 0, h = 0;
+	// Where the ring is painted in the frame, and the strip's height there (core/scroll.h Viewport); w and h are its visible size.
+	scroll::Viewport vp;
 	// The first column in the ring, counted without wrapping, and the strip's column it is (mod the scaled width).
 	int64_t u = 0, col = 0;
 	bool valid = false, started = false;
@@ -214,15 +220,17 @@ void RefreshThemeArt()
 	g_tintIso = g_tintLogo = Picture();
 	g_strip = Picture();
 	g_stripSpeed = 0;
+	g_stripHasRect = false;
 	g_scroll = Scroller();
 	double speed = 0;
 	const std::wstring strip = theme::ScrollFile(speed);
 	if (!strip.empty()) {
 		if (LoadStrip(strip, g_strip)) {
 			g_stripSpeed = speed;
+			g_stripHasRect = theme::ScrollRect(g_stripRect);
 			// The game starts its strip where the clock happens to be (006bfff0 Start: tick mod width); a strip that stands still shows its first column.
 			if (speed != 0) g_scroll.startFrac = static_cast<double>(static_cast<int64_t>(NowMs()) % 100000) / 100000.0;
-			LogI("ui", "main menu: scrolling backdrop %dx%d at %g px/s", g_strip.w, g_strip.h, speed);
+			LogI("ui", "main menu: scrolling backdrop %dx%d at %g px/s%s", g_strip.w, g_strip.h, speed, g_stripHasRect ? " inside the backdrop's rect" : "");
 		}
 		else {
 			g_strip = Picture();
@@ -282,7 +290,8 @@ void FillStripColumns(Scroller &s, const scroll::RingRange &fill, int64_t scaled
 		s.row1.resize(s.h);
 		s.rowWeight.resize(s.h);
 		for (int y = 0; y < s.h; y++) {
-			const double at = std::max(0.0, std::min(static_cast<double>(stripH - 1), (y + 0.5) * static_cast<double>(stripH) / s.h - 0.5));
+			// Row y of the ring is row cutTop + y of the strip scaled to the viewport's whole height (the top of a rect above the window is cut).
+			const double at = std::max(0.0, std::min(static_cast<double>(stripH - 1), (y + s.vp.cutTop + 0.5) * static_cast<double>(stripH) / s.vp.fullH - 0.5));
 			const int y0 = static_cast<int>(at);
 			s.row0[y] = y0;
 			s.row1[y] = static_cast<int>(std::min<int64_t>(y0 + 1, stripH - 1));
@@ -312,19 +321,40 @@ void FillStripColumns(Scroller &s, const scroll::RingRange &fill, int64_t scaled
 	}
 }
 
-// Paints the strip as it is now over the whole frame, with the scrim of the menu's column on it (the same as on a still backdrop), and moves it on when `runs`.
-// False when the theme has none (or it did not read): the caller paints the still backdrop.
+// The part of the frame the strip is painted in: all of it, or with a theme "rect" the rect of the backdrop picture as the still backdrop is placed in this
+// frame (`still` set: that backdrop is painted under the strip). False when the rect is wholly outside the frame (a wide window crops the picture's top and
+// bottom): the caller paints the still backdrop alone.
+bool ScrollViewport(int w, int h, scroll::Viewport &vp, const std::vector<uint32_t> *&still)
+{
+	vp = scroll::Viewport{0, 0, w, h, h, 0, 0};
+	still = nullptr;
+	if (!g_stripHasRect) return true;
+	int picW = 0, picH = 0;
+	// A theme with a rect and no backdrop picture has no frame to keep: the strip takes the whole window.
+	const std::vector<uint32_t> *map = ThemeBackdropPixels(w, h);
+	if (!map || map->size() != static_cast<size_t>(w) * h || !ThemeBackdropSize(picW, picH)) return true;
+	still = map;
+	return scroll::ViewportFor(g_stripRect, picW, picH, w, h, vp);
+}
+
+// Paints the strip as it is now in its viewport (the whole frame, or the theme's rect over the still backdrop), with the scrim of the menu's column on it (the
+// same as on a still backdrop), and moves it on when `runs`. False when the theme has none (or it did not read, or its rect is outside the frame): the caller
+// paints the still backdrop.
 bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool runs)
 {
 	if (g_strip.w <= 0 || g_strip.h <= 0 || w <= 0 || h <= 0) return false;
 	Scroller &s = g_scroll;
-	const int64_t scaledW = scroll::ScaledWidth(g_strip.w, g_strip.h, h);
-	if (s.w != w || s.h != h || s.ring.empty()) {
-		s.ring.assign(static_cast<size_t>(w) * h, 0xff000000u);
+	scroll::Viewport vp;
+	const std::vector<uint32_t> *under = nullptr;
+	if (!ScrollViewport(w, h, vp, under)) return false;
+	const int64_t scaledW = scroll::ScaledWidth(g_strip.w, g_strip.h, vp.fullH);
+	if (s.vp != vp || s.ring.empty()) {
+		s.ring.assign(static_cast<size_t>(vp.w) * vp.h, 0xff000000u);
 		s.row0.clear();
 		std::vector<uint32_t>().swap(s.still);
-		s.w = w;
-		s.h = h;
+		s.vp = vp;
+		s.w = vp.w;
+		s.h = vp.h;
 		s.valid = false;
 	}
 	const double now = NowMs();
@@ -334,9 +364,10 @@ bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool 
 	}
 	s.elapsed = scroll::Step(s.elapsed, now, s.last, runs);
 	s.last = now;
-	const int64_t col = scroll::Column(s.elapsed, g_stripSpeed, h, s.startFrac, scaledW);
+	// The strip's column at the rect's own left edge, and the ring's first column that of the part of the rect inside the frame.
+	const int64_t col = scroll::FloorMod(scroll::Column(s.elapsed, g_stripSpeed, vp.fullH, s.startFrac, scaledW) + vp.cutLeft, scaledW);
 	const int64_t u = s.valid ? s.u + scroll::ShortestDelta(s.col, col, scaledW) : col;
-	const scroll::RingRange fill = scroll::RingFill(s.u, u, w, s.valid);
+	const scroll::RingRange fill = scroll::RingFill(s.u, u, s.w, s.valid);
 	if (fill.count > 0) FillStripColumns(s, fill, scaledW);
 	s.u = u;
 	s.col = col;
@@ -345,13 +376,14 @@ bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool 
 		memcpy(buf, s.still.data(), s.still.size() * sizeof(uint32_t));
 		return true;
 	}
-	// Column x of the frame is column u + x: the ring from its slot for u to its end, then from its start.
-	const size_t cut = static_cast<size_t>(scroll::FloorMod(u, w));
-	for (int y = 0; y < h; y++) {
-		const uint32_t *row = &s.ring[static_cast<size_t>(y) * w];
-		uint32_t *to = buf + static_cast<size_t>(y) * w;
-		memcpy(to, row + cut, (w - cut) * sizeof(uint32_t));
-		memcpy(to + (w - cut), row, cut * sizeof(uint32_t));
+	if (under) memcpy(buf, under->data(), static_cast<size_t>(w) * h * sizeof(uint32_t));
+	// Column x of the viewport is column u + x: the ring from its slot for u to its end, then from its start.
+	const size_t cut = static_cast<size_t>(scroll::FloorMod(u, s.w));
+	for (int y = 0; y < s.h; y++) {
+		const uint32_t *row = &s.ring[static_cast<size_t>(y) * s.w];
+		uint32_t *to = buf + static_cast<size_t>(vp.y + y) * w + vp.x;
+		memcpy(to, row + cut, (s.w - cut) * sizeof(uint32_t));
+		memcpy(to + (s.w - cut), row, cut * sizeof(uint32_t));
 	}
 	if (s.scrimSolid != solid || s.scrimFade != fade || s.scrimW != w) {
 		s.scrim.assign(w, 0);

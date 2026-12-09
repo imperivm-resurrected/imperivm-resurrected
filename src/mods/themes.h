@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/scroll.h"
+
 namespace mods_impl {
 
 // A theme is a folder of a content package, themes/<id>/, that gives the mod's own screens an identity: colours, typefaces, a logo and a backdrop. It
@@ -64,6 +66,9 @@ struct ThemeSpec {
 	// theme.json "scroll": the speed of the strip (core/scroll.h SafeSpeed: pixels a second of a 768-high menu, negative the other way), when the theme has the key.
 	bool hasScroll = false;
 	double scrollSpeed = 0;
+	// theme.json "scroll"."rect" (core/scroll.h Rect), when it is there and usable. A rect that is there and is not turns the scroll off (hasScroll false).
+	bool hasScrollRect = false;
+	scroll::Rect scrollRect;
 	std::vector<std::string> warnings;
 	// False when the text is not a JSON object at all.
 	bool readable = false;

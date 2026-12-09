@@ -54,6 +54,18 @@ for (const file of ['../x.ttf', '/x.ttf', 'C:\\x.ttf', 'x.exe']) {
 	assert.strictEqual(sp('{"scroll":{"speed":30,"image":"x","axis":"y"}}').warnings.length, 2);
 	for (const bad of ['30', '"x"', '[]', 'null']) assert.strictEqual(sp('{"scroll":' + bad + '}').scroll, null, bad);
 	assert.strictEqual(sp('{"accent":"#d9b44a"}').scroll, null);
+	assert.strictEqual(themes.SCROLL_MIN_RECT_SIDE, num('kMinRectSide'));
+	// The rect: the same cases as tests/test_scroll.cpp ThemeJsonSaysWhereItScrolls.
+	assert.deepStrictEqual(sp('{"scroll":{"speed":30,"rect":[0.25,0.1,0.5,0.8]}}').scroll, { speed: 30, rect: [0.25, 0.1, 0.5, 0.8] });
+	assert.strictEqual(sp('{"scroll":{"rect":[0.25,0.1,0.5,0.8]}}').warnings.length, 0);
+	assert.deepStrictEqual(sp('{"scroll":{"rect":[-0.1,0,2,1]}}').scroll.rect, [0, 0, 1, 1]);
+	assert.strictEqual(sp('{"scroll":{"rect":[-0.1,0,2,1]}}').warnings.length, 1);
+	for (const bad of ['[0,0,0,1]', '[0,0,-1,1]', '[0,0,0.001,1]', '[2,0,1,1]', '[0,0,1e999,1]', '[0,0,1]', '[0,0,1,1,1]', '[]', '{}', '"x"', 'null', '5', '["0",0,1,1]', '[null,0,1,1]']) {
+		const r = sp('{"scroll":{"speed":30,"rect":' + bad + '}}');
+		assert.strictEqual(r.scroll, null, bad);
+		assert.strictEqual(r.warnings.length, 1, bad);
+	}
+	assert.strictEqual(sp('{"scroll":{"rect":[9,9,9,9],"speed":30}}').scroll, null);
 	assert.ok(themes.scrollFits(8192, 768) && themes.scrollFits(16384, 1024) && themes.scrollFits(4096, 4096));
 	assert.ok(!themes.scrollFits(16385, 768) && !themes.scrollFits(8192, 4097) && !themes.scrollFits(0, 5) && !themes.scrollFits(16384, 1025));
 	assert.strictEqual(themes.classifyThemeFile('scroll.jpg'), 'scroll');
