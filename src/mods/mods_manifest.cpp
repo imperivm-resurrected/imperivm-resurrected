@@ -18,6 +18,7 @@
 #include "mods/pak.h"
 #include "mods/rletail.h"
 #include "mods/hidefiles.h"
+#include "mods/localtext.h"
 #include "mods/rulesets.h"
 #include "mods/themes.h"
 
@@ -59,20 +60,7 @@ std::string LanguageLower()
 
 std::string LocalizedText(const Json &j, const char *key, const std::string &def)
 {
-	const Json *v = j.Get(key);
-	if (!v) return def;
-	if (v->type == Json::String) return v->str;
-	if (v->type != Json::Object) return def;
-	const std::string language = LanguageLower();
-	for (const std::string &want : {language, std::string("english")}) {
-		for (const auto &kv : v->obj) {
-			if (kv.second.type == Json::String && !kv.second.str.empty() && Lower(kv.first) == want) return kv.second.str;
-		}
-	}
-	for (const auto &kv : v->obj) {
-		if (kv.second.type == Json::String && !kv.second.str.empty()) return kv.second.str;
-	}
-	return def;
+	return ModsLocalizedTextIn(j, key, def, LanguageLower());
 }
 }
 

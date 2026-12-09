@@ -184,7 +184,27 @@ A package's `help.xml` **never replaces** the game's help: its pages are one mor
 - **Same ids as the game's or another package's:** nothing is merged or lost. Each file keeps its own topics, so two `contents/fog` pages are two pages, each one in its own group. What they share is only the link by path that comes from outside a file (a tip's `link`, a unit's `help=` in the classes): it goes to the first one, the game's, then the packages in mount order. The log says it once for each package (`help: topic /contents/fog of <package> hidden by <package> for links by path`). A package can't replace one topic of the game's help; to change a game page, use a patch to `currentlang\help.xml` (see [Patches](patches.md)).
 - **Pictures** (`image="..."`) are looked up in the game's files as always: BMP, first pixel transparent, 52x60 box or 20x20 for names ending `ico.bmp`. Put your own under your package's folder. Two packages with a picture of the same path share the file that is mounted first, so give yours a path of its own (`gameres\icons\<package>\...`).
 - **If it is broken:** a file that is empty, not XML, with no topic, over 4 MB, or with more than 20000 topics is skipped with one line in the log (`help: help.xml of <package> ...`) and the game's help is not touched. All packages together are read up to 16 MB.
-- **English:** the game has no English help. With English, the contents page is empty and has one group for each package with help; the **Tips** row (if there are tips) is a group of its own, first.
+- **English:** the game has no English help, so in English the engine uses its own (`imperivm-resurrected\help\english.xml`, a translation of the game's Spanish help that nobody has reviewed yet: the home page says so). It is the base, with the same groups as the game's file, and your package's help goes after it as in any other language. A language the game has no help for and the engine has none either (French...) has only the packages' groups; the **Tips** row (if there are tips) is a group of its own, first.
+- **A copy of a file already there is shown once.** If your `help.xml` has exactly the same bytes as the game's, the engine's English one or an earlier package's, it is not added again (a package that ships the English help only to fill the gap should not ship it now). The log says `help: <package>'s help.xml is the same as <source>'s; shown once`. One changed byte makes it a different file, with its own group.
+
+### What a package gets without writing any help
+
+Every active package has a group in the Help screen, titled with its `name` (and in every language), with a first page **About** built from its `mod.json`. It needs nothing from you beyond a good manifest:
+
+| Page line | From `mod.json` |
+|---|---|
+| (text) | `description`, in the player's language: the same rule as the Content screen (the player's language, else `english`, else the first text there is) |
+| Version | `version` |
+| Author / Authors | `authors` |
+| License | `license` |
+| Website | `sources.url` (or `sources.page`); a link only when it starts with `http://` or `https://` |
+| Category | `category` |
+| Civilizations (n) | the civilizations the package declares (`civs\*.json`), with their names in the player's language |
+| Themes, Rulesets | `themes` and `rulesets`, by `name` |
+| Needs | `requires` |
+| Does not go with | `incompatibleWith` |
+
+A line the manifest does not give is not shown; a package with only a name says it has no more details. Its labels come in Spanish, English and Italian (the languages of the engine's own interface; other languages read them in English). If the package also has a `help.xml` of the language, its pages are in the same group after **About**, not in a second one. The texts of `mod.json` are shown as plain text, never as markup: control characters are dropped, a description is cut at 2000 characters, a list at 30 names, other lines at 300, with `...`.
 
 ## Tips
 

@@ -37,9 +37,11 @@ struct HelpDoc {
 constexpr size_t kHelpMaxBytes = 4 * 1024 * 1024;
 HelpDoc ParseHelpXml(const std::string &xml);
 
-// A package's help.xml (its Local\<language>\ one): the name that titles its group and the file as read.
+// A package's help.xml (its Local\<language>\ one): the name that titles its group, the file as read (empty when it has none) and its About page (helpabout.h; empty
+// for none): the first entry is the page's heading, whose text also labels the row that leads to it.
 struct HelpText {
 	std::string name, text;
+	std::vector<HelpEntry> about;
 };
 // At most this much of packages' help.xml is read in all, and a file has at most this many topics: the rest is skipped.
 constexpr size_t kHelpMaxPackBytes = 16 * 1024 * 1024, kHelpMaxTopics = 20000;
@@ -48,8 +50,18 @@ constexpr size_t kHelpMaxPackBytes = 16 * 1024 * 1024, kHelpMaxTopics = 20000;
 // the game's, so the same id or path in two files cannot collide: each file's links are resolved inside the file first, then (a link it could
 // not resolve) in the sources before it. A link by path from elsewhere (a tip, a class) goes to the first source that has the topic, the game's first. A file that is too big, has no topic or too many is
 // skipped. Without game help (gameText empty or unreadable, as in English) the packages hang from an empty home.
+// A package's group is its About page (when it has one) and then its help.xml, in the one page of its name. A help.xml whose bytes are the same as an earlier source's (the base,
+// or another package's) is not added again: the package keeps its About page and the log line says where the text is.
 // Never fails; notes gets one English line for each thing left out or kept apart.
 HelpDoc HelpLoad(const std::string &gameText, const std::vector<HelpText> &packs, std::vector<std::string> &notes);
+// The help every group hangs from: the game's own help.xml, or (a language the game has none for) the engine's. source names it in the log ("the game"); note, when not empty, is
+// one line put at the top of its home page.
+struct HelpBase {
+	std::string text;
+	std::string source = "the game";
+	std::string note;
+};
+HelpDoc HelpLoad(const HelpBase &base, const std::vector<HelpText> &packs, std::vector<std::string> &notes);
 // As the game resolves a link: a path of ids among the children of the topic, or from the top with a leading '/'. A link the game
 // would not find still leads to the only topic with that id, if there is one.
 int HelpResolve(const HelpDoc &doc, int from, const std::string &link);

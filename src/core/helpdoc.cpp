@@ -489,7 +489,8 @@ void Graft(HelpDoc &out, std::map<std::string, std::string> &sources, const Help
 		self.text = name;
 		self.link = name;
 		self.target = base + h;
-		rows.insert(rows.begin(), self);
+		// After the About row, which leads the group.
+		rows.insert(rows.begin() + (!rows.empty() && rows[0].link.compare(0, 6, "about@") == 0 ? 1 : 0), self);
 	}
 	out.topics.insert(out.topics.end(), added.begin(), added.end());
 	out.topics[home].children.push_back(base + h);
@@ -498,39 +499,99 @@ void Graft(HelpDoc &out, std::map<std::string, std::string> &sources, const Help
 	entries.insert(entries.end(), rows.begin(), rows.end());
 }
 
+// The About page of a package as one more topic under the root of its file (a file of its own when it has no help.xml), with the row that leads to it first on the root.
+void AddAbout(HelpDoc &d, const std::vector<HelpEntry> &about, const std::string &name)
+{
+	if (d.topics.empty()) {
+		HelpTopic root;
+		root.id = "contents";
+		d.topics.push_back(root);
+		d.roots.push_back(0);
+	}
+	const int h = d.roots[0], at = static_cast<int>(d.topics.size());
+	HelpTopic page;
+	// Not a word a link or a path of a file can use, so it never takes the place of a page of the package's own.
+	page.id = "about@" + name;
+	page.parent = h;
+	page.entries = about;
+	d.topics.push_back(page);
+	d.topics[h].children.push_back(at);
+	HelpEntry row;
+	row.text = FirstLine(about[0].text);
+	row.link = page.id;
+	row.target = at;
+	d.topics[h].entries.insert(d.topics[h].entries.begin(), row);
+}
+
 }
 
 HelpDoc HelpLoad(const std::string &gameText, const std::vector<HelpText> &packs, std::vector<std::string> &notes)
 {
+	HelpBase base;
+	base.text = gameText;
+	return HelpLoad(base, packs, notes);
+}
+
+HelpDoc HelpLoad(const HelpBase &base, const std::vector<HelpText> &packs, std::vector<std::string> &notes)
+{
+	const std::string &gameText = base.text;
 	HelpDoc out;
 	if (gameText.size() <= kHelpMaxBytes) out = ParseHelpXml(gameText);
-	else notes.push_back("help: help.xml of the game is " + std::to_string(gameText.size()) + " bytes, over the limit of " + std::to_string(kHelpMaxBytes) + "; not read");
+	else notes.push_back("help: help.xml of " + base.source + " is " + std::to_string(gameText.size()) + " bytes, over the limit of " + std::to_string(kHelpMaxBytes) + "; not read");
+	if (!base.note.empty() && !out.topics.empty()) {
+		HelpEntry note;
+		note.text = base.note;
+		note.hcenter = true;
+		HelpTopic &home = out.topics[out.roots[0]];
+		home.entries.insert(home.entries.begin(), note);
+	}
 	std::map<std::string, std::string> sources;
 	{
 		const std::vector<std::string> paths = TopicPaths(out);
-		for (const std::string &p : paths) sources.emplace(p, "the game");
+		for (const std::string &p : paths) sources.emplace(p, base.source);
 	}
+	// The texts read so far and who has each, to not show the same file twice.
+	std::vector<std::pair<const std::string *, std::string>> seen;
+	if (!out.topics.empty()) seen.push_back({&gameText, base.source});
 	size_t total = 0;
 	for (const HelpText &p : packs) {
-		if (p.text.size() > kHelpMaxBytes) {
+		HelpDoc d;
+		// An empty text with an About page is a package without help.xml; without one it is an empty file.
+		bool useText = !p.text.empty() || p.about.empty();
+		if (useText) {
+			for (const auto &s : seen) {
+				if (!p.text.empty() && s.first->size() == p.text.size() && *s.first == p.text) {
+					notes.push_back("help: " + p.name + "'s help.xml is the same as " + s.second + "'s; shown once");
+					useText = false;
+					break;
+				}
+			}
+		}
+		if (useText && p.text.size() > kHelpMaxBytes) {
 			notes.push_back("help: help.xml of " + p.name + " is " + std::to_string(p.text.size()) + " bytes, over the limit of " + std::to_string(kHelpMaxBytes) + "; skipped");
-			continue;
+			useText = false;
 		}
-		if (total + p.text.size() > kHelpMaxPackBytes) {
+		if (useText && total + p.text.size() > kHelpMaxPackBytes) {
 			notes.push_back("help: help.xml of " + p.name + " would pass the " + std::to_string(kHelpMaxPackBytes) + " bytes read from all packages; skipped");
-			continue;
+			useText = false;
 		}
-		total += p.text.size();
-		const HelpDoc d = ParseHelpXml(p.text);
-		if (d.topics.empty()) {
-			notes.push_back("help: help.xml of " + p.name + " has no topic that could be read; skipped");
-			continue;
+		if (useText) {
+			total += p.text.size();
+			d = ParseHelpXml(p.text);
+			if (d.topics.empty()) {
+				notes.push_back("help: help.xml of " + p.name + " has no topic that could be read; skipped");
+				useText = false;
+			}
+			else if (d.topics.size() > kHelpMaxTopics) {
+				notes.push_back("help: help.xml of " + p.name + " has " + std::to_string(d.topics.size()) + " topics, over the limit of " + std::to_string(kHelpMaxTopics) + "; skipped");
+				useText = false;
+			}
 		}
-		if (d.topics.size() > kHelpMaxTopics) {
-			notes.push_back("help: help.xml of " + p.name + " has " + std::to_string(d.topics.size()) + " topics, over the limit of " + std::to_string(kHelpMaxTopics) + "; skipped");
-			continue;
-		}
+		if (!useText) d = HelpDoc();
+		if (!p.about.empty()) AddAbout(d, p.about, p.name);
+		if (d.topics.empty()) continue;
 		Graft(out, sources, d, p.name, notes);
+		if (useText) seen.push_back({&p.text, p.name});
 	}
 	return out;
 }
