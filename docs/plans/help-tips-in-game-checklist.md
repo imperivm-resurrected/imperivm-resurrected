@@ -79,10 +79,39 @@ With English and **only** the broken file: no Tips row, and no crash at the menu
 
 ### A broken `help.xml`
 
-A package with `Local\\<language>\\help.xml` (or `currentlang\\help.xml`) that is empty, `not xml <<<`, or over 4 MB:
+The game's own `help.xml` (or a package's, see 5b) that is empty, `not xml <<<`, or over 4 MB:
 
 - Main menu > Help opens the empty state, with the **Tips** row if there are tips. No crash.
-- Log: `help: help.xml has no topic that could be read; the screen shows its empty state`, or `help: help.xml is N bytes, over the limit of 4194304; not read`.
+- Log: `help: help.xml has no topic that could be read; the screen shows its empty state`, or `help: help.xml of the game is N bytes, over the limit of 4194304; not read`.
+
+## 5b. Help from packages (help merge)
+
+Spanish or Italian with the game's own help, then English (no game help). Use two packages with a `Local\<language>\help.xml` (Caesar, Greek, or two copies of a small file with other names).
+
+### Two mods with help at once
+
+- Main menu > Help: the side bar has the game's groups (and **Tips** at the end of them), then one group per package, titled with the package's name, in the order of the profile. The game's pages are unchanged and still found by the search.
+- Each package's rows open its own pages; the path bar shows *Help > package name > page*. A link inside a package page goes to that package's page, not the other's.
+- Search a word that only one package has: its page is found, and opens. A word the game and a package both have: both hits.
+- F1 in a match shows the same groups, and the unit pages of the game keep their numbers. The page of keys is still the player's keys.
+- Disable one package in *Additional content* without restarting: the screen drops its group the next time it opens.
+- English: no game help, so the contents page has only the packages' groups (and **Tips** first, if there are tips).
+- Pictures of the packages show (BMP, 52x60 or 20x20 for `*ico.bmp`).
+
+### A mod's help in a language that is not the active one
+
+- A package with only `Local\spanish\help.xml` with the game in Italian: no group for it, no log line, nothing invented in its place. Switch to Spanish and restart: the group is there.
+
+### A mod with a colliding topic id
+
+- A package whose topics have the same ids as the game's (`contents/fog`): both pages are there, the package's under its own group; the game's page is the one a tip or a unit page by path leads to.
+- Log: `help: topic /contents/fog of <package> hidden by the game for links by path` (once for each package, with `(and N more)`).
+- Two packages with the same ids: the second says `hidden by <the first>`.
+
+### A broken `help.xml` in a package
+
+- Empty, `not xml <<<`, no topic, over 4 MB: no group for it, the game's help and the other packages' are as before, and one `W` line: `help: help.xml of <package> has no topic that could be read; skipped` or `... is N bytes, over the limit of 4194304; skipped`. No crash.
+- With English and only a broken one: the empty state, as before.
 
 ## 6. With a theme (#97)
 

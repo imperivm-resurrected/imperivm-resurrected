@@ -334,6 +334,173 @@ void TipsPage()
 	CHECK_EQ(static_cast<int>(ParseHelpXml("\x01\x02 not xml").topics.size()), 0);
 }
 
+// A package's help.xml of a few topics: a contents page with two links, one of them with a path.
+std::string Pack(const std::string &prefix, int extra = 0)
+{
+	std::string x = "<help><topic id=\"contents\"><entry font=\"large\">" + prefix + " guide</entry>"
+		"<entry link=\"fog\">" + prefix + " fog</entry><entry link=\"/contents/rules/duel\">" + prefix + " duel</entry>"
+		"<topic id=\"fog\"><entry font=\"large\">" + prefix + " fog</entry><entry>Mist of " + prefix + ".</entry><entry link=\"/contents/rules/duel\">Duel</entry></topic>"
+		"<topic id=\"rules\"><entry font=\"large\">Rules</entry><topic id=\"duel\"><entry font=\"large\">" + prefix + " duel</entry><entry>One on one.</entry></topic></topic>";
+	for (int i = 0; i < extra; i++) {
+		x += "<topic id=\"t" + std::to_string(i) + "\"><entry font=\"large\">Page " + std::to_string(i) + "</entry><entry>Text of " + prefix + " page " + std::to_string(i) + " with some more words.</entry><entry link=\"t0\">Back</entry></topic>";
+	}
+	return x + "</topic></help>";
+}
+
+int TitleIs(const HelpDoc &doc, const HelpIndex &x, const std::string &title, int from = 0)
+{
+	for (int t = from; t < static_cast<int>(doc.topics.size()); t++) {
+		if (x.titles[t] == title) return t;
+	}
+	return -1;
+}
+
+void Packs()
+{
+	std::vector<std::string> notes;
+	// No package: the document is the game's, untouched.
+	const HelpDoc plain = HelpLoad(kSample, {}, notes);
+	const HelpDoc game = ParseHelpXml(kSample);
+	CHECK_EQ(static_cast<int>(plain.topics.size()), static_cast<int>(game.topics.size()));
+	CHECK_EQ(plain.packEntries, -1);
+	CHECK_EQ(static_cast<int>(plain.topics[0].entries.size()), static_cast<int>(game.topics[0].entries.size()));
+	CHECK(notes.empty());
+	const HelpIndex px = BuildHelpIndex(plain);
+	CHECK_EQ(px.gameGroups, -1);
+
+	// Two packages: one group each after the game's, in the order given, titled with the name.
+	notes.clear();
+	const HelpDoc doc = HelpLoad(kSample, {{"Caesar", Pack("Caesar")}, {"Greek", Pack("Greek")}}, notes);
+	const HelpIndex x = BuildHelpIndex(doc);
+	CHECK_EQ(static_cast<int>(x.groups.size()), 4);
+	CHECK_EQ(x.gameGroups, 2);
+	CHECK_EQ(x.groups[0].label, std::string("Basics"));
+	CHECK_EQ(x.groups[2].label, std::string("Caesar"));
+	CHECK_EQ(x.groups[3].label, std::string("Greek"));
+	CHECK_EQ(static_cast<int>(x.groups[2].items.size()), 2);
+	CHECK_EQ(x.groups[2].items[0].label, std::string("Caesar fog"));
+	CHECK_EQ(x.groups[3].items[1].label, std::string("Greek duel"));
+	// The game's rows and pages are as before.
+	CHECK_EQ(x.groups[0].items[0].label, std::string("Fog of war"));
+	CHECK_EQ(x.groups[0].items[0].topic, Find(doc, "fog"));
+	CHECK_EQ(x.home, 0);
+	// Each group opens its own pages: "/contents/rules/duel" resolves in the file that wrote it, not in the other's nor the game's.
+	const int cFog = x.groups[2].items[0].topic, gFog = x.groups[3].items[0].topic;
+	CHECK(cFog > 0 && gFog > 0 && cFog != gFog);
+	CHECK_EQ(x.titles[x.groups[2].items[1].topic], std::string("Caesar duel"));
+	CHECK_EQ(x.titles[x.groups[3].items[1].topic], std::string("Greek duel"));
+	CHECK_EQ(x.titles[doc.topics[cFog].entries[2].target], std::string("Caesar duel"));
+	CHECK_EQ(x.titles[doc.topics[gFog].entries[2].target], std::string("Greek duel"));
+	// The game's links still resolve to the game's pages, and the game's page of fog is not hidden by the packages' "fog".
+	CHECK_EQ(doc.topics[Find(doc, "contents")].entries[1].target, Find(doc, "fog"));
+	CHECK_EQ(HelpResolve(doc, -1, "/contents/fog"), Find(doc, "fog"));
+	CHECK_EQ(HelpResolve(doc, -1, "fog"), Find(doc, "fog"));
+	// The package's home is a page titled with its name, and the trail goes through it.
+	const int cHome = doc.topics[cFog].parent;
+	CHECK_EQ(x.titles[cHome], std::string("Caesar"));
+	const std::vector<HelpCrumb> crumbs = HelpCrumbs(doc, x, {cFog, -1, ""});
+	CHECK_EQ(static_cast<int>(crumbs.size()), 3);
+	CHECK_EQ(crumbs[1].label, std::string("Caesar"));
+	const HelpNavSpot spot = HelpNavFor(doc, x, {cFog, -1, ""});
+	CHECK_EQ(spot.group, 2);
+	CHECK_EQ(spot.item, 0);
+	// The search covers the packages' text, and finds the right one.
+	const std::vector<HelpHit> hits = HelpSearch(doc, x, "mist of greek");
+	CHECK(!hits.empty());
+	CHECK_EQ(hits[0].topic, gFog);
+	// The game's fog page says "mist" too.
+	CHECK_EQ(static_cast<int>(HelpSearch(doc, x, "mist").size()), 3);
+	// Same paths in the three files: nothing is merged or lost, and the log says what is kept apart.
+	CHECK_EQ(static_cast<int>(notes.size()), 2);
+	CHECK(notes[0].find("topic /contents/fog of Caesar hidden by the game for links by path") == 6);
+	CHECK(notes[1].find("of Greek hidden by the game") != std::string::npos);
+
+	// The game's help as the base page: the keys page can only be the game's.
+	CHECK_EQ(x.keys, px.keys);
+
+	// Without help in the game (English), the packages hang from an empty home and each has its group.
+	notes.clear();
+	const HelpDoc en = HelpLoad("", {{"Caesar", Pack("Caesar")}, {"Greek", Pack("Greek")}}, notes);
+	const HelpIndex ex = BuildHelpIndex(en);
+	CHECK_EQ(static_cast<int>(ex.groups.size()), 2);
+	CHECK_EQ(ex.groups[0].label, std::string("Caesar"));
+	CHECK_EQ(ex.groups[1].label, std::string("Greek"));
+	CHECK_EQ(ex.gameGroups, 0);
+	HelpIndex tips = ex;
+	HelpAddTipsNav(tips, "Tips");
+	CHECK_EQ(static_cast<int>(tips.groups.size()), 3);
+	CHECK_EQ(tips.groups[0].items[0].topic, kHelpTipsTopic);
+	CHECK_EQ(tips.gameGroups, 1);
+	// The Tips row ends the game's groups, before the packages'.
+	HelpIndex withTips = x;
+	HelpAddTipsNav(withTips, "Tips");
+	CHECK_EQ(static_cast<int>(withTips.groups.size()), 4);
+	CHECK_EQ(withTips.groups[1].items.back().topic, kHelpTipsTopic);
+	CHECK_EQ(withTips.groups[2].label, std::string("Caesar"));
+
+	// A link a package's file cannot resolve goes to the game's page (here "RArcher"), and one nobody has leads nowhere.
+	notes.clear();
+	const HelpDoc cross = HelpLoad(kSample, {{"Links", "<help><topic id=\"hub\"><entry link=\"RArcher\">Archer</entry><entry link=\"nowhere\">Gone</entry></topic></help>"}}, notes);
+	const int hub = Find(cross, "Links");
+	CHECK_EQ(cross.topics[hub].entries[1].target, Find(cross, "RArcher"));
+	CHECK_EQ(cross.topics[hub].entries[2].target, -1);
+	CHECK(notes.empty());
+
+	// A package that has an intro text, or no links, gets a row for its own page.
+	notes.clear();
+	const HelpDoc intro = HelpLoad(kSample, {{"Solo", "<help><topic id=\"x\"><entry>Only text.</entry></topic></help>"}}, notes);
+	const HelpIndex ix = BuildHelpIndex(intro);
+	CHECK_EQ(static_cast<int>(ix.groups.back().items.size()), 1);
+	CHECK_EQ(ix.groups.back().label, std::string("Solo"));
+	CHECK_EQ(ix.groups.back().items[0].label, std::string("Solo"));
+	CHECK_EQ(static_cast<int>(HelpSearch(intro, ix, "only text").size()), 1);
+
+	// A file that cannot be used is skipped with one note, and the rest still shows.
+	notes.clear();
+	std::string big(kHelpMaxBytes + 1, ' ');
+	const HelpDoc bad = HelpLoad(kSample, {{"Empty", ""}, {"Broken", "not xml <<<"}, {"Big", big}, {"Good", Pack("Good")}}, notes);
+	CHECK_EQ(static_cast<int>(notes.size()), 4);
+	CHECK(notes[3].find("of Good hidden by the game") != std::string::npos);
+	CHECK(notes[0].find("Empty") != std::string::npos && notes[1].find("Broken") != std::string::npos && notes[2].find("over the limit") != std::string::npos);
+	const HelpIndex bx = BuildHelpIndex(bad);
+	CHECK_EQ(static_cast<int>(bx.groups.size()), 3);
+	CHECK_EQ(bx.groups.back().label, std::string("Good"));
+	// A game's help over the limit is not read either, the packages still are.
+	notes.clear();
+	const HelpDoc hugeGame = HelpLoad(big, {{"Good", Pack("Good")}}, notes);
+	CHECK_EQ(static_cast<int>(BuildHelpIndex(hugeGame).groups.size()), 1);
+	CHECK(!notes.empty() && notes[0].find("of the game") != std::string::npos);
+	// All the packages together are capped.
+	notes.clear();
+	std::vector<HelpText> many;
+	for (int i = 0; i < 6; i++) many.push_back({"P" + std::to_string(i), Pack("P" + std::to_string(i)) + std::string(3 * 1024 * 1024, ' ')});
+	const HelpDoc capped = HelpLoad(kSample, many, notes);
+	CHECK_EQ(static_cast<int>(BuildHelpIndex(capped).groups.size()), 2 + 5);
+	CHECK(notes.back().find("P5") != std::string::npos && notes.back().find("bytes read from all packages") != std::string::npos);
+	// Too many topics in a file.
+	notes.clear();
+	const HelpDoc topics = HelpLoad(kSample, {{"Heavy", Pack("Heavy", static_cast<int>(kHelpMaxTopics))}}, notes);
+	CHECK_EQ(static_cast<int>(notes.size()), 1);
+	CHECK_EQ(static_cast<int>(BuildHelpIndex(topics).groups.size()), 2);
+}
+
+// 20 packages of a few hundred topics each: building the document and the index stays well under what the player would notice.
+void PacksBuildTime()
+{
+	std::vector<HelpText> packs;
+	for (int i = 0; i < 20; i++) packs.push_back({"Mod " + std::to_string(i), Pack("Mod" + std::to_string(i), 400)});
+	std::vector<std::string> notes;
+	const ULONGLONG t0 = GetTickCount64();
+	const HelpDoc doc = HelpLoad(kSample, packs, notes);
+	const HelpIndex x = BuildHelpIndex(doc);
+	const std::vector<HelpHit> hits = HelpSearch(doc, x, "Mod7 page 399");
+	const ULONGLONG ms = GetTickCount64() - t0;
+	printf("help: 20 packages, %d topics, built and searched in %llu ms\n", static_cast<int>(doc.topics.size()), static_cast<unsigned long long>(ms));
+	CHECK_EQ(static_cast<int>(x.groups.size()), 2 + 20);
+	CHECK(!hits.empty());
+	CHECK(ms < 3000);
+}
+
 int main()
 {
 	Parsing();
@@ -345,5 +512,7 @@ int main()
 	Counters();
 	Keys();
 	TipsPage();
+	Packs();
+	PacksBuildTime();
 	return test::Summary("helpdoc");
 }

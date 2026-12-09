@@ -28,11 +28,28 @@ struct HelpDoc {
 	std::vector<HelpTopic> topics;
 	// The topics directly under <help>; the first is where the game starts.
 	std::vector<int> roots;
+	// Set by HelpLoad when a package brought help: the topics before gameTopics are the game's own, and the entries of the home topic from
+	// packEntries on are the packages'. Both -1 otherwise.
+	int gameTopics = -1, packEntries = -1;
 };
 
 // A help.xml over this is not read: the screen then shows its empty state.
 constexpr size_t kHelpMaxBytes = 4 * 1024 * 1024;
 HelpDoc ParseHelpXml(const std::string &xml);
+
+// A package's help.xml (its Local\<language>\ one): the name that titles its group and the file as read.
+struct HelpText {
+	std::string name, text;
+};
+// At most this much of packages' help.xml is read in all, and a file has at most this many topics: the rest is skipped.
+constexpr size_t kHelpMaxPackBytes = 16 * 1024 * 1024, kHelpMaxTopics = 20000;
+// The game's help with each package's added after it, in the order given. A package's help is grafted as a subtree under the game's home: its home
+// topic becomes a page titled with the package's name, and its links are rows of one more group of the home page. Its topics are never merged into
+// the game's, so the same id or path in two files cannot collide: each file's links are resolved inside the file first, then (a link it could
+// not resolve) in the sources before it. A link by path from elsewhere (a tip, a class) goes to the first source that has the topic, the game's first. A file that is too big, has no topic or too many is
+// skipped. Without game help (gameText empty or unreadable, as in English) the packages hang from an empty home.
+// Never fails; notes gets one English line for each thing left out or kept apart.
+HelpDoc HelpLoad(const std::string &gameText, const std::vector<HelpText> &packs, std::vector<std::string> &notes);
 // As the game resolves a link: a path of ids among the children of the topic, or from the top with a leading '/'. A link the game
 // would not find still leads to the only topic with that id, if there is one.
 int HelpResolve(const HelpDoc &doc, int from, const std::string &link);
@@ -71,12 +88,14 @@ struct HelpIndex {
 	std::vector<std::string> foldedTitles;
 	// The page of keys and controls ("Espacio - Muestra el mapa" lines), or -1.
 	int keys = -1;
+	// How many groups of the side bar are the game's own; the packages' follow. -1 when no package brought help.
+	int gameGroups = -1;
 };
 
 HelpIndex BuildHelpIndex(const HelpDoc &doc);
 // The Tips page is not a topic of the file: its place has this topic and, as section, the index of the tip shown.
 constexpr int kHelpTipsTopic = -3;
-// A row with that topic at the end of the last group of the side bar (a group of its own when the file gave none, as when it is unreadable).
+// A row with that topic at the end of the last group of the game's own (a group of its own at the end when it gave none, as when it is unreadable).
 void HelpAddTipsNav(HelpIndex &index, const std::string &label);
 // "Espacio - Muestra el mapa": the key and what it does.
 bool HelpSplitKey(const std::string &text, std::string &key, std::string &what);
