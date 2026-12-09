@@ -47,6 +47,8 @@ struct PatchOutcome {
 	std::vector<std::string> errors;
 	unsigned skipped = 0;
 	std::vector<std::string> skippedWhat;
+	// Names of the earlier elements this patch's result dropped because of a later one with the same name (data/formations.xml).
+	std::vector<std::string> dropped;
 };
 
 // Applies the patches in order to `data`, the game file named `file` (its extension says which patcher), the way the game does when it opens it. Each patch
@@ -62,6 +64,8 @@ public:
 	XmlPatchRun &operator=(const XmlPatchRun &) = delete;
 	bool Ok() const;
 	bool Apply(const std::string &patch, std::vector<std::string> &errors, std::vector<PatchedValue> *values = nullptr, PatchPolicy *policy = nullptr);
+	// Of the children of the root with this element name, keeps the last one per value of attr and drops the earlier ones; returns the values dropped.
+	std::vector<std::string> DropDuplicateNames(const std::string &element, const std::string &attr);
 	std::string Text() const;
 
 private:
