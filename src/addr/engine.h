@@ -23,6 +23,10 @@ inline constexpr uintptr_t kBitmapGetPixelPtr = 0x0063d5e0;
 inline constexpr uintptr_t kHashIniGetString = 0x0063f190;
 inline constexpr uintptr_t kHashIniGetInt = 0x0063f200;
 inline constexpr uintptr_t kRandomRange = 0x0063ff00;
+// LzisCompress (the save-file compressor) checks how far back a match lies with a signed compare of two buffer addresses (a "jg" after a compare with
+// 32 KB): an empty hash slot (0) then counts as a match at address 0 once the buffer is at 2 GB or higher, which a 4 GB process can give it.
+inline constexpr uintptr_t kLzisWindowCheckNear = 0x006429b1;
+inline constexpr uintptr_t kLzisWindowCheckChain = 0x00642a08;
 inline constexpr uintptr_t kVfsOpenCompressedAware = 0x00644560;
 inline constexpr uintptr_t kMemLock = 0x00646380;
 inline constexpr uintptr_t kMemUnlock = 0x00646510;
