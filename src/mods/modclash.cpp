@@ -209,7 +209,6 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 		}
 		// The same bytes in two packs are one file: they make no pair, no winner and no problem. A path whose owners are all the same is not shown.
 		const auto same = [](const Owner &x, const Owner &y) { return x.hash != 0 && x.hash == y.hash; };
-		const auto winner = std::find_if(s.owners.begin(), s.owners.end(), [&](const Owner &w) { return w.mod == s.fallback; });
 		if (std::all_of(s.owners.begin(), s.owners.end(), [&](const Owner &w) { return same(w, s.owners[0]); })) continue;
 		for (size_t x = 0; x < s.owners.size(); x++) {
 			for (size_t y = x + 1; y < s.owners.size(); y++) {
@@ -218,11 +217,11 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 				pr.files++;
 				if (s.kind == kClashGameplay) pr.gameplay++;
 				if (s.kind == kClashContent) pr.content++;
-			}
-		}
-		if (s.kind == kClashGameplay) {
-			for (const Owner &l : s.owners) {
-				if (l.mod != s.fallback && !same(*winner, l) && !Declared(ordered[s.fallback], ordered[l.mod])) pairs[Key(s.fallback, l.mod)].problem = true;
+				// Every pair that differs shares the gameplay file, not only the winner with each loser: two packs that both lost to a third still clash with each other.
+				// Except two losers whose winner names both: that is a compatibility patch, and it is what serves the file.
+				const size_t a = s.owners[x].mod, b = s.owners[y].mod;
+				const bool patched = a != s.fallback && b != s.fallback && Declared(ordered[s.fallback], ordered[a]) && Declared(ordered[s.fallback], ordered[b]);
+				if (s.kind == kClashGameplay && !patched && !Declared(ordered[a], ordered[b])) pr.problem = true;
 			}
 		}
 		shared.push_back(std::move(s));

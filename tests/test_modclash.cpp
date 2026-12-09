@@ -165,12 +165,20 @@ void PatchInsideAPakLosesToLooseFiles()
 	CHECK(!Pair(r, "patch", "b")->problem);
 }
 
-void OnlyTheWinnerIsBlamed()
+void EveryPairThatSharesIsBlamed()
 {
+	// a names b, so that pair is wanted; c shares the file with both: a, the winner, and b, who lost to a, are each blamed for it.
 	const ClashReport r = ClashAnalyze({Mod("a", {"data/units.xml"}, {}, {"b"}), Mod("b", {"data/units.xml"}), Mod("c", {"data/units.xml"})}, {});
 	CHECK(!Pair(r, "a", "b")->problem);
 	CHECK(Pair(r, "a", "c")->problem);
-	CHECK(!Pair(r, "b", "c")->problem);
+	CHECK(Pair(r, "b", "c")->problem);
+	// Three that share it and name nobody: three pairs, not two.
+	const ClashReport three = ClashAnalyze({Mod("a", {"data/units.xml"}), Mod("b", {"data/units.xml"}), Mod("c", {"data/units.xml"})}, {});
+	CHECK_EQ(three.pairs.size(), static_cast<size_t>(3));
+	for (const ClashPair &pr : three.pairs) CHECK(pr.problem);
+	// A compatibility patch that names both packs serves the file: they are not blamed for it.
+	const ClashReport patched = ClashAnalyze({Mod("patch", {"data/units.xml"}, {}, {"a", "b"}), Mod("a", {"data/units.xml"}), Mod("b", {"data/units.xml"})}, {});
+	CHECK(!Pair(patched, "a", "b")->problem);
 }
 
 void MapsAreNotChoosable()
@@ -548,7 +556,7 @@ void IdenticalThenOneDiffers()
 	const ClashReport r = ClashAnalyze({Hashed("a", {{"data/units.xml", 1}}), Hashed("b", {{"data/units.xml", 1}}), Hashed("c", {{"data/units.xml", 2}})}, {});
 	CHECK(Pair(r, "a", "b") == nullptr);
 	CHECK(Pair(r, "a", "c")->problem);
-	CHECK(Pair(r, "b", "c") != nullptr);
+	CHECK(Pair(r, "b", "c")->problem);
 	CHECK_EQ(Pair(r, "a", "c")->files, 1);
 	const ClashReport last = ClashAnalyze({Hashed("c", {{"data/units.xml", 2}}), Hashed("a", {{"data/units.xml", 1}}), Hashed("b", {{"data/units.xml", 1}})}, {});
 	CHECK(Pair(last, "c", "a")->problem);
@@ -641,7 +649,7 @@ int main()
 	DeclaredClashIsWanted();
 	CompatibilityPatchSolvesIt();
 	PatchInsideAPakLosesToLooseFiles();
-	OnlyTheWinnerIsBlamed();
+	EveryPairThatSharesIsBlamed();
 	MapsAreNotChoosable();
 	ChoiceForCosmeticFiles();
 	ChoiceNeverTouchesGameplay();
