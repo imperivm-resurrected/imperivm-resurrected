@@ -3870,5 +3870,14 @@
 {"en":"Tips","es":"Consejos","it":"Consigli"},
 {"en":"Tip %s of %s","es":"Consejo %s de %s","it":"Consiglio %s di %s"},
 {"en":"There are no tips for this language.","es":"No hay consejos para este idioma.","it":"Non ci sono consigli per questa lingua."},
-{"en":"Help page: %s","es":"Página de ayuda: %s","it":"Pagina della guida: %s"}
+{"en":"Help page: %s","es":"Página de ayuda: %s","it":"Pagina della guida: %s"},
+{"en":"Version: %s","es":"Versión: %s","it":"Versione: %s"},
+{"en":"License: %s","es":"Licencia: %s","it":"Licenza: %s"},
+{"en":"Website: %s","es":"Sitio web: %s","it":"Sito web: %s"},
+{"en":"Category: %s","es":"Categoría: %s","it":"Categoria: %s"},
+{"en":"Civilizations (%s): %s","es":"Civilizaciones (%s): %s","it":"Civiltà (%s): %s"},
+{"en":"Themes: %s","es":"Temas: %s","it":"Temi: %s"},
+{"en":"Needs: %s","es":"Necesita: %s","it":"Richiede: %s"},
+{"en":"Does not go with: %s","es":"No va con: %s","it":"Non va con: %s"},
+{"en":"This package gives no more details about itself.","es":"Este paquete no da más detalles sobre sí mismo.","it":"Questo pacchetto non fornisce altri dettagli su di sé."}
 ]

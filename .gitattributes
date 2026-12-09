@@ -8,3 +8,6 @@
 *.zip binary
 *.rar binary
 *.7z binary
+
+# The engine's own English help is shipped byte for byte: a package's copy of it is recognised by its bytes (src/core/helpdoc.cpp).
+mod/help/*.xml -text

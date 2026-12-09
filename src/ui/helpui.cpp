@@ -113,11 +113,11 @@ std::shared_ptr<const std::vector<ControlInfo>> ReadControls()
 }
 
 // withGame: the classes of the game are read for the unit pages. Not from the main menu, where they may not be loaded and the engine is left alone.
-std::shared_ptr<const Content> Build(const std::string &text, const std::vector<HelpText> &packs, bool withGame)
+std::shared_ptr<const Content> Build(const HelpBase &base, const std::vector<HelpText> &packs, bool withGame)
 {
 	auto c = std::make_shared<Content>();
 	std::vector<std::string> notes;
-	c->doc = HelpLoad(text, packs, notes);
+	c->doc = HelpLoad(base, packs, notes);
 	for (const std::string &n : notes) LogW("ui", "%s", n.c_str());
 	c->index = BuildHelpIndex(c->doc);
 	if (withGame) {
@@ -125,14 +125,14 @@ std::shared_ptr<const Content> Build(const std::string &text, const std::vector<
 		c->stats = std::move(data.stats);
 		c->classTopic = std::move(data.classTopic);
 	}
-	if (c->doc.topics.empty() && !text.empty()) LogW("ui", "help: help.xml has no topic that could be read; the screen shows its empty state");
+	if (c->doc.topics.empty() && !base.text.empty()) LogW("ui", "help: help.xml has no topic that could be read; the screen shows its empty state");
 	c->tips = TipsRead();
 	if (!c->tips.empty()) HelpAddTipsNav(c->index, Tr("Tips"));
 	std::string counters;
 	if (HelpCounterText(counters)) c->counters = ParseCounterUnits(counters);
 	size_t entries = 0;
 	for (const HelpTopic &t : c->doc.topics) entries += t.entries.size();
-	LogI("ui", "help: %d topics, %d entries, %d groups in the side bar, %d units in the counters table, %d tips, %d packages with help", static_cast<int>(c->doc.topics.size()),
+	LogI("ui", "help: %d topics, %d entries, %d groups in the side bar, %d units in the counters table, %d tips, %d packages", static_cast<int>(c->doc.topics.size()),
 		static_cast<int>(entries), static_cast<int>(c->index.groups.size()), static_cast<int>(c->counters.of.size()), static_cast<int>(c->tips.size()), static_cast<int>(packs.size()));
 	return c;
 }
@@ -541,11 +541,20 @@ void HelpUiGameTick()
 	const bool menu = IsMenu(dlg);
 	const int topic = menu ? 0 : HelpDialogTopic(dlg);
 	if (fresh) {
-		std::string text;
-		const bool read = HelpGameOwnText(text);
+		HelpBase base;
+		bool read = HelpGameOwnText(base.text);
+		// A language the game has no help for (English) gets the engine's own, with a line that says it is an unreviewed translation.
+		if (!read && HelpEngineOwnText(base.text)) {
+			read = true;
+			base.source = "the engine";
+			base.note = kEngineHelpNote;
+		}
 		const std::vector<HelpText> packs = HelpPackTexts();
-		size_t hash = std::hash<std::string>()(text);
-		for (const HelpText &p : packs) hash = hash * 1000003u ^ std::hash<std::string>()(p.name + '\n' + p.text);
+		size_t hash = std::hash<std::string>()(base.source + '\n' + base.text);
+		for (const HelpText &p : packs) {
+			hash = hash * 1000003u ^ std::hash<std::string>()(p.name + '\n' + p.text);
+			for (const HelpEntry &e : p.about) hash = hash * 1000003u ^ std::hash<std::string>()(e.text + '\n' + e.link);
+		}
 		// The tips and their row's label can change with the language and the active packages; the numbers of the units only exist in a match.
 		const std::string signature = TipsSignature() + "|" + Tr("Tips");
 		if (!g_kept.content || g_kept.textHash != hash || g_kept.read != read || g_kept.tipsSignature != signature || g_kept.withGame != !menu) {
@@ -554,7 +563,7 @@ void HelpUiGameTick()
 			g_kept.read = read;
 			g_kept.tipsSignature = signature;
 			g_kept.withGame = !menu;
-			g_kept.content = Build(read ? text : std::string(), packs, !menu);
+			g_kept.content = Build(base, packs, !menu);
 		}
 		const std::shared_ptr<const Content> content = g_kept.content;
 		const std::string path = menu ? std::string() : HelpDialogTopicPath(dlg);

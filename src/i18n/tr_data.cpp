@@ -3878,5 +3878,14 @@ extern const TrRow kTrRows[] = {
 	{"Tip %s of %s", "Consejo %s de %s", "Consiglio %s di %s"},
 	{"There are no tips for this language.", "No hay consejos para este idioma.", "Non ci sono consigli per questa lingua."},
 	{"Help page: %s", "Página de ayuda: %s", "Pagina della guida: %s"},
+	{"Version: %s", "Versión: %s", "Versione: %s"},
+	{"License: %s", "Licencia: %s", "Licenza: %s"},
+	{"Website: %s", "Sitio web: %s", "Sito web: %s"},
+	{"Category: %s", "Categoría: %s", "Categoria: %s"},
+	{"Civilizations (%s): %s", "Civilizaciones (%s): %s", "Civiltà (%s): %s"},
+	{"Themes: %s", "Temas: %s", "Temi: %s"},
+	{"Needs: %s", "Necesita: %s", "Richiede: %s"},
+	{"Does not go with: %s", "No va con: %s", "Non va con: %s"},
+	{"This package gives no more details about itself.", "Este paquete no da más detalles sobre sí mismo.", "Questo pacchetto non fornisce altri dettagli su di sé."},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);
