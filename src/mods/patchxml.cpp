@@ -472,6 +472,20 @@ size_t IndexIn(Node *n)
 	return p->kids.size();
 }
 
+// Takes a node out of its parent (into the graveyard, so the pointers other nodes hold stay valid) with the blank line it leaves.
+void Detach(Node *t, std::vector<NodePtr> &graveyard)
+{
+	Node *p = t->parent;
+	const size_t at = IndexIn(t);
+	t->removed = true;
+	graveyard.push_back(std::move(p->kids[at]));
+	p->kids.erase(p->kids.begin() + static_cast<std::ptrdiff_t>(at));
+	if (at > 0 && p->kids[at - 1]->kind == Node::kText && BlankText(p->kids[at - 1]->text) &&
+		(at >= p->kids.size() || (p->kids[at]->kind == Node::kText))) {
+		p->kids.erase(p->kids.begin() + static_cast<std::ptrdiff_t>(at - 1));
+	}
+}
+
 std::vector<const Node *> Payload(const Node &op)
 {
 	std::vector<const Node *> out;
@@ -560,6 +574,26 @@ XmlPatchRun::~XmlPatchRun() = default;
 bool XmlPatchRun::Ok() const
 {
 	return state->live != nullptr;
+}
+
+std::vector<std::string> XmlPatchRun::DropDuplicateNames(const std::string &element, const std::string &attr)
+{
+	std::vector<std::string> dropped;
+	if (!state->live) return dropped;
+	for (const auto &top : state->live->kids) {
+		if (top->kind != Node::kElement) continue;
+		// Last one wins, like a later pack over an earlier one: walking back, the first of a name is kept.
+		std::set<std::string> seen;
+		for (size_t i = top->kids.size(); i-- > 0;) {
+			Node *n = top->kids[i].get();
+			if (n->kind != Node::kElement || n->name != element) continue;
+			const std::string name = Attribute(*n, attr.c_str());
+			if (seen.insert(name).second) continue;
+			Detach(n, state->graveyard);
+			dropped.push_back(name);
+		}
+	}
+	return dropped;
 }
 
 std::string XmlPatchRun::Text() const
@@ -688,16 +722,8 @@ bool XmlPatchRun::Apply(const std::string &patch, std::vector<std::string> &erro
 		}
 		else if (kind == "remove") {
 			for (Node *t : targets) {
-				Node *p = t->parent;
-				if (!p) continue;
-				size_t at = IndexIn(t);
-				t->removed = true;
-				state->graveyard.push_back(std::move(p->kids[at]));
-				p->kids.erase(p->kids.begin() + static_cast<std::ptrdiff_t>(at));
-				if (at > 0 && p->kids[at - 1]->kind == Node::kText && BlankText(p->kids[at - 1]->text) &&
-					(at >= p->kids.size() || (p->kids[at]->kind == Node::kText))) {
-					p->kids.erase(p->kids.begin() + static_cast<std::ptrdiff_t>(at - 1));
-				}
+				if (!t->parent) continue;
+				Detach(t, state->graveyard);
 			}
 			applied++;
 		}
@@ -1272,6 +1298,8 @@ bool PatchApplyAll(const std::string &file, std::string &data, const std::vector
 		bool ok = false;
 		if (xml) {
 			ok = xml->Apply(in[i].text, out[i].errors, nullptr, &policy);
+			// The game frees every formation it has read, keeps the dangling pointers and goes on reading when two have a name: it crashes (CVXFormationDB::OnXmlStartElement).
+			if (ok && ends("data/formations.xml")) out[i].dropped = xml->DropDuplicateNames("FormationClass", "Name");
 		}
 		else {
 			std::string work = data;

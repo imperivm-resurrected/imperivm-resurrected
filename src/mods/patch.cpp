@@ -218,6 +218,9 @@ bool PatchApply(const std::string &rel, std::string &data)
 		for (const std::string &e : o.errors) AddError(s.folder, rel, e);
 		const std::string who = s.folder.empty() ? "imperivm-resurrected\\patches" : s.folder;
 		const std::string skipped = o.skipped ? "; " + std::to_string(o.skipped) + " operations skipped: they change what the game has and apply only when a ruleset of this pack is chosen (" + o.skippedWhat[0] + (o.skipped > 1 ? ", ..." : "") + ")" : "";
+		for (const std::string &name : o.dropped) {
+			LogW("patch", "(%s) %s: FormationClass \"%s\" replaces the one of an earlier pack; the game crashes with two of the same name", who.c_str(), rel.c_str(), name.c_str());
+		}
 		if (o.applied) {
 			LogI("patch", "(%s) %s applied%s%s", who.c_str(), rel.c_str(),
 				o.errors.empty() ? "" : (" (" + std::to_string(o.errors.size()) + " operations with errors)").c_str(), skipped.c_str());
