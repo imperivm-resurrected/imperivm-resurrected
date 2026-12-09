@@ -130,11 +130,11 @@ void TheRingFillsOnlyWhatCameIn()
 			const int64_t next = valid ? u + ShortestDelta(FloorMod(u, strip), col, strip) : col;
 			const RingRange fill = RingFill(u, next, w, valid);
 			CHECK(fill.count >= 0 && fill.count <= w);
-			for (int64_t a = fill.first; a < fill.first + fill.count; a++) ring[FloorMod(a, w)] = FloorMod(a, strip);
+			for (int64_t a = fill.first; a < fill.first + fill.count; a++) ring[static_cast<size_t>(FloorMod(a, w))] = FloorMod(a, strip);
 			u = next;
 			valid = true;
 			bool whole = true;
-			for (int64_t a = u; a < u + w; a++) whole = whole && ring[FloorMod(a, w)] == FloorMod(a, strip);
+			for (int64_t a = u; a < u + w; a++) whole = whole && ring[static_cast<size_t>(FloorMod(a, w))] == FloorMod(a, strip);
 			CHECK(whole);
 			CHECK_EQ(FloorMod(u, strip), col);
 		}
