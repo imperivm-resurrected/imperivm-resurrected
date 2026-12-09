@@ -109,6 +109,8 @@ struct ModInfo {
 
 	std::vector<std::string> paths;
 	std::vector<std::string> loosePaths;
+	// The scan skipped a folder link in the package: its files are on disk but not in the lists above.
+	bool linkedFolders = false;
 	std::unordered_map<std::string, uint64_t> fileHash;
 	// The loose files of the root that replace a file of the game, in a package with civilizations (see mods/rootrules.h). They apply only
 	// under a ruleset of this package; anywhere else they are ignored. Lowercase, "/", sorted.
@@ -549,3 +551,6 @@ const std::string *ModsVolumeFile(const std::string &rel);
 // Whether a file of the root of the pack in this folder replaces a file of the game and is ignored under the ruleset that is mounted (see
 // mods/rootrules.h): then whoever serves mod files by name has to leave it and let the game's own be opened. rel is a game path.
 bool ModsRootFileIgnored(const std::string &folder, const std::string &rel);
+// Whether the loose layer of a pack folder (vfsPrefix "mods/<pack>/" or "mods/<pack>/rulesets/<id>/") is known to have no file called rel, from the scan made when the
+// layer was mounted: then the disk need not be asked. False when it has it, when it was not indexed, or when the name is one the index does not decide (mods/layerindex.h).
+bool ModsLayerLacks(const std::string &vfsPrefix, const std::string &rel);

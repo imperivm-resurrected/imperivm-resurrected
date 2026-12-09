@@ -14,6 +14,7 @@
 #include "game/loadcurtain.h"
 #include "game/gamehook.h"
 #include "hooks/gameload.h"
+#include "mods/vfs.h"
 
 // A match exists, with its bars and windows, before its view is painted for the first time: until then the screen keeps
 // what was there (the menus, the dialog that started it) under the new bars. From the moment a match is created or loaded
@@ -44,6 +45,7 @@ void Lower(const char *why)
 	g_painted = false;
 	g_since = GetTickCount();
 	g_up = true;
+	VfsLogPhase(nullptr);
 	LogI("render", "loading curtain: the screen keeps its picture (%s)", why);
 }
 
@@ -102,7 +104,9 @@ bool LoadCurtainUp()
 
 void LoadCurtainLift(const char *why)
 {
-	if (g_up.exchange(false)) LogI("render", "loading curtain: lifted after %lu ms (%s)", GetTickCount() - g_since, why);
+	if (!g_up.exchange(false)) return;
+	LogI("render", "loading curtain: lifted after %lu ms (%s)", GetTickCount() - g_since, why);
+	VfsLogPhase("match load");
 }
 
 void LoadCurtainOnMatchView(void (*callback)())

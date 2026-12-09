@@ -114,7 +114,13 @@ struct ScanFile {
 };
 
 extern std::map<std::string, std::vector<ScanFile>> g_scanFiles;
-void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth = 0);
+// linked (optional) is set when a folder link was skipped.
+void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth = 0, bool *linked = nullptr);
+// The files the last scan found in a package's folder under sub ("" or "rulesets/<id>/"), relative to it, appended to out. False if the folder was not scanned.
+bool ModsFolderFiles(const std::string &folder, const std::string &sub, std::vector<std::string> &out);
+// Index of the files of every loose layer that is mounted (mods/layerindex.h), made again from the last scan: what MountProfileLayers and the in-place switches
+// publish after they change the layers.
+void PublishLayerIndex(const ModProfile &p);
 std::string LanguageLower();
 std::string LocalizedText(const Json &j, const char *key, const std::string &def);
 ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files);
