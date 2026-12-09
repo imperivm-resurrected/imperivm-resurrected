@@ -15,6 +15,16 @@ bool FingerprintIgnores(const std::string &rel)
 	return rel == "mod.json" || rel == ".fingerprint" || StartsWith(rel, ".");
 }
 
+std::string FileCacheKey(uint64_t size, uint64_t mtime)
+{
+	return std::to_string(size) + ":" + std::to_string(mtime);
+}
+
+std::string CachedSha(const std::string &cachedKey, const std::string &cachedSha, uint64_t size, uint64_t mtime)
+{
+	return cachedKey == FileCacheKey(size, mtime) ? cachedSha : std::string();
+}
+
 uint64_t ClashHashOf(const std::string &sha256Hex)
 {
 	if (sha256Hex.size() < 16) return 0;

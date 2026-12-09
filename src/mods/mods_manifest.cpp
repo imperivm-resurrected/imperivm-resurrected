@@ -552,13 +552,6 @@ struct PendingHash {
 	uint64_t size = 0;
 };
 
-std::string FileKey(const ScanFile &f)
-{
-	char key[48];
-	sprintf_s(key, "%llu:%llu", f.size, f.mtime);
-	return key;
-}
-
 void HashPending(std::vector<ModHashWork> &mods, const std::vector<PendingHash> &pending)
 {
 	std::atomic<size_t> next{0};
@@ -598,7 +591,7 @@ void HashMods()
 		for (size_t i = 0; i < w.files.size(); i++) {
 			const ScanFile &f = w.files[i];
 			const Json *c = oldFiles ? oldFiles->Get(f.rel) : nullptr;
-			if (c && c->GetString("t") == FileKey(f)) w.shas[i] = c->GetString("sha256");
+			if (c) w.shas[i] = CachedSha(c->GetString("t"), c->GetString("sha256"), f.size, f.mtime);
 			if (!w.shas[i].empty()) continue;
 			pending.push_back({m, i, ModsDir() + "\\" + w.folder + "\\" + f.rel, f.size});
 			total += f.size;
@@ -621,7 +614,7 @@ void HashMods()
 		for (size_t i = 0; i < w.files.size(); i++) {
 			const ScanFile &f = w.files[i];
 			Json c = Json::MakeObject();
-			c.Set("t", Json::MakeString(FileKey(f)));
+			c.Set("t", Json::MakeString(FileCacheKey(f.size, f.mtime)));
 			c.Set("sha256", Json::MakeString(w.shas[i]));
 			cacheFiles.Set(f.rel, c);
 			prints.push_back({f.rel, w.shas[i], f.gameplay && f.layer.empty()});
