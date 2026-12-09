@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "mods/menuart.h"
+#include "mods/volumes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -414,8 +415,15 @@ bool IsMenuShellFile(const std::string &path)
 	}
 	// The pictures of the screen, wherever the game or a language looks for them: CurrentLang\, Local\<language>\, and the menu pictures' folder
 	// (ui\menu\, menures\, gameres\menu\). Not the buttons and frames there, which the other menus use.
-	const bool picture = is("menubackground", ".bmp") || is("logo", ".bmp") || leaf == "menu_16_9.bmp" || leaf == "menu_4_3.bmp";
+	// "menubackgroind" and "loge" are how the game's own mainmenu.ini misspells them (data.pak, DATA\INTERFACE\MENU\MAINMENU.INI).
+	const bool picture = is("menubackground", ".bmp") || is("menubackgroind", ".bmp") || is("logo", ".bmp") || is("loge", ".bmp") || leaf == "menu_16_9.bmp" ||
+		leaf == "menu_4_3.bmp";
 	if (!picture) return false;
 	if (dir == "currentlang" || up == "local") return true;
 	return (dir == "menu" && (up == "ui" || up == "gameres")) || dir == "menures";
+}
+
+bool IsServedByVolume(const std::string &path)
+{
+	return VolumeCovers(path) && !IsMenuShellFile(path);
 }

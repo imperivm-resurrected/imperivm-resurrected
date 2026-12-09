@@ -20,4 +20,9 @@ bool MenuLayoutIsFixed(const std::string &mainMenu, const std::string &tmpl);
 // its own panels (tips, logos, credits) and background under it. Any spelling of the path. The buttons and frames of ui\menu\ are not here.
 bool IsMenuShellFile(const std::string &path);
 
+// Whether a pack's loose file (lowercase, "/") is served under the name the game asks it by through a volume (gameres/, menuini/, menures/...; mods/volumes.h).
+// Not the main menu screen's: that lookup opens the pack's file by its own path ("mods/<pack>/..."), which the loose layers' refusal of those files does not
+// stop, because the engine goes on to the game folder and finds it there.
+bool IsServedByVolume(const std::string &path);
+
 bool FitFullFrameImages(std::string &ini, const std::function<std::string(const std::string &image)> &fit);
