@@ -610,6 +610,88 @@ void ThousandPacksOfThousandPaths()
 	CHECK(took < 60000);
 }
 
+// The 13 big mods of PR #81 (docs/plans/cross-compat-analysis.md of community-mods, 3.3-3.4), reduced to the shape of their gameplay clashes: 8 pairs of
+// packages, 118 shared gameplay files, 90 of them byte-identical copies and 28 different. Paths are made up; the counts are the measured ones.
+struct Group {
+	const char *a, *b;
+	int identical, different;
+};
+const Group kHardPairs[] = {{"asvr", "mci", 51, 1}, {"caes", "g1.8", 11, 0}, {"asvr", "g4.2", 10, 10}, {"g1.8", "malp", 7, 2}, {"lega", "m3.6", 7, 0}, {"g4.2", "malp", 3, 12}, {"asvr", "cgwr", 1, 2}, {"caes", "lega", 0, 1}};
+const char *const kThirteen[] = {"asvr", "caes", "cgwr", "comm", "g1.8", "g2.3", "g253", "g261", "g4.2", "lega", "mci", "m3.6", "malp"};
+
+std::vector<ClashMod> Thirteen()
+{
+	std::vector<std::vector<std::pair<std::string, uint64_t>>> files(13);
+	auto index = [&](const std::string &id) {
+		for (size_t i = 0; i < 13; i++) {
+			if (id == kThirteen[i]) return i;
+		}
+		return size_t(0);
+	};
+	uint64_t next = 100;
+	for (const Group &g : kHardPairs) {
+		for (int k = 0; k < g.identical + g.different; k++) {
+			const std::string path = std::string("data/") + g.a + "_" + g.b + "/f" + std::to_string(k) + (k % 2 ? ".vs" : ".sc.xml");
+			const uint64_t one = ++next, other = k < g.identical ? one : ++next;
+			files[index(g.a)].push_back({path, one});
+			files[index(g.b)].push_back({path, other});
+		}
+	}
+	// The Caesar / Greek line block of identical art (3.3: 500-670 shared paths, 95-100 % identical), and the menu skin the themes replaced (22 differing paths).
+	const char *const greek[] = {"caes", "g1.8", "g2.3", "g253", "g261", "g4.2"};
+	for (int k = 0; k < 60; k++) {
+		for (const char *id : greek) files[index(id)].push_back({"ui/cmdbar/actions/icon" + std::to_string(k) + ".bmp", 5000 + static_cast<uint64_t>(k)});
+	}
+	for (int k = 0; k < 22; k++) {
+		for (const char *id : {"asvr", "mci", "g4.2", "malp"}) files[index(id)].push_back({"ui/menu/skin" + std::to_string(k) + ".bmp", ++next});
+	}
+	std::vector<ClashMod> out;
+	for (size_t i = 0; i < 13; i++) out.push_back(Hashed(kThirteen[i], files[i]));
+	return out;
+}
+
+int HardFiles(const ClashReport &r)
+{
+	int n = 0;
+	for (const ClashFile &f : r.files) n += f.kind == kClashGameplay;
+	return n;
+}
+
+int HardPairs(const ClashReport &r)
+{
+	int n = 0;
+	for (const ClashPair &p : r.pairs) n += p.problem;
+	return n;
+}
+
+void ReplicaOfTheThirteen()
+{
+	// Without the hashes, as the engine was: 118 gameplay files in 8 pairs, and every pair of the Greek block with its 60 icons.
+	std::vector<ClashMod> blind = Thirteen();
+	for (ClashMod &m : blind) m.hash.clear();
+	const ClashReport before = ClashAnalyze(blind, {});
+	CHECK_EQ(HardFiles(before), 118);
+	CHECK_EQ(HardPairs(before), 8);
+	CHECK_EQ(Pair(before, "g2.3", "g253")->files, 60);
+	// With them: the 90 identical copies and the 60 identical icons are gone, the skin was never counted, and 28 files in 6 pairs are left.
+	const ClashReport after = ClashAnalyze(Thirteen(), {});
+	CHECK_EQ(HardFiles(after), 28);
+	CHECK_EQ(HardPairs(after), 6);
+	CHECK(Pair(after, "g2.3", "g253") == nullptr);
+	CHECK(Pair(after, "caes", "g1.8") == nullptr);
+	CHECK(Pair(after, "lega", "m3.6") == nullptr);
+	CHECK(Pair(after, "asvr", "mci")->problem);
+	CHECK_EQ(Pair(after, "asvr", "mci")->gameplay, 1);
+	CHECK_EQ(Pair(after, "g4.2", "malp")->gameplay, 12);
+	CHECK_EQ(Pair(after, "asvr", "g4.2")->gameplay, 10);
+	CHECK_EQ(Pair(after, "g1.8", "malp")->gameplay, 2);
+	CHECK_EQ(Pair(after, "asvr", "cgwr")->gameplay, 2);
+	CHECK_EQ(Pair(after, "caes", "lega")->gameplay, 1);
+	// The packages that served 90 copies serve the same file as before: the load order is not touched, and neither is what the 28 differing ones do.
+	CHECK_EQ(Used(after, "data/asvr_g4.2/f11.vs"), std::string("asvr-folder"));
+	CHECK_EQ(after.files.size(), static_cast<size_t>(28));
+}
+
 void HashesOfLooseFiles()
 {
 	const std::unordered_map<std::string, std::string> sha = {{"units/a.xml", "00000000000000ff11"}, {"local/english/voices/v.ogg", "abcdef0123456789aa"}, {"units/zero.xml", ""}, {"units/short.xml", "ab"}};
@@ -633,6 +715,7 @@ int main()
 	MenuSkinStaysOutEvenWhenDifferent();
 	ThousandPacksOfThousandPaths();
 	HashesOfLooseFiles();
+	ReplicaOfTheThirteen();
 	MenuSkinPathsNeverClash();
 	MenuSkinValuesAreNotNotices();
 	VolumeNamesAreTheSamePath();
