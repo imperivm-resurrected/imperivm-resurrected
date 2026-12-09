@@ -147,6 +147,7 @@ const RESTART_KEPT = [
 	[/^(fonts\/|menuini\/|gameini\/|commonini\/|editorini\/|cursors\/|data\/interface\/|patches\/data\/interface\/)|^(patches\/)?data\/cursors\.xml$/, 'a font, a cursor or a layout of the interface: the game reads it once'],
 	[/(^|\/)(splash|endsplash1|endsplash2)\.ini$/, 'a splash screen: the game reads it once, at start and exit'],
 	[/^(civs|specials|options|events|rules)\//, 'a civilization, special, option, event or rule: the game reads it once, at start'],
+	[/\.pass$/, 'a passability file: gameplay that the reload does not read again'],
 ];
 function restartKept(rel) {
 	const p = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();

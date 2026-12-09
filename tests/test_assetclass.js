@@ -94,6 +94,8 @@ try {
 	// the files that keep the restart say why; the ones that switch in place say nothing
 	assert.match(without.text, /rulesets\/r\/rle\.mmp\.tail .*only while no package of the profile has an rle\.mmp\.tail in its root/);
 	assert.match(require('../sdk/tools/lib/assetclass').restartKept('patches/extra.pak'), /a \.pak in patches/);
+	assert.match(require('../sdk/tools/lib/assetclass').restartKept('units/foo/foo.pass'), /passability/);
+	assert.equal(require('../sdk/tools/lib/assetclass').restartKept('units/foo/foo.ent.xml'), '');
 	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member UI\\CURSORS\\ARROW\.CUR: switching to or from this ruleset restarts the game: a picture the game reads once/);
 	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member CIVS\\X\.JSON: .*civilization/);
 	assert.doesNotMatch(without.text, /member UI\\ICONS\\OK\.BMP/);
