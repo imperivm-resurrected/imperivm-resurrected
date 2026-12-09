@@ -665,13 +665,17 @@ void HashMods()
 			}
 		}
 		std::unordered_map<std::string, std::string> sha;
-		for (size_t i = 0; i < w.files.size(); i++) sha[w.files[i].rel] = w.shas[i];
+		std::unordered_map<std::string, uint64_t> size;
+		for (size_t i = 0; i < w.files.size(); i++) {
+			sha[w.files[i].rel] = w.shas[i];
+			size[w.files[i].rel] = w.files[i].size;
+		}
 		std::vector<std::string> same;
 		for (const RootGlobalFile &g : any) {
 			const std::string rel = RootGlobalFileRel(g);
 			const auto mine = sha.find(rel);
 			if (mine == sha.end() || mine->second.empty()) continue;
-			if (GameFileHash(g.path, g.lang) == mine->second) same.push_back(rel);
+			if (GameFileHash(g.path, g.lang, size[rel]) == mine->second) same.push_back(rel);
 		}
 		std::lock_guard<std::mutex> lock(g_lock);
 		for (ModInfo &m : g_mods) {

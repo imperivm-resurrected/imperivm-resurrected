@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
 
 #include "mods/rootrules.h"
@@ -18,8 +19,8 @@ const GameFileSet &GameFiles();
 // the game has no such file. Used to tell what a patch adds from what it changes before the engine has opened anything.
 // The SHA-256 (hex) of one of the game's own files, as a game path (GameFiles' form), read from the pak that holds it or from the game's loose folders. language is
 // the folder a "currentlang/" file is for ("spanish": the game keeps each language's in its own local\ pak), or "" for the file the game has whatever the
-// language. "" if the game has no such file or it cannot be read.
-std::string GameFileHash(const std::string &realPath, const std::string &language);
+// language. "" if the game has no such file, it cannot be read, or its size is not size (nothing is read then: a file of another size cannot be the same).
+std::string GameFileHash(const std::string &realPath, const std::string &language, uint64_t size);
 
 bool GameFileText(const std::string &realPath, std::string &out);
 

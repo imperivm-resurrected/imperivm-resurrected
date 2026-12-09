@@ -19,6 +19,14 @@
 namespace mods_impl {
 
 namespace {
+struct PakRef {
+	std::string pak;
+	uint32_t offset = 0, size = 0;
+};
+// Every name of the game's paks and loose folders, by "<language>\n<name>": the language of a local pak (its file name up to the first '_' or '.'), nothing for
+// the Packs folder and the loose files. pak is the file that holds it (the loose file itself for those, from offset 0).
+std::map<std::string, PakRef> g_allRefs;
+
 // Every file below dir (not the folders), as game paths relative to the game folder.
 void AddLooseFiles(const std::string &dir, const std::string &rel, GameFileSet &out)
 {
@@ -29,18 +37,16 @@ void AddLooseFiles(const std::string &dir, const std::string &rel, GameFileSet &
 		const std::string name = fd.cFileName;
 		if (name == "." || name == "..") continue;
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) AddLooseFiles(dir + "\\" + name, rel + name + "/", out);
-		else out.insert(RootGamePath(rel + name));
+		else {
+			const std::string real = RootGamePath(rel + name);
+			out.insert(real);
+			g_allRefs["\n" + real] = {dir + "\\" + name, 0, fd.nFileSizeLow};
+		}
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
 }
 
-struct PakRef {
-	std::string pak;
-	uint32_t offset = 0, size = 0;
-};
 std::map<std::string, PakRef> g_dataRefs;
-// Every name of the game's paks, by "<language>\n<name>": the language of a local\ pak (its file name up to the first '_' or '.'), "" for Packs\.
-std::map<std::string, PakRef> g_allRefs;
 
 std::string LanguageOfPak(const std::string &fileName)
 {
@@ -91,17 +97,13 @@ const GameFileSet &GameFiles()
 	return files;
 }
 
-std::string GameFileHash(const std::string &realPath, const std::string &language)
+std::string GameFileHash(const std::string &realPath, const std::string &language, uint64_t size)
 {
 	GameFiles();
 	auto ref = g_allRefs.end();
 	if (!language.empty()) ref = g_allRefs.find(language + "\n" + realPath);
 	if (ref == g_allRefs.end()) ref = g_allRefs.find("\n" + realPath);
-	if (ref == g_allRefs.end()) {
-		std::string disk = GameDir() + "\\" + realPath;
-		std::replace(disk.begin(), disk.end(), '/', '\\');
-		return HashFile(disk);
-	}
+	if (ref == g_allRefs.end() || ref->second.size != size) return "";
 	HANDLE h = CreateFileA(ref->second.pak.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (h == INVALID_HANDLE_VALUE) return "";
 	Sha256 sha;
