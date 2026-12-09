@@ -90,6 +90,9 @@ struct Config {
 	int zoomRefreshMs = 16;
 
 	bool modOverrides = true;
+	// [Mods] MultiTail=1: every package's rle.mmp.tail is served by the DLL from a window of its own after the game's rle.mmp, so several can be on at once (mods/rletail.h,
+	// docs/plans/multi-rle-tail.md). Off until it has been tried in a game.
+	bool multiTail = false;
 	// imperivm-mod.ini still has [Mods] ConstHotReload or FullHotReload: they are ignored (the switch without restart has no flag), and logged once.
 	bool hotReloadKeysFound = false;
 

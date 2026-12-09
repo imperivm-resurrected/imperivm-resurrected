@@ -136,6 +136,13 @@ bool RleRootTailActive();
 bool RleTailsInPlace();
 uint64_t GameRleSize();
 void InstallRleHook();
+// [Mods] MultiTail=1 (docs/plans/multi-rle-tail.md): the tail of each package of the profile has a window of its own and several can be on at once. On only with the setting and
+// the hook of the sprite data; then a ruleset's tail is not switched in place (a switch to or from one restarts), as with a tail in a package's root.
+bool RleMultiTailOn();
+// Whether the tail of this package folder has a window (it was mounted that way). The Content screen shows no "only one tail" problem between two that do.
+bool RleMultiServes(const std::string &folder);
+// Whether the Content screen should report "only one tail" between these two packs (with the layer of each that is in use, or null): not when MultiTail serves both.
+bool RleTailsMayShare(const ModInfo &a, const ModLayer *la, const ModInfo &b, const ModLayer *lb);
 std::string ClashProblemText(const std::string &other);
 std::map<std::string, std::string> ChosenFolders(const ModProfile &p, const std::vector<ModInfo> &all);
 const char kReadOnlyError[] = "MODREADONLY";
