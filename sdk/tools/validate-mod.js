@@ -487,6 +487,7 @@ if (!layerOf) {
 		if (inside.filter(r => /^backdrop\.(jpg|png)$/i.test(r)).length > 1) warn(t.path, 0, 'both backdrop.jpg and backdrop.png: the game uses backdrop.jpg');
 		if (inside.filter(r => /^scroll\.(jpg|png)$/i.test(r)).length > 1) warn(t.path, 0, 'both scroll.jpg and scroll.png: the game uses scroll.jpg');
 		if (spec && spec.scroll && !hasStrip) warn(t.path + '/theme.json', 0, '"scroll" is set but the folder has no scroll.jpg or scroll.png: the backdrop shows still');
+		if (spec && spec.scroll && spec.scroll.rect && !inside.some(r => /^backdrop\.(jpg|png)$/i.test(r))) warn(t.path + '/theme.json', 0, '"scroll.rect" is set but the folder has no backdrop.jpg or backdrop.png to take it from: the game scrolls over the whole window');
 		if (hasStrip && !(spec && spec.scroll)) warn(t.path, 0, 'scroll.jpg/png is not used: theme.json has no "scroll" key (add {"scroll": {"speed": 30}})');
 		if (!looks) warn(t.path, 0, 'the folder has no theme.json, logo.png, isotype.png or backdrop: the theme looks like the default');
 		if (spec) {

@@ -15,12 +15,24 @@ const FONT_ROLES = ['body', 'ui', 'uiStrong', 'display'];
 const THEME_KEYS = ['accent', 'colors', 'fonts', 'scroll', 'description', '$schema'];
 // The scrolling main-menu strip (theme.json "scroll"): the rules of src/core/scroll.h.
 const SCROLL_DEFAULT_SPEED = 30, SCROLL_MAX_SPEED = 1000;
+// A rect of the strip (fractions of the backdrop picture) is cut to the picture and needs this much of it on each side (core/scroll.h kMinRectSide).
+const SCROLL_MIN_RECT_SIDE = 0.01;
 const SCROLL_MAX_LONG = 16384, SCROLL_MAX_SHORT = 4096, SCROLL_MAX_PIXELS = 16 * 1024 * 1024;
 const THEME_JSON_MAX = 64 * 1024;
 const IMAGE_MAX_PIXELS = 4096;
 const IMAGE_MAX_BYTES = 16 << 20;
 const ID_RE = /^[a-z0-9_-]{1,24}$/;
 const IMAGES = { 'logo.png': 'logo', 'isotype.png': 'isotype', 'backdrop.jpg': 'backdrop', 'backdrop.png': 'backdrop', 'scroll.jpg': 'scroll', 'scroll.png': 'scroll' };
+
+// The "rect" of a scroll (src/core/scroll.h SafeRect): [x, y, w, h] as fractions of the picture, cut to it; null when it is not usable.
+function scrollRect(v) {
+	if (!Array.isArray(v) || v.length !== 4 || !v.every(n => typeof n === 'number' && Number.isFinite(n))) return null;
+	const [x, y, w, h] = v;
+	if (w <= 0 || h <= 0) return null;
+	const x0 = Math.max(0, x), y0 = Math.max(0, y), x1 = Math.min(1, x + w), y1 = Math.min(1, y + h);
+	if (!(x1 - x0 >= SCROLL_MIN_RECT_SIDE) || !(y1 - y0 >= SCROLL_MIN_RECT_SIDE)) return null;
+	return { rect: [x0, y0, x1 - x0, y1 - y0], cut: x < 0 || y < 0 || x + w > 1 || y + h > 1 };
+}
 
 // Whether a picture of w x h fits the strip's limits (src/core/scroll.h PictureFits).
 const scrollFits = (w, h) => w > 0 && h > 0 && Math.max(w, h) <= SCROLL_MAX_LONG && Math.min(w, h) <= SCROLL_MAX_SHORT && w * h <= SCROLL_MAX_PIXELS;
@@ -101,12 +113,26 @@ function readThemeJson(text) {
 		else if (key === 'scroll') {
 			if (!v || typeof v !== 'object' || Array.isArray(v)) { out.warnings.push('"scroll": expected an object like {"speed": 30}, the game ignores it'); continue; }
 			out.scroll = { speed: SCROLL_DEFAULT_SPEED };
+			let rectBad = false;
 			for (const [k, value] of Object.entries(v)) {
+				if (k === 'rect') {
+					const r = scrollRect(value);
+					if (!r) {
+						out.warnings.push('"scroll.rect": expected [x, y, width, height] as fractions of the backdrop picture, at least 0.01 each and inside it; the game turns the scroll off and shows the backdrop still');
+						rectBad = true;
+					}
+					else {
+						out.scroll.rect = r.rect;
+						if (r.cut) out.warnings.push('"scroll.rect": the part outside the backdrop picture is cut');
+					}
+					continue;
+				}
 				if (k !== 'speed') { out.warnings.push(`"scroll.${k}": unknown key, the game ignores it`); continue; }
 				if (typeof value !== 'number' || !Number.isFinite(value)) { out.warnings.push(`"scroll.speed": expected a number of pixels a second; the game uses ${SCROLL_DEFAULT_SPEED}`); continue; }
 				out.scroll.speed = Math.max(-SCROLL_MAX_SPEED, Math.min(SCROLL_MAX_SPEED, value));
 				if (out.scroll.speed !== value) out.warnings.push(`"scroll.speed": cut to ${SCROLL_MAX_SPEED} pixels a second, either way`);
 			}
+			if (rectBad) out.scroll = null;
 		}
 	}
 	Object.assign(out.colors, named);
@@ -191,4 +217,4 @@ function classifyThemeFile(rel) {
 	return 'other';
 }
 
-module.exports = { SCROLL_DEFAULT_SPEED, SCROLL_MAX_SPEED, SCROLL_MAX_LONG, SCROLL_MAX_SHORT, SCROLL_MAX_PIXELS, scrollFits, PALETTE, FONT_ROLES, THEME_KEYS, THEME_JSON_MAX, IMAGE_MAX_PIXELS, IMAGE_MAX_BYTES, parseColor, accentColors, contrast, readThemeJson, imageSize, fontFamilies, resolveThemes, classifyThemeFile };
+module.exports = { SCROLL_MIN_RECT_SIDE, scrollRect, SCROLL_DEFAULT_SPEED, SCROLL_MAX_SPEED, SCROLL_MAX_LONG, SCROLL_MAX_SHORT, SCROLL_MAX_PIXELS, scrollFits, PALETTE, FONT_ROLES, THEME_KEYS, THEME_JSON_MAX, IMAGE_MAX_PIXELS, IMAGE_MAX_BYTES, parseColor, accentColors, contrast, readThemeJson, imageSize, fontFamilies, resolveThemes, classifyThemeFile };

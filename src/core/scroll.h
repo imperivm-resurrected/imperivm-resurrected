@@ -41,6 +41,63 @@ inline double SafeSpeed(double v)
 	return v > kMaxSpeed ? kMaxSpeed : v < -kMaxSpeed ? -kMaxSpeed : v;
 }
 
+// theme.json "scroll"."rect": the part of the backdrop picture the strip moves in (the picture inside a frame), as fractions 0..1 of the picture: x, y, w, h.
+// A rect that is not usable (SafeRect) turns the scroll off: the still backdrop shows whole, frame and picture, which a strip over the whole window would hide.
+struct Rect {
+	double x = 0, y = 0, w = 1, h = 1;
+};
+// The least a side may be, as a share of the picture: below it the strip would be a line.
+constexpr double kMinRectSide = 0.01;
+
+// A rect from theme.json: what lies outside the picture is cut (`cut` says it did). False for a NaN or infinity, a width or height that is not positive, or
+// less than kMinRectSide of the picture left.
+inline bool SafeRect(const double (&v)[4], Rect &out, bool &cut)
+{
+	for (double d : v) {
+		if (!std::isfinite(d)) return false;
+	}
+	if (v[2] <= 0 || v[3] <= 0) return false;
+	const double x0 = v[0] < 0 ? 0 : v[0], y0 = v[1] < 0 ? 0 : v[1];
+	const double x1 = v[0] + v[2] > 1 ? 1 : v[0] + v[2], y1 = v[1] + v[3] > 1 ? 1 : v[1] + v[3];
+	if (!(x1 - x0 >= kMinRectSide) || !(y1 - y0 >= kMinRectSide)) return false;
+	out = Rect{x0, y0, x1 - x0, y1 - y0};
+	cut = v[0] < 0 || v[1] < 0 || v[0] + v[2] > 1 || v[1] + v[3] > 1;
+	return true;
+}
+
+// Where the strip is painted in a window w x h: `x, y, w, h` the part of the rect inside the window, in pixels; `fullH` the rect's whole height (the strip is scaled
+// to it, and Speed is measured on it); `cutLeft`, `cutTop` the pixels of the rect that lie left of / above the window. No rect is the whole window.
+struct Viewport {
+	int x = 0, y = 0, w = 0, h = 0, fullH = 0, cutLeft = 0, cutTop = 0;
+	bool operator==(const Viewport &o) const
+	{
+		return x == o.x && y == o.y && w == o.w && h == o.h && fullH == o.fullH && cutLeft == o.cutLeft && cutTop == o.cutTop;
+	}
+	bool operator!=(const Viewport &o) const { return !(*this == o); }
+};
+
+// The rect of a picture picW x picH, as the still backdrop is drawn in a window winW x winH: cover-scaled and centred (ui/fullscreen.cpp ScaleBackdrop, the same
+// formula), so the rect follows the picture whatever the window's shape. False when none of it is inside the window (a wide window crops the picture's top and
+// bottom, a tall one its sides) or the sizes are not usable.
+inline bool ViewportFor(const Rect &r, int picW, int picH, int winW, int winH, Viewport &out)
+{
+	if (picW <= 0 || picH <= 0 || winW <= 0 || winH <= 0) return false;
+	const double scale = std::fmax(static_cast<double>(winW) / picW, static_cast<double>(winH) / picH);
+	const double offX = (picW - winW / scale) / 2, offY = (picH - winH / scale) / 2;
+	const double l = (r.x * picW - offX) * scale, t = (r.y * picH - offY) * scale;
+	const double rr = ((r.x + r.w) * picW - offX) * scale, b = ((r.y + r.h) * picH - offY) * scale;
+	const double edges[4] = {l, t, rr, b};
+	for (double d : edges) {
+		if (!std::isfinite(d) || d < -1e6 || d > 1e6) return false;
+	}
+	const int x0 = static_cast<int>(std::floor(l + 0.5)), y0 = static_cast<int>(std::floor(t + 0.5));
+	const int x1 = static_cast<int>(std::floor(rr + 0.5)), y1 = static_cast<int>(std::floor(b + 0.5));
+	const int cx0 = x0 < 0 ? 0 : x0, cy0 = y0 < 0 ? 0 : y0, cx1 = x1 > winW ? winW : x1, cy1 = y1 > winH ? winH : y1;
+	if (y1 <= y0 || cx1 <= cx0 || cy1 <= cy0) return false;
+	out = Viewport{cx0, cy0, cx1 - cx0, cy1 - cy0, y1 - y0, cx0 - x0, cy0 - y0};
+	return true;
+}
+
 constexpr int64_t FloorMod(int64_t a, int64_t m)
 {
 	return m <= 0 ? 0 : (a % m + m) % m;
