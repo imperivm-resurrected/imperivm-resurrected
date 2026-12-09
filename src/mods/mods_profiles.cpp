@@ -69,8 +69,14 @@ static void ModsScanUnguarded()
 				if (old.folder == m.folder && old.totalBytes == m.totalBytes && old.fileCount == m.fileCount) {
 					m.hash = old.hash;
 					m.gameplayHash = old.gameplayHash;
+					m.fileHash = old.fileHash;
+					m.globalSame = old.globalSame;
+					m.globalChecked = old.globalChecked;
 					for (ModLayer &l : m.layers) {
-						if (const ModLayer *was = ModsFindLayer(old, l.id)) l.gameplayHash = was->gameplayHash;
+						if (const ModLayer *was = ModsFindLayer(old, l.id)) {
+							l.gameplayHash = was->gameplayHash;
+							l.fileHash = was->fileHash;
+						}
 					}
 				}
 			}
@@ -102,7 +108,9 @@ std::vector<ModInfo> ModsSummaries()
 		std::vector<std::string> paths = std::move(m.paths), loose = std::move(m.loosePaths), hidden = std::move(m.hidden), global = std::move(m.globalLoose);
 		std::vector<PatchedValue> values = std::move(m.patchValues);
 		std::vector<ModLayer> layers = std::move(m.layers);
+		std::unordered_map<std::string, uint64_t> hashes = std::move(m.fileHash);
 		out.push_back(m);
+		m.fileHash = std::move(hashes);
 		m.paths = std::move(paths);
 		m.loosePaths = std::move(loose);
 		m.hidden = std::move(hidden);
@@ -111,7 +119,9 @@ std::vector<ModInfo> ModsSummaries()
 		for (ModLayer &l : layers) {
 			std::vector<std::string> lp = std::move(l.paths), ll = std::move(l.loosePaths), lh = std::move(l.hidden), lf = std::move(l.files);
 			std::vector<PatchedValue> lv = std::move(l.patchValues);
+			std::unordered_map<std::string, uint64_t> lhash = std::move(l.fileHash);
 			out.back().layers.push_back(l);
+			l.fileHash = std::move(lhash);
 			l.paths = std::move(lp);
 			l.loosePaths = std::move(ll);
 			l.hidden = std::move(lh);

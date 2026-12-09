@@ -57,6 +57,31 @@ std::vector<std::string> RootGlobalFiles(const std::vector<std::string> &rootLoo
 	return out;
 }
 
+std::vector<RootGlobalFile> RootGlobalFilesAllLanguages(const std::vector<std::string> &rootLoose, const std::map<std::string, std::vector<std::string>> &byLanguage,
+	const GameFileSet &game)
+{
+	std::vector<RootGlobalFile> out;
+	for (const std::string &p : RootGlobalFiles(rootLoose, game)) out.push_back({p, ""});
+	for (const auto &language : byLanguage) {
+		for (const std::string &p : RootGlobalFiles(language.second, game)) out.push_back({p, Normal(language.first)});
+	}
+	return out;
+}
+
+std::string RootGlobalFileRel(const RootGlobalFile &f)
+{
+	if (f.lang.empty() || !Starts(f.path, "currentlang/")) return f.path;
+	return "local/" + f.lang + "/" + f.path.substr(12);
+}
+
+RootIgnoredSummary RootIgnoredSummarize(const std::vector<RootGlobalFile> &all, const std::vector<std::string> &sameRels)
+{
+	RootIgnoredSummary out;
+	std::unordered_set<std::string> same(sameRels.begin(), sameRels.end());
+	for (const RootGlobalFile &f : all) (same.count(RootGlobalFileRel(f)) ? out.same : out.differ).push_back(f.path);
+	return out;
+}
+
 bool RootGlobalApplies(const std::string &packFolder, const std::string &rulesetPack)
 {
 	return !rulesetPack.empty() && Normal(packFolder) == Normal(rulesetPack);

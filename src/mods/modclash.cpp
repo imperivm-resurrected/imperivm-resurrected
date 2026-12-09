@@ -8,21 +8,32 @@
 #include <set>
 #include <utility>
 
+#include "mods/menuart.h"
 #include "mods/modrules.h"
+#include "mods/rootrules.h"
 
 namespace {
 
 struct Owner {
 	size_t mod;
 	bool loose;
+	uint64_t hash;
 };
 
 struct Shared {
+	std::string key;
 	std::string path;
 	int kind = kClashCosmetic;
 	std::vector<Owner> owners;
 	size_t fallback = 0;
 };
+
+// The menu skin and the main menu screen are the themes' now (docs/plans/skins-after-ui-redesign.md): a pack's copy is never what the player sees, so two
+// packs that both carry one are not sharing anything. The same rules as the root files and the menu patches use (mods/rootrules.h, mods/menuart.h).
+bool DeadMenuPath(const std::string &path)
+{
+	return mods_impl::RootIsMenuSkin(mods_impl::RootGamePath(path)) || IsMenuShellFile(path);
+}
 
 std::string Folded(const std::string &s)
 {
@@ -75,7 +86,9 @@ std::vector<ValueClash> ValueClashes(const std::vector<ClashMod> &ordered)
 	std::map<ValueKey, std::vector<std::pair<size_t, const PatchedValue *>>> setters;
 	for (size_t i = 0; i < ordered.size(); i++) {
 		std::map<ValueKey, const PatchedValue *> last;
-		for (const PatchedValue &v : ordered[i].values) last[{v.file, v.key}] = &v;
+		for (const PatchedValue &v : ordered[i].values) {
+			if (!DeadMenuPath(v.file)) last[{v.file, v.key}] = &v;
+		}
 		for (const auto &kv : last) setters[kv.first].push_back({i, kv.second});
 	}
 	std::map<std::pair<size_t, size_t>, ValueClash> lost;
@@ -153,21 +166,38 @@ std::vector<RulesetShared> RulesetCompare(const std::vector<RulesetClashMod> &ru
 ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector<ClashChoice> &choices, const std::vector<ClashFileChoice> &fileChoices)
 {
 	const size_t n = ordered.size();
+	// The key is the path the engine looks a file up by (lowercase, "/", the volume turned into its real folder: gameres/x.bmp is ui/x.bmp), so
+	// two packs that spell it differently still share it. The spelling shown is the first owner's.
 	std::map<std::string, std::vector<Owner>> owners;
+	std::map<std::string, std::string> spelling;
 	for (size_t i = 0; i < n; i++) {
 		std::vector<std::string> loose = ordered[i].loose;
 		std::sort(loose.begin(), loose.end());
 		std::vector<std::string> paths = ordered[i].paths;
 		std::sort(paths.begin(), paths.end());
 		paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
-		for (const std::string &p : paths) owners[p].push_back({i, std::binary_search(loose.begin(), loose.end(), p)});
+		for (const std::string &p : paths) {
+			const std::string key = mods_impl::RootGamePath(p);
+			if (DeadMenuPath(key)) continue;
+			const bool isLoose = std::binary_search(loose.begin(), loose.end(), p);
+			const auto known = ordered[i].hash.find(p);
+			const uint64_t hash = known == ordered[i].hash.end() ? 0 : known->second;
+			std::vector<Owner> &list = owners[key];
+			spelling.emplace(key, p);
+			if (!list.empty() && list.back().mod == i) {
+				list.back().loose = list.back().loose || isLoose;
+				if (list.back().hash != hash) list.back().hash = 0;
+			}
+			else list.push_back({i, isLoose, hash});
+		}
 	}
 	std::vector<Shared> shared;
 	std::map<std::pair<size_t, size_t>, ClashPair> pairs;
 	for (auto &o : owners) {
 		if (o.second.size() < 2) continue;
 		Shared s;
-		s.path = o.first;
+		s.key = o.first;
+		s.path = spelling[o.first];
 		s.kind = ClashKindOf(o.first);
 		s.owners = std::move(o.second);
 		s.fallback = s.owners[0].mod;
@@ -177,17 +207,21 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 				break;
 			}
 		}
+		// The same bytes in two packs are one file: they make no pair, no winner and no problem. A path whose owners are all the same is not shown.
+		const auto same = [](const Owner &x, const Owner &y) { return x.hash != 0 && x.hash == y.hash; };
+		if (std::all_of(s.owners.begin(), s.owners.end(), [&](const Owner &w) { return same(w, s.owners[0]); })) continue;
 		for (size_t x = 0; x < s.owners.size(); x++) {
 			for (size_t y = x + 1; y < s.owners.size(); y++) {
+				if (same(s.owners[x], s.owners[y])) continue;
 				ClashPair &pr = pairs[Key(s.owners[x].mod, s.owners[y].mod)];
 				pr.files++;
 				if (s.kind == kClashGameplay) pr.gameplay++;
 				if (s.kind == kClashContent) pr.content++;
-			}
-		}
-		if (s.kind == kClashGameplay) {
-			for (const Owner &l : s.owners) {
-				if (l.mod != s.fallback && !Declared(ordered[s.fallback], ordered[l.mod])) pairs[Key(s.fallback, l.mod)].problem = true;
+				// Every pair that differs shares the gameplay file, not only the winner with each loser: two packs that both lost to a third still clash with each other.
+				// Except two losers whose winner names both: that is a compatibility patch, and it is what serves the file.
+				const size_t a = s.owners[x].mod, b = s.owners[y].mod;
+				const bool patched = a != s.fallback && b != s.fallback && Declared(ordered[s.fallback], ordered[a]) && Declared(ordered[s.fallback], ordered[b]);
+				if (s.kind == kClashGameplay && !patched && !Declared(ordered[a], ordered[b])) pr.problem = true;
 			}
 		}
 		shared.push_back(std::move(s));
@@ -212,7 +246,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 	}
 	std::map<std::string, std::string> fileUse;
 	for (const ClashFileChoice &c : fileChoices) {
-		if (!c.path.empty() && !c.use.empty()) fileUse[mods_impl::NormPath(c.path)] = Folded(c.use);
+		if (!c.path.empty() && !c.use.empty()) fileUse[mods_impl::RootGamePath(c.path)] = Folded(c.use);
 	}
 	for (const Shared &s : shared) {
 		size_t used = s.fallback;
@@ -229,7 +263,7 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 				if (next == used) break;
 				used = next;
 			}
-			const auto chosen = fileUse.find(mods_impl::NormPath(s.path));
+			const auto chosen = fileUse.find(s.key);
 			if (chosen != fileUse.end()) {
 				for (const Owner &w : s.owners) {
 					if (w.loose && Folded(ordered[w.mod].id) == chosen->second) {

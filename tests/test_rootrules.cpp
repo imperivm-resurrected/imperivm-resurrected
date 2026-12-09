@@ -3,6 +3,8 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "check.h"
 
+#include <map>
+
 #include "mods/rootrules.h"
 
 using namespace mods_impl;
@@ -80,8 +82,60 @@ static void ThePackageEntryIsRecordedOnlyWhenItMountsSomething()
 	CHECK_EQ(std::string(kSaveRulesetPackageField), "rulesetPackage");
 }
 
+static void TheIgnoredFilesDoNotMoveWithTheGamesLanguage()
+{
+	const std::vector<std::string> loose = {"units/RHastatus/rhastatus.ent.xml", "units/myunit/walk.rle"};
+	const std::map<std::string, std::vector<std::string>> byLanguage = {
+		{"english", {"currentlang/voices/rhastatus/1.wav", "currentlang/tips.xml", "currentlang/mine.wav"}},
+		{"spanish", {"currentlang/voices/rhastatus/1.wav"}},
+		{"italian", {"currentlang/mine.wav"}}};
+	const std::vector<RootGlobalFile> all = RootGlobalFilesAllLanguages(loose, byLanguage, Game());
+	// What the game sees for one language only (the old count): it moves with the language.
+	size_t english = RootGlobalFiles({"units/RHastatus/rhastatus.ent.xml", "currentlang/voices/rhastatus/1.wav", "currentlang/tips.xml", "currentlang/mine.wav"}, Game()).size();
+	size_t italian = RootGlobalFiles({"units/RHastatus/rhastatus.ent.xml", "currentlang/mine.wav"}, Game()).size();
+	CHECK_EQ(english, size_t(2));
+	CHECK_EQ(italian, size_t(1));
+	// Every language: the loose file once, the voice of english and of spanish. The skin file and the names the game lacks are not there.
+	CHECK_EQ(all.size(), size_t(3));
+	CHECK_EQ(all[0].path, "units/rhastatus/rhastatus.ent.xml");
+	CHECK_EQ(all[0].lang, "");
+	CHECK_EQ(RootGlobalFileRel(all[0]), "units/rhastatus/rhastatus.ent.xml");
+	CHECK_EQ(all[1].lang, "english");
+	CHECK_EQ(RootGlobalFileRel(all[1]), "local/english/voices/rhastatus/1.wav");
+	CHECK_EQ(RootGlobalFileRel(all[2]), "local/spanish/voices/rhastatus/1.wav");
+	CHECK(RootGlobalFilesAllLanguages({}, {}, Game()).empty());
+	CHECK(RootGlobalFilesAllLanguages(loose, byLanguage, GameFileSet()).empty());
+}
+
+static void TheGamesOwnBytesAreANoteNotAProblem()
+{
+	const std::vector<RootGlobalFile> all = {{"units/a.rle", ""}, {"units/b.rle", ""}, {"currentlang/voices/v.wav", "english"}, {"currentlang/voices/v.wav", "spanish"}};
+	RootIgnoredSummary s = RootIgnoredSummarize(all, {"units/a.rle", "local/spanish/voices/v.wav"});
+	CHECK_EQ(s.same.size(), size_t(2));
+	CHECK_EQ(s.differ.size(), size_t(2));
+	CHECK_EQ(s.differ[0], "units/b.rle");
+	CHECK_EQ(s.differ[1], "currentlang/voices/v.wav");
+	// Nothing compared as the same (not read yet, or all different): all of it is lost.
+	s = RootIgnoredSummarize(all, {});
+	CHECK_EQ(s.differ.size(), size_t(4));
+	CHECK(s.same.empty());
+	// Twelve of fourteen identical, as in Imperivm Legacy: two problems, twelve notes.
+	std::vector<RootGlobalFile> legacy;
+	std::vector<std::string> same;
+	for (int i = 0; i < 14; i++) {
+		legacy.push_back({"units/ghero1/f" + std::to_string(i) + ".rle.mmp", ""});
+		if (i < 12) same.push_back(legacy.back().path);
+	}
+	s = RootIgnoredSummarize(legacy, same);
+	CHECK_EQ(s.same.size(), size_t(12));
+	CHECK_EQ(s.differ.size(), size_t(2));
+	CHECK(RootIgnoredSummarize({}, {}).differ.empty());
+}
+
 int main()
 {
+	TheIgnoredFilesDoNotMoveWithTheGamesLanguage();
+	TheGamesOwnBytesAreANoteNotAProblem();
 	PathsAreComparedInTheGamesForm();
 	TheMenuSkinIsNeverGlobal();
 	OnlyWhatTheGameHasIsGlobal();

@@ -6,9 +6,11 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "mods/patchxml.h"
+#include "mods/rootrules.h"
 
 inline constexpr int kScriptApiVersion = 7;
 
@@ -67,6 +69,9 @@ struct ModLayer {
 	unsigned fileCount = 0;
 	uint64_t totalBytes = 0;
 	std::string gameplayHash;
+	// The content hash of each loose file (ClashHashOf of its SHA-256), by the path the clash uses (the keys of loosePaths). Filled when the files are hashed, a
+	// moment after the scan; a file with no entry is unknown to the clash.
+	std::unordered_map<std::string, uint64_t> fileHash;
 };
 
 // A theme the package declares in mod.json "themes" (mods/themes.h): a folder with colours, typefaces and pictures for the DLL's own screens. The
@@ -104,9 +109,16 @@ struct ModInfo {
 
 	std::vector<std::string> paths;
 	std::vector<std::string> loosePaths;
+	std::unordered_map<std::string, uint64_t> fileHash;
 	// The loose files of the root that replace a file of the game, in a package with civilizations (see mods/rootrules.h). They apply only
 	// under a ruleset of this package; anywhere else they are ignored. Lowercase, "/", sorted.
 	std::vector<std::string> globalLoose;
+	// The same for every language the package has files for, not only the game's current one (globalLoose has just that one's), so what the card says does not
+	// move with the language. globalSame: the rel of those that are byte for byte the game's own (compared once, in the background, after the scan): they change
+	// nothing. globalChecked says the comparison was made.
+	std::vector<mods_impl::RootGlobalFile> globalAll;
+	std::vector<std::string> globalSame;
+	bool globalChecked = false;
 	// The patches of the root that change what the game has (mods/rootrules.h, PatchPolicy): the files ("patches/<target>", lowercase) with at least one
 	// operation that would be skipped, how many operations that is, and the first few as "<target>: <operation>". Same rule as globalLoose.
 	std::vector<std::string> globalPatchFiles;

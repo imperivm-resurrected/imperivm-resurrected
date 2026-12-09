@@ -2,7 +2,9 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "mods/patchxml.h"
@@ -16,6 +18,9 @@ struct ClashMod {
 	std::vector<std::string> loose;
 	std::vector<std::string> declares;
 	std::vector<PatchedValue> values;
+	// The content hash of the file at a path (the same strings as in paths). A path two packs share with the same hash is the same file twice: not a
+	// clash. No entry, or 0, means unknown (a file inside a .pak, one that could not be read, or one not hashed yet): it counts as different.
+	std::unordered_map<std::string, uint64_t> hash;
 };
 
 struct ClashChoice {

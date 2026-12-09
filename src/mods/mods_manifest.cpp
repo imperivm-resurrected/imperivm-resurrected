@@ -312,6 +312,10 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	for (const ModLayer &l : m.layers) decls.push_back({l.id, l.path});
 	std::vector<LayerScan> scans(m.layers.size() + 1);
 	unsigned documents = 0;
+	// The root's loose files that have a game path, and, by language folder, the "currentlang/..." name of what is in local/<lang>/ (G4: the global files of
+	// every language, not only the game's).
+	std::vector<std::string> rootLoose;
+	std::map<std::string, std::vector<std::string>> rootByLanguage;
 	auto addLanguage = [&](const std::string &code) {
 		for (const ModLanguage &l : m.languages) {
 			if (l.code == code) return;
@@ -406,6 +410,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 			const size_t slash = rel.find('/', 6);
 			const std::string code = rel.substr(6, slash - 6);
 			addLanguage(code);
+			if (owner < 0) rootByLanguage[code].push_back("currentlang/" + rel.substr(slash + 1));
 			if (code == lang) {
 				s.paths.insert("currentlang/" + rel.substr(slash + 1));
 				s.loose.insert("currentlang/" + rel.substr(slash + 1));
@@ -440,6 +445,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 		s.hasLoose = true;
 		s.paths.insert(rel);
 		s.loose.insert(rel);
+		if (owner < 0) rootLoose.push_back(rel);
 		f.gameplay = IsGameplayPath(rel);
 		f.content = IsContentPath(rel);
 		s.content = s.content || f.content;
@@ -510,6 +516,9 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	// What the root replaces of the game: in a rules package (one with civilizations is always one), whose root is its ruleset. The game's files are
 	// read only if there is something to compare.
 	if (m.kind == kModRules && !m.loosePaths.empty()) m.globalLoose = RootGlobalFiles(m.loosePaths, GameFiles());
+	if (m.kind == kModRules && (!rootLoose.empty() || !rootByLanguage.empty())) {
+		m.globalAll = RootGlobalFilesAllLanguages(rootLoose, rootByLanguage, GameFiles());
+	}
 	ScanRootPatches(m, files);
 	return m;
 }
@@ -552,13 +561,6 @@ struct PendingHash {
 	uint64_t size = 0;
 };
 
-std::string FileKey(const ScanFile &f)
-{
-	char key[48];
-	sprintf_s(key, "%llu:%llu", f.size, f.mtime);
-	return key;
-}
-
 void HashPending(std::vector<ModHashWork> &mods, const std::vector<PendingHash> &pending)
 {
 	std::atomic<size_t> next{0};
@@ -579,6 +581,7 @@ void HashPending(std::vector<ModHashWork> &mods, const std::vector<PendingHash> 
 
 void HashMods()
 {
+	const std::string lang = LanguageLower();
 	std::vector<ModHashWork> mods;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -597,7 +600,7 @@ void HashMods()
 		for (size_t i = 0; i < w.files.size(); i++) {
 			const ScanFile &f = w.files[i];
 			const Json *c = oldFiles ? oldFiles->Get(f.rel) : nullptr;
-			if (c && c->GetString("t") == FileKey(f)) w.shas[i] = c->GetString("sha256");
+			if (c) w.shas[i] = CachedSha(c->GetString("t"), c->GetString("sha256"), f.size, f.mtime);
 			if (!w.shas[i].empty()) continue;
 			pending.push_back({m, i, ModsDir() + "\\" + w.folder + "\\" + f.rel, f.size});
 			total += f.size;
@@ -614,14 +617,19 @@ void HashMods()
 		// over its files with the folder's prefix cut off.
 		std::vector<FingerprintFile> prints;
 		std::map<std::string, std::vector<FingerprintFile>> layerPrints;
+		// The SHA-256 of every file by its path in the package root, and in each ruleset: what the clash compares two packs' files by.
+		std::unordered_map<std::string, std::string> rootSha;
+		std::map<std::string, std::unordered_map<std::string, std::string>> layerSha;
 		for (size_t i = 0; i < w.files.size(); i++) {
 			const ScanFile &f = w.files[i];
 			Json c = Json::MakeObject();
-			c.Set("t", Json::MakeString(FileKey(f)));
+			c.Set("t", Json::MakeString(FileCacheKey(f.size, f.mtime)));
 			c.Set("sha256", Json::MakeString(w.shas[i]));
 			cacheFiles.Set(f.rel, c);
 			prints.push_back({f.rel, w.shas[i], f.gameplay && f.layer.empty()});
 			if (!f.layer.empty()) layerPrints[f.layer].push_back({f.rel.substr(f.layerStrip), w.shas[i], f.gameplay});
+			if (f.layer.empty()) rootSha[f.rel] = w.shas[i];
+			else layerSha[f.layer][f.rel.substr(f.layerStrip)] = w.shas[i];
 		}
 		const Fingerprint print = ComputeFingerprint(prints);
 		newCache.Set("fingerprint", Json::MakeString(print.all));
@@ -638,10 +646,46 @@ void HashMods()
 			if (m.folder == w.folder) {
 				m.hash = print.all;
 				m.gameplayHash = print.gameplay;
-				for (ModLayer &l : m.layers) l.gameplayHash = layerHashes[l.id];
+				m.fileHash = LooseFileHashes(m.loosePaths, rootSha, lang);
+				for (ModLayer &l : m.layers) {
+					l.gameplayHash = layerHashes[l.id];
+					l.fileHash = LooseFileHashes(l.loosePaths, layerSha[l.id], lang);
+				}
 			}
 		}
 	}
+	// What of each package's root that replaces the game's is the game's own file byte for byte (so it changes nothing). Read from the game's paks here, in the
+	// background, only for those files: a few hundred at most.
+	for (const ModHashWork &w : mods) {
+		std::vector<RootGlobalFile> any;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			for (const ModInfo &m : g_mods) {
+				if (m.folder == w.folder) any = m.globalAll;
+			}
+		}
+		std::unordered_map<std::string, std::string> sha;
+		std::unordered_map<std::string, uint64_t> size;
+		for (size_t i = 0; i < w.files.size(); i++) {
+			sha[w.files[i].rel] = w.shas[i];
+			size[w.files[i].rel] = w.files[i].size;
+		}
+		std::vector<std::string> same;
+		for (const RootGlobalFile &g : any) {
+			const std::string rel = RootGlobalFileRel(g);
+			const auto mine = sha.find(rel);
+			if (mine == sha.end() || mine->second.empty()) continue;
+			if (GameFileHash(g.path, g.lang, size[rel]) == mine->second) same.push_back(rel);
+		}
+		std::lock_guard<std::mutex> lock(g_lock);
+		for (ModInfo &m : g_mods) {
+			if (m.folder != w.folder) continue;
+			m.globalSame = same;
+			m.globalChecked = true;
+		}
+	}
+	// The cards' conflicts were worked out without the hashes (or with the ones of the last start): they are made again with these.
+	ModsBumpSerial();
 	g_hashTotal = 0;
 	LogD("content", "fingerprints computed (%u mods; %u files read, %.0f MB in %.1f s)", static_cast<unsigned>(mods.size()),
 		static_cast<unsigned>(pending.size()), total / 1048576.0, (GetTickCount() - started) / 1000.0);

@@ -79,8 +79,23 @@ static void NoRules()
 	CHECK_EQ(none.gameplay, "");
 }
 
+static void CacheIsValidForTheSameSizeAndTime()
+{
+	const std::string key = FileCacheKey(1234, 99);
+	CHECK_EQ(key, std::string("1234:99"));
+	CHECK_EQ(CachedSha(key, "abc", 1234, 99), std::string("abc"));
+	CHECK_EQ(CachedSha(key, "abc", 1235, 99), std::string(""));
+	CHECK_EQ(CachedSha(key, "abc", 1234, 100), std::string(""));
+	CHECK_EQ(CachedSha(key, "abc", 99, 1234), std::string(""));
+	CHECK_EQ(CachedSha("", "abc", 0, 0), std::string(""));
+	CHECK_EQ(CachedSha(FileCacheKey(0, 0), "", 0, 0), std::string(""));
+	CHECK_EQ(CachedSha(FileCacheKey(0, 7), "e3b0", 0, 7), std::string("e3b0"));
+	CHECK_EQ(CachedSha(FileCacheKey(4294967296ull * 5, 133000000000000000ull), "ff", 4294967296ull * 5, 133000000000000000ull), std::string("ff"));
+}
+
 int main()
 {
+	CacheIsValidForTheSameSizeAndTime();
 	Basics();
 	Order();
 	Sensitivity();
