@@ -15,12 +15,15 @@
 #include "game/gamehook.h"
 #include "hooks/gameload.h"
 #include "mods/vfs.h"
+#include "mods/vfsstats.h"
 
 // A match exists, with its bars and windows, before its view is painted for the first time: until then the screen keeps
 // what was there (the menus, the dialog that started it) under the new bars. From the moment a match is created or loaded
 // until its view has been painted and shown whole, the screen keeps its last picture.
 namespace {
-const DWORD kMaxMs = 30000;
+// The curtain goes up for a load that has stopped asking for files for kIdleMs, or after kMaxMs (a load that keeps opening files is working, not stuck: a
+// match with 13 packs took 39 s and the curtain lifted at 30 over a match that was not painted yet).
+const DWORD kMaxMs = 30000, kHardMs = 180000, kIdleMs = 10000;
 
 std::atomic<bool> g_up{false}, g_painted{false};
 std::atomic<DWORD> g_since{0};
@@ -97,7 +100,9 @@ int __fastcall HookMapViewRender(void *self, void *edx)
 bool LoadCurtainUp()
 {
 	if (!g_up) return false;
-	if (GetTickCount() - g_since < kMaxMs) return true;
+	const DWORD age = GetTickCount() - g_since;
+	if (age < kMaxMs) return true;
+	if (age < kHardMs && vfsstats::IdleMs() < kIdleMs) return true;
 	LoadCurtainLift("too long without painting the match");
 	return false;
 }
