@@ -19,7 +19,9 @@
 
 namespace {
 
-typedef void *(__cdecl *LoadRle_t)(void *stream, void *error);
+// LoadRLE is decompiled as (stream, error out) and its only caller pushes two arguments, but the decompiler also shows a read of one more stack word: the detour
+// passes on four, which a cdecl function that takes two never looks at, so a third one would reach it too.
+typedef void *(__cdecl *LoadRle_t)(void *a, void *b, void *c, void *d);
 typedef void *(__cdecl *LoadRleFile_t)(const char *path, void **image);
 LoadRle_t g_origLoadRle = nullptr;
 LoadRleFile_t g_origLoadRleFile = nullptr;
@@ -77,9 +79,9 @@ void NoteCell(const void *rle)
 	LogI("content", "graphics: oversized sprite %s %dx%d (%s, pack %s)", file.c_str(), w, h, thin ? "thin" : "big", file[0] == '(' ? "?" : PacksWith(file).c_str());
 }
 
-void *__cdecl HookLoadRle(void *stream, void *error)
+void *__cdecl HookLoadRle(void *a, void *b, void *c, void *d)
 {
-	void *rle = g_origLoadRle(stream, error);
+	void *rle = g_origLoadRle(a, b, c, d);
 	if (rle) NoteCell(rle);
 	return rle;
 }
