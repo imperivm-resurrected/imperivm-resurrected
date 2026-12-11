@@ -72,6 +72,9 @@ bool g_swallowLeftUp = false, g_swallowRightUp = false;
 
 const DWORD kOpenWindowMs = 250;
 const int kDragThreshold = 5;
+// A right click on a settlement or a unit shakes a few pixels and must stay its order (a supply route, an attack): only a clear drag
+// turns the troops.
+const int kTurnThreshold = 24;
 const int kMessageLeftDown = 0x111, kMessageLeftDouble = 0x113, kMessageRightDown = 0x121;
 
 bool ExtrasEnabled() { return GetConfig().zoomExtras; }
@@ -596,7 +599,7 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (g_turn.pending) {
 			g_turn.curX = x;
 			g_turn.curY = y;
-			if (!g_turn.dragging && (std::abs(x - g_turn.startX) >= kDragThreshold || std::abs(y - g_turn.startY) >= kDragThreshold)) g_turn.dragging = true;
+			if (!g_turn.dragging && (std::abs(x - g_turn.startX) >= kTurnThreshold || std::abs(y - g_turn.startY) >= kTurnThreshold)) g_turn.dragging = true;
 		}
 		if (g_drag.pending) {
 			g_drag.curX = x;
