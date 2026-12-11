@@ -114,7 +114,13 @@ struct ScanFile {
 };
 
 extern std::map<std::string, std::vector<ScanFile>> g_scanFiles;
-void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth = 0);
+// linked (optional) is set when a folder link was skipped.
+void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth = 0, bool *linked = nullptr);
+// The files the last scan found in a package's folder under sub ("" or "rulesets/<id>/"), relative to it, appended to out. False if the folder was not scanned.
+bool ModsFolderFiles(const std::string &folder, const std::string &sub, std::vector<std::string> &out);
+// Index of the files of every loose layer that is mounted (mods/layerindex.h), made again from the last scan: what MountProfileLayers and the in-place switches
+// publish after they change the layers.
+void PublishLayerIndex(const ModProfile &p);
 std::string LanguageLower();
 std::string LocalizedText(const Json &j, const char *key, const std::string &def);
 ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files);
@@ -136,6 +142,13 @@ bool RleRootTailActive();
 bool RleTailsInPlace();
 uint64_t GameRleSize();
 void InstallRleHook();
+// [Mods] MultiTail=1 (docs/plans/multi-rle-tail.md): the tail of each package of the profile has a window of its own and several can be on at once. On only with the setting and
+// the hook of the sprite data; then a ruleset's tail is not switched in place (a switch to or from one restarts), as with a tail in a package's root.
+bool RleMultiTailOn();
+// Whether the tail of this package folder has a window (it was mounted that way). The Content screen shows no "only one tail" problem between two that do.
+bool RleMultiServes(const std::string &folder);
+// Whether the Content screen should report "only one tail" between these two packs (with the layer of each that is in use, or null): not when MultiTail serves both.
+bool RleTailsMayShare(const ModInfo &a, const ModLayer *la, const ModInfo &b, const ModLayer *lb);
 std::string ClashProblemText(const std::string &other);
 std::map<std::string, std::string> ChosenFolders(const ModProfile &p, const std::vector<ModInfo> &all);
 const char kReadOnlyError[] = "MODREADONLY";

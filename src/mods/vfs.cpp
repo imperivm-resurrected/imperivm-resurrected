@@ -11,6 +11,7 @@
 #include <map>
 
 #include "mods/vfs.h"
+#include "mods/vfsstats.h"
 #include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "hooks/builtinfixes.h"
@@ -733,10 +734,12 @@ void *OpenPatched(void *original, const std::string &rel, const char *path, unsi
 		g_patchedPath[rel] = "";
 		return original;
 	}
+	const long long patchStart = vfsstats::NowUs();
 	const std::vector<char> raw = ReadAllAndClose(original);
 	std::string data(raw.begin(), raw.end());
 	std::string result;
-	if (PatchApply(rel, data)) {
+	const bool patched = PatchApply(rel, data);
+	if (patched) {
 		const std::string out = DiskPath("imperivm-resurrected", "_cache/patched/" + rel);
 		MakeDirsFor(out);
 		FILE *f = nullptr;
@@ -746,9 +749,23 @@ void *OpenPatched(void *original, const std::string &rel, const char *path, unsi
 		}
 		if (result.empty()) LogW("patch", "could not write %s; the game's file is used", out.c_str());
 	}
+	vfsstats::Patch(vfsstats::NowUs() - patchStart);
 	g_patchedPath[rel] = result;
 	if (!result.empty()) {
 		if (void *m = g_origOpen(result.c_str(), mode, err)) return m;
+	}
+	return g_origOpen(path, mode, err);
+}
+
+// A sprite descriptor (.mmp) of a pack whose graphics tail shares rle.mmp with others (mods/mods.h ModsRleMoved): the game gets a copy with the offsets moved into the window of
+// that tail. The file the engine opened says which pack's it is; anything that is not one of them is given back as it was.
+void *OpenRleMoved(void *original, const std::string &rel, const char *path, unsigned mode, void *err)
+{
+	const std::vector<char> raw = ReadAllAndClose(original);
+	const std::string moved = ModsRleMoved(rel, std::string(raw.begin(), raw.end()));
+	if (!moved.empty()) {
+		if (void *m = g_origOpen(moved.c_str(), mode, err)) return m;
+		LogW("content", "graphics: could not open the moved copy %s of %s; the file is used as it is", moved.c_str(), rel.c_str());
 	}
 	return g_origOpen(path, mode, err);
 }
@@ -956,9 +973,11 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 
 	bool overridden = false;
 	if (reading && g_overrides) {
+		const long long startUs = vfsstats::NowUs();
 		const long long t0 = Ticks();
 		overridden = DiskFileExists(DiskPath("imperivm-resurrected", rel));
 		g_existTicks += Ticks() - t0;
+		vfsstats::OverrideCheck(vfsstats::NowUs() - startUs);
 	}
 	if (overridden) {
 		std::string alt = "imperivm-resurrected/" + rel;
@@ -1006,6 +1025,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 		for (const std::string &dir : ModsMountedDirs()) {
 			// A root file that replaces the game's and is ignored is not served, even if the game's own was not found by the engine.
 			if (ModsRootFileIgnored(ModsPackFolder(dir), rel)) continue;
+			if (ModsLayerLacks("mods/" + ModsDirVfsName(dir) + "/", rel)) continue;
 			std::string disk = dir + "\\" + rel;
 			std::replace(disk.begin(), disk.end(), '/', '\\');
 			if (!DiskFileExists(disk)) continue;
@@ -1023,6 +1043,7 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 	if (f && reading && !t_unpatched && rel == "currentlang/credits.txt") f = OpenMergedCredits(f, opened.c_str(), mode, err);
 	if (reading && rel == "currentlang/game.loc.xml") f = OpenMergedLoc(f, opened.c_str(), mode, err);
 	if (reading && PatchHas(rel)) f = OpenPatched(f, rel, opened.c_str(), mode, err);
+	if (reading && f && !t_unpatched && rel.size() > 4 && rel.compare(rel.size() - 4, 4, ".mmp") == 0 && ModsRleMovesFile(rel)) f = OpenRleMoved(f, rel, opened.c_str(), mode, err);
 	if (reading && (rel == "menuini/template.ini" || rel == "data/interface/menu/template.ini")) f = OpenMenuTemplate(f, opened.c_str(), mode, err);
 	if (reading && f && IsMenuIni(rel) && rel.find("template") == std::string::npos) f = OpenMenuIni(f, rel, opened.c_str(), mode, err);
 	if (reading && f && IsBarArt(rel)) f = OpenBarArt(f, rel, opened.c_str(), mode, err);
@@ -1104,7 +1125,9 @@ void *__cdecl OpenImpl(const char *path, unsigned mode, void *err)
 void *__cdecl HookVfsOpen(const char *path, unsigned mode, void *err)
 {
 	const long long t0 = Ticks();
+	const long long startUs = vfsstats::NowUs();
 	void *r = OpenImpl(path, mode, err);
+	vfsstats::Open(vfsstats::NowUs() - startUs);
 	g_openTicks += Ticks() - t0;
 	g_openCount++;
 	return r;
@@ -1147,6 +1170,21 @@ void VfsLogStats()
 	const double ms = 1000.0 / static_cast<double>(f.QuadPart);
 	LogI("vfs", "game files opened so far: %d, %.0f ms in total (the check for files replaced by imperivm-resurrected\\ took %.0f ms)", g_openCount.load(),
 		static_cast<double>(g_openTicks.load()) * ms, static_cast<double>(g_existTicks.load()) * ms);
+}
+
+namespace {
+std::mutex g_phaseLock;
+// Starts when the DLL is loaded, so the first phase (the boot) is measured from the start of the process.
+long long g_phaseSince = vfsstats::NowUs();
+}
+
+void VfsLogPhase(const char *what)
+{
+	std::lock_guard<std::mutex> guard(g_phaseLock);
+	const long long now = vfsstats::NowUs();
+	const vfsstats::Phase phase = vfsstats::Take();
+	if (what) LogI("vfs", "%s", vfsstats::Line(what, phase, (now - g_phaseSince) / 1000).c_str());
+	g_phaseSince = now;
 }
 
 void VfsDumpAtStartup()

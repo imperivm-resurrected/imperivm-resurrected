@@ -38,6 +38,7 @@
 #include "hooks/tweaks.h"
 #include "mods/updater.h"
 #include "mods/vfs.h"
+#include "mods/spritediag.h"
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
 #include "game/credits.h"
@@ -65,6 +66,7 @@
 #include "hooks/handleguard.h"
 #include "game/packrules.h"
 #include "hooks/builtinfixes.h"
+#include "hooks/lzisfix.h"
 #include "hooks/xmlbuffer.h"
 #include "net/nettune.h"
 #include "hooks/movestart.h"
@@ -244,8 +246,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallDiag(knownExe);
 		BuiltinFixesInstall(knownExe);
 		InstallVfsHooks(knownExe);
+		InstallSpriteDiag(knownExe);
 		InstallModsHooks(knownExe);
 		InstallXmlBufferFix(knownExe);
+		InstallLzisFix(knownExe);
 		InstallHotReload(knownExe);
 		InstallNetModsHooks(knownExe);
 		DlStartUpdateCheck();
