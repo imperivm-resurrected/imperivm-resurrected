@@ -76,7 +76,7 @@ void LogCounts(char *registry, const std::vector<char *> &classes, int preloaded
 	size_t modCivs = 0;
 	for (const Civ &c : CivsList()) {
 		if (!modCivs++ || c.index < lowest) lowest = c.index;
-		highest = std::max(highest, c.index);
+		highest = (std::max)(highest, c.index);
 	}
 	std::string players;
 	for (int player = 1; player <= layout::kSettingsEntryCount; player++) {
