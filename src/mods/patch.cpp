@@ -44,11 +44,17 @@ constexpr char kHeroTeleport[] = "data/subai/hero_teleport.vs";
 constexpr char kUnitEnter[] = "data/subai/unit_enter.vs";
 constexpr char kTeleportForceExit[] = "data/subai/teleport_force_exit.vs";
 
-bool CommunityCaveScriptsMatch()
+// The cave fix (the army kept together, in hero_teleport.vs) counts on the soldiers' own cave scripts: the game's, or Community Mod 12's,
+// which only rewrite a condition of each.
+bool CaveScriptsMatch()
 {
 	std::string script;
-	return VfsReadUnpatched(kUnitEnter, script) && HashString(script) == "3ac3dfac6ad3a7f20a8f7291ef04490a5b57d289d34808754969913dbe01152a" &&
-		VfsReadUnpatched(kTeleportForceExit, script) && HashString(script) == "b48c0325d0ca079c8926bcf23959016957db5367a90741dac02c826277e92216";
+	if (!VfsReadUnpatched(kUnitEnter, script)) return false;
+	const std::string enter = HashString(script);
+	if (enter != "000706c8f427712e399fa64c68605e2fc5f32486c8a945f26991701c6746fee7" && enter != "3ac3dfac6ad3a7f20a8f7291ef04490a5b57d289d34808754969913dbe01152a") return false;
+	if (!VfsReadUnpatched(kTeleportForceExit, script)) return false;
+	const std::string exit = HashString(script);
+	return exit == "3bb4693988c6d48ca9588d6235f7008d8662d83d4be812e3664a01781ac84d0d" || exit == "b48c0325d0ca079c8926bcf23959016957db5367a90741dac02c826277e92216";
 }
 
 std::string HiddenFileUsedBy(const std::string &text)
@@ -136,15 +142,12 @@ void PatchRebuild()
 {
 	std::map<std::string, std::vector<Source>> found;
 	std::vector<std::string> dirs = ModsMountedDirs();
-	bool community12 = false;
 	for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
 		const std::string folder = it->substr(it->find_last_of('\\') + 1);
-		ModInfo pack;
-		if (!community12 && ModsFind(folder, pack)) community12 = ModsIsMod(pack, "community-mod", 0) && pack.version == "12";
 		Walk(*it + "\\patches\\", "", folder, found);
 	}
 	Walk(GameDir() + "\\imperivm-resurrected\\patches\\", "", "", found);
-	const bool patchCaves = community12 && !found.count(kHeroTeleport) && !found.count(kUnitEnter) && !found.count(kTeleportForceExit);
+	const bool patchCaves = !found.count(kHeroTeleport) && !found.count(kUnitEnter) && !found.count(kTeleportForceExit);
 	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) {
 		if (b.path == kHeroTeleport && !patchCaves) continue;
 		found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
@@ -200,8 +203,8 @@ bool PatchApply(const std::string &rel, std::string &data)
 	}
 	for (const Source &s : sources) {
 		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) continue;
-		if (rel == kHeroTeleport && s.path.empty() && !CommunityCaveScriptsMatch()) {
-			LogI("patch", "cave fix skipped: the active cave scripts differ from Community Mod 12");
+		if (rel == kHeroTeleport && s.path.empty() && !CaveScriptsMatch()) {
+			LogI("patch", "cave fix skipped: the active cave scripts are neither the game's nor Community Mod 12's");
 			continue;
 		}
 		if (!isIni && !isXml && !isVs) {
