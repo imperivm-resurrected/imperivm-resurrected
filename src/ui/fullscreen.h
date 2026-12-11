@@ -18,7 +18,7 @@ bool PaintBackdrop(Canvas &canvas);
 bool BeginFullScreen(PanelRender &r, const ScreenView &view);
 
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
-void PaintGlassCard(Painter &p, int x, int y, int w, int h);
+void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity = 224);
 
 // A block of something still on its way from the league, Steam or GameBanana: a dark fill with a lighter band that sweeps across the
 // whole screen, so every block on it shimmers together. The screens draw the shape of what will come with these, never a loading text.
@@ -63,8 +63,8 @@ int PaintScreenTitle(Painter &p, const ScreenLayout &l, const std::string &title
 void PaintScreenInfo(Painter &p, const ScreenLayout &l, const std::string &text, COLORREF color = pal::caption);
 
 // The windows over a running game keep their size and the map around them, with the look of the full screens but no backdrop.
-// BeginWindow starts one: the game's frame under the window goes into its canvas first, dimmed around it.
-bool BeginWindow(PanelRender &r, int designW, int designH, int margin = 24, float forceScale = 0.0f);
+// BeginWindow copies the current game frame into the canvas before the window is painted.
+bool BeginWindow(PanelRender &r, int designW, int designH, int margin = 24, float forceScale = 0.0f, bool dimBackdrop = true);
 // The whole window as one solid card, which hides the game's own dialog under it.
 void PaintWindowCard(Painter &p, int w, int h);
 // A window's title: League Gothic, uppercase, `size` pixels, at the left of its box; returns how wide it came out.

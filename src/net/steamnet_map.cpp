@@ -13,6 +13,7 @@
 #include "mods/downloads.h"
 #include "mods/mods.h"
 #include "net/spectator.h"
+#include "net/spectatorpov.h"
 #include "net/mpsave.h"
 #include "net/rejoin.h"
 #include "net/scenvalue.h"
@@ -547,10 +548,17 @@ void ReceiveShare()
 			if (read >= 3) MpSaveSetPlayerCamera(player, x, y);
 			if (read == 4) SpectatorNoteCamera(player, x, y, clock);
 		}
+		else if (len && data[0] == kShPov) {
+			if (len <= 10 + spectatorpov::kFrameBytes && OwnLobby() && g_spectate.lobby && InLobby(g_lobby, peer)) {
+				const int number = SteamLobbyNumberOf(peer);
+				if (number > 0) SpectatorOnPlayerPov(number, std::string(reinterpret_cast<const char *>(data + 1), len - 1));
+			}
+		}
 		else if (len && kSpectatorMessages.Has(data[0])) {
 			const bool fromViewer = g_spectate.lobby && InLobby(g_spectate.lobby, peer);
 			const bool fromHost = g_lobby && Data(g_lobby, "spec") == "1" && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == peer;
-			if (fromViewer || fromHost) SpectatorOnSteamMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
+			if (SpectatorSenderAllowed(data[0], fromViewer, fromHost) && (data[0] != kSpPov || len - 1 <= spectatorpov::kBatchBytes))
+				SpectatorOnSteamMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 		}
 		else if (len && (kRejoinMessages.Has(data[0]) || kReloadMessages.Has(data[0]))) {
 			RejoinOnSteamMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));

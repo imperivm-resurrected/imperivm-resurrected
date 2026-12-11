@@ -911,6 +911,19 @@ HWND DisplayGameWindow()
 	return g_gameWnd;
 }
 
+bool DisplayGameCursor(int &x, int &y)
+{
+	if (!g_gameWnd || GetForegroundWindow() != g_gameWnd || g_steamOverlay || !g_origGetClientRect) return false;
+	POINT cursor = {};
+	if (!(g_origGetCursorPos ? g_origGetCursorPos(&cursor) : GetCursorPos(&cursor)) || WindowFromPoint(cursor) != g_gameWnd) return false;
+	const RECT picture = GameImageOnScreen();
+	if (!PtInRect(&picture, cursor) || !ScreenToClient(g_gameWnd, &cursor)) return false;
+	x = cursor.x;
+	y = cursor.y;
+	if (Scaling()) PhysToLog(x, y);
+	return true;
+}
+
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h)
 {
 	if (g_faking && g_logW > 0) {
@@ -1000,6 +1013,8 @@ LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	return CallWindowProcA(g_gameWndProc, hwnd, msg, wp, lp);
 }
+
+bool DisplaySteamOverlayOpen() { return g_steamOverlay.load(); }
 
 void DisplaySetSteamOverlay(bool open)
 {

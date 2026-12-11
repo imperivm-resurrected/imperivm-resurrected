@@ -63,6 +63,7 @@ struct State {
 	View view;
 	std::vector<Hit> hits;
 	bool mouseDown = false;
+	bool statsShown = false;
 	DWORD lastRead = 0;
 };
 
@@ -182,23 +183,31 @@ int EscapeButton(Screen screen, void *dlg)
 
 }
 
-void GameMenuUiGameTick()
+void GameMenuUiGameTick(bool rendererAvailable)
 {
 	GameStatsTick();
 	void *dlg = nullptr;
-	const Screen screen = CurrentScreen(dlg);
-	bool opened = false;
+	Screen screen = CurrentScreen(dlg);
+	if (!rendererAvailable && screen == kScreenStats) {
+		dlg = nullptr;
+		screen = kScreenNone;
+	}
+	bool opened = false, covered = false, refresh = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		const bool changed = screen != g_s.screen || dlg != g_s.dlg;
-		if (!changed && GetTickCount() - g_s.lastRead < kReadEveryMs) return;
+		covered = !changed && screen == kScreenStats && !g_s.hits.empty();
+		refresh = changed || GetTickCount() - g_s.lastRead >= kReadEveryMs;
 		if (changed) {
 			LogD("ui", "game menu screen: %d -> %d", static_cast<int>(g_s.screen), static_cast<int>(screen));
 			g_s.hits.clear();
 			g_s.mouseDown = false;
+			g_s.statsShown = false;
 			opened = screen == kScreenStats;
 		}
 	}
+	SetCoveredStatistics(covered ? dlg : nullptr);
+	if (!refresh) return;
 	const StatsFilters opening = opened ? OpeningFilters() : StatsFilters();
 	View fresh;
 	if (screen == kScreenMenu) fresh.rows = ReadRows(dlg, kMenuRows, false);
@@ -221,15 +230,31 @@ bool GameMenuUiNeedsDraw()
 	return g_s.screen != kScreenNone;
 }
 
-void GameMenuUiDraw(uint32_t *buf, int w, int h)
+void GameMenuUiSyncStatisticsControls()
+{
+	void *ready = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.screen == kScreenStats && !g_s.hits.empty()) ready = g_s.dlg;
+	}
+	if (ready) {
+		void *live = nullptr;
+		if (CurrentScreen(live) != kScreenStats || live != ready) ready = nullptr;
+	}
+	SetCoveredStatistics(ready);
+}
+
+void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats)
 {
 	Screen screen = kScreenNone;
+	void *dlg = nullptr;
 	View view;
 	std::vector<Hit> previous;
 	bool mouseDown = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		screen = g_s.screen;
+		dlg = g_s.dlg;
 		view = g_s.view;
 		previous = g_s.hits;
 		mouseDown = g_s.mouseDown;
@@ -238,14 +263,29 @@ void GameMenuUiDraw(uint32_t *buf, int w, int h)
 	const int designW = screen == kScreenConfirm ? kConfirmW : screen == kScreenStats ? kStatsW : kMenuW;
 	const int designH = screen == kScreenConfirm ? kConfirmH : screen == kScreenStats ? kStatsH : MenuHeight(view);
 	PanelRender r(g_canvas, buf, w, h);
-	if (!BeginWindow(r, designW, designH, 16)) return;
+	const bool began = screen == kScreenStats ? BeginStatisticsWindow(r, view) : BeginWindow(r, designW, designH, 16);
+	if (!began) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (screen == kScreenStats && g_s.dlg == dlg && !g_s.hits.empty()) {
+			g_s.hits.clear();
+			g_s.statsShown = false;
+			MpUiWakeGameThread();
+		}
+		return;
+	}
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	if (screen == kScreenConfirm) PaintConfirm(r.p, view);
 	else if (screen == kScreenStats) PaintStatistics(r.p, view);
 	else PaintMenu(r.p, view);
-	r.End();
+	// Only blend over a game frame captured after the native statistics controls were hidden.
+	const bool present = screen != kScreenStats || coveredStats == dlg;
+	if (present) r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
-	if (g_s.screen == screen) g_s.hits = std::move(r.hits);
+	if (g_s.screen == screen && g_s.dlg == dlg) {
+		if (screen == kScreenStats && g_s.hits.empty() && !r.hits.empty()) MpUiWakeGameThread();
+		g_s.hits = std::move(r.hits);
+		g_s.statsShown = screen == kScreenStats && present;
+	}
 }
 
 bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
@@ -262,6 +302,10 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) g_swallowUp = false;
 	void *dlg = nullptr;
 	const Screen screen = CurrentScreen(dlg);
+	if (screen == kScreenStats) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.dlg != dlg || !g_s.statsShown) return false;
+	}
 	if (screen == kScreenNone) {
 		// The screen went away with the key still down: its release is not for the game, which opens its menu on it.
 		if (msg == WM_KEYUP && ((wp == VK_ESCAPE && g_escArmed) || (wp == VK_RETURN && g_enterArmed))) {
@@ -328,6 +372,7 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		break;
 	}
 	// The game's dialog can close itself and call back into the mod: no lock here.
+	if (screen == kScreenStats && clickId == kStatsClose) SetCoveredStatistics(nullptr);
 	if (clickId == kNativeLoad && screen == kScreenEnd) EndMenuLoadGame(dlg);
 	else if (clickId) NativeButtonClick(dlg, clickId);
 	// The game closed the end menu to open the statistics, and this is the way back to it.

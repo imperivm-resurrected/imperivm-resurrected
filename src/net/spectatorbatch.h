@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,34 @@ inline bool ReadSpectatorWord(const std::string &data, size_t &pos, uint32_t &va
 	if (pos > data.size() || data.size() - pos < sizeof(value)) return false;
 	std::memcpy(&value, data.data() + pos, sizeof(value));
 	pos += sizeof(value);
+	return true;
+}
+
+struct SpectatorSnapshotHeader {
+	uint32_t bytes = 0, buckets = 0, visible = 0;
+	std::optional<bool> freeAttachment;
+};
+
+inline std::string SpectatorSnapshotBegin(uint32_t bytes, uint32_t buckets, uint32_t visible, uint32_t clock, bool freeAttachment)
+{
+	const uint32_t words[] = {bytes, buckets, visible, clock, freeAttachment ? 1u : 0u};
+	return std::string(reinterpret_cast<const char *>(words), sizeof(words));
+}
+
+inline bool ReadSpectatorSnapshotBegin(const std::string &data, SpectatorSnapshotHeader &header)
+{
+	size_t pos = 0;
+	SpectatorSnapshotHeader next;
+	if (!ReadSpectatorWord(data, pos, next.bytes) || !next.bytes || !ReadSpectatorWord(data, pos, next.buckets) ||
+		!ReadSpectatorWord(data, pos, next.visible)) return false;
+	// Older snapshots end after the visible tick or the host's clock. Neither specifies attachment rules.
+	uint32_t clock = 0, attachmentFlag = 0;
+	if (pos < data.size() && !ReadSpectatorWord(data, pos, clock)) return false;
+	if (pos < data.size()) {
+		if (!ReadSpectatorWord(data, pos, attachmentFlag) || attachmentFlag > 1) return false;
+		next.freeAttachment = attachmentFlag != 0;
+	}
+	header = next;
 	return true;
 }
 

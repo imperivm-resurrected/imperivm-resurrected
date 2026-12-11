@@ -26,6 +26,7 @@
 #include "game/autosave.h"
 #include "game/formdir.h"
 #include "game/zoomheroes.h"
+#include "game/gamemenu.h"
 #include "ui/modui.h"
 #include "ui/conquestui.h"
 #include "ui/mpui.h"
@@ -47,6 +48,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
+#include "ui/spectatorpov.h"
 #include "ui/uikit.h"
 #include "hooks/media.h"
 #include "app/overlay.h"
@@ -74,13 +76,49 @@ std::mutex g_frameLock;
 std::vector<ZoomMapTimer> g_frameTimers;
 std::vector<ZoomRoute> g_frameRoutes;
 std::vector<ZoomHeroMark> g_frameHeroes;
+SpectatorPovPicture g_framePov;
+void *g_frameCoveredStats = nullptr;
 std::vector<uint32_t> g_frame;
 int g_frameW = 0, g_frameH = 0;
 bool g_frameDirty = false;
+
+// Native UI repaints may arrive in several blits. The scoreboard is safe to blend over once all the old labels have been erased.
+struct StatisticsRepaint {
+	void *dialog = nullptr;
+	int frameW = 0, frameH = 0;
+	HRGN pending = nullptr;
+
+	~StatisticsRepaint() { if (pending) DeleteObject(pending); }
+
+	void *Observe(const StatisticsPaintArea &native, const RECT &blit, int w, int h)
+	{
+		if (dialog != native.dialog || frameW != w || frameH != h) {
+			if (pending) DeleteObject(pending);
+			pending = nullptr;
+			dialog = native.dialog;
+			frameW = w;
+			frameH = h;
+			const RECT screen = {0, 0, w, h}, window = {native.left, native.top, native.right, native.bottom};
+			RECT visible = {};
+			if (dialog && IntersectRect(&visible, &screen, &window)) pending = CreateRectRgnIndirect(&visible);
+		}
+		if (pending && RectInRegion(pending, &blit)) {
+			HRGN painted = CreateRectRgnIndirect(&blit);
+			const int remains = painted ? CombineRgn(pending, pending, painted, RGN_DIFF) : ERROR;
+			if (painted) DeleteObject(painted);
+			if (remains == NULLREGION || remains == ERROR) {
+				DeleteObject(pending);
+				pending = nullptr;
+			}
+		}
+		return pending ? nullptr : dialog;
+	}
+} g_statsRepaint;
 // The part of g_frame written since the render thread last brought g_clean up to date, so the copy made under g_frameLock is only that.
 RECT g_frameChanged = {};
 // The render thread's copy of g_frame: synced under the lock, then copied to the image to draw on outside it.
 std::vector<uint32_t> g_clean;
+void *g_cleanCoveredStats = nullptr;
 int g_cleanW = 0, g_cleanH = 0;
 
 void AddFrameChange(const RECT &r)
@@ -99,6 +137,7 @@ void AddFrameChange(const RECT &r)
 // With g_frameLock held.
 void SyncCleanLocked()
 {
+	g_cleanCoveredStats = g_frameCoveredStats;
 	if (g_cleanW != g_frameW || g_cleanH != g_frameH || g_clean.size() != g_frame.size()) {
 		g_clean = g_frame;
 		g_cleanW = g_frameW;
@@ -466,6 +505,7 @@ void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 	std::vector<ZoomMapTimer> timers;
 	std::vector<ZoomRoute> routes;
 	std::vector<ZoomHeroMark> heroes;
+	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		fw = g_frameW;
@@ -474,12 +514,14 @@ void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 		timers = g_frameTimers;
 		routes = g_frameRoutes;
 		heroes = g_frameHeroes;
+		pov = g_framePov;
 	}
 	image = g_clean;
 	ZoomHeroesDraw(image.data(), fw, fh, heroes);
 	ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
 	ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
 	ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+	SpectatorPovDraw(image.data(), fw, fh, pov);
 }
 
 // A video frame, the game's image when it changed or a video just ended, or the same image again when the letters of the
@@ -497,6 +539,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 	std::vector<ZoomMapTimer> timers;
 	std::vector<ZoomRoute> routes;
 	std::vector<ZoomHeroMark> heroes;
+	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameDirty || wasVideo) {
@@ -506,6 +549,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			timers = g_frameTimers;
 			routes = g_frameRoutes;
 			heroes = g_frameHeroes;
+			pov = g_framePov;
 			g_frameDirty = false;
 			taken = true;
 		}
@@ -519,6 +563,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			timers = g_frameTimers;
 			routes = g_frameRoutes;
 			heroes = g_frameHeroes;
+			pov = g_framePov;
 			taken = true;
 		}
 	}
@@ -529,6 +574,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 		ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
 		ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
 		ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+		SpectatorPovDraw(image.data(), fw, fh, pov);
 	}
 	return taken;
 }
@@ -597,7 +643,7 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.options) OptionsUiDraw(buf, w, h);
 		if (n.diplomacy) DiplomacyUiDraw(buf, w, h);
 		if (n.drop) LeagueDropUiDraw(buf, w, h);
-		if (n.gameMenu) GameMenuUiDraw(buf, w, h);
+		if (n.gameMenu) GameMenuUiDraw(buf, w, h, g_cleanCoveredStats);
 		if (n.profile) ProfileUiDraw(buf, w, h);
 		if (n.credits) CreditsUiDraw(buf, w, h);
 		if (n.help) HelpUiDraw(buf, w, h);
@@ -768,7 +814,7 @@ void GameThreadTicks()
 	CheatsFrameTick();
 	MpUiGameThreadTick();
 	OptionsUiGameTick();
-	GameMenuUiGameTick();
+	GameMenuUiGameTick(g_running && !g_failed);
 	LeagueDropUiGameTick();
 	LeagueSearchUiGameTick();
 	MainMenuUiGameTick();
@@ -790,6 +836,8 @@ void GameThreadTicks()
 int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h, int xSrc, int ySrc,
 	UINT startScan, UINT cLines, const VOID *bits, const BITMAPINFO *bmi, UINT colorUse)
 {
+	// These pixels were drawn before any native controls are hidden or restored in this tick.
+	const StatisticsPaintArea coveredStats = CoveredStatistics();
 	Guard("game thread ticks", [] { GameThreadTicks(); });
 	HWND hwnd = WindowFromDC(hdc);
 	const BITMAPINFOHEADER &hdr = bmi->bmiHeader;
@@ -807,20 +855,25 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	std::vector<ZoomHeroMark> heroes = ZoomHeroesMarks();
 	int cw = 0, ch = 0;
 	DisplayGetLogicalSize(hwnd, cw, ch);
+	SpectatorPovPicture pov = SpectatorPovPrepare(cw, ch);
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (cw > 0 && ch > 0 && (cw != g_frameW || ch != g_frameH)) {
 			g_frameW = cw;
 			g_frameH = ch;
 			g_frame.assign(static_cast<size_t>(cw) * ch, 0xff000000u);
+			g_frameCoveredStats = nullptr;
 			AddFrameChange(RECT{0, 0, cw, ch});
 		}
 		const bool frozen = FrameFrozen();
 		if (!frozen) {
-			AddFrameChange(BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc));
+			const RECT changed = BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc);
+			g_frameCoveredStats = g_statsRepaint.Observe(coveredStats, changed, g_frameW, g_frameH);
+			AddFrameChange(changed);
 			g_frameTimers.swap(timers);
 			g_frameRoutes.swap(routes);
 			g_frameHeroes.swap(heroes);
+			g_framePov = std::move(pov);
 		}
 		g_frameDirty = true;
 	}

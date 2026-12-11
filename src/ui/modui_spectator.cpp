@@ -321,7 +321,7 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 			else if (hUi) { tipFor = st.uiHidden ? "Show the game interface" : "Hide the game interface"; tipKeys = {ControlsModKey(kModKeySpecUi)}; tipX = rUi.x - 100 * s; }
 			else if (hLive) { tipFor = st.ended ? "Leave to the menu" : "Jump to live"; tipKeys = {ControlsModKey(kModKeySpecLive)}; tipX = rLive.x - 40 * s; }
 			else if (hFollow) {
-				tipFor = st.followPaused ? "Follow the player again" : "Follow a player's view: each click picks the next one";
+				tipFor = st.followPaused ? "Follow the player again" : "Follow the next player's camera, clicks and selection";
 				tipKeys = {};
 				tipX = rFollow.x - 120 * s;
 			}

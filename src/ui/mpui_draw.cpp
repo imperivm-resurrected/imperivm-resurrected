@@ -257,7 +257,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			DoAction(kHostGame, 0);
 		}
 		if (g_s.room.id && !roomOwner && g_s.room.info.hosting && !g_s.changingHost && g_s.room.transfer.key.empty() && !RejoinBusy()) {
-			if (!g_s.autoEntered && !g_s.connecting && !g_s.game.active && !g_s.syncPhase && !g_s.syncConfirm) {
+			if (!g_s.autoEntered && !g_s.connecting && !g_s.game.active && !g_s.syncPhase && !g_s.syncConfirm && HostReconnectMayStart(g_s)) {
 				g_s.autoEntered = true;
 				LogI("lobby", "the host created the game; joining alone");
 				DoAction(kEnterGame, 0);
@@ -279,6 +279,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		GameRoomSnapshot snap = GameRoomGet();
 		const bool justClosed = !snap.active && g_s.game.active && (g_s.startingCover || (g_s.gameWasActive && !g_s.leftByUser));
 		if (!justClosed) g_s.game = std::move(snap);
+		g_s.canRequestReady = !justClosed && CanRequestRoomReady(g_s);
+		g_s.readyUltimatumLeftMs = justClosed ? -1 : RoomReadyUltimatumLeftMs(g_s);
 		ApplyPredicted(g_s.game, g_s.predicted);
 		ApplySeatDisplay(g_s.game);
 		ApplySaveLook(g_s.game);
@@ -312,6 +314,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		if (!notice.empty()) ModUiToast(notice);
 		RankedFrame();
 		st = g_s;
+		st.reconnectingHost = !st.game.active && HostRoomReconnecting(st);
 	}
 	// Every screen of the menu, the lobby as much as the room, covers the whole screen over the engraved map.
 	const ScreenView view = ScreenViewFor(w, h);

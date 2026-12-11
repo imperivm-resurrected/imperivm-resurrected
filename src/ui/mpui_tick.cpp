@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/names.h"
 #include "hooks/alerts.h"
+#include "hooks/displaymode.h"
 #include "ui/modui.h"
 #include "mods/modoptions.h"
 #include "core/buildid.h"
@@ -16,6 +17,7 @@
 #include "net/nettune.h"
 #include "net/rejoin.h"
 #include "game/gamelayout.h"
+#include "game/playerpov_capture.h"
 #include "net/spectator.h"
 #include "net/vnet.h"
 #include "game/roomhold.h"
@@ -26,6 +28,29 @@
 #include "ui/mpui_tourney.h"
 
 using namespace mpui_impl;
+
+namespace {
+void PublishPlayerPov(bool online)
+{
+	static const char *lastGame = nullptr;
+	const char *game = online ? *reinterpret_cast<const char **>(addr::kGame) : nullptr;
+	if (!game || !SpectatorPovBroadcastActive() || RejoinReloading()) game = nullptr;
+	if (lastGame != game) {
+		PlayerPovReset();
+		lastGame = game;
+	}
+	if (!game) return;
+	int slot = 0, cameraX = 0, cameraY = 0;
+	if (!MpSaveLocalCamera(slot, cameraX, cameraY)) return;
+	HWND hwnd = DisplayGameWindow();
+	if (!hwnd) return;
+	int width = 0, height = 0;
+	DisplayGetLogicalSize(hwnd, width, height);
+	std::vector<PlayerPovFrame> frames;
+	PlayerPovCollect(::Field<uint32_t>(game, layout::kGameClock), width, height, frames);
+	for (const PlayerPovFrame &frame : frames) SpectatorPublishPov(slot, frame);
+}
+}
 
 void MpUiGameThreadTick()
 {
@@ -43,6 +68,7 @@ void MpUiGameThreadTick()
 	GameRoomTick();
 	if (g_closeScreens.exchange(false)) CloseScreensOverMenus();
 	RoomHoldTick();
+	TickRoomReadyUltimatum();
 	if (!g_hostAfter.savePath.empty()) {
 		if (GetTickCount() - g_hostAfter.time > 300000) {
 			g_hostAfter.savePath.clear();
@@ -75,8 +101,10 @@ void MpUiGameThreadTick()
 			LogI("lobby", g_s.roomAway ? "out of the room, in the main menu" : "back from the main menu");
 		}
 		const bool changingHost = StepHostRoom(g_s, active);
-		// What needs the room on screen brings the player back to it: its countdown, a new host, a game to come back to.
-		if (RoomAway(g_s) && (changingHost || g_s.classicPending || g_s.autoHost || g_flow.hostPending || GameRoomCountdownLeftMs() > 0 || RejoinBusy())) {
+		// What needs the room on screen brings the player back to it: its countdown, the host asking for Ready, a new host, a game to come
+		// back to.
+		if (RoomAway(g_s) && (changingHost || g_s.classicPending || g_s.autoHost || g_flow.hostPending || GameRoomCountdownLeftMs() > 0 ||
+								 RoomReadyUltimatumLeftMs(g_s) >= 0 || RejoinBusy())) {
 			BackToRoom();
 		}
 		static DWORD awayReadAt = 0;
@@ -580,6 +608,7 @@ void MpUiGameThreadTick()
 			LogI("lobby", "in a room by invitation; opening the menu to join the game");
 			OpenMpMenu(false);
 		}
+		PublishPlayerPov(g_s.inOnlineGame && !g_s.lan && !SpectatorWatching());
 		// The camera goes out four times a second while it moves, for the spectators who follow this player, and every 3 s anyway.
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.camTick > 250) {
 			int player = 0, x = 0, y = 0;

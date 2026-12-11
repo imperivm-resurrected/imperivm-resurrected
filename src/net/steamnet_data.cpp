@@ -7,11 +7,14 @@
 #pragma warning(disable : 4996 4828)
 #pragma warning(pop)
 #include <algorithm>
+#include <atomic>
+#include <ctime>
 #include "core/log.h"
 #include "i18n/tr.h"
 #include "mods/downloads.h"
 #include "mods/mods.h"
 #include "net/modlist.h"
+#include "net/lobbyclock.h"
 #include "net/scenvalue.h"
 
 #include "net/steamnet_internal.h"
@@ -22,6 +25,24 @@ namespace {
 std::mutex g_seenNamesLock;
 std::set<std::string> g_seenNames;
 const size_t kSeenNamesMax = 256;
+std::atomic<long long> g_serverEpochOffsetMs{0};
+
+void SampleLobbyClock()
+{
+	static ULONGLONG next = 0;
+	const ULONGLONG tick = GetTickCount64();
+	if (tick < next) return;
+	next = tick + 60000;
+	const unsigned seconds = SteamServerSeconds();
+	if (seconds) g_serverEpochOffsetMs = seconds * 1000LL - static_cast<long long>(tick);
+}
+}
+
+long long NetLobbyElapsedMs(const OnlineLobby &lobby)
+{
+	const long long offset = g_serverEpochOffsetMs.load();
+	const long long now = offset ? offset + static_cast<long long>(GetTickCount64()) : static_cast<long long>(time(nullptr)) * 1000;
+	return LobbyElapsedMs(lobby.playing, lobby.started, lobby.startedMs, now);
 }
 
 std::vector<std::string> SteamSeenNames()
@@ -77,6 +98,12 @@ std::string Data(uint64 lobby, const char *key)
 	return v ? v : "";
 }
 
+unsigned SteamServerSeconds()
+{
+	ISteamUtils *utils = S.SteamAPI_SteamUtils_v011();
+	return utils && S.SteamAPI_ISteamUtils_GetServerRealTime ? S.SteamAPI_ISteamUtils_GetServerRealTime(utils) : 0;
+}
+
 }
 
 namespace steamnet_impl {
@@ -113,6 +140,7 @@ bool StaleLobby(uint64 id)
 
 OnlineLobby ReadLobby(uint64 id)
 {
+	SampleLobbyClock();
 	OnlineLobby l;
 	l.id = id;
 	l.kickedMe = IsBanned(id, g_steam.me);
@@ -198,8 +226,8 @@ OnlineLobby ReadLobby(uint64 id)
 	l.spectate = Data(id, "spec") == "1";
 	l.specLobby = _strtoui64(Data(id, "sl").c_str(), nullptr, 10);
 	l.specDelay = atoi(Data(id, l.spectate ? "delay" : "sd").c_str());
-	l.started = _atoi64(Data(id, "t0").c_str());
-	l.startedMs = _atoi64(Data(id, "t0ms").c_str());
+	l.started = ParseLobbyTimestamp(Data(id, "t0"));
+	l.startedMs = ParseLobbyTimestamp(Data(id, "t0ms"));
 	l.leagueTag = Data(id, "irm");
 	l.dropAi = Data(id, "drop") == "ai";
 	l.players = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, id);

@@ -58,6 +58,8 @@ bool ZoomViewOpen();
 bool ZoomViewTurnArrow(int *ax, int *ay, int *bx, int *by);
 // Where the mouse was last over the game's window, in the picture's coordinates (as ZoomViewBitmap's).
 void ZoomViewMouse(int *x, int *y);
+// Whether the open map can receive mouse input, with native dialogs taken into account.
+bool ZoomViewAcceptsMouse();
 bool ZoomViewContains(int x, int y);
 // The shape of a class's picture on the big map at the screen's size (w x h, its alpha from 0 to 1), centred on where the game blends it:
 // the place's projected position. False when it is not known yet. On the game thread, while the big map draws.

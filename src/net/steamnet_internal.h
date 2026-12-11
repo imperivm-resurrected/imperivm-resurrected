@@ -57,7 +57,7 @@
 	X(SteamAPI_ISteamUtils_GetImageSize) X(SteamAPI_ISteamUtils_GetImageRGBA)
 
 // Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
-#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar)
+#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime)
 
 namespace steamnet_impl {
 
@@ -140,6 +140,7 @@ bool VoteRemoved(uint64 lobby, uint64 id);
 void RefreshVoteMatch();
 void VoteMatchStart(uint64 lobby, uint64 match);
 bool StaleLobby(uint64 id);
+unsigned SteamServerSeconds();
 OnlineLobby ReadLobby(uint64 id);
 struct PeerStatsState {
 	std::mutex mx;
@@ -174,6 +175,7 @@ void PublishPlayerList();
 extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;
 void UpdateRoom();
+void ReadReadyUltimatum(OnlineRoom &room, uint64 owner);
 void AddChatLine(uint64_t id, const std::string &who, const std::string &text);
 struct LeaveState {
 	DWORD at = 0;
@@ -212,7 +214,8 @@ const int kShareChannel = 2;
 const int kShareChunk = 64 * 1024;
 
 enum : uint8_t { kShReq = 1, kShFile = 2, kShData = 3, kShModEnd = 4, kShDeny = 5, kShDone = 6, kShMapReq = 7, kShMapFile = 8, kShMapEnd = 9, kShCam = 10, kShSeat = 11, kShSwap = 12, kShProgress = 13, kShMapHave = 14, kShColor = 15 };
-static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShMapHave), "content messages out of their range");
+constexpr uint8_t kShPov = 16;
+static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShPov), "content messages out of their range");
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
 enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel };

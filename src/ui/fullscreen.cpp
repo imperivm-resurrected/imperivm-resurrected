@@ -210,7 +210,7 @@ bool BeginFullScreen(PanelRender &r, const ScreenView &view)
 	return true;
 }
 
-void PaintGlassCard(Painter &p, int x, int y, int w, int h)
+void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 {
 	static uint32_t *bits = nullptr;
 	static HBITMAP dot = NewDot(bits);
@@ -223,8 +223,7 @@ void PaintGlassCard(Painter &p, int x, int y, int w, int h)
 	*bits = PixelOf(pal::panel);
 	HDC mem = CreateCompatibleDC(p.dc);
 	HGDIOBJ old = SelectObject(mem, dot);
-	// The panel at 88 %, so the engraved map shows faintly through the cards.
-	BLENDFUNCTION blend = {AC_SRC_OVER, 0, 224, 0};
+	BLENDFUNCTION blend = {AC_SRC_OVER, 0, opacity, 0};
 	GdiAlphaBlend(p.dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, 0, 0, 1, 1, blend);
 	SelectObject(mem, old);
 	DeleteDC(mem);
@@ -360,9 +359,9 @@ void PaintScreenInfo(Painter &p, const ScreenLayout &l, const std::string &text,
 	p.Text(l.margin, l.infoY, l.w - 2 * l.margin, l.infoH, text, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
-bool BeginWindow(PanelRender &r, int designW, int designH, int margin, float forceScale)
+bool BeginWindow(PanelRender &r, int designW, int designH, int margin, float forceScale, bool dimBackdrop)
 {
-	if (!r.Begin(designW, designH, margin, true, forceScale)) return false;
+	if (!r.Begin(designW, designH, margin, dimBackdrop, forceScale)) return false;
 	// Without what lies under it, the glass would blend over the window's previous frame and keep its ghost.
 	const Canvas &c = r.canvas;
 	const uint32_t outside = PixelOf(pal::bg);

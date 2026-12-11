@@ -855,8 +855,24 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
 
+	if (st.readyUltimatumLeftMs >= 0) {
+		const int seconds = (st.readyUltimatumLeftMs + 999) / 1000;
+		PaintScreenInfo(p, l, TrFmt("Warned guests who are still not ready will be removed in %d s.", {std::to_string(seconds)}), pal::bad);
+		return;
+	}
+	ScreenLayout infoLayout = l;
+	if (st.canRequestReady) {
+		const std::string label = Tr("Request ready (30 s)");
+		const int w = GhostButtonWidth(p, label, false), h = l.infoH + 8, x = l.w - l.margin - w, y = l.infoY - 4;
+		PaintGhostButton(p, x, y, w, h, label, kGRequestReady, false, true, mx, my);
+		infoLayout.w -= w + 16;
+		if (p.Hover(x, y, w, h, mx, my) || p.focusAction == kGRequestReady) {
+			PaintScreenInfo(p, infoLayout, Tr("Guests have 30 seconds to get ready before being removed from the room."), pal::bad);
+			return;
+		}
+	}
 	if (f.withoutSlot) {
-		PaintScreenInfo(p, l, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
+		PaintScreenInfo(p, infoLayout, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
 		return;
 	}
 	std::string info;
@@ -877,7 +893,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 		PaintScreenInfo(p, shifted, info);
 		return;
 	}
-	PaintScreenInfo(p, l, info);
+	PaintScreenInfo(p, infoLayout, info);
 }
 
 }
@@ -1300,15 +1316,17 @@ void PaintConnecting(Painter &p, const State &st)
 	const int mx = st.mouseX, my = st.mouseY;
 	const bool creating = st.autoHost || st.room.owner;
 	const bool waiting = !st.connecting && st.room.id && !st.room.info.hosting;
-	const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 200, creating ? "Creating the game..." : waiting ? "Waiting for the host..." : "Joining the game...");
+	const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 200, st.reconnectingHost ? "Reconnecting to your room..." :
+		creating ? "Creating the game..." : waiting ? "Waiting for the host..." : "Joining the game...");
 	PaintBusyBar(p, d.BodyX(), d.y + 72, d.BodyW(), 8, GetTickCount());
 	p.Font(3);
 	p.Text(d.BodyX(), d.y + 90, d.BodyW(), 24,
-		creating ? "Setting up the game room"
+		st.reconnectingHost ? st.room.info.name
+		: creating ? "Setting up the game room"
 		: waiting ? Tr("You'll join as soon as ") + st.room.info.host + Tr(" creates the game")
 							: Tr("Connecting to ") + (st.room.info.host.empty() ? std::string("the host") : st.room.info.host) + Tr(" over the Steam network"),
 		pal::textDim);
-	DialogButtons(p, d, {{"Cancel", kLeave}}, mx, my, true);
+	DialogButtons(p, d, {{st.reconnectingHost ? "Leave" : "Cancel", kLeave}}, mx, my, true);
 }
 
 void PaintSpectate(Painter &p, const State &st)
@@ -1333,6 +1351,11 @@ void PaintSpectate(Painter &p, const State &st)
 namespace mpui_impl {
 void PaintScreen(Painter &p, const State &st)
 {
+	if (st.reconnectingHost) {
+		UseSharedFonts(p);
+		PaintConnecting(p, st);
+		return;
+	}
 	if (st.changingHost) {
 		UseSharedFonts(p);
 		if (st.room.transfer.retry) {

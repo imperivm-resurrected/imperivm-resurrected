@@ -9,6 +9,7 @@
 #include "ui/optionsui.h"
 #include "ui/savesui.h"
 #include "mods/savelib.h"
+#include "net/hosthandoff.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 
@@ -107,8 +108,24 @@ void __fastcall HookLobbyUpdate(void *self)
 		return;
 	}
 	if (!g_autoJoin.active) return;
+	const bool reconnecting = g_autoJoin.handoffMembership != 0;
+	uint32_t ownerAddress = 0;
+	if (reconnecting) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_autoJoin.handoffMembership != SteamMembership() || !HostRoomReconnecting(g_s)) {
+			g_autoJoin.active = false;
+			return;
+		}
+		ownerAddress = HostRoomReconnectAddress(g_s);
+	}
 	const DWORD now = GetTickCount();
 	if (now - g_autoJoin.start > 60000) {
+		if (reconnecting) {
+			std::lock_guard<std::mutex> lock(g_lock);
+			RetryHostRoomConnection(g_s);
+			LogW("lobby", "transferred room was not found; retrying in the same lobby");
+			return;
+		}
 		g_autoJoin.active = false;
 		ModUiToast("The host's game did not show up. Click \"Refresh\" or rejoin from Multiplayer.");
 		LogW("lobby", "the host's game did not appear within 60 s");
@@ -126,6 +143,12 @@ void __fastcall HookLobbyUpdate(void *self)
 		g_autoJoin.selected = 0;
 		g_autoJoin.items = nullptr;
 		if (g_autoJoin.clicks >= 4) {
+			if (reconnecting) {
+				std::lock_guard<std::mutex> lock(g_lock);
+				RetryHostRoomConnection(g_s);
+				LogW("lobby", "native join did not start after host transfer; retrying in the same lobby");
+				return;
+			}
 			LogW("lobby", "the entry does not start after %d attempts; cancelling and leaving the room", g_autoJoin.clicks);
 			{
 				std::lock_guard<std::mutex> lock(g_lock);
@@ -151,12 +174,14 @@ void __fastcall HookLobbyUpdate(void *self)
 		char *items = *reinterpret_cast<char **>(l + 0x94);
 		bool found = false;
 		for (unsigned i = 0; items && i < count; i++) {
-			if (*reinterpret_cast<int *>(items + i * 0x14 + 0xc) == 0) continue;
+			const uint32_t address = *reinterpret_cast<const uint32_t *>(items + i * 0x14 + 0xc);
+			if (!HostHandoffRowMatches(address, reconnecting, ownerAddress)) continue;
 			found = true;
-			if (!g_autoJoin.selected || items != g_autoJoin.items || count != g_autoJoin.itemCount) {
+			if (!g_autoJoin.selected || items != g_autoJoin.items || count != g_autoJoin.itemCount || i != g_autoJoin.selectedIndex) {
 				g_autoJoin.selected = GetTickCount();
 				g_autoJoin.items = items;
 				g_autoJoin.itemCount = count;
+				g_autoJoin.selectedIndex = i;
 				LogI("lobby", "room game found in the list; selecting it");
 				reinterpret_cast<SetSelectedItem_t>(addr::kSetSelectedItem)(list, nullptr, i, 1, 1);
 				typedef void(__fastcall * SelectExclusive_t)(void *, void *, unsigned, int, int);

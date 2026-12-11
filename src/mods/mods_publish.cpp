@@ -198,7 +198,9 @@ void ModsOnSaveWritten(const std::string &gamePath, bool online)
 		}
 	}
 	if (online) j.Set("online", Json::MakeBool(true));
-	if (const unsigned rules = ModRulesActive()) j.Set("rules", Json::MakeNumber(static_cast<double>(rules)));
+	const unsigned rules = ModRulesActive();
+	if (rules) j.Set("rules", Json::MakeNumber(static_cast<double>(rules)));
+	if (online && EndsWith(gamePath, ".dmo")) j.Set("freeUnitAttachment", Json::MakeBool((rules & kRuleFreeAttach) != 0));
 	j.Set("session", Json::MakeString(SaveSessionCurrent()));
 		if (ModVarsCount() > 0) j.Set("variables", ModVarsToJson());
 	{

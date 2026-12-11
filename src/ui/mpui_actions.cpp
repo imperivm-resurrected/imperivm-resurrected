@@ -332,6 +332,7 @@ void DoAction(int action, int arg)
 		if (!g_s.changingHost) SteamSetHosting(true);
 		break;
 	case kEnterGame:
+		g_autoJoin.handoffMembership = HostRoomReconnecting(g_s) ? SteamMembership() : 0;
 		g_s.connecting = true;
 		g_s.connectStart = GetTickCount();
 		g_s.classicPending = GetTickCount() - g_flow.lastLobbyUpdate >= 1000;
@@ -515,6 +516,7 @@ void DoAction(int action, int arg)
 		RankedReadyPressed();
 		break;
 	}
+	case kGRequestReady: RequestRoomReady(g_s); break;
 	case kGStart: {
 		const GameRoomSnapshot snap = GameRoomGet();
 		if (snap.scenarioMissing) {

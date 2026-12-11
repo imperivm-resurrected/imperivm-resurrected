@@ -193,6 +193,13 @@ inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
 inline constexpr uintptr_t kFormationAllUnits = 0x005f46e0;
 // CVXFormationDB::FindClass (__thiscall db, name): a formation class, or null.
 inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
+// CVXFog: draw, test a visible object, resample a rectangle, refresh objects, and update the view and its shading.
+inline constexpr uintptr_t kWorldFogDraw = 0x00604df0;
+inline constexpr uintptr_t kWorldFogHidesObject = 0x00605e10;
+inline constexpr uintptr_t kWorldFogResample = 0x00607190;
+inline constexpr uintptr_t kWorldFogViewChanged = 0x006078e0;
+inline constexpr uintptr_t kWorldFogRefreshObjects = 0x00607c70;
+inline constexpr uintptr_t kWorldFogUpdate = 0x00607c90;
 inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
 // BuildColorShadeTable64 (__cdecl, RGB555 colour, ushort[64] out): the 64 shades a player's units are drawn with.
 inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
@@ -217,6 +224,7 @@ inline constexpr uintptr_t kRebuild = 0x00616c40;
 // N = 2^shift; the shift is the smallest with (world width >> 10) < 2^shift, worked out at kMiniMapShiftSite (sar eax, 0Ah; xor ecx, ecx).
 inline constexpr uintptr_t kGenerateMiniMapImage = 0x00616f10;
 inline constexpr uintptr_t kMiniMapShiftSite = 0x00616f63;
+inline constexpr uintptr_t kZoomMapUpdate = 0x00617580;
 // CPaletteShaderCache::Clear (__fastcall, the cache in kPaletteShaderCache): forgets the palettes made from the players' shades.
 inline constexpr uintptr_t kPaletteShaderCacheClear = 0x0061ae00;
 inline constexpr uintptr_t kMiniMapEntityBitmap = 0x0061db20;
@@ -231,6 +239,7 @@ inline constexpr uintptr_t kVisibleMgrRectToTileMask = 0x00625840;
 inline constexpr uintptr_t kVisibleMgrGetDirtyRects = 0x00625a00;
 inline constexpr uintptr_t kVisibleMgrInvalidateRect = 0x00625d80;
 inline constexpr uintptr_t kDirtyGridRowsJump = 0x00625dcf;
+inline constexpr uintptr_t kVisibleMgrInvalidateMap = 0x00625f00;
 inline constexpr uintptr_t kVisibleMgrSetViewRect = 0x006265c0;
 inline constexpr uintptr_t kViewScrollSurfaceJump = 0x00626843;
 inline constexpr uintptr_t kCollectDirtyFilterJump = 0x00626cf8;

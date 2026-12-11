@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
-#include <ctime>
-
 #include "ui/colorwheel.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/teamcolors.h"
+#include "core/tournament.h"
 #include "core/config.h"
 #include "core/names.h"
 #include "mods/modoptions.h"
@@ -103,6 +102,12 @@ LobbyLayout LobbyLayoutFor(int w, int h)
 	l.detailW = std::max(420, std::min(560, inner * 3 / 10));
 	l.tableW = inner - l.detailW - kCardGap;
 	return l;
+}
+
+std::string PlayingTimeLabel(const OnlineLobby &g)
+{
+	const long long elapsed = NetLobbyElapsedMs(g);
+	return elapsed < 0 ? Tr("In game") : Tr("In game") + " - " + TourneyClock(elapsed / 1000 * 1000);
 }
 }
 
@@ -242,8 +247,10 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	// Who hosts it and how full it is, under its name.
 	p.Font(3);
 	p.raw = true;
-	p.Text(x, y, w, 22, TrFmt("Hosted by %s", {g.host}) + "  \xC2\xB7  " + (g.playing ? Tr("In game") : TrFmt("%s of %s players", {std::to_string(g.players), std::to_string(g.maxPlayers)})),
-		pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const std::string host = TrFmt("Hosted by %s", {g.host});
+	const std::string details = g.playing ? PlayingTimeLabel(g) + "  \xC2\xB7  " + host :
+		host + "  \xC2\xB7  " + TrFmt("%s of %s players", {std::to_string(g.players), std::to_string(g.maxPlayers)});
+	p.Text(x, y, w, 22, details, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.raw = false;
 	y += 26;
 
@@ -527,21 +534,11 @@ void PaintPassPrompt(Painter &p, const State &st)
 
 // The line under a room's name: the saved game it continues or the game being played, a Steam friend in it (`friends` sorted), its
 // password, and its spectators.
-std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &friends, long long nowMs)
+std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &friends)
 {
 	std::vector<std::string> parts;
 	if (g.playing) {
-		// How long it has been played, from the host's start (a room seen through its spectators' room has it only to the second).
-		const long long t0 = g.startedMs > 0 ? g.startedMs : g.started * 1000;
-		const long long s = t0 > 0 ? (nowMs - t0) / 1000 : -1;
-		std::string line = Tr("In game");
-		if (s >= 0 && s < 24 * 3600) {
-			char clock[16];
-			if (s >= 3600) snprintf(clock, sizeof(clock), "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
-			else snprintf(clock, sizeof(clock), "%lld:%02lld", s / 60, s % 60);
-			line += std::string(" - ") + clock;
-		}
-		parts.push_back(line);
+		parts.push_back(PlayingTimeLabel(g));
 		if (g.spectators > 0) parts.push_back(TrFmt("%s watching", {std::to_string(g.spectators)}));
 	}
 	else if (!g.saveName.empty()) parts.push_back(TrFmt("Continues the saved game \"%s\"", {g.saveName}));
@@ -690,9 +687,9 @@ void PaintList(Painter &p, const State &st)
 		for (int c = 0; c < 5; c++) cols.push_back({textX(c), cx[c + 1] - textX(c)});
 		PaintSkeletonRows(p, tx + 1, rowsTop, tw - 2, rowH, std::min(8, (th - headH) / rowH), cols);
 	}
-	else if (vis.empty()) {
+	else if (vis.empty() && !st.ready) {
 		p.Font(0);
-		p.TextWrapped(tx + 24, rowsTop + 24, tw - 48, 120, !st.ready ? st.status : std::string("There are no rooms with this filter."), pal::textDim);
+		p.TextWrapped(tx + 24, rowsTop + 24, tw - 48, 120, st.status, pal::textDim);
 	}
 	// The rooms in their groups, each under its heading with its count. The list scrolls when it is longer than the table, and the arrows
 	// scroll it to the room they select.
@@ -719,7 +716,6 @@ void PaintList(Painter &p, const State &st)
 	// Whose rooms have a Steam friend in them.
 	std::vector<uint64_t> friends = SteamFriendIds();
 	std::sort(friends.begin(), friends.end());
-	const long long nowMs = static_cast<long long>(std::time(nullptr)) * 1000;
 	int cursor = rowsTop;
 	{
 		PaneSpec spec;
@@ -774,7 +770,7 @@ void PaintList(Painter &p, const State &st)
 			p.Text(cx[0] + 2 + lockW, nameY, cx[1] - cx[0] - 12 - lockW, nameH, g.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.Font(3);
 			p.raw = true;
-			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends, nowMs), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.raw = false;
 			p.Font(0);
 			const PatronInfo hostPatron = PatronOf(g.owner);
@@ -820,11 +816,15 @@ void PaintList(Painter &p, const State &st)
 			}
 		}
 	}
-	// An empty list: the faint mark and one line (Create a room is in the bar above).
-	if (vis.empty() && st.ready && !skeleton && rowsTop + 200 <= ty + th - 16) {
-		PaintIsotype(p, tx + tw / 2, rowsTop + 96, 64, 46);
+	// An empty list: the faint mark and one line, whether there are no rooms or the filter hides them (Create a room is in the bar above).
+	if (vis.empty() && st.ready && !skeleton) {
+		const char *line = st.lobbies.empty() ? "No rooms here yet" : "There are no rooms with this filter.";
 		p.Font(0);
-		p.Text(tx, rowsTop + 140, tw, 28, "No rooms here yet", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		if (rowsTop + 200 <= ty + th - 16) {
+			PaintIsotype(p, tx + tw / 2, rowsTop + 96, 64, 46);
+			p.Text(tx, rowsTop + 140, tw, 28, line, pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		}
+		else p.Text(tx, rowsTop + 24, tw, 28, line, pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
 	PaintLobbyDetail(p, st, vis, l);
 }

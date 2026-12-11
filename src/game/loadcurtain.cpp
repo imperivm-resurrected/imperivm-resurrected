@@ -14,6 +14,7 @@
 #include "game/loadcurtain.h"
 #include "game/gamehook.h"
 #include "hooks/gameload.h"
+#include "hooks/gamestate.h"
 
 // A match exists, with its bars and windows, before its view is painted for the first time: until then the screen keeps
 // what was there (the menus, the dialog that started it) under the new bars. From the moment a match is created or loaded
@@ -58,7 +59,7 @@ void *__fastcall HookCreateGame(void *ecx, void *edx)
 void *__cdecl HookLoadReplay(const char *path)
 {
 	Lower("a replay is loaded");
-	return g_origLoadReplay(path);
+	return GameLoadReplayWithRules(path, g_origLoadReplay);
 }
 
 bool __cdecl HookMainMenuLoop(void *settings, int *args)

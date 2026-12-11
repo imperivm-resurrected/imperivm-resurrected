@@ -67,7 +67,7 @@ enum Action {
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
-	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry,
+	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry, kGRequestReady,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -81,6 +81,7 @@ typedef void *(__fastcall *GetChild_t)(void *dlg, void *edx, int id, const char 
 extern ThisOnly_t g_origLobbyUpdate;
 struct AutoJoinState {
 	bool active = false;
+	uint32_t handoffMembership = 0;
 	DWORD start = 0;
 	DWORD refresh = 0;
 	bool lan = false;
@@ -89,7 +90,7 @@ struct AutoJoinState {
 	int clicks = 0;
 	unsigned countAtClick = 0;
 	char *items = nullptr;
-	unsigned itemCount = 0;
+	unsigned itemCount = 0, selectedIndex = 0;
 };
 extern AutoJoinState g_autoJoin;
 struct JoinFlowState {
@@ -333,7 +334,7 @@ struct State {
 	std::string setupInput;
 	SetupApply setupApply;
 	std::vector<uint64_t> hostCandidates;
-	bool changingHost = false;
+	bool changingHost = false, reconnectingHost = false;
 	// The speed slider, while dragged and for a moment after it is let go (until the room has the new speed): its hit and its value.
 	bool speedDrag = false;
 	RECT speedRect = {};
@@ -518,6 +519,8 @@ struct State {
 	// Gone from the room to the main menu (RoomAway); and when the way back was asked, the room's screen already up over the menu.
 	bool roomAway = false;
 	DWORD roomReturnAt = 0;
+	bool canRequestReady = false;
+	int readyUltimatumLeftMs = -1;
 	std::string roomNameInput;
 	RankedScreen ranked;
 	// The offer to link the account over Ranked or Tournaments: open now, and already made in this session.
@@ -747,6 +750,11 @@ void SetTeamTo(int slot, int team);
 int CountdownLeftMs();
 void RenameRoom(const std::string &name);
 void StartRoomCountdown();
+bool IsReadyUltimatumRoom(const State &st);
+bool CanRequestRoomReady(const State &st);
+void RequestRoomReady(const State &st);
+int RoomReadyUltimatumLeftMs(const State &st);
+void TickRoomReadyUltimatum();
 extern ListGeom g_syncGeomOut;
 void PaintSyncConfirm(Painter &p, const State &st);
 void PaintSyncProgress(Painter &p, const State &st);
@@ -919,6 +927,11 @@ std::string EncodeHostSetup(const State &st);
 bool DecodeHostSetup(const std::string &text, RoomSetup &setup);
 bool CanTransferHost(const State &st);
 bool StepHostRoom(State &st, bool active);
+bool HostRoomReconnecting(const State &st);
+uint32_t HostRoomReconnectAddress(const State &st);
+bool HostReconnectMayStart(const State &st);
+bool RetryHostRoomConnection(State &st);
+void CancelHostRoomReconnect(State &st);
 void PaintHostChoices(Painter &p, const State &st);
 void ChooseHost(State &st, int row);
 void PaintSetupPrompt(Painter &p, const State &st);

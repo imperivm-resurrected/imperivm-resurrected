@@ -5,6 +5,8 @@
 void InstallZoomFog(bool knownExe);
 long long ZoomFogGameThreadTick();
 void ZoomFogNoteImage();
+void ZoomFogViewerChanged();
+void ZoomFogBeforeDraw(void *zoom);
 bool ZoomPixelToWorld(int px, int py, int *world);
 bool ZoomBitmapSize(int *width, int *height);
 // A terrain point, already projected to the isometric view, as a pixel of the big map's bitmap.

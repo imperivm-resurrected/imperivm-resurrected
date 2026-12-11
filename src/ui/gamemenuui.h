@@ -7,7 +7,8 @@
 
 #include <cstdint>
 
-void GameMenuUiGameTick();
+void GameMenuUiGameTick(bool rendererAvailable);
+void GameMenuUiSyncStatisticsControls();
 bool GameMenuUiNeedsDraw();
-void GameMenuUiDraw(uint32_t *buf, int w, int h);
+void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats);
 bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
