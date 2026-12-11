@@ -37,9 +37,6 @@ int64_t LeaguePauseLeftMs(const LeaguePauseBudget &b, int64_t nowMs);
 // Their pause is on and their time is over: it has to be lifted.
 bool LeaguePauseRunOut(const LeaguePauseBudget &b, int64_t nowMs);
 
-// How even a found match is, from this player's chance to win (their team's in a 2v2, `team`): "Even match" from 40 to 60 %, otherwise
-// who is the favourite. The English text, the key of its translation; null when the server did not say (a chance outside 0 to 1).
-const char *LeagueEvennessText(double expected, bool team = false);
 
 // What friends see on Steam and Discord: a ranked game first, then a search (a match found that waits for answers is still one).
 enum class LeaguePresence { None, Searching, Playing };

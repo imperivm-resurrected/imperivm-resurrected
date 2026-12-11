@@ -1404,10 +1404,6 @@ void PaintSearch(Painter &p, const State &st)
 		p.raw = false;
 	}
 	else p.Spinner(mid, ringY, 24, 6, GetTickCount());
-	PaintEvenness(p, v, false, mid - 140, cy + 200, 280);
-	p.Font(3);
-	// Once both accepted the panel shows no line under the ring: its number and the cards say it all.
-	if (!live && accepted) p.TextWrapped(mid - 140, cy + 230, 280, 44, TrFmt("Waiting for %s to accept", {otherName}), pal::caption);
 
 	// The map and the options of the season.
 	const int my2 = cy + cardH + 20, mw = dw - 64, mh = 128;
@@ -1440,9 +1436,8 @@ void PaintSearch(Painter &p, const State &st)
 	}
 	UseSharedFonts(p);
 	if (accepted) {
-		p.Spinner(mid - 150, by + 32, 11, 4, GetTickCount());
-		p.Font(1);
-		p.Text(mid - 128, by, 380, 64, TrFmt("Accepted. Waiting for %s...", {otherName}), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		// Accepted: the cards say who is still to; only the spinner where the buttons were.
+		p.Spinner(mid, by + 32, 11, 4, GetTickCount());
 	}
 	else {
 		SelectObject(p.dc, BrandFont(BrandFace::Display, 36, p.s));

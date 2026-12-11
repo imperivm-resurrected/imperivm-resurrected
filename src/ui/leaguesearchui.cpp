@@ -24,7 +24,7 @@ using namespace ui;
 namespace {
 
 constexpr int kActOpen = 1, kActCancel = 2, kActAccept = 3, kActDecline = 4, kActHide = 5, kActRoom = 6;
-constexpr int kPillW = 420, kPillH = 44, kPillEnd = 44, kPillFigureW = 86, kBoxW = 620, kBoxH = 330;
+constexpr int kPillMaxW = 520, kPillH = 44, kPillEnd = 44, kBoxW = 620, kBoxH = 330;
 
 struct State {
 	LeagueRankedPhase phase = LeagueRankedPhase::Idle;
@@ -78,37 +78,56 @@ bool RoomShown(const State &s)
 }
 
 // What goes on while the player moves around the menus, at the top centre: a ranked search, or the room they went out of. One pill for
-// both: what it is, its figure (the time searched, who is in the room), and its end (the cross that stops the search, the arrow back to
-// the room).
+// both, as Multiplayer's header draws them: a red edge, what it is, its figure (the time searched in large type, who is in the room), and
+// its end (the cross that stops the search, the arrow back to the room).
 struct Pill {
 	bool spinner = false;
 	std::string label, figure;
 	int action = 0, crossAction = 0;
 };
 
-void PaintPill(Painter &p, const Pill &pill, int mx, int my)
+// The pill's width as last painted: the canvas is made that wide before the pill can measure itself.
+int g_pillW = 300;
+
+int PaintPill(Painter &p, const Pill &pill, int mx, int my)
 {
-	const int textX = pill.spinner ? 46 : 20, textW = kPillW - textX - kPillEnd - kPillFigureW, endX = kPillW - kPillEnd;
-	const bool hot = p.Hover(0, 0, pill.crossAction ? endX : kPillW, kPillH, mx, my);
-	p.Fill(0, 0, kPillW, kPillH, hot ? pal::wellHover : pal::selected);
-	p.Frame(0, 0, kPillW, kPillH, pal::edge);
-	if (pill.spinner) p.Spinner(26, kPillH / 2, 9, 4, GetTickCount());
+	const int w = std::min(kPillMaxW, g_pillW), h = kPillH;
+	const int textX = pill.spinner ? 46 : 20, endW = pill.crossAction ? kPillEnd : 34;
 	p.Font(4);
-	p.TextCaps(textX, 0, textW, kPillH, pill.label, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
-	SelectObject(p.dc, BrandFont(BrandFace::Display, 26, p.s));
+	const int labelW = p.CapsWidth(pill.label, 2) + 14;
+	int figureW = 0;
+	if (pill.spinner) {
+		SelectObject(p.dc, BrandFont(BrandFace::Display, 26, p.s));
+		p.raw = true;
+		figureW = std::max(p.TextWidth("00:00"), p.TextWidth(pill.figure)) + 8;
+	}
+	else {
+		p.raw = true;
+		figureW = p.TextWidth(pill.figure) + 16;
+	}
+	p.raw = false;
+	const bool hot = p.Hover(0, 0, w - (pill.crossAction ? kPillEnd : 0), h, mx, my);
+	p.Fill(0, 0, w, h, hot ? pal::wellHover : pal::selected);
+	p.Fill(0, 0, 3, h, pal::red);
+	if (pill.spinner) p.Spinner(26, h / 2, 9, 4, GetTickCount());
+	p.Font(4);
+	p.TextCaps(textX, 0, labelW, h, pill.label, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
+	if (pill.spinner) SelectObject(p.dc, BrandFont(BrandFace::Display, 26, p.s));
 	p.raw = true;
-	p.Text(textX + textW, 0, kPillFigureW, kPillH, pill.figure, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+	p.Text(textX + labelW, 0, figureW, h, pill.figure, pill.spinner ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = false;
 	if (!pill.crossAction) {
-		PaintOrnament(p, kOrnamentChevron, endX + 16, kPillH / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
-		p.AddHit(0, 0, kPillW, kPillH, pill.action, 0);
-		return;
+		PaintOrnament(p, kOrnamentChevron, w - 28, h / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
+		p.AddHit(0, 0, w, h, pill.action, 0);
 	}
-	const bool crossHot = p.Hover(endX, 0, kPillEnd, kPillH, mx, my);
-	p.Line(endX + 16, 16, endX + 28, 28, crossHot ? pal::text : pal::textDim, 2);
-	p.Line(endX + 16, 28, endX + 28, 16, crossHot ? pal::text : pal::textDim, 2);
-	p.AddHit(endX, 0, kPillEnd, kPillH, pill.crossAction, 0);
-	p.AddHit(0, 0, endX, kPillH, pill.action, 0);
+	else {
+		const bool crossHot = p.Hover(w - kPillEnd, 0, kPillEnd, h, mx, my);
+		p.Line(w - 28, 15, w - 16, 27, crossHot ? pal::text : pal::textDim, 2);
+		p.Line(w - 28, 27, w - 16, 15, crossHot ? pal::text : pal::textDim, 2);
+		p.AddHit(w - kPillEnd, 0, kPillEnd, h, pill.crossAction, 0);
+		p.AddHit(0, 0, w - kPillEnd, h, pill.action, 0);
+	}
+	return textX + labelW + figureW + endW;
 }
 
 // The cross ends the search for both of a duo.
@@ -229,10 +248,10 @@ void LeagueSearchUiDraw(uint32_t *buf, int w, int h)
 		PaintBox(r.p, st);
 	}
 	else {
-		if (!r.Begin(kPillW, kPillH, 0, false, s)) return;
+		if (!r.Begin(std::min(kPillMaxW, g_pillW), kPillH, 0, false, s)) return;
 		r.oy = r.p.oy = static_cast<int>(18 * s);
 		r.Press(st.hits, st.mouseDown, {st.mouseX, st.mouseY});
-		PaintPill(r.p, Searching(st) ? SearchPill(st) : RoomPill(st), st.mouseX, st.mouseY);
+		g_pillW = PaintPill(r.p, Searching(st) ? SearchPill(st) : RoomPill(st), st.mouseX, st.mouseY);
 	}
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);

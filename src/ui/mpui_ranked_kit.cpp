@@ -211,17 +211,6 @@ std::array<MatchFact, 6> MatchFacts(const LeagueRoomSettings &s)
 	}};
 }
 
-void PaintEvenness(Painter &p, const LeagueRankedView &v, bool team, int x, int y, int w)
-{
-	const double expected = v.ticketLoaded && v.ticket.expected >= 0 ? v.ticket.expected : v.found.expected;
-	const char *even = LeagueEvennessText(expected, team);
-	if (!even) return;
-	const COLORREF ink = std::string(even) == "Even match" ? pal::ok : expected > 0.5 ? pal::text : pal::warn;
-	p.Font(1);
-	if (p.TextWidth(even) > w) p.Font(3);
-	p.Text(x, y, w, 24, even, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-}
-
 int64_t LocalTime(int64_t serverMs)
 {
 	return serverMs - LeagueServerClockOffsetMs();

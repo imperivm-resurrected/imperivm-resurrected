@@ -403,7 +403,6 @@ void PaintSearchTeam(Painter &p, const State &st)
 	const int colW = (dw - 64 - 264) / 2, cardH = 128, gap = 14, cy = dy + 132;
 	FitCaps(p, dx + 32, cy - 30, colW, 22, Tr("Your team"), pal::redText);
 	FitCaps(p, dx + dw - 32 - colW, cy - 30, colW, 22, Tr("The other team"), pal::caption, DT_RIGHT);
-	int acceptedCount = 0, players = 0;
 	auto column = [&](const LeagueMatchTeam *t, int x) {
 		for (int i = 0; i < 2; i++) {
 			const int y = cy + i * (cardH + gap);
@@ -418,8 +417,6 @@ void PaintSearchTeam(Painter &p, const State &st)
 			if (v.ticketLoaded) {
 				if (const LeaguePlayerCard *tc = LeagueTicketCard(v.ticket, c.steamId)) ok = ok || tc->accepted;
 			}
-			players++;
-			acceptedCount += ok ? 1 : 0;
 			if (live) {
 				const int in = RankedRoomStateOf(st, IdOf(c.steamId));
 				PaintTeamCard(p, st, x, y, colW, cardH, c, you, t == mine && !you, in > 0, in == 2 ? "Ready" : in == 1 ? "In the room" : "Not in the room yet");
@@ -465,13 +462,6 @@ void PaintSearchTeam(Painter &p, const State &st)
 		p.raw = false;
 	}
 	else p.Spinner(mid, ringY, 22, 6, GetTickCount());
-	PaintEvenness(p, v, true, mid - 128, ringY + 82, 256);
-	p.Font(3);
-	// Once all accepted no line under the ring: its number and the cards say it all.
-	if (!live) {
-		RawText(p, mid - 128, ringY + 108, 256, 22, TrFmt("%s of %s accepted", {std::to_string(acceptedCount), std::to_string(std::max(4, players))}),
-			acceptedCount >= 4 ? pal::ok : pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
 
 	// The map and the options of the season.
 	const int my2 = cy + 2 * cardH + gap + 20, mw = dw - 64, mh = 124;
@@ -502,9 +492,8 @@ void PaintSearchTeam(Painter &p, const State &st)
 	}
 	UseSharedFonts(p);
 	if (accepted) {
-		p.Spinner(mid - 170, by + 30, 11, 4, GetTickCount());
-		p.Font(1);
-		p.Text(mid - 148, by, 420, 60, "Accepted. Waiting for the other players...", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		// Accepted: the cards say who is still to; only the spinner where the buttons were.
+		p.Spinner(mid, by + 30, 11, 4, GetTickCount());
 	}
 	else {
 		p.fonts[5] = BrandFont(BrandFace::Display, 34, p.s);

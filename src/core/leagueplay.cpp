@@ -44,16 +44,6 @@ bool LeaguePauseRunOut(const LeaguePauseBudget &b, int64_t nowMs)
 	return b.active && LeaguePauseLeftMs(b, nowMs) == 0;
 }
 
-const char *LeagueEvennessText(double expected, bool team)
-{
-	if (!(expected >= 0 && expected <= 1)) return nullptr;
-	// The server's chance is a double: 0.4 and 0.6 themselves are even.
-	const double margin = 1e-9;
-	if (expected >= 0.4 - margin && expected <= 0.6 + margin) return "Even match";
-	if (team) return expected > 0.6 ? "Your team is the favourite" : "The other team is the favourite";
-	return expected > 0.6 ? "You are the favourite" : "Your opponent is the favourite";
-}
-
 LeaguePresence LeaguePresenceOf(bool searching, bool rankedGame)
 {
 	if (rankedGame) return LeaguePresence::Playing;

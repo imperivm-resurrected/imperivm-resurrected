@@ -74,8 +74,6 @@ struct MatchFact {
 	std::string value;
 };
 std::array<MatchFact, 6> MatchFacts(const LeagueRoomSettings &s);
-// How even the match found is, from the chance the league gives this player's side, centred in `w`; nothing while it does not say.
-void PaintEvenness(Painter &p, const LeagueRankedView &v, bool team, int x, int y, int w);
 
 // A time of the league's server (its clock) as this computer's clock shows it.
 int64_t LocalTime(int64_t serverMs);

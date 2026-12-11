@@ -99,23 +99,6 @@ void PauseTime()
 	CHECK_EQ(static_cast<int>(d.usedMs), 0);
 }
 
-void Evenness()
-{
-	CHECK_EQ(Text(LeagueEvennessText(0.5)), std::string("Even match"));
-	CHECK_EQ(Text(LeagueEvennessText(0.4)), std::string("Even match"));
-	CHECK_EQ(Text(LeagueEvennessText(0.6)), std::string("Even match"));
-	CHECK_EQ(Text(LeagueEvennessText(0.61)), std::string("You are the favourite"));
-	CHECK_EQ(Text(LeagueEvennessText(1.0)), std::string("You are the favourite"));
-	CHECK_EQ(Text(LeagueEvennessText(0.39)), std::string("Your opponent is the favourite"));
-	// In a 2v2 it is the team's chance.
-	CHECK_EQ(Text(LeagueEvennessText(0.5, true)), std::string("Even match"));
-	CHECK_EQ(Text(LeagueEvennessText(0.7, true)), std::string("Your team is the favourite"));
-	CHECK_EQ(Text(LeagueEvennessText(0.3, true)), std::string("The other team is the favourite"));
-	CHECK_EQ(Text(LeagueEvennessText(0.0)), std::string("Your opponent is the favourite"));
-	CHECK_EQ(Text(LeagueEvennessText(-1)), std::string("(none)"));
-	CHECK_EQ(Text(LeagueEvennessText(1.2)), std::string("(none)"));
-}
-
 void Presence()
 {
 	CHECK(LeaguePresenceOf(false, false) == LeaguePresence::None);
@@ -207,7 +190,6 @@ int main()
 	PauseLimits();
 	PauseCount();
 	PauseTime();
-	Evenness();
 	Presence();
 	QueueAnswers();
 	Ticket();
