@@ -17,6 +17,7 @@
 #include "game/civs.h"
 #include "game/cmdcheck.h"
 #include "game/gamelayout.h"
+#include "game/matchdiag.h"
 
 // CVXScriptClass: its id at +4 and its entity file at +0x74 ("Units/RVillager/RVillager.ent.xml"). GetEntity resolves it once
 // (+0x224) through LoadEntity, whose cache by file name keeps it for the session: the same call the game makes when a unit first
@@ -92,4 +93,5 @@ void UnitArtPreload()
 	for (const std::string &l : letters) list += l;
 	LogI("game", "unit graphics preloaded: %d classes of the civilizations '%s' in %.0f ms", loaded, list.c_str(),
 		(to.QuadPart - from.QuadPart) * 1000.0 / freq.QuadPart);
+	MatchDiagLog(loaded);
 }

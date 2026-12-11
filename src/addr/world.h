@@ -208,6 +208,8 @@ inline constexpr uintptr_t kMapViewRender = 0x00627950;
 inline constexpr uintptr_t kVisibleMgrRefreshAllBounds = 0x00627db0;
 inline constexpr uintptr_t kMapViewOnKey = 0x00627ef0;
 inline constexpr uintptr_t kDrawVisibleObjHealthBar = 0x0062ac80;
+// LoadRLE (__cdecl stream, error out): one cell of a sprite sheet, read from its RLE2 block; the CRLE it returns has the width at +4 and the height at +8.
+inline constexpr uintptr_t kLoadRle = 0x0065b330;
 inline constexpr uintptr_t kReleaseCachedFile = 0x0067d2a0;
 inline constexpr uintptr_t kFindThread = 0x00687820;
 inline constexpr uintptr_t kDestroyQuickIconBar = 0x006bcba0;
