@@ -49,7 +49,7 @@ const unsigned kHeroFlag = 0x1000000;
 // A hero plotted this long before the last plot of the map is still on it; the game rebuilds the picture several times a second.
 const DWORD kSeenMs = 1200;
 // A hero's triangle against the picture's height on screen, and at least this many of the units' dots (2x2 of the picture) high.
-const float kTriangleOfPicture = 0.012f, kTriangleOfDot = 3.0f;
+const float kTriangleOfPicture = 0.008f, kTriangleOfDot = 2.0f;
 // The turn arrow's scale against the picture's height on screen.
 const float kArrowOfPicture = 0.026f;
 // The game's arrow of a turn (Visuals/FormDir): 36 directions, the start of the arrow at (162, 125) of each.
@@ -567,7 +567,7 @@ void Marks(std::vector<ZoomHeroMark> &out, std::vector<HitMark> &own)
 	const int bw = At<int>(bitmap, 8), bh = At<int>(bitmap, 0xc);
 	if (bw < 16 || bh < 16 || rect[2] <= rect[0] || rect[3] <= rect[1]) return;
 	const float sx = static_cast<float>(rect[2] - rect[0]) / bw, sy = static_cast<float>(rect[3] - rect[1]) / bh;
-	const int size = std::max(10, static_cast<int>(std::lround(std::max((rect[3] - rect[1]) * kTriangleOfPicture, 2 * sy * kTriangleOfDot))));
+	const int size = std::max(7, static_cast<int>(std::lround(std::max((rect[3] - rect[1]) * kTriangleOfPicture, 2 * sy * kTriangleOfDot))));
 	char **table = reinterpret_cast<char **>(addr::kHandleTable);
 	char *base = dialog + (*reinterpret_cast<int **>(dialog))[3];
 	const ToPixel_t toPixel = reinterpret_cast<ToPixel_t>((*reinterpret_cast<void ***>(base))[0x64 / 4]);
