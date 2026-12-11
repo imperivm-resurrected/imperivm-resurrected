@@ -57,12 +57,7 @@ std::string RoomRandomMapType(const State &st)
 			if (o.id == 0x1000 && o.sel >= 0 && o.sel < static_cast<int>(o.keys.size()) && !o.keys[o.sel].empty()) return o.keys[o.sel];
 		}
 	}
-	const std::string text = RoomOptionText(st, 0x1000, "Map type");
-	if (text.empty()) return "";
-	for (const std::string &id : LeagueMapTypes()) {
-		if (LeagueMapTextMatches(text, id)) return id;
-	}
-	return "";
+	return LeagueMapTypeOfText(RoomOptionText(st, 0x1000, "Map type"));
 }
 }
 
@@ -361,7 +356,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 			const int percent = SpeedPercent(pace);
 			grid.Slider("Game speed", held ? st.speedTry : SpeedSlider(pace), percent, percent != SpeedPercent(g.normalSpeed), canEdit && !g.optionsLocked,
 				kGSpeedSlider,
-				"The speed the game starts at, for every player. During the game it is changed as always.");
+				"The speed the game starts at, for every player. During the game it is changed from the options, unless it is fixed.");
 		}
 		if (g.online) {
 			grid.Combo("Spectators", SpectatorChoice(st), false, host && canEdit, kDropSpectators, 0,
@@ -377,6 +372,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		ruleRow(kRuleFreeAttach, "Free unit attachment", true, "Troops of another civilization can be placed under a hero's command (as in Alternative mode).");
 		ruleRow(kRuleLockDiplomacy, "Lock diplomacy", true, "The ceasefire can't be changed during the game.");
 		ruleRow(kRuleCheats, "Allow cheats", true, "Players can open the cheats panel during the game.");
+		ruleRow(kRuleFixedSpeed, "Fixed game speed", true, "Nobody can change the game speed during the game: it is played at the room's.");
 		// Stored the other way round, so that rooms and saves of older builds allow them.
 		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers),
 			"Each player may see on the big map when the mushrooms, healing water and ruins they have seen have their item again.");

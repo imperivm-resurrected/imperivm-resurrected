@@ -22,15 +22,21 @@ std::atomic<bool> g_background{false}, g_cover{false};
 std::atomic<int> g_alerting{0};
 
 // Game sound types (CSoundManager +0xc of a channel): 2 and 8 ambient, 9 the spoken lines of the conversations.
-const unsigned short kTypeAmbient = 2, kTypeAmbient2 = 8, kTypeConversation = 9;
+const unsigned short kTypeAmbient = 2, kTypeAmbient2 = 8, kTypeConversation = 9, kTypeUi = 6;
+// Config.ini [SoundChannels] gives the UI sounds (clicks, the notifications, the marks on the map) one channel: one sounding, the next
+// finds none free and is not heard. kSoundTypeTable: 10 rows of 12 bytes (id at +0, the channels FindFreeChannel counts at +8).
+const unsigned short kUiChannels = 4;
+const int kSoundTypeRows = 10, kSoundTypeRowSize = 12, kSoundTypeChannels = 8;
 const int kOptConversations = 7, kOptEffectsVolume = 10;
 
 typedef void(__cdecl *ApplySoundOptions_t)(int *options);
 typedef void(__fastcall *EnableType_t)(void *manager, void *edx, unsigned short type, int on);
 typedef void(__fastcall *SetTypeVolume_t)(void *manager, void *edx, unsigned short type, unsigned short volume);
 typedef void(__fastcall *UpdateChannelVolumes_t)(void *manager);
+typedef char *(__fastcall *AllocChannels_t)(void *music, void *edx, unsigned type, unsigned short count);
 
 ApplySoundOptions_t g_origApplySound = nullptr;
+AllocChannels_t g_origAllocChannels = nullptr;
 int g_effectsVolume = 50;
 bool g_conversationsOn = true, g_optionsSeen = false;
 
@@ -94,6 +100,22 @@ void ApplyMute()
 
 }
 
+// CSoundManager's ctor reads each type's channels, writes them to its row and has DirectMusic make them.
+char *__fastcall HookAllocChannels(void *music, void *edx, unsigned type, unsigned short count)
+{
+	if (static_cast<unsigned short>(type) == kTypeUi && count < kUiChannels) {
+		char *row = reinterpret_cast<char *>(addr::kSoundTypeTable);
+		for (int i = 0; i < kSoundTypeRows; i++, row += kSoundTypeRowSize) {
+			if (*reinterpret_cast<unsigned short *>(row) != kTypeUi) continue;
+			*reinterpret_cast<unsigned short *>(row + kSoundTypeChannels) = kUiChannels;
+			LogI("audio", "UI sounds: %u channels instead of %u, so marks on the map made one after another are all heard", kUiChannels, count);
+			count = kUiChannels;
+			break;
+		}
+	}
+	return g_origAllocChannels(music, edx, type, count);
+}
+
 void SoundLevelsApply()
 {
 	ApplyLevels();
@@ -102,6 +124,9 @@ void SoundLevelsApply()
 void InstallSoundLevels(bool knownExe)
 {
 	if (!knownExe) return;
+	if (!HookInstall(addr::kAllocSoundChannels, &HookAllocChannels, &g_origAllocChannels)) {
+		LogE("audio", "could not hook AllocChannels: one UI sound at a time, as in the game");
+	}
 	if (HookInstall(addr::kApplySoundOptions, &HookApplySoundOptions, &g_origApplySound)) {
 		LogD("audio", "nature sounds and conversations have their own volume");
 	}

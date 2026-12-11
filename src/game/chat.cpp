@@ -229,9 +229,9 @@ void RunAsScript(const std::string &text)
 using layout::GameString;
 typedef void(__cdecl *PostNotification_t)(const GameString *type, GameString text, int mapX, int mapY);
 typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
-// "location message" is the game's (VXNOTIFICATIONS.XML); the other two are added to that file by the built-in patch
-// data/vxnotifications.xml, with the sprite and sound of "unit attacked" and "building attacked".
-const char *const kPingNotices[kPingTypes] = {"location message", "mod ping attack", "mod ping danger"};
+// "location message" is the game's (VXNOTIFICATIONS.XML); the others are added to that file by the built-in patch
+// data/vxnotifications.xml, with sprites and sounds the game already has.
+const char *const kPingNotices[kPingTypes] = {"location message", "mod ping attack", "mod ping danger", "mod ping regroup"};
 
 // Read only by the game, so a text past the 15 characters of the buffer can stay where it is.
 GameString GameText(const char *text)
@@ -395,7 +395,8 @@ int OtherHumans(const ChatMatch &m)
 }
 
 struct RawChat {
-	bool show = false, own = false, location = false;
+	// watching: a replay or a game watched as a spectator, where every line shows, whoever it went to.
+	bool show = false, own = false, location = false, watching = false;
 	int sender = -1, local = -1;
 	int at[2] = {-1, -1};
 	unsigned mask = 0;
@@ -420,6 +421,7 @@ bool ReadChat(const char *cmd, RawChat &c)
 		c.sender = Field<int>(sender, layout::kPlayerId);
 		const bool demo = reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0;
 		c.own = !demo && sender == local;
+		c.watching = demo;
 		if (!demo && (c.local < 0 || c.local > 15 || !(c.mask & (1u << c.local)))) return false;
 		c.at[0] = Field<int>(cmd, kCmdLocation);
 		c.at[1] = Field<int>(cmd, kCmdLocation + 4);
@@ -456,6 +458,14 @@ ChatEntry EntryOf(const RawChat &c)
 	e.name = c.name;
 	e.rgb = c.rgb;
 	if (e.scope == kChatPrivate && c.own && to >= 0 && to < kSlots) e.toName = c.names[to];
+	// Who watches sees every side's lines: an allies or private line names the players it went to.
+	if (c.watching && e.scope != kChatAll) {
+		for (int i = 0; i < kSlots; i++) {
+			if (i == c.sender || !(c.mask & (1u << i)) || !c.names[i][0]) continue;
+			if (!e.toName.empty()) e.toName += ", ";
+			e.toName += c.names[i];
+		}
+	}
 	e.text = c.text;
 	e.location = c.location;
 	e.x = c.at[0];
@@ -522,12 +532,12 @@ void __fastcall HookExecute(void *cmd)
 		return;
 	}
 	// The sender raised its own when sending; the game gives the sender none.
-	const bool typed = e.ping == kPingAttack || e.ping == kPingDanger;
+	const bool typed = e.ping > kPingHere && e.ping < kPingTypes;
 	if (typed && !raw.own) {
 		CallExecuteWithoutLocation(cmd);
 		const bool shown = NotifyPing(e.ping, raw.at[0], raw.at[1]);
 		if (shown) TrackMark(e.ping, raw.sender, raw.at[0], raw.at[1]);
-		LogI("game", "chat: %s ping from player %d at %d,%d, %s", e.ping == kPingAttack ? "attack" : "danger", raw.sender + 1, raw.at[0], raw.at[1],
+		LogI("game", "chat: %s ping from player %d at %d,%d, %s", e.ping == kPingAttack ? "attack" : e.ping == kPingDanger ? "danger" : "regroup", raw.sender + 1, raw.at[0], raw.at[1],
 			shown ? "notified here" : "NOT notified here");
 	}
 	else {
@@ -782,7 +792,7 @@ bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type,
 	const bool shown = NotifyPing(type, point[0], point[1]);
 	if (shown) TrackMark(type, raw.local, point[0], point[1]);
 	const int humans = OtherHumans(m);
-	static const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger"};
+	static const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger", "regroup"};
 	LogAt(ok && shown ? kLogInfo : kLogError, "game", "chat: %s ping (%s) at %d,%d from %s: %s to %s (%d other humans), %s here", kTypeNames[type], how, point[0], point[1], from,
 		ok ? "sent" : "NOT sent", target.kind == kTargetAllies ? "the allies" : target.kind == kTargetPlayer ? "one player" : "everyone", humans,
 		shown ? "notified" : "NOT notified");

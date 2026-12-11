@@ -663,6 +663,20 @@ void LeaveGameRoom()
 	}
 }
 
+void LeaveRoomForGame()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.game.active || !g_s.game.online) return;
+	g_s.gameWasOnline = true;
+	g_s.leftByUser = true;
+	g_s.roomAway = false;
+	if (g_s.room.id) {
+		SteamLeaveLobby();
+		g_s.room = OnlineRoom();
+	}
+	ModUiToast("You left your room because you entered a game.");
+}
+
 bool SlotChangeBlocked(int slot, int newType)
 {
 	slot &= 7;

@@ -53,6 +53,7 @@ const BuiltinText kPatches[] = {
 		"\t<add select=\"/notifications\">\n"
 		"\t\t<notification id=\"mod ping attack\" category=\"none\" anim=\"UI/Icons/Notifications/battle.rle\" text=\"Attack here\" title=\"Attack here\" sound=\"Sounds/Notifications/unit attacked.wav\" activetime=\"8000\" duration=\"8000\" suspendradius=\"1\" framechangetime=\"100\" icon=\"gameres/infobar/common/military.bmp\"/>\n"
 		"\t\t<notification id=\"mod ping danger\" category=\"none\" anim=\"UI/Icons/Notifications/flag_red.rle\" text=\"Danger\" title=\"Danger\" sound=\"Sounds/Notifications/building attacked.wav\" activetime=\"8000\" duration=\"8000\" suspendradius=\"1\" icon=\"gameres/infobar/common/military.bmp\"/>\n"
+		"\t\t<notification id=\"mod ping regroup\" category=\"none\" anim=\"UI/Icons/Notifications/horn.rle\" text=\"Regroup\" title=\"Regroup\" sound=\"Sounds/Notifications/military traininig.wav\" activetime=\"8000\" duration=\"8000\" suspendradius=\"1\" icon=\"gameres/infobar/common/military.bmp\"/>\n"
 		"\t</add>\n"
 		"</patch>\n",
 		nullptr},

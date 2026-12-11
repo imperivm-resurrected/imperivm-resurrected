@@ -37,6 +37,8 @@ inline constexpr uintptr_t kParseFile = 0x0067a880;
 inline constexpr uintptr_t kOpenMappedFileSource = 0x0067b390;
 inline constexpr uintptr_t kLanguagePersist = 0x0067b920;
 inline constexpr uintptr_t kHasLocalNotes = 0x0067ba00;
+// std::vector::_Tidy (__fastcall vector): frees a vector the game filled, with its allocator.
+inline constexpr uintptr_t kVectorTidy = 0x0067f810;
 inline constexpr uintptr_t kStreamLoadCtor = 0x00683ad0;
 inline constexpr uintptr_t kSaveStreamCtor = 0x006851d0;
 inline constexpr uintptr_t kUnlinkThread = 0x00687b50;

@@ -149,7 +149,8 @@ RECT DrawCard(Canvas &canvas, uint32_t *buf, int w, int h, const Card &c, float 
 	}
 	GdiFlush();
 	const int x = c.atX >= 0 ? c.atX : c.corner ? w - tw - static_cast<int>(16 * s) : (w - tw) / 2;
-	const int y = c.atX >= 0 ? c.atCenterY - th / 2 : c.corner ? static_cast<int>(16 * s) : h - th - static_cast<int>(70 * s);
+	// The corner is the bottom right one: the top right is where every screen has its Back, and the top centre the pill of a search or a room.
+	const int y = c.atX >= 0 ? c.atCenterY - th / 2 : c.corner ? h - th - static_cast<int>(16 * s) : h - th - static_cast<int>(70 * s);
 	Blend(buf, w, h, canvas, x, y, alpha);
 	return {x, y, x + tw, y + th};
 }

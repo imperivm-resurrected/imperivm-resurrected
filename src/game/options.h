@@ -6,8 +6,9 @@
 #include <vector>
 
 void InstallOptionsHooks(bool knownExe);
-// What tells that the game being played is a league or cup one (the league's client, given by the app): its speed is the room's for the
-// whole game, which the options cannot change.
+// What tells that the game being played keeps its speed (a league or cup one, or one being watched; given by the app): its speed is the room's for the
+// whole game, which the options cannot change. So is a room game with the rule kRuleFixedSpeed; in any other
+// the options change it, for every player.
 void OptionsSetSpeedFixedQuery(bool (*fixed)());
 bool OptionsSpeedFixed();
 

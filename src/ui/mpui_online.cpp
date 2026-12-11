@@ -244,6 +244,10 @@ void TryJoinNow(const OnlineLobby &lobby, const std::string &password, bool watc
 void TryJoin(const OnlineLobby &g, const std::string &password, bool watch)
 {
 	if (g_s.joinCheck.id) return;
+	if (RoomAway(g_s)) {
+		ModUiToast("Leave your room first.");
+		return;
+	}
 	g_s.joinCheck.id = g.id;
 	g_s.joinCheck.password = password;
 	g_s.joinCheck.watch = watch;

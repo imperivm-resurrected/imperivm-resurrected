@@ -835,6 +835,14 @@ bool ModUiIsOpen()
 	return g_s.open;
 }
 
+void ModUiCloseScreen()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.open || g_s.confirm) return;
+	g_s.open = false;
+	g_s.catOpen = false;
+}
+
 namespace modui_impl {
 namespace {
 std::mutex g_toastLock;

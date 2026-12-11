@@ -28,6 +28,7 @@ enum ModKey {
 	kModKeyPing,
 	kModKeyPingAttack,
 	kModKeyPingDanger,
+	kModKeyPingRegroup,
 	kModKeyAllyColors,
 	kModKeyPerfCapture,
 };

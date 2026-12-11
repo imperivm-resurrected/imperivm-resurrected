@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "mods/mods.h"
 #include "mods/updater.h"
+#include "mods/modoptions.h"
 #include "hooks/tweaks.h"
 #include "i18n/tr.h"
 
@@ -449,6 +450,9 @@ bool OptionsControlEnabled(int id)
 {
 	void *dlg = g_openDialog;
 	if (!dlg) return false;
+	// The game turns its speed slider off in a game whose room chose a speed (CVXUIOptions constructor, 006e8a70); the mod's hook of
+	// ApplyGameOptions sends it all the same, so it goes with the game's rule.
+	if (id == kIdGameSpeed && *reinterpret_cast<void **>(addr::kGame)) return !OptionsSpeedFixed();
 	void *control = reinterpret_cast<GetChild_t>((*reinterpret_cast<void ***>(dlg))[0x7c / 4])(dlg, nullptr, id, *reinterpret_cast<const char **>(addr::kClassNameCWindow));
 	if (!control) return true;
 	return !reinterpret_cast<bool(__fastcall *)(void *, void *, unsigned)>(addr::kWindowHasFlags)(control, nullptr, 0x200);
@@ -518,8 +522,9 @@ ApplyGameOptions_t g_origApplyGameOptions = nullptr;
 const size_t kSettingsRoomSpeed = 0xd98;
 
 // ApplyGameOptions (006e7ff0) sends the options' speed to the game being played only while the room's speed is -1: a room that chose
-// one would hold it for the whole game. A normal room's is only the one the game starts at, and the options change it as with -1; a
-// league or cup game keeps its own, also when its room left it at -1. The room's speed is put back once applied.
+// one would hold it for the whole game. A room's speed is only the one the game starts at, and the options change it as with -1,
+// unless the game's speed is fixed (OptionsSpeedFixed), also when its room left it at -1. The room's speed is put back once applied.
+// The command goes to every player of the game, as the original game's own with -1.
 int __cdecl HookApplyGameOptions(int *block)
 {
 	char *settings = *reinterpret_cast<char **>(addr::kGameSettings);
@@ -529,8 +534,7 @@ int __cdecl HookApplyGameOptions(int *block)
 	if (OptionsSpeedFixed()) {
 		if (roomSpeed == -1) roomSpeed = 0;
 	}
-	// An adventure's own speed stays as the game holds it.
-	else if (GameRoomGameRunning()) roomSpeed = -1;
+	else roomSpeed = -1;
 	const int r = g_origApplyGameOptions(block);
 	roomSpeed = kept;
 	return r;
@@ -544,7 +548,8 @@ void OptionsSetSpeedFixedQuery(bool (*fixed)())
 
 bool OptionsSpeedFixed()
 {
-	return *reinterpret_cast<void **>(addr::kGame) && g_speedFixed && g_speedFixed();
+	if (!*reinterpret_cast<void **>(addr::kGame)) return false;
+	return (g_speedFixed && g_speedFixed()) || (GameRoomGameRunning() && (ModRulesActive() & kRuleFixedSpeed));
 }
 
 void InstallOptionsHooks(bool knownExe)

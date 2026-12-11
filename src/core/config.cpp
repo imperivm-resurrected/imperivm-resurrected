@@ -237,6 +237,8 @@ void LoadConfig()
 	g_config.respawnTimers = ini.Flag("Game", "RespawnTimers", true);
 	g_config.zoomExtras = ini.Flag("Map", "ZoomExtras", true);
 	g_config.zoomFog = ini.Flag("Map", "FogVisible", true);
+	g_config.zoomSharp = ini.Flag("Map", "SharpMap", true);
+	g_config.zoomHeroSprites = ini.Flag("Map", "HeroSprites", true);
 	g_config.zoomRefreshMs = ini.Clamped("Map", "RefreshMs", 16, 0, 1000);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);

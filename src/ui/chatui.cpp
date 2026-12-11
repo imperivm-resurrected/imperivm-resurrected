@@ -100,7 +100,7 @@ int g_frameW = 1280, g_frameH = 768;
 // The menu shows once the button has been held this long, or as soon as the mouse leaves the dead zone; a quick click sends the
 // default type without it ever appearing.
 const DWORD kMenuDelayMs = 180;
-const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger"};
+const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger", "regroup"};
 
 bool OtherScreenOpen()
 {
@@ -198,11 +198,11 @@ void ShowHelp()
 	HelpEntry(kLocalRow, Tr("close"), "", {{VK_ESCAPE, 0}});
 	HelpEntry(kLocalSection, Tr("Marks"));
 	const unsigned clickVk = ControlsPingClickVk();
-	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
+	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
 	const struct {
 		int id;
 		const char *what;
-	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}};
+	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}, {kModKeyPingRegroup, "regroup"}};
 	for (const auto &k : keys) {
 		const ControlKey key = ControlsModKey(k.id);
 		if (key.vk) HelpEntry(kLocalRow, Tr(k.what), "", {key});
@@ -575,7 +575,7 @@ void Ping(int x, int y, bool haveMouse, const char *how, int type)
 
 bool TryPingKey(WPARAM wp, LPARAM lp)
 {
-	const int keys[kPingTypes] = {kModKeyPing, kModKeyPingAttack, kModKeyPingDanger};
+	const int keys[kPingTypes] = {kModKeyPing, kModKeyPingAttack, kModKeyPingDanger, kModKeyPingRegroup};
 	int type = -1;
 	for (int t = 0; t < kPingTypes && type < 0; t++) {
 		if (ControlsModKeyPressed(keys[t], static_cast<unsigned>(wp))) type = t;

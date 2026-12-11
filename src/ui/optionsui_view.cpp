@@ -405,32 +405,29 @@ std::vector<Page> BuildPages(const Values &v)
 	{
 		Page page;
 		page.title = "Display";
-		page.blurb = "How the game looks on your monitor.";
 		Row mode;
 		mode.label = "Mode";
-		mode.hint = "Alt+Enter switches";
 		mode.kind = kRowSegment;
 		mode.id = kWindowed;
 		mode.items = {"Full screen", "Window"};
 		mode.selected = Check(v, kWindowed) ? 1 : 0;
-		const bool windowed = Check(v, kWindowed);
-		page.left.push_back({"Size and mode", {Combo(v, "Monitor", kMonitor), mode, Combo(v, "Resolution", kResolution, windowed ? "Also the window size" : ""),
-			Toggle(v, "Trap the mouse", kTrapMouse, "The cursor stays inside the game window")}});
-		const bool vsync = Check(v, kVSync);
-		page.right.push_back({"Image", {Slider(v, "Brightness", kBrightness, 80, 130), Toggle(v, "Vertical sync", kVSync, "Avoids tearing in the image"),
-			Combo(v, "FPS limit", kFpsLimit, vsync ? "Off with vertical sync" : "", false, !vsync)}});
-		std::vector<Row> panel = {Toggle(v, "Compact panel", kPanelCompact, "Hover it for the gear and more settings"), Combo(v, "Panel corner", kPanelCorner),
-			Slider(v, "Panel size", kPanelScale, 75, 200), Slider(v, "Panel opacity", kPanelOpacity, 30, 100),
-			Combo(v, "Graph time", kPerfWindow, "What the graphs and the lows cover")};
-		for (Row &r : panel) r.enabled = Check(v, kShowPerf) || Check(v, kShowNet);
-		panel.insert(panel.begin(), {Toggle(v, "Show FPS and memory", kShowPerf), Toggle(v, "Network statistics", kShowNet)});
+		page.left.push_back({"Size and mode", {Combo(v, "Monitor", kMonitor), mode, Combo(v, "Resolution", kResolution),
+			Toggle(v, "Trap the mouse", kTrapMouse)}});
+		// The rows that only matter while another is on show only then.
+		std::vector<Row> image = {Slider(v, "Brightness", kBrightness, 80, 130), Toggle(v, "Vertical sync", kVSync)};
+		if (!Check(v, kVSync)) image.push_back(Combo(v, "FPS limit", kFpsLimit));
+		page.right.push_back({"Image", image});
+		std::vector<Row> panel = {Toggle(v, "Show FPS and memory", kShowPerf), Toggle(v, "Network statistics", kShowNet)};
+		if (Check(v, kShowPerf) || Check(v, kShowNet)) {
+			panel.insert(panel.end(), {Toggle(v, "Compact panel", kPanelCompact), Combo(v, "Panel corner", kPanelCorner), Slider(v, "Panel size", kPanelScale, 75, 200),
+				Slider(v, "Panel opacity", kPanelOpacity, 30, 100), Combo(v, "Graph time", kPerfWindow)});
+		}
 		page.right.push_back({"Performance panel", panel});
 		pages.push_back(page);
 	}
 	{
 		Page page;
 		page.title = "Sound";
-			page.leftW = 500;
 		// Below 1 nature sounds follow the effects volume.
 		Row nature = ToggleSlider(v, "Nature sounds", kNatureOn, kNatureVolume, 1, 100);
 		if (nature.value < 1) nature.value = std::max(1, Scroll(v, kEffectsVolume));
@@ -440,52 +437,49 @@ std::vector<Page> BuildPages(const Values &v)
 			ToggleSlider(v, "Alerts", kAlerts, kAlertVolume, 1, 100)}});
 		page.right.push_back({"Output", {Combo(v, "Device", kOutputDevice)}});
 		// The online alerts (chat, invitations, the horn of a match found) sound and are set with the other volumes; the horn goes with them.
-		Row horn = Toggle(v, "Sound when a match is found", kMatchFoundSound);
-		horn.enabled = Check(v, kAlerts);
-		page.right.push_back({"Behaviour", {Toggle(v, "Mute in the background", kMuteBackground), horn}});
+		std::vector<Row> behaviour = {Toggle(v, "Mute in the background", kMuteBackground)};
+		if (Check(v, kAlerts)) behaviour.push_back(Toggle(v, "Sound when a match is found", kMatchFoundSound));
+		page.right.push_back({"Behaviour", behaviour});
 		pages.push_back(page);
 	}
 	{
 		Page page;
 		page.title = "Game";
-		page.blurb = "How you play and how your games are saved.";
 		Row speed = Slider(v, "Game speed", kGameSpeed, 1, 100);
 		speed.shown = GameSpeedPercent(speed.value);
 		page.left.push_back({"Pace", {speed, Slider(v, "Scroll speed", kScrollSpeed, 1, 100), Toggle(v, "Smooth camera", kSmoothCamera),
-			Toggle(v, "Pause in the background", kPauseInBackground, "Single player, when you switch to another window")}});
-		Row bars = Combo(v, "Health bars", kHealthBars, "Their key shows and hides them; Ctrl and the key change whose");
+			Toggle(v, "Pause in the background", kPauseInBackground)}});
+		Row bars = Combo(v, "Health bars", kHealthBars);
 		bars.items = {"No bars", "All units", "My units", "Enemy units"};
-		Row heroes = Toggle(v, "Heroes only", kHealthBarHeroes, "Also when their key shows them");
-		Row chat = ActionRow("Chat position", kResetChatPlace, "Reset", "Back above the command bar");
+		Row heroes = Toggle(v, "Heroes only", kHealthBarHeroes);
+		Row chat = ActionRow("Chat position", kResetChatPlace, "Reset");
 		chat.enabled = !(v.disabled.count(kResetChatPlace) && v.disabled.at(kResetChatPlace));
-		Row palette = Combo(v, "Palette", kAllyPalette);
-		palette.items = {"Classic", "Colour blindness", "Custom"};
-		palette.enabled = Check(v, kAllyColors);
-		Row colors = Colors(v, "Colors", {{kAllySelf, "You"}, {kAllyAllies, "Allies"}, {kAllyEnemies, "Enemies"}});
-		colors.enabled = Check(v, kAllyColors);
-		page.left.push_back({"Interface", {Combo(v, "Language", kLanguage, "", true), bars, heroes,
-			Toggle(v, "Ally and enemy colors", kAllyColors, "Each side in its own colour, only on your screen"), palette,
-			colors, chat}});
-		const bool autosave = Check(v, kAutosave);
-		page.right.push_back({"Autosave", {Toggle(v, "Autosave", kAutosave), Combo(v, "Every", kAutosaveEvery, "", false, autosave), Combo(v, "Copies", kAutosaveCopies, "", false, autosave),
-			Toggle(v, "Save when leaving the game", kSaveOnExit)}});
-		page.right.push_back({"Multiplayer", {Toggle(v, "Show badges in the chat", kChatBadges, "The rank or emblem after each name"),
-			Toggle(v, "Bring the game to the front", kAlertFront, "When a match is found or a room starts its countdown")}});
-		page.right.push_back({"Big map", {Toggle(v, "Respawn timers", kRespawnTimers, "When the mushrooms, water and ruins you saw have their item again")}});
+		std::vector<Row> ui = {Combo(v, "Language", kLanguage, "", true), bars, heroes, Toggle(v, "Ally and enemy colors", kAllyColors)};
+		if (Check(v, kAllyColors)) {
+			Row palette = Combo(v, "Palette", kAllyPalette);
+			palette.items = {"Classic", "Colour blindness", "Custom"};
+			ui.insert(ui.end(), {palette, Colors(v, "Colors", {{kAllySelf, "You"}, {kAllyAllies, "Allies"}, {kAllyEnemies, "Enemies"}})});
+		}
+		ui.push_back(chat);
+		page.left.push_back({"Interface", ui});
+		std::vector<Row> autosave = {Toggle(v, "Autosave", kAutosave)};
+		if (Check(v, kAutosave)) autosave.insert(autosave.end(), {Combo(v, "Every", kAutosaveEvery), Combo(v, "Copies", kAutosaveCopies)});
+		autosave.push_back(Toggle(v, "Save when leaving the game", kSaveOnExit));
+		page.right.push_back({"Autosave", autosave});
+		page.right.push_back({"Multiplayer", {Toggle(v, "Show badges in the chat", kChatBadges), Toggle(v, "Bring the game to the front", kAlertFront)}});
+		page.right.push_back({"Big map", {Toggle(v, "Respawn timers", kRespawnTimers)}});
 		pages.push_back(page);
 	}
 	{
 		Page page;
 		page.title = "System";
-		page.blurb = "Updates of the mod, and what to do when something fails.";
-		page.left.push_back({"About", {Info("Mod version", kModVersion, ModVersionText(), IsBetaVersion(ModVersionText()) ? "Beta" : "")}});
 		Row check = ActionRow("New version", kCheckUpdates, "Check now");
 		const auto status = v.texts.find(kCheckUpdates);
 		if (status != v.texts.end()) check.hint = status->second;
 		check.enabled = !Disabled(v, kCheckUpdates);
-		page.left.push_back({"Updates", {Combo(v, "Updates", kUpdates), check}});
-		page.right.push_back({"If something fails", {Combo(v, "Log detail", kLogLevel, "Detailed helps to find a problem"), ActionRow("Logs folder", kOpenLogs, "Open folder"),
-			ActionRow("Problem report", kCreateReport, "Create", "A zip with your private data hidden")}});
+		page.left.push_back({"Updates", {Info("Mod version", kModVersion, ModVersionText(), IsBetaVersion(ModVersionText()) ? "Beta" : ""), Combo(v, "Updates", kUpdates), check}});
+		page.right.push_back({"If something fails", {Combo(v, "Log detail", kLogLevel), ActionRow("Logs folder", kOpenLogs, "Open folder"),
+			ActionRow("Problem report", kCreateReport, "Create")}});
 		pages.push_back(page);
 	}
 	return pages;
@@ -539,7 +533,6 @@ void PaintFullScreen(Painter &p, const View &v, const std::vector<Page> &pages, 
 	const int right = PaintHeaderActions(p, l, {{"Back", kActCancel, true, true}}, mx, my);
 	PaintScreenTitle(p, l, "Options", PageTabs(pages, current), right, mx, my);
 	const Page &page = pages[current];
-	PaintScreenInfo(p, l, page.blurb);
 
 	// A row as wide as the screen would put each control far from its label.
 	const int x = l.margin, contentW = std::min(1440, l.w - 2 * l.margin), gap = 32;
@@ -577,7 +570,7 @@ void PaintOptionsScreen(Painter &p, const View &v)
 	const Metrics &m = kWindowMetrics;
 	PaintWindowCard(p, kScreenW, kScreenH);
 	const Page &page = pages[current];
-	PaintWindowHeading(p, kScreenW, "Options", page.blurb, PageTabs(pages, current), 0, v.mouseX, v.mouseY);
+	PaintWindowHeading(p, kScreenW, "Options", "", PageTabs(pages, current), 0, v.mouseX, v.mouseY);
 
 	RECT dropAnchor = {};
 	std::vector<std::string> dropItems;

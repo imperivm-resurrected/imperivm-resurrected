@@ -237,6 +237,8 @@ void InstallModsHooks(bool knownExe);
 
 bool ModsAllowedFile(const std::string &relPath);
 std::string ModsFolderPath();
+// The rle.mmp the game reads its sprites' pixels from: the one extended by a content pack, or the game's own.
+std::string ModsRleMmpPath();
 
 std::vector<std::string> ModsLoadOrder(const std::vector<std::string> &folders);
 struct ModOrderEntry {

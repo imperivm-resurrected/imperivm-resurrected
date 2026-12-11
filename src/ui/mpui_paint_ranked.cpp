@@ -689,7 +689,7 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 	const bool modsOk = modsFit.fit == LeagueModsFit::Ok;
 	const LeagueModsPrepView prep = LeagueModsPrepState("ranked");
 	const bool canSearch = v.linked && v.seasonLoaded && v.season.active && ban.until <= now && v.phase == LeagueRankedPhase::Idle && queueOpen &&
-		(role == LeagueDuoRole::Solo || role == LeagueDuoRole::Leader) && modsOk;
+		(role == LeagueDuoRole::Solo || role == LeagueDuoRole::Leader) && modsOk && !RoomAway(st);
 	// In 2v2 the duo has its own card on the right, searching or not: it never moves from one side to the other.
 	const int buttonY = y + cardH - 108, freeY = peakY + 30;
 	const bool duoHere = false;

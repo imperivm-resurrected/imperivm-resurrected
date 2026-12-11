@@ -4,7 +4,10 @@
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/log.h"
+#include "ui/controlsui.h"
 #include "ui/modui.h"
+#include "ui/optionsui.h"
+#include "ui/savesui.h"
 #include "mods/savelib.h"
 #include "addr/state.h"
 #include "addr/ui.h"
@@ -46,6 +49,31 @@ bool MpUiIsOpen()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_s.open;
+}
+
+bool MpUiRoomAway(int &players, int &maxPlayers)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!RoomAway(g_s)) return false;
+	players = static_cast<int>(g_s.room.members.size());
+	maxPlayers = g_s.room.info.maxPlayers;
+	return true;
+}
+
+std::atomic<bool> mpui_impl::g_closeScreens{false};
+
+void mpui_impl::CloseScreensOverMenus()
+{
+	ModUiCloseScreen();
+	ControlsUiClose();
+	OptionsUiBack();
+	SavesUiClose();
+}
+
+void MpUiBackToRoom()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	DoAction(kBackToRoom, 0);
 }
 
 void __fastcall HookLobbyUpdate(void *self)

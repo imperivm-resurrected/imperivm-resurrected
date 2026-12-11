@@ -23,8 +23,8 @@ using namespace ui;
 
 namespace {
 
-constexpr int kActOpen = 1, kActCancel = 2, kActAccept = 3, kActDecline = 4, kActHide = 5;
-constexpr int kPillW = 420, kPillH = 44, kBoxW = 620, kBoxH = 330;
+constexpr int kActOpen = 1, kActCancel = 2, kActAccept = 3, kActDecline = 4, kActHide = 5, kActRoom = 6;
+constexpr int kPillW = 420, kPillH = 44, kPillEnd = 44, kPillFigureW = 86, kBoxW = 620, kBoxH = 330;
 
 struct State {
 	LeagueRankedPhase phase = LeagueRankedPhase::Idle;
@@ -37,6 +37,9 @@ struct State {
 	int mouseX = -1, mouseY = -1;
 	bool mouseDown = false, swallowUp = false;
 	DWORD readAt = 0;
+	// Out of the player's room: how many are in it and how many fit.
+	bool roomAway = false;
+	int roomPlayers = 0, roomMax = 0;
 };
 
 std::mutex g_lock;
@@ -63,31 +66,70 @@ bool Shown(const State &s)
 	return Searching(s) || (Matched(s) && s.matchId != s.hiddenMatch);
 }
 
-// The pill at the top centre: spinner, what is searched, the time, and the cross that ends it (for both of a duo).
-void PaintPill(Painter &p, const State &st, int x, int y)
+bool BoxShown(const State &s)
 {
-	const int mx = st.mouseX, my = st.mouseY;
-	p.Fill(x, y, kPillW, kPillH, pal::selected);
-	p.Frame(x, y, kPillW, kPillH, pal::edge);
-	p.Spinner(x + 26, y + kPillH / 2, 9, 4, GetTickCount());
-	const bool cross = true;
-	const int textW = kPillW - 46 - (cross ? 44 : 12) - 86;
+	return Matched(s) && s.matchId != s.hiddenMatch;
+}
+
+// A search goes first: a room and a search cannot both be on.
+bool RoomShown(const State &s)
+{
+	return s.roomAway && !Shown(s);
+}
+
+// What goes on while the player moves around the menus, at the top centre: a ranked search, or the room they went out of. One pill for
+// both: what it is, its figure (the time searched, who is in the room), and its end (the cross that stops the search, the arrow back to
+// the room).
+struct Pill {
+	bool spinner = false;
+	std::string label, figure;
+	int action = 0, crossAction = 0;
+};
+
+void PaintPill(Painter &p, const Pill &pill, int mx, int my)
+{
+	const int textX = pill.spinner ? 46 : 20, textW = kPillW - textX - kPillEnd - kPillFigureW, endX = kPillW - kPillEnd;
+	const bool hot = p.Hover(0, 0, pill.crossAction ? endX : kPillW, kPillH, mx, my);
+	p.Fill(0, 0, kPillW, kPillH, hot ? pal::wellHover : pal::selected);
+	p.Frame(0, 0, kPillW, kPillH, pal::edge);
+	if (pill.spinner) p.Spinner(26, kPillH / 2, 9, 4, GetTickCount());
 	p.Font(4);
-	p.TextCaps(x + 46, y, textW, kPillH, st.partnerSearch ? "Your partner is searching" : LeagueQueueIsTeam(st.queue) ? "Searching 2 vs 2" : "Searching 1 vs 1",
-		pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
+	p.TextCaps(textX, 0, textW, kPillH, pill.label, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
 	SelectObject(p.dc, BrandFont(BrandFace::Display, 26, p.s));
 	p.raw = true;
-	p.Text(x + 46 + textW, y, 86, kPillH, LeagueClockText(LeagueServerNowMs() - st.since), pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+	p.Text(textX + textW, 0, kPillFigureW, kPillH, pill.figure, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = false;
-	if (cross) {
-		const int cx = x + kPillW - 44;
-		const bool hot = p.Hover(cx, y, 44, kPillH, mx, my);
-		p.Line(cx + 16, y + 16, cx + 28, y + 28, hot ? pal::text : pal::textDim, 2);
-		p.Line(cx + 16, y + 28, cx + 28, y + 16, hot ? pal::text : pal::textDim, 2);
-		p.AddHit(cx, y, 44, kPillH, kActCancel, 0);
-		p.AddHit(x, y, kPillW - 44, kPillH, kActOpen, 0);
+	if (!pill.crossAction) {
+		PaintOrnament(p, kOrnamentChevron, endX + 16, kPillH / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
+		p.AddHit(0, 0, kPillW, kPillH, pill.action, 0);
+		return;
 	}
-	else p.AddHit(x, y, kPillW, kPillH, kActOpen, 0);
+	const bool crossHot = p.Hover(endX, 0, kPillEnd, kPillH, mx, my);
+	p.Line(endX + 16, 16, endX + 28, 28, crossHot ? pal::text : pal::textDim, 2);
+	p.Line(endX + 16, 28, endX + 28, 16, crossHot ? pal::text : pal::textDim, 2);
+	p.AddHit(endX, 0, kPillEnd, kPillH, pill.crossAction, 0);
+	p.AddHit(0, 0, endX, kPillH, pill.action, 0);
+}
+
+// The cross ends the search for both of a duo.
+Pill SearchPill(const State &st)
+{
+	Pill pill;
+	pill.spinner = true;
+	pill.label = st.partnerSearch ? "Your partner is searching" : LeagueQueueIsTeam(st.queue) ? "Searching 2 vs 2" : "Searching 1 vs 1";
+	pill.figure = LeagueClockText(LeagueServerNowMs() - st.since);
+	pill.action = kActOpen;
+	pill.crossAction = kActCancel;
+	return pill;
+}
+
+Pill RoomPill(const State &st)
+{
+	Pill pill;
+	pill.label = "Your room";
+	pill.figure = std::to_string(st.roomPlayers) + "/" + std::to_string(st.roomMax);
+	pill.action = kActRoom;
+	return pill;
 }
 
 // The match found, over whatever screen is up: its countdown, Accept and Decline; then the wait for the others; then where to go.
@@ -137,7 +179,16 @@ void LeagueSearchUiGameTick()
 		g_s.readAt = now;
 	}
 	const LeagueRankedView v = LeagueRankedState();
+	int roomPlayers = 0, roomMax = 0;
+	const bool roomAway = MpUiRoomAway(roomPlayers, roomMax);
 	std::lock_guard<std::mutex> lock(g_lock);
+	if (roomAway != g_s.roomAway) {
+		g_s.hits.clear();
+		g_s.mouseDown = false;
+	}
+	g_s.roomAway = roomAway;
+	g_s.roomPlayers = roomPlayers;
+	g_s.roomMax = roomMax;
 	const LeagueRankedPhase was = g_s.phase;
 	g_s.phase = v.phase;
 	g_s.queue = v.searchQueue;
@@ -157,7 +208,7 @@ bool LeagueSearchUiNeedsDraw()
 {
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (!Shown(g_s)) return false;
+		if (!Shown(g_s) && !RoomShown(g_s)) return false;
 	}
 	// Content opened from the multiplayer screens covers their own pill: this one shows over it.
 	return !InGame() && (!MpUiIsOpen() || ModUiIsOpen()) && !LoadCurtainUp();
@@ -172,7 +223,7 @@ void LeagueSearchUiDraw(uint32_t *buf, int w, int h)
 	}
 	const float s = ScreenViewFor(w, h).s;
 	PanelRender r(g_canvas, buf, w, h);
-	if (Matched(st)) {
+	if (BoxShown(st)) {
 		if (!r.Begin(kBoxW, kBoxH, 24, true, s)) return;
 		r.Press(st.hits, st.mouseDown, {st.mouseX, st.mouseY});
 		PaintBox(r.p, st);
@@ -181,7 +232,7 @@ void LeagueSearchUiDraw(uint32_t *buf, int w, int h)
 		if (!r.Begin(kPillW, kPillH, 0, false, s)) return;
 		r.oy = r.p.oy = static_cast<int>(18 * s);
 		r.Press(st.hits, st.mouseDown, {st.mouseX, st.mouseY});
-		PaintPill(r.p, st, 0, 0);
+		PaintPill(r.p, Searching(st) ? SearchPill(st) : RoomPill(st), st.mouseX, st.mouseY);
 	}
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -204,7 +255,7 @@ bool LeagueSearchUiHandleMessage(UINT msg, WPARAM, LPARAM lp)
 	bool modal = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		modal = Matched(g_s);
+		modal = BoxShown(g_s);
 		if (msg == WM_MOUSEMOVE) {
 			g_s.mouseX = at.x;
 			g_s.mouseY = at.y;
@@ -226,6 +277,7 @@ bool LeagueSearchUiHandleMessage(UINT msg, WPARAM, LPARAM lp)
 	else if (action == kActAccept) LeagueMatchAnswer(true);
 	else if (action == kActDecline) LeagueMatchAnswer(false);
 	else if (action == kActOpen) MpUiOpenRanked();
+	else if (action == kActRoom) MpUiBackToRoom();
 	// The window of a match found keeps the mouse and keys of the screen under it; the pill only its own clicks.
 	if (modal) return msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEMOVE ? true : msg == WM_KEYDOWN || msg == WM_CHAR;
 	return action != 0;

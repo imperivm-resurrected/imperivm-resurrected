@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "i18n/tr.h"
@@ -69,8 +72,12 @@ Extent ExtentOf(Ornament ornament)
 }
 
 int PingOf(const Line &l) { return l.ping >= 0 ? l.ping : l.location && l.text.empty() ? kPingHere : -1; }
-COLORREF PingColor(int type) { return type == kPingAttack ? kAttack : type == kPingDanger ? kDanger : pal::text; }
-Ornament PingOrnament(int type) { return type == kPingAttack ? kOrnamentSwords : type == kPingDanger ? kOrnamentFlag : kOrnamentPin; }
+constexpr COLORREF kRegroup = RGB(0x7f, 0xb2, 0xe5);
+COLORREF PingColor(int type) { return type == kPingAttack ? kAttack : type == kPingDanger ? kDanger : type == kPingRegroup ? kRegroup : pal::text; }
+Ornament PingOrnament(int type)
+{
+	return type == kPingAttack ? kOrnamentSwords : type == kPingDanger ? kOrnamentFlag : type == kPingRegroup ? kOrnamentShields : kOrnamentPin;
+}
 std::string PingText(const Line &l)
 {
 	const int type = PingOf(l);
@@ -504,8 +511,100 @@ void Darken(uint32_t *buf, int w, int h, int x0, int y0, int x1, int y1, int opa
 	}
 }
 
-constexpr int kMenuRadius = 50, kMenuButton = 21, kMenuSize = 2 * (kMenuRadius + kMenuButton) + 120;
-const char *const kMenuLabels[kPingTypes] = {"On my way", "Attack here", "Danger"};
+// A ring of a sector per ping round a hub that names the one under the mouse, which stands out by kRingHot.
+constexpr int kRingOuter = 92, kRingInner = 50, kRingHot = 6, kHub = 46, kMenuSize = 2 * (kRingOuter + kRingHot) + 8;
+const char *const kMenuLabels[kPingTypes] = {"On my way", "Attack here", "Danger", "Regroup"};
+constexpr double kPi = 3.14159265358979;
+
+// Over the pass's own ground, black or white, so that Composite lets the game through in the rest of the pixel.
+COLORREF Glass(COLORREF c, int alpha, bool white)
+{
+	const int ground = white ? 255 * (255 - alpha) : 0;
+	return RGB((GetRValue(c) * alpha + ground) / 255, (GetGValue(c) * alpha + ground) / 255, (GetBValue(c) * alpha + ground) / 255);
+}
+
+// Dark enough for the cream icon to read on it.
+COLORREF SectorFill(int type)
+{
+	return type == kPingAttack ? pal::red : type == kPingDanger ? RGB(0x9a, 0x72, 0x22) : type == kPingRegroup ? RGB(0x2c, 0x4a, 0x6b) : pal::edgeHot;
+}
+
+// Made once for each size: the menu repaints every frame it is open.
+HBITMAP PingIconBitmap(int type, int w, int h)
+{
+	static std::map<std::tuple<int, int, int>, HBITMAP> cache;
+	const auto key = std::make_tuple(type, w, h);
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	const PingIcon icon = type == kPingAttack ? kPingIconSwords : type == kPingDanger ? kPingIconVexillum : type == kPingRegroup ? kPingIconShields : kPingIconPin;
+	const std::vector<uint32_t> pixels = PingIconPixels(icon, w, h);
+	BITMAPINFO bi = {};
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biHeight = -h;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	void *bits = nullptr;
+	HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (!bmp || !bits || pixels.size() != static_cast<size_t>(w) * h) {
+		if (bmp) DeleteObject(bmp);
+		return nullptr;
+	}
+	memcpy(bits, pixels.data(), pixels.size() * sizeof(uint32_t));
+	if (cache.size() > 48) {
+		for (const auto &e : cache) DeleteObject(e.second);
+		cache.clear();
+	}
+	return cache[key] = bmp;
+}
+
+void PaintPingIcon(Painter &p, int type, int x, int y, int size)
+{
+	const RECT r = p.R(x, y, size, size);
+	const int w = r.right - r.left, h = r.bottom - r.top;
+	HBITMAP bmp = w > 0 && h > 0 ? PingIconBitmap(type, w, h) : nullptr;
+	if (!bmp) return;
+	HDC mem = CreateCompatibleDC(p.dc);
+	HGDIOBJ old = SelectObject(mem, bmp);
+	BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+	GdiAlphaBlend(p.dc, r.left, r.top, w, h, mem, 0, 0, w, h, blend);
+	SelectObject(mem, old);
+	DeleteDC(mem);
+}
+
+// A ping's share of the ring, centred `angle` degrees round (as ChatPingMenuOffset turns), over a box `box` pixels square centred on the
+// ring, half a gap in from each line it shares with a neighbour. The distance to its nearest edge changes by at most a pixel per
+// pixel, so only pixels that close to an edge are sampled. Kept, as it changes only with the scale and with standing out.
+std::vector<uint8_t> SectorMask(int angle, int box, float outer, float inner, float gap)
+{
+	static std::mutex lock;
+	static std::map<std::tuple<int, int, int, int, int>, std::vector<uint8_t>> cache;
+	std::lock_guard<std::mutex> guard(lock);
+	const auto key = std::make_tuple(angle, box, static_cast<int>(outer * 8), static_cast<int>(inner * 8), static_cast<int>(gap * 8));
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	if (cache.size() > 64) cache.clear();
+	const double half = 180.0 / kPingTypes, a1 = (angle - half) * kPi / 180, a2 = (angle + half) * kPi / 180;
+	const double s1 = std::sin(a1), c1 = std::cos(a1), s2 = std::sin(a2), c2 = std::cos(a2), mid = box / 2.0;
+	const auto depth = [&](double x, double y) {
+		const double r = std::sqrt(x * x + y * y);
+		return std::min(std::min(outer - r, r - inner), std::min(c1 * y - s1 * x, s2 * x - c2 * y) - gap / 2);
+	};
+	std::vector<uint8_t> mask(static_cast<size_t>(box) * box);
+	for (int y = 0; y < box; y++) {
+		for (int x = 0; x < box; x++) {
+			const double px = x + 0.5 - mid, py = y + 0.5 - mid, d = depth(px, py);
+			int share = d >= 0.75 ? 16 : 0;
+			if (d > -0.75 && d < 0.75) {
+				for (int sy = 0; sy < 4; sy++)
+					for (int sx = 0; sx < 4; sx++) share += depth(px + (sx - 1.5) / 4, py + (sy - 1.5) / 4) >= 0;
+			}
+			mask[static_cast<size_t>(y) * box + x] = static_cast<uint8_t>(share * 255 / 16);
+		}
+	}
+	return cache[key] = mask;
+}
 
 void PaintMenuPass(Painter &p, const PingMenuView &v, int size, bool white)
 {
@@ -514,27 +613,38 @@ void PaintMenuPass(Painter &p, const PingMenuView &v, int size, bool white)
 	FillRect(p.dc, &all, bg);
 	DeleteObject(bg);
 	g_outline = true;
-	const int c = size / 2;
+	const int c = size / 2, cp = p.S(c);
 	// The mark goes where the button went down, which the menu may have moved away from.
 	const int px = c + static_cast<int>((v.pressX - v.x) / p.s), py = c + static_cast<int>((v.pressY - v.y) / p.s);
 	for (int t = 0; t < kPingTypes; t++) {
 		int dx = 0, dy = 0;
-		ChatPingMenuOffset(t, kMenuRadius, dx, dy);
+		ChatPingMenuOffset(t, 1000, dx, dy);
+		const int angle = static_cast<int>(std::lround(std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180 / kPi));
 		const bool hot = v.hover == t;
-		const int x = c + dx, y = c + dy, r = kMenuButton + (hot ? 3 : 0);
-		p.Ellipse(x - r - 1, y - r - 1, 2 * r + 2, 2 * r + 2, RGB(0, 0, 0));
-		p.Ellipse(x - r, y - r, 2 * r, 2 * r, hot ? pal::text : pal::red);
-		p.Ellipse(x - r + 2, y - r + 2, 2 * r - 4, 2 * r - 4, hot ? pal::redPressed : pal::panel);
-		const int icon = hot ? 30 : 26;
-		PaintOrnament(p, PingOrnament(t), x - icon / 2, y - icon / 2, icon, icon, PingColor(t));
-		SelectObject(p.dc, g_f.chip);
-		const std::wstring label = W(Tr(kMenuLabels[t]));
-		const int lw = WidthOf(p.dc, g_f.chip, label, p.s);
-		const int ly = t == kPingHere ? y - r - 20 : y + r + 3;
-		ShadowLine(p, x - lw / 2, ly, label, pal::text);
+		const float outer = (kRingOuter + (hot ? kRingHot : 0)) * p.s, inner = kRingInner * p.s, gap = 4 * p.s, line = std::max(1.0f, p.s);
+		const int half = static_cast<int>(std::ceil(outer + line)) + 1;
+		const RECT r = {cp - half, cp - half, cp + half, cp + half};
+		BlendCoverage(p.dc, r, SectorMask(angle, 2 * half, outer + line, inner - line, gap - 2 * line), hot ? PingColor(t) : pal::lineStrong);
+		BlendCoverage(p.dc, r, SectorMask(angle, 2 * half, outer, inner, gap), Glass(hot ? SectorFill(t) : pal::panel, hot ? 235 : 215, white));
+		const int icon = hot ? 32 : 28;
+		ChatPingMenuOffset(t, (kRingInner + kRingOuter + (hot ? kRingHot : 0)) / 2, dx, dy);
+		PaintPingIcon(p, t, c + dx - icon / 2, c + dy - icon / 2, icon);
 	}
-	p.Diamond(px, py, 6, RGB(0, 0, 0));
-	p.Diamond(px, py, 5, pal::redText);
+	p.Ellipse(c - kHub - 1, c - kHub - 1, 2 * kHub + 2, 2 * kHub + 2, pal::lineStrong);
+	p.Ellipse(c - kHub, c - kHub, 2 * kHub, 2 * kHub, Glass(pal::bg, 230, white));
+	const bool picked = v.hover >= 0 && v.hover < kPingTypes;
+	if (picked) {
+		const int icon = 24;
+		PaintPingIcon(p, v.hover, c - icon / 2, c - 26, icon);
+		const std::wstring label = W(Tr(kMenuLabels[v.hover]));
+		const int lw = WidthOf(p.dc, g_f.meta, label, p.s);
+		ShadowLine(p, c - lw / 2, c + 1, label, PingColor(v.hover));
+	}
+	// In the hub the mark would cover the picked ping's icon; outside it, where the menu was moved from, it shows anyway.
+	if (!picked || (px - c) * (px - c) + (py - c) * (py - c) > kHub * kHub) {
+		p.Diamond(px, py, 6, RGB(0, 0, 0));
+		p.Diamond(px, py, 5, pal::redText);
+	}
 }
 
 }
@@ -598,12 +708,10 @@ int PingMenuDeadZone(int w, int h) { return static_cast<int>(16 * Scale(w, h) + 
 POINT PingMenuPlace(POINT at, const int *area, int w, int h)
 {
 	const float s = Scale(w, h);
-	// The buttons with their labels: "here" above with its label over it, the other two below at 30 degrees with labels under them.
-	const int side = static_cast<int>((kMenuRadius * 0.87f + kMenuButton + 3 + 46) * s), up = static_cast<int>((kMenuRadius + kMenuButton + 3 + 22) * s),
-			  down = static_cast<int>((kMenuRadius * 0.5f + kMenuButton + 3 + 22) * s);
+	const int reach = static_cast<int>((kRingOuter + kRingHot + 2) * s + 0.5f);
 	POINT c = at;
-	if (area[2] - area[0] > 2 * side) c.x = std::max<LONG>(area[0] + side, std::min<LONG>(c.x, area[2] - side));
-	if (area[3] - area[1] > up + down) c.y = std::max<LONG>(area[1] + up, std::min<LONG>(c.y, area[3] - down));
+	if (area[2] - area[0] > 2 * reach) c.x = std::max<LONG>(area[0] + reach, std::min<LONG>(c.x, area[2] - reach));
+	if (area[3] - area[1] > 2 * reach) c.y = std::max<LONG>(area[1] + reach, std::min<LONG>(c.y, area[3] - reach));
 	return c;
 }
 

@@ -26,6 +26,9 @@
 #include "game/i1engine.h"
 #include "game/campaigncmds.h"
 #include "game/zoomoutlines.h"
+#include "game/formdir.h"
+#include "game/terrainfix.h"
+#include "game/zoomsharp.h"
 #include "mods/modvars.h"
 #include "game/specials.h"
 #include "core/log.h"
@@ -56,6 +59,7 @@
 #include "ui/mpui.h"
 #include "net/vnet.h"
 #include "game/gameroom.h"
+#include "game/roomhold.h"
 #include "net/discord.h"
 #include "net/netdrop.h"
 #include "net/lobbygates.h"
@@ -270,6 +274,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallObjectives(knownExe);
 		InstallZoomView(knownExe);
 		InstallZoomOutlines(knownExe);
+		InstallZoomSharp(knownExe);
+		InstallFormDir(knownExe);
+		InstallTerrainFix(knownExe);
 		InstallRespawnSites(knownExe);
 		InstallViewGrid(knownExe);
 		InstallHealthBars(knownExe);
@@ -280,10 +287,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallMpUi(knownExe);
 		VnetInstallHooks(knownExe);
 		GameRoomInstall(knownExe);
+		RoomHoldInstall(knownExe);
 		StartSteamOnline();
 		StartDiscordPresence();
 		InstallOptionsHooks(knownExe);
-		OptionsSetSpeedFixedQuery(&LeagueMatchDropRules);
+		// A league match and a game watched as a spectator keep the speed they were started at.
+		OptionsSetSpeedFixedQuery([] { return LeagueMatchDropRules() || SpectatorWatching(); });
 		LeagueMapSetContentSource(&RandomMapTypesOfContent);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);

@@ -20,7 +20,9 @@ const unsigned kRuleLockDiplomacy = 0x40000;
 const unsigned kRuleCheats = 0x8000000;
 // The respawn timers of the big map are not allowed (game/respawnsites.h); without it, as in rooms of older builds, they are.
 const unsigned kRuleNoTimers = 0x40000000;
-const unsigned kRuleBaseMask = kRuleBlindPick | kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | kRuleNoTimers;
+// Nobody can change the game speed during the game (game/options.h); without it, as in rooms of older builds, everybody can.
+const unsigned kRuleFixedSpeed = 0x80000000u;
+const unsigned kRuleBaseMask = kRuleBlindPick | kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | kRuleNoTimers | kRuleFixedSpeed;
 unsigned GameRuleMask();
 #define kRuleMask (GameRuleMask())
 
@@ -105,6 +107,8 @@ void GameRoomInstall(bool knownExe);
 void GameRoomTick();
 GameRoomSnapshot GameRoomGet();
 bool GameRoomActive();
+// The game's room dialog (CVXUIMultiplayerGame) while it exists; game thread.
+void *GameRoomDialog();
 // GamePlay/NormalSpeed of the game's data (1400 in the game's own): the pace of a game left at its normal speed.
 int GameRoomNormalSpeed();
 std::string GameRoomTakeReplacedScenario();

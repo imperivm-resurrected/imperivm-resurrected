@@ -16,6 +16,7 @@
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "game/loadcurtain.h"
+#include "game/roomhold.h"
 
 #include "ui/mpui_internal.h"
 
@@ -72,6 +73,15 @@ unsigned __fastcall HookMainMenuOnMessage(void *dlg, void *edx, int *msg)
 	if (static_cast<unsigned>(msg[0x10 / 4]) == kMsgButtonClick) {
 		void *sender = reinterpret_cast<void *>(msg[0xc / 4]);
 		const int id = sender ? reinterpret_cast<GetId_t>((*reinterpret_cast<void ***>(sender))[0x1c / 4])(sender) : 0;
+		// With the room kept behind the menu, Multiplayer is the mod's screen over the menu: the game's lobby would take the room's place.
+		if (id == kIdMultiplayer && RoomHeld()) {
+			std::lock_guard<std::mutex> lock(g_lock);
+			g_s.classicPending = false;
+			g_mainMenu = dlg;
+			OpenMpMenu(true);
+			ApplyOpenSection();
+			return 0;
+		}
 		if (id == kIdMainMenuMods) {
 			ModUiOpen();
 			return 0;

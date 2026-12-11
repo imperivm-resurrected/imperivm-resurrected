@@ -128,6 +128,15 @@ void *__cdecl HookOpenMapped(const char *path)
 }
 }
 
+std::string RleMmpPath()
+{
+	{
+		std::lock_guard<std::mutex> lock(g_rleLock);
+		if (!g_rlePath.empty()) return g_rlePath;
+	}
+	return GameDir() + "\\rle.mmp";
+}
+
 uint64_t GameRleSize()
 {
 	static uint64_t size = 0;
@@ -219,3 +228,5 @@ void InstallRleHook()
 	}
 }
 }
+
+std::string ModsRleMmpPath() { return mods_impl::RleMmpPath(); }

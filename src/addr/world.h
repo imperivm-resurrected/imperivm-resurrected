@@ -33,6 +33,8 @@ inline constexpr uintptr_t kGetBonus = 0x004da370;
 inline constexpr uintptr_t kBuildingRepair = 0x004dba60;
 inline constexpr uintptr_t kCatapultByRace = 0x004e3b30;
 inline constexpr uintptr_t kDiplomacyExecute = 0x004e5f80;
+// CVXCmdUI::CVXCmdUI (__fastcall memory of 36 bytes): an order of the interface (fields as CSelectionManager::OnMessage fills them).
+inline constexpr uintptr_t kCmdUiCtor = 0x004e88c0;
 inline constexpr uintptr_t kQueryGetResults = 0x004f9490;
 inline constexpr uintptr_t kConquestTintColor = 0x00500c60;
 inline constexpr uintptr_t kConquestFindTerritory = 0x00500fd0;
@@ -41,10 +43,15 @@ inline constexpr uintptr_t kCalcAttackOutcome = 0x0050ff30;
 inline constexpr uintptr_t kResolveAttack = 0x00511550;
 inline constexpr uintptr_t kProcessDeath = 0x005141b0;
 inline constexpr uintptr_t kIsExplored = 0x00515950;
+// CVXMapObj::DestroyWithVisual (__fastcall object): ends its threads, frees its visual and the object.
+inline constexpr uintptr_t kDestroyWithVisual = 0x00517fb0;
 inline constexpr uintptr_t kSetPaused = 0x0051d2e0;
 inline constexpr uintptr_t kSetCurrentPlayer = 0x0051d5b0;
 inline constexpr uintptr_t kGameUpdate = 0x0051e940;
 inline constexpr uintptr_t kShowPausedMenu = 0x0051ee80;
+// CVXGame::InitMapView (vtable slot 14, 752 bytes): it makes the big map's picture of a map without one (GenerateMiniMapImage with no file name).
+inline constexpr uintptr_t kInitMapView = 0x005218c0;
+inline constexpr uintptr_t kInitMapViewEnd = 0x00521bb0;
 inline constexpr uintptr_t kRandomDrawSite = 0x005223b5;
 inline constexpr uintptr_t kDeclareDefeated = 0x00522f90;
 inline constexpr uintptr_t kDeclareTeamVictory = 0x00523260;
@@ -149,6 +156,10 @@ inline constexpr uintptr_t kCollectNextMember = 0x005dea71;
 inline constexpr uintptr_t kUnitBonusesFind = 0x005e0530;
 inline constexpr uintptr_t kBeginBoxSelect = 0x005e1330;
 inline constexpr uintptr_t kCommitPendingSelection = 0x005e1380;
+// CSelectionManager::ApplyHolderGroupSelection (__fastcall manager): what a right click does to the selection first (OnMapClick, OnMessage).
+inline constexpr uintptr_t kApplyHolderGroupSelection = 0x005e1420;
+// CSelectionManager::IsSelectionControllable (__fastcall manager): the selection takes the player's orders.
+inline constexpr uintptr_t kIsSelectionControllable = 0x005e14c0;
 inline constexpr uintptr_t kInfobarSwitch = 0x005e18f0;
 inline constexpr uintptr_t kPostCloseGameMenu = 0x005e19b0;
 inline constexpr uintptr_t kToggleGameMenu = 0x005e1a20;
@@ -156,12 +167,30 @@ inline constexpr uintptr_t kLoadCornerImages = 0x005e2120;
 inline constexpr uintptr_t kEndBoxSelect = 0x005e3180;
 inline constexpr uintptr_t kSetInterfaceHidden = 0x005e31e0;
 inline constexpr uintptr_t kBoxSelect = 0x005e32d0;
+// CSelectionManager::SendSelectionDelta (__thiscall manager): tells the other players the selection before an order.
+inline constexpr uintptr_t kSendSelectionDelta = 0x005e5cf0;
+// CSelectionManager::IssueDefaultCommand (__thiscall manager, point, handle; ret 8; handle FFFFh for none): the right click's order on the target, attack for
+// an enemy.
+inline constexpr uintptr_t kIssueDefaultCommand = 0x005e6050;
+// CSelectionManager::OnFormDirDragEnd (__fastcall manager): the release of the land's right drag, the default order where it began.
+inline constexpr uintptr_t kOnFormDirDragEnd = 0x005e6ae0;
+// CSelectionManager::SetCurrentCommand (__thiscall manager, command; ret 4): null drops the order waiting for its target.
+inline constexpr uintptr_t kSetCurrentCommand = 0x005e6bd0;
 inline constexpr uintptr_t kSetPlacementFlag = 0x005e7070;
 inline constexpr uintptr_t kApplySelection = 0x005e7910;
+// CSelectionManager::AddToSelection (__thiscall manager, object, 1; ret 8): what the big map's click on an object does after clearing the
+// selection (OnMapClick 005e8d10); the game decides there what may be selected.
+inline constexpr uintptr_t kAddToSelection = 0x005e7d80;
 inline constexpr uintptr_t kClearSelection = 0x005e7e50;
 inline constexpr uintptr_t kInitForPlayer = 0x005e80c0;
+// CSelectionManager::OnMessage, the start of a right-button drag that turns a hero's troops: `cmp ecx, [eax+70h]; jne` (the selected
+// hero's owner against the local player), and where the jne goes when it is not.
+inline constexpr uintptr_t kFormDirOwnerCheck = 0x005ea874;
+inline constexpr uintptr_t kFormDirOwnerSkip = 0x005ea8aa;
 // CVXFormObj::CVXFormObj (__thiscall this, hero, class name, 0, 0, 1): a hero's formation, of the default class when the hero is made or loaded.
 inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
+// CVXFormObj::GetAllUnits (__thiscall formation, vector, 0; ret 8): the formation's units, the hero among them.
+inline constexpr uintptr_t kFormationAllUnits = 0x005f46e0;
 // CVXFormationDB::FindClass (__thiscall db, name): a formation class, or null.
 inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
@@ -170,6 +199,10 @@ inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
 inline constexpr uintptr_t kLoadRleFile = 0x0060ca20;
 inline constexpr uintptr_t kCreateEntityImage = 0x0060cb20;
 inline constexpr uintptr_t kZoomMapHide = 0x0060e5a0;
+// ZoomMapGetObjColor (object in ESI): its RGB555 colour on the big map, white or blue while selected.
+inline constexpr uintptr_t kZoomMapGetObjColor = 0x0060fb90;
+// ZoomMapPlotUnitDot (object in EAX): its 2x2 dot on the big map's picture (the zoom dialog's working picture), where the game shows it.
+inline constexpr uintptr_t kZoomMapPlotUnitDot = 0x0060fca0;
 // CVXZoomMapOutlineIcon::OnDraw (__thiscall, drawing context, area painted): a settlement's outline in its owner's colour, centred on its position.
 inline constexpr uintptr_t kZoomOutlineIconDraw = 0x00610ed0;
 // CVXZoomMap::DrawLinkArrows: the dotted line, with its arrow, between a settlement and the one it supplies (the map lists them).
@@ -180,9 +213,17 @@ inline constexpr uintptr_t kZoomFogOverlay = 0x006154a0;
 // picture on the big map's, minimap/zoom%d/entities/<name>.bmp, 32 bits with the alpha in the high byte, kept locked in the cache.
 inline constexpr uintptr_t kMiniMapCacheCtor = 0x00616b00;
 inline constexpr uintptr_t kRebuild = 0x00616c40;
+// GenerateMiniMapImage (__cdecl, std::string *file, progress callback): the big map's picture, terrain and entities from minimap/zoomN with
+// N = 2^shift; the shift is the smallest with (world width >> 10) < 2^shift, worked out at kMiniMapShiftSite (sar eax, 0Ah; xor ecx, ecx).
+inline constexpr uintptr_t kGenerateMiniMapImage = 0x00616f10;
+inline constexpr uintptr_t kMiniMapShiftSite = 0x00616f63;
 // CPaletteShaderCache::Clear (__fastcall, the cache in kPaletteShaderCache): forgets the palettes made from the players' shades.
 inline constexpr uintptr_t kPaletteShaderCacheClear = 0x0061ae00;
 inline constexpr uintptr_t kMiniMapEntityBitmap = 0x0061db20;
+// CVXTerrain::BlitBlock, 7503 bytes: draws a block of land, blending the transition masks with MMX. Its four pixel loops read the next 4
+// bytes of the mask (movd mm1, [eax] and mov edx, [eax]) before they test the count left, so past a row's end once the row is done.
+inline constexpr uintptr_t kTerrainBlitBlock = 0x0061f8a0;
+inline constexpr uintptr_t kTerrainBlitBlockEnd = 0x006215ef;
 inline constexpr uintptr_t kScreenToMap = 0x006243b0;
 // CVXVisibleMgr::RectToTileMask (__thiscall: rect, 128-bit column mask out, first and last row out; 0 off the view) and
 // CVXVisibleMgr::GetDirtyRects (__thiscall: rects out, how many at most; returns how many): the redraw grid's cells, 16 px.

@@ -118,9 +118,26 @@ void MpUiObserveFrame(const uint32_t *buf, int w, int h)
 	}
 }
 
+namespace mpui_impl {
+// Away from the room, who comes and goes still shows: the room's own lines about it are not on screen.
+void ReadCurrentRoom()
+{
+	const uint64_t lastRoom = g_s.room.id;
+	const uint32_t lastSerial = g_s.room.chatSerial;
+	g_s.room = SteamCurrentRoom();
+	if (!RoomAway(g_s) || g_s.room.id != lastRoom || g_s.room.chatSerial <= lastSerial) return;
+	const size_t fresh = std::min<size_t>(g_s.room.chat.size(), g_s.room.chatSerial - lastSerial);
+	for (size_t i = g_s.room.chat.size() - fresh; i < g_s.room.chat.size(); i++) {
+		if (g_s.room.chat[i].system) ModUiToast(g_s.room.chat[i].text);
+	}
+}
+}
+
 bool OverlayActive(const State &st)
 {
 	if (st.changingHost) return true;
+	// Away from the room, only the lobby's own windows: the room is open but not on screen.
+	if (RoomAway(st)) return st.dropOpen || st.searching || st.passPrompt || st.syncConfirm || st.syncPhase;
 	if (st.game.active) return st.dropOpen || st.setupDialog || (st.game.picker && !SaveMapPicking(st));
 	return st.dropOpen || st.searching || st.connecting || st.passPrompt || st.syncConfirm || st.syncPhase || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
@@ -142,12 +159,12 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		g_s.loading = SteamLobbiesLoading();
 		g_s.lobbies = SteamLobbies();
 		// The rooms of the game's own local network, beside Steam's, while the list is on screen.
-		if ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) {
+		if (g_s.view == kViewList && (!g_s.game.active || RoomAway(g_s))) {
 			AddLanRooms(g_s.lobbies);
 			FollowSelectedRoom();
 		}
 		else LanBeaconStop();
-		g_s.room = SteamCurrentRoom();
+		ReadCurrentRoom();
 		if (g_s.room.id) g_s.lan = false;
 		else if (g_s.lan && GameRoomActive()) {
 			for (const GameRoomChatLine &l : GameRoomChat(g_s.room.chatSerial)) {
@@ -206,7 +223,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 			}
 		}
 		if (g_s.ownKey.empty()) g_s.ownKey = SteamOwnGameplayKey();
-		if (((g_s.view == kViewList && !g_s.room.id) || BrowsingRooms(g_s)) && g_s.ready && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
+		if (g_s.view == kViewList && (!g_s.room.id || RoomAway(g_s)) && g_s.ready && !g_s.joinCheck.id && GetTickCount() - g_s.selectedPoll > 2500) {
 			const std::vector<int> vis = Visible(g_s);
 			if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size()) && !g_s.lobbies[vis[g_s.selected]].lan) {
 				g_s.selectedPoll = GetTickCount();
@@ -287,7 +304,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		}
 		const std::string name = SteamOnlinePlayerName();
 		g_s.player = name.empty() ? "Player" : name;
-		if (g_s.ready && (!g_s.room.id || BrowsingRooms(g_s)) && GetTickCount() - g_s.lastRefresh > 15000) {
+		if (g_s.ready && (!g_s.room.id || RoomAway(g_s)) && GetTickCount() - g_s.lastRefresh > 15000) {
 			g_s.lastRefresh = GetTickCount();
 			SteamRefreshLobbies();
 		}
@@ -319,7 +336,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	g_chat.geomOut = ListGeom();
 	g_lobbyScrollOut = -1;
 	// A player's badge opens their row on the ranked screens, and their profile on the others and in a room.
-	if (!st.game.active) {
+	if (!st.game.active || RoomAway(st)) {
 		if (st.view == kViewRanked && !st.room.id) LeagueBadgeClicksBegin(kRankedAct, kRkBadge, kRkBadgeEnd - kRkBadge);
 		else LeagueBadgeClicksBegin(kRankedAct, kRkBadgeProfile, kRkProfileArgEnd - kRkBadgeProfile, "Click: see their profile");
 	}
@@ -331,7 +348,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	WakeGameThread();
 	r.End(255);
 	// Asked before the lock: it takes it.
-	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
+	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.hits = std::move(r.hits);
 	g_s.paneAreas = OverlayActive(st) ? std::vector<PaneArea>() : std::move(r.panes);

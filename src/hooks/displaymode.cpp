@@ -882,15 +882,6 @@ bool InstallDisplayModeHooks(bool knownExe)
 	RealIfMissing("ClipCursor", &g_origClipCursor);
 	LogAt(ok ? kLogInfo : kLogError, "display", "hooks %s (FakeModeChange=%d, mode %s)", ok ? "installed" : "with errors",
 		GetConfig().fakeModeChange, GetConfig().windowed ? "windowed" : "full screen");
-	// The game's window shows a second or two later: the cursor goes to its monitor now (and into the window then, BringCursorToGame).
-	if (ok && Enabled()) {
-		const RECT target = TargetMonitor();
-		POINT at = {};
-		if (!IsRectEmpty(&target) && g_origGetCursorPos(&at) && !PtInRect(&target, at)) {
-			SetCursorPos((target.left + target.right) / 2, (target.top + target.bottom) / 2);
-			LogI("display", "the cursor, at %ld,%ld, to the middle of the game's monitor as it starts", at.x, at.y);
-		}
-	}
 	return ok;
 }
 

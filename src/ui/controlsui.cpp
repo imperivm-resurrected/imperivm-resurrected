@@ -1073,6 +1073,19 @@ bool ControlsUiNeedsDraw()
 	return g_s.open;
 }
 
+void ControlsUiClose()
+{
+	bool options = false;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_s.open) return;
+		g_s.open = false;
+		options = g_s.inOptions;
+		g_s.after = kNoAfter;
+	}
+	if (options) OptionsUiBack();
+}
+
 namespace {
 
 void PaintHeader(Painter &p, const State &st, const Layout &l, int mx, int my)

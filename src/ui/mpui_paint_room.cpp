@@ -846,7 +846,8 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	std::vector<GhostButton> buttons;
 	if (CanTransferHost(st)) buttons.push_back({"Transfer host", kTransferOpen, false, true});
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
-	if (g.online && g.host && !RankedRoomLocked(st)) buttons.push_back({Tr("Browse rooms"), kBrowseRooms});
+	// The rest of the menu with the room kept open; a cup match's room has its own way, from the match's page.
+	if (g.online && !RankedRoomLocked(st) && !TourneyMatchOfTag(st.room.info.leagueTag)) buttons.push_back({"Menu", kRoomAway});
 	// Leaving goes last, at the right end. A ranked match's room has no way out: it starts, or its minute runs out and the match is
 	// called off, which closes it.
 	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
@@ -1270,27 +1271,16 @@ void PaintGameRoom(Painter &p, const State &st)
 	const RoomFacts f = Facts(st);
 	const RoomLayout l = LayoutFor(st);
 	UseScreenFonts(p);
-	const bool browsing = BrowsingRooms(st);
-	if (browsing) {
-		const ScreenLayout header = ScreenLayoutFor(st.viewW, st.viewH, false);
-		const int right = PaintHeaderActions(p, header, {{Tr("Back to room"), kBackToRoom, true}}, st.mouseX, st.mouseY);
-		PaintScreenTitle(p, header, "Rooms", {}, right, st.mouseX, st.mouseY);
-	}
-	else PaintRoomHeader(p, st, f, l);
-	if (st.roomTab == 1 || browsing) {
+	PaintRoomHeader(p, st, f, l);
+	if (st.roomTab == 1) {
 		{
 			std::lock_guard<std::mutex> lock(g_chat.mx);
 			g_chat.rectValid = false;
-			if (browsing) g_optRect = {};
 		}
 		// The host's slot menus and the seat buttons rely on where the arrivals go, also while the table is hidden.
 		Arrival arriving[8];
 		PlaceArrivals(st, f, arriving);
-		if (browsing) {
-			g_optGeomOut = ListGeom();
-			PaintList(p, st);
-		}
-		else PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
+		PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
 	}
 	else {
 		{
@@ -1358,7 +1348,7 @@ void PaintScreen(Painter &p, const State &st)
 		return;
 	}
 	const bool linkOffer = LinkOfferShown(st);
-	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
+	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
 	p.noHover = st.dropOpen || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.game.active && st.game.picker && !hiddenRoom) || linkOffer;
 	if (st.game.active && !hiddenRoom) {

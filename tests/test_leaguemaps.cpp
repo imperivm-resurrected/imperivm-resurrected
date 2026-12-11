@@ -121,11 +121,35 @@ void Choices()
 	CHECK(!LeagueMapValid("", "medium"));
 }
 
+std::vector<LeagueContentMapType> CommunityTypes()
+{
+	LeagueContentMapType t;
+	t.id = "m02_continent_tournament";
+	t.sizes = {"medium"};
+	t.nameEn = "Continent Tournament";
+	t.nameEs = "Continente Torneo";
+	return {t};
+}
+
+void TypeOfText()
+{
+	CHECK_EQ(LeagueMapTypeOfText("Mapa aleatorio: Continente"), std::string("continent"));
+	CHECK_EQ(LeagueMapTypeOfText("Mapa aleatorio: Torneo"), std::string("tournament"));
+	CHECK_EQ(LeagueMapTypeOfText("Random map: Mountain passes"), std::string("mountain_passes"));
+	CHECK_EQ(LeagueMapTypeOfText(""), std::string());
+	LeagueMapSetContentSource(&CommunityTypes);
+	CHECK_EQ(LeagueMapTypeOfText("Mapa aleatorio: Continente Torneo"), std::string("m02_continent_tournament"));
+	CHECK_EQ(LeagueMapTypeOfText("Continent Tournament"), std::string("m02_continent_tournament"));
+	CHECK_EQ(LeagueMapTypeOfText("Mapa aleatorio: Continente"), std::string("continent"));
+	LeagueMapSetContentSource(nullptr);
+}
+
 int main()
 {
 	Ids();
 	ById();
 	ByText();
 	Choices();
+	TypeOfText();
 	return test::Summary("leaguemaps");
 }

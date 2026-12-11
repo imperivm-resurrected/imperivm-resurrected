@@ -1714,6 +1714,12 @@ bool SavesUiIsOpen()
 	return g_s.open;
 }
 
+void SavesUiClose()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (g_s.open && !g_s.closeAt) DoAction(g_s, kClose, 0);
+}
+
 bool SavesUiNeedsDraw()
 {
 	std::lock_guard<std::mutex> lock(g_lock);

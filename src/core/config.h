@@ -84,6 +84,10 @@ struct Config {
 	bool respawnTimers = true;
 	bool zoomExtras = true;
 	bool zoomFog = true;
+	// [Map] SharpMap: the big map's picture is made at twice the game's width, from finer terrain tiles (game/zoomsharp.h).
+	bool zoomSharp = true;
+	// [Map] HeroSprites: heroes on the big map as their own figure in their colour (game/zoomheroes.h).
+	bool zoomHeroSprites = true;
 	int zoomRefreshMs = 16;
 
 	bool modOverrides = true;

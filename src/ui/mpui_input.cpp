@@ -196,11 +196,11 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 				g_chat.scroll = std::max(0, g_chat.scroll + GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 40);
 				return true;
 			}
-			if (!g_s.dropOpen && g_s.game.active && PtInRect(&g_optRect, pt) && g_s.optGeom.maxScroll > 0) {
+			if (!g_s.dropOpen && g_s.game.active && !RoomAway(g_s) && PtInRect(&g_optRect, pt) && g_s.optGeom.maxScroll > 0) {
 				g_s.opt.scroll = std::max(0, std::min(g_s.optGeom.maxScroll, g_s.opt.scroll - GET_WHEEL_DELTA_WPARAM(wp) * 20 / WHEEL_DELTA));
 				return true;
 			}
-			if (!g_s.dropOpen && !g_s.passPrompt && ((g_s.view == kViewList && !g_s.game.active) || BrowsingRooms(g_s)) && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
+			if (!g_s.dropOpen && !g_s.passPrompt && g_s.view == kViewList && (!g_s.game.active || RoomAway(g_s)) && g_detail.rectValid && PtInRect(&g_detail.rect, pt)) {
 				g_s.detail.scroll = std::max(0, std::min(g_s.detailGeom.maxScroll, g_s.detail.scroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 40));
 				return true;
 			}
@@ -291,20 +291,20 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			}
 			WakeGameThread();
 		}
-		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && g_s.pickDelete >= 0) {
+		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !RoomAway(g_s) && g_s.pickDelete >= 0) {
 			if (wp == VK_ESCAPE) DoAction(kPickDeleteNo, 0);
 			else if (wp == VK_RETURN) DoAction(kPickDeleteYes, 0);
 		}
-		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && (wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR || wp == VK_NEXT || wp == VK_HOME || wp == VK_END)) {
+		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !RoomAway(g_s) && (wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR || wp == VK_NEXT || wp == VK_HOME || wp == VK_END)) {
 			PickMove(wp);
 		}
-		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !RoomAway(g_s) && wp == 'F' && (GetKeyState(VK_CONTROL) & 0x8000)) {
 			DoAction(kFieldPickSearch, 0);
 		}
-		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && wp == VK_RETURN) {
+		else if (g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !RoomAway(g_s) && wp == VK_RETURN) {
 			DoAction(kPickOk, 0);
 		}
-		else if (wp == VK_ESCAPE && g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !g_s.dropOpen) {
+		else if (wp == VK_ESCAPE && g_s.game.picker && !SaveMapPicking(g_s) && !TourneyRoomHiddenHeld(g_s) && !RankedRoomHidden(g_s) && !RoomAway(g_s) && !g_s.dropOpen) {
 			DoAction(kPickCancel, 0);
 		}
 		else if (wp == VK_ESCAPE && g_s.dropOpen) {

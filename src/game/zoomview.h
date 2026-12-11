@@ -22,6 +22,17 @@ std::vector<ZoomMapTimer> ZoomViewTimers();
 // Writes the timers on the picture handed to the screen (32-bit, w x h, the game's coordinates) in the typeface `face`; on the render
 // thread.
 void ZoomViewDrawTimers(uint32_t *buf, int w, int h, const std::vector<ZoomMapTimer> &timers, const wchar_t *face);
+// A short text on the picture of the big map, lettered as the timers. `align` -1 starts it at x, 0 centres it there and 1 ends it there;
+// y is the bottom of its figures, or their middle when `middle`.
+struct ZoomMapText {
+	int x = 0, y = 0, align = 0;
+	bool middle = false;
+	char text[16] = {};
+};
+// The height of those letters on a picture `h` high.
+int ZoomViewTextPx(int h);
+// Writes them on the picture handed to the screen (32-bit, w x h) in the typeface `face`; on the render thread.
+void ZoomViewDrawTexts(uint32_t *buf, int w, int h, const std::vector<ZoomMapText> &texts, const wchar_t *face);
 // A supply route of the big map: from the settlement that sends to the one supplied, in the picture's coordinates, in the colour of the
 // sender's owner (0xRRGGBB).
 struct ZoomRoute {
@@ -43,6 +54,10 @@ bool ZoomViewScreenPoint(int x, int y, int *point);
 // outside the picture.
 bool ZoomViewPointOnScreen(int px, int py, int *x, int *y);
 bool ZoomViewOpen();
+// The right-button drag that turns the selected heroes' troops, from (ax, ay) to (bx, by) of the picture; false when there is none.
+bool ZoomViewTurnArrow(int *ax, int *ay, int *bx, int *by);
+// Where the mouse was last over the game's window, in the picture's coordinates (as ZoomViewBitmap's).
+void ZoomViewMouse(int *x, int *y);
 bool ZoomViewContains(int x, int y);
 // The shape of a class's picture on the big map at the screen's size (w x h, its alpha from 0 to 1), centred on where the game blends it:
 // the place's projected position. False when it is not known yet. On the game thread, while the big map draws.

@@ -156,6 +156,36 @@ bool LeagueMapTextMatches(const std::string &item, const std::string &id)
 	return false;
 }
 
+std::string LeagueMapTypeOfText(const std::string &text)
+{
+	const size_t colon = text.rfind(':');
+	const std::string have = Folded(colon == std::string::npos ? text : text.substr(colon + 1));
+	if (have.empty()) return std::string();
+	// A content's type by the name its mod gives it: "Continente Torneo" is the Community Mod's, not the game's continent nor its tournament.
+	for (const LeagueContentMapType &t : ContentTypes()) {
+		for (const std::string *name : {&t.nameEn, &t.nameEs, &t.nameIt}) {
+			if (!name->empty() && Folded(*name) == have) return t.id;
+		}
+	}
+	// Else the type whose own name the text holds, the longest; else the first whose words it holds.
+	std::string best, first;
+	size_t bestLen = 0;
+	for (const std::string &id : LeagueMapTypes()) {
+		if (!LeagueMapTextMatches(text, id)) continue;
+		if (first.empty()) first = id;
+		std::string want = Lower(id);
+		for (char &c : want) {
+			if (c == '_') c = ' ';
+		}
+		want = Folded(want);
+		if (Has(" " + have + " ", want.c_str()) && want.size() > bestLen) {
+			best = id;
+			bestLen = want.size();
+		}
+	}
+	return best.empty() ? first : best;
+}
+
 int LeagueMapItemFor(const std::vector<std::string> &keys, const std::vector<std::string> &items, const std::vector<char> &disabled,
 	const std::string &id, bool &byText)
 {

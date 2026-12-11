@@ -63,7 +63,7 @@ enum Action {
 	// The colour menu's own colour: open the wheel, drag on it or on its brightness, take it, go back to the twelve.
 	kGColorCustom, kGColorWheel, kGColorValue, kGColorUse, kGColorBack,
 	// The list's filter tabs: the filter is the argument.
-	kRoomFilter, kBrowseRooms, kBackToRoom,
+	kRoomFilter, kRoomAway, kBackToRoom,
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
@@ -515,7 +515,9 @@ struct State {
 	int dropKind = 0, dropIndex = 0, dropScroll = 0;
 	ScrollDrag dropBar;
 	int roomTab = 0;
-	bool browseRooms = false;
+	// Gone from the room to the main menu (RoomAway); and when the way back was asked, the room's screen already up over the menu.
+	bool roomAway = false;
+	DWORD roomReturnAt = 0;
 	std::string roomNameInput;
 	RankedScreen ranked;
 	// The offer to link the account over Ranked or Tournaments: open now, and already made in this session.
@@ -525,10 +527,21 @@ struct State {
 	int tourneyDropSel = -1;
 };
 
-inline bool BrowsingRooms(const State &st)
+// The player has gone from their room to the main menu: the room stays open behind it (RoomHeld), a pill takes them back, and they
+// join, watch, create or search nothing else until they leave it.
+inline bool RoomAway(const State &st)
 {
-	return st.game.active && st.game.online && st.game.host && st.browseRooms;
+	return st.game.active && st.game.online && st.roomAway;
 }
+
+// Under g_lock: the player's Steam room, and who comes and goes while they are away from it.
+void ReadCurrentRoom();
+// Under g_lock: back from the main menu to the room.
+void BackToRoom();
+// Asked by BackToRoom, done on the game thread out of the lock: the screens over the menus close, as their Back does, for the room to come
+// back under no screen of its own.
+extern std::atomic<bool> g_closeScreens;
+void CloseScreensOverMenus();
 
 extern std::mutex g_lock;
 extern State g_s;
@@ -684,6 +697,9 @@ struct UserQuitState {
 extern UserQuitState g_userQuit;
 unsigned __fastcall HookGameMenuMsg(void *dlg, void *edx, int *msg);
 void LeaveGameRoom();
+// The game thread, as the menus close for a game of the player's own with their room kept behind them: the room is left, as a ranked
+// search is stopped.
+void LeaveRoomForGame();
 bool SlotChangeBlocked(int slot, int newType);
 void AbortJoin();
 void DoAction(int action, int arg);

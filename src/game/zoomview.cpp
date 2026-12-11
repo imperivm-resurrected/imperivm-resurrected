@@ -22,10 +22,12 @@
 #include "core/log.h"
 #include "game/controls.h"
 #include "game/diplomacyrules.h"
+#include "game/formdir.h"
 #include "game/gamelayout.h"
 #include "game/mapfog.h"
 #include "game/quickicons.h"
 #include "game/respawnsites.h"
+#include "game/zoomheroes.h"
 #include "game/zoomview.h"
 #include "game/zoomoutlines.h"
 #include "game/gamehook.h"
@@ -38,6 +40,7 @@ typedef void(__fastcall *Manager_t)(void *manager);
 typedef void(__fastcall *ManagerRect_t)(void *manager, void *edx, int *rect);
 typedef void(__fastcall *ManagerApply_t)(void *manager, void *edx, int a, int b);
 typedef void(__fastcall *ManagerClear_t)(void *manager, void *edx, int a);
+typedef void(__fastcall *ManagerAdd_t)(void *manager, void *edx, void *object, int apply);
 typedef unsigned(__fastcall *Height_t)(void *map, void *edx, unsigned *position);
 
 ZoomDraw_t g_origDraw = nullptr;
@@ -138,7 +141,21 @@ bool OtherUiOpen()
 	return menu || modalOther;
 }
 
-void ResetDrag() { g_drag = Drag(); }
+// A right-button drag on the big map with a hero the player commands selected: the move to where it started, with the troops turned
+// towards where it ends, as the game's own drag on the land.
+struct Turn {
+	bool pending = false, dragging = false;
+	int startX = 0, startY = 0, curX = 0, curY = 0;
+	WPARAM downWp = 0;
+	LPARAM downLp = 0;
+};
+Turn g_turn;
+
+void ResetDrag()
+{
+	g_drag = Drag();
+	g_turn = Turn();
+}
 
 void FillEdge(void *surface, int l, int t, int r, int b, unsigned color)
 {
@@ -501,7 +518,7 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (g_failed) return false;
 	if (!ZoomOpen() || !ExtrasEnabled()) {
 		if (g_boxOpen) EndBox();
-		if (g_drag.pending || g_drag.dragging) ResetDrag();
+		if (g_drag.pending || g_drag.dragging || g_turn.pending) ResetDrag();
 		g_swallowLeftUp = g_swallowRightUp = false;
 		return false;
 	}
@@ -515,14 +532,26 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	const int viewX = x - g_geo.winX, viewY = y - g_geo.winY;
 	switch (msg) {
 	case WM_LBUTTONDOWN:
-	case WM_LBUTTONDBLCLK:
+	case WM_LBUTTONDBLCLK: {
 		ResetDrag();
 		if (QuickIconsHit(viewX, viewY)) {
 			QuickIconsMouse(msg == WM_LBUTTONDOWN ? kMessageLeftDown : kMessageLeftDouble, viewX, viewY);
 			g_swallowLeftUp = true;
 			return true;
 		}
-		if (msg == WM_LBUTTONDOWN && ControlsZoomBoxVk() && (GetKeyState(static_cast<int>(ControlsZoomBoxVk())) & 0x8000) && InsideBitmap(x, y)) {
+		const bool boxKey = ControlsZoomBoxVk() && (GetKeyState(static_cast<int>(ControlsZoomBoxVk())) & 0x8000);
+		// A click on a hero's figure selects it as the game's click on a building of the map does (OnMapClick 005e8d10): the selection
+		// cleared, the object added, whoever owns it. A double click goes to the game.
+		char *hero = nullptr;
+		void *manager = Manager();
+		if (msg == WM_LBUTTONDOWN && !boxKey && manager && InsideBitmap(x, y) && (hero = ZoomHeroesAt(x, y)) != nullptr) {
+			reinterpret_cast<ManagerClear_t>(addr::kClearSelection)(manager, nullptr, 1);
+			reinterpret_cast<ManagerAdd_t>(addr::kAddToSelection)(manager, nullptr, hero, 1);
+			reinterpret_cast<ManagerApply_t>(addr::kApplySelection)(manager, nullptr, 1, 0);
+			g_swallowLeftUp = true;
+			return true;
+		}
+		if (msg == WM_LBUTTONDOWN && boxKey && InsideBitmap(x, y)) {
 			g_drag.pending = true;
 			g_drag.startX = g_drag.curX = x;
 			g_drag.startY = g_drag.curY = y;
@@ -531,14 +560,35 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			return true;
 		}
 		return false;
+	}
 	case WM_RBUTTONDOWN:
 		if (QuickIconsHit(viewX, viewY)) {
 			QuickIconsMouse(kMessageRightDown, viewX, viewY);
 			g_swallowRightUp = true;
 			return true;
 		}
+		// On a hero the selection does not hold: the game's order on it, attack for an enemy.
+		if (InsideBitmap(x, y) && ZoomHeroesOrderAt(x, y)) {
+			g_swallowRightUp = true;
+			return true;
+		}
+		// Held until it is known whether it drags: the game gives the move on the press.
+		if (InsideBitmap(x, y) && FormDirCanTurn()) {
+			g_turn = Turn();
+			g_turn.pending = true;
+			g_turn.startX = g_turn.curX = x;
+			g_turn.startY = g_turn.curY = y;
+			g_turn.downWp = wp;
+			g_turn.downLp = lp;
+			return true;
+		}
 		return false;
 	case WM_MOUSEMOVE:
+		if (g_turn.pending) {
+			g_turn.curX = x;
+			g_turn.curY = y;
+			if (!g_turn.dragging && (std::abs(x - g_turn.startX) >= kDragThreshold || std::abs(y - g_turn.startY) >= kDragThreshold)) g_turn.dragging = true;
+		}
 		if (g_drag.pending) {
 			g_drag.curX = x;
 			g_drag.curY = y;
@@ -572,6 +622,16 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			g_swallowRightUp = false;
 			return true;
 		}
+		if (g_turn.pending) {
+			const Turn turn = g_turn;
+			g_turn = Turn();
+			int a[2] = {}, b[2] = {};
+			// A drag gives the turn and the move as the game's on the land; a click goes to the game as it came.
+			if (turn.dragging && ToWorld(turn.startX, turn.startY, a) && ToWorld(x, y, b) && (b[0] != a[0] || b[1] != a[1]) &&
+				FormDirDragEnd(b[0] - a[0], b[1] - a[1], a, !(GetKeyState(VK_SHIFT) & 0x8000)))
+				return true;
+			DisplayForwardMessage(hwnd, WM_RBUTTONDOWN, turn.downWp, turn.downLp);
+		}
 		return false;
 	default:
 		return false;
@@ -579,6 +639,34 @@ bool ZoomViewHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 bool ZoomViewOpen() { return !g_failed && ZoomOpen(); }
+
+bool ZoomViewTurnArrow(int *ax, int *ay, int *bx, int *by)
+{
+	// A release outside the window never comes: the drag ends when the button has been up a while.
+	static DWORD releasedAt = 0;
+	if (g_turn.pending && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) {
+		const DWORD now = GetTickCount();
+		if (!releasedAt) releasedAt = now;
+		if (now - releasedAt >= 250) {
+			releasedAt = 0;
+			g_turn = Turn();
+		}
+	} else {
+		releasedAt = 0;
+	}
+	if (g_failed || !ZoomOpen() || !g_turn.dragging) return false;
+	*ax = g_turn.startX;
+	*ay = g_turn.startY;
+	*bx = g_turn.curX;
+	*by = g_turn.curY;
+	return true;
+}
+
+void ZoomViewMouse(int *x, int *y)
+{
+	*x = g_mouseX;
+	*y = g_mouseY;
+}
 
 std::vector<ZoomMapTimer> ZoomViewTimers()
 {
@@ -778,9 +866,28 @@ void ZoomViewDrawRoutes(uint32_t *buf, int w, int h, const std::vector<ZoomRoute
 	}
 }
 
+int ZoomViewTextPx(int h)
+{
+	// As the names over the chat's marks (chatui_view.cpp, PaintMarkName): 15 units of its scale.
+	return static_cast<int>(15 * std::max(0.85f, std::min(1.3f, h / 880.0f)) + 0.5f);
+}
+
 void ZoomViewDrawTimers(uint32_t *buf, int w, int h, const std::vector<ZoomMapTimer> &timers, const wchar_t *face)
 {
-	if (!buf || w <= 0 || h <= 0 || timers.empty() || !face) return;
+	std::vector<ZoomMapText> texts;
+	for (const ZoomMapTimer &t : timers) {
+		ZoomMapText text;
+		text.x = t.x;
+		text.y = t.y;
+		RespawnTimeText(t.seconds, t.approximate, text.text);
+		texts.push_back(text);
+	}
+	ZoomViewDrawTexts(buf, w, h, texts, face);
+}
+
+void ZoomViewDrawTexts(uint32_t *buf, int w, int h, const std::vector<ZoomMapText> &texts, const wchar_t *face)
+{
+	if (!buf || w <= 0 || h <= 0 || texts.empty() || !face) return;
 	// One small GDI bitmap for every label, kept between frames; only the render thread draws them.
 	static HDC dc = nullptr;
 	static HBITMAP bmp = nullptr;
@@ -808,8 +915,8 @@ void ZoomViewDrawTimers(uint32_t *buf, int w, int h, const std::vector<ZoomMapTi
 		SelectObject(dc, bmp);
 		SetBkMode(dc, TRANSPARENT);
 	}
-	// As the names over the chat's marks (chatui_view.cpp, PaintMarkName): 15 units of its scale, bold, in a black rim of a pixel.
-	const int px = static_cast<int>(15 * std::max(0.85f, std::min(1.3f, h / 880.0f)) + 0.5f);
+	// Bold, in a black rim of a pixel.
+	const int px = ZoomViewTextPx(h);
 	// The face is part of the key: a font made before the brand's were registered is another one, and would stay.
 	if (!font || px != fontPx || fontFace != face) {
 		SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
@@ -829,15 +936,14 @@ void ZoomViewDrawTimers(uint32_t *buf, int w, int h, const std::vector<ZoomMapTi
 	const int rim = 1, drop = 0, pad = rim + 1;
 	constexpr int kInkR = 0xff, kInkG = 0xff, kInkB = 0xff, kRimR = 0, kRimG = 0, kRimB = 0, kRimAlpha = 255, kDropAlpha = 0;
 	std::vector<uint8_t> ink, edge;
-	for (const ZoomMapTimer &t : timers) {
-		char text[16];
-		RespawnTimeText(t.seconds, t.approximate, text);
+	for (const ZoomMapText &t : texts) {
+		const char *text = t.text;
 		const int length = static_cast<int>(strlen(text));
 		SIZE size = {};
 		if (!GetTextExtentPoint32A(dc, text, length, &size)) continue;
 		// Figures have no descent: the label ends at the baseline, which sits on the timer's point.
 		const int bw = std::min(kCanvasW, static_cast<int>(size.cx) + 2 * pad), bh = std::min(kCanvasH, static_cast<int>(tm.tmAscent) + 2 * pad + drop);
-		const int left = t.x - bw / 2, top = t.y - bh;
+		const int left = t.align < 0 ? t.x : t.align > 0 ? t.x - bw : t.x - bw / 2, top = t.middle ? t.y - bh / 2 : t.y - bh;
 		if (left + bw <= 0 || top + bh <= 0 || left >= w || top >= h) continue;
 		GdiFlush();
 		for (int y = 0; y < bh; ++y) memset(bits + static_cast<size_t>(y) * kCanvasW, 0, static_cast<size_t>(bw) * 4);

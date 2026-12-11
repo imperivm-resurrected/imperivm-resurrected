@@ -111,6 +111,34 @@ int LobbyTableWidth(int viewW, int viewH)
 	return LobbyLayoutFor(viewW, viewH).tableW;
 }
 
+namespace {
+// Away from the player's room: how full it is, and a click takes them back to it.
+void PaintRoomPill(Painter &p, const State &st, int right, int left)
+{
+	if (!RoomAway(st)) return;
+	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
+	const int h = kHeaderButtonH, y = l.margin, room = right - 12 - left;
+	p.Font(4);
+	const std::string count = std::to_string(st.room.members.size()) + "/" + std::to_string(st.room.info.maxPlayers);
+	p.raw = true;
+	const int countW = p.TextWidth(count) + 16;
+	p.raw = false;
+	int labelW = p.CapsWidth("Your room", 2) + 14;
+	if (20 + labelW + countW + 34 > room) labelW = 0;
+	const int w = 20 + labelW + countW + 34, x = right - 12 - w;
+	if (w > room) return;
+	const bool hot = p.Hover(x, y, w, h, st.mouseX, st.mouseY);
+	p.Fill(x, y, w, h, hot ? pal::wellHover : pal::selected);
+	p.Fill(x, y, 3, h, pal::red);
+	if (labelW) p.TextCaps(x + 20, y, labelW, h, "Your room", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
+	p.raw = true;
+	p.Text(x + 20 + labelW, y, countW, h, count, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	p.raw = false;
+	PaintOrnament(p, kOrnamentChevron, x + w - 28, y + h / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
+	p.AddHit(x, y, w, h, kBackToRoom, 0);
+}
+}
+
 void PaintHeader(Painter &p, const State &st)
 {
 	// The result of a ranked game and the end of a season have a header of their own.
@@ -125,6 +153,7 @@ void PaintHeader(Painter &p, const State &st)
 			{"Tournaments", kTourney, kTourneyShowArg, st.view == kViewTournaments, true}},
 		right, mx, my);
 	PaintRankedPill(p, st, right, tabsEnd + 16);
+	PaintRoomPill(p, st, right, tabsEnd + 16);
 }
 }
 
@@ -177,10 +206,10 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	uint64_t bytes = 0;
 	for (const OnlineMod &m : missing) bytes += m.bytes;
 
-	const bool browsing = BrowsingRooms(st);
-	const bool canReturn = !browsing && CanReturnToGame(st, g);
+	const bool away = RoomAway(st);
+	const bool canReturn = !away && CanReturnToGame(st, g);
 	const int returnRoom = canReturn && g.specLobby ? 60 : 0;
-	const int viewTop = dy + 1, viewH = browsing ? dh - 2 : dh - 80 - returnRoom;
+	const int viewTop = dy + 1, viewH = dh - 80 - returnRoom;
 	const int x = dx + 24, w = dw - 52;
 	const int startY = viewTop + 16;
 	// The last frame's end of the content: a room whose content shrank does not stay scrolled past it.
@@ -220,7 +249,7 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 
 	section("Game content");
 	y = PaintLinesInline(p, OnlineLobbyLines(st, g, true), x, y, w, 26) + 8;
-	if (!browsing && !same) {
+	if (!away && !same) {
 		y += 2;
 		note(pal::bad, pal::selected,
 			missing.empty() ? "Your content doesn't match the room's. The game will restart with the room's."
@@ -340,7 +369,8 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 			if (yes(site.key)) sites |= site.bit;
 		}
 		const unsigned rules = (yes("Hidden civilizations") ? kRuleBlindPick : 0) | (yes("Free unit attachment") ? kRuleFreeAttach : 0) |
-			(yes("Diplomacy locked") ? kRuleLockDiplomacy : 0) | (yes("Cheats") ? kRuleCheats : 0) | (pub.count("Respawn timers") && !yes("Respawn timers") ? kRuleNoTimers : 0);
+			(yes("Diplomacy locked") ? kRuleLockDiplomacy : 0) | (yes("Cheats") ? kRuleCheats : 0) | (pub.count("Respawn timers") && !yes("Respawn timers") ? kRuleNoTimers : 0) |
+			(yes("Fixed speed") ? kRuleFixedSpeed : 0);
 		const std::vector<ModOption> &mods = ModOptions();
 
 		if (!load && pub.count("Starting gold")) {
@@ -398,6 +428,7 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 			checkRow("Free unit attachment", "Free unit attachment", false);
 			checkRow("Lock diplomacy", "Diplomacy locked", false);
 			checkRow("Allow cheats", "Cheats", false);
+			checkRow("Fixed game speed", "Fixed speed", false);
 			for (const ModOption &mo : mods) {
 				if (mo.id == kSeasonOptionId) continue;
 				std::string v;
@@ -426,9 +457,13 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 		g_detail.geomOut = geom;
 	}
 
-	if (browsing) return;
 	p.Fill(dx + 1, dy + dh - 76 - returnRoom, dw - 2, 1, pal::hairline);
 	const int bx = dx + 24, bw = dw - 48, bh = 52, by = dy + dh - 64;
+	if (away) {
+		if (g.id == st.room.id) p.Button(bx, by, bw, bh, "Your room", kBackToRoom, 0, mx, my, true, true);
+		else p.Button(bx, by, bw, bh, "Leave your room to join", kJoin, 0, mx, my, false, false);
+		return;
+	}
 	if (canReturn) p.Button(bx, by - returnRoom, bw, bh, "Return to the game", kReturnGame, 0, mx, my, st.ready && !RejoinBusy(), true);
 	// A room of the local network has no content to download: its host's content profile is checked when joining.
 	const std::string label = g.kickedMe ? "You were kicked from the room" : g.playing ? "Game in progress" : full ? "Room full" : same || g.lan ? "Join" : missing.empty() ? "Restart and join" : "Download and join";
@@ -496,8 +531,17 @@ std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &frien
 {
 	std::vector<std::string> parts;
 	if (g.playing) {
-		const long long minutes = g.startedMs > 0 ? (nowMs - g.startedMs) / 60000 : -1;
-		parts.push_back(minutes >= 0 && minutes < 24 * 60 ? TrFmt("Playing for %s min", {std::to_string(minutes)}) : Tr("In game"));
+		// How long it has been played, from the host's start (a room seen through its spectators' room has it only to the second).
+		const long long t0 = g.startedMs > 0 ? g.startedMs : g.started * 1000;
+		const long long s = t0 > 0 ? (nowMs - t0) / 1000 : -1;
+		std::string line = Tr("In game");
+		if (s >= 0 && s < 24 * 3600) {
+			char clock[16];
+			if (s >= 3600) snprintf(clock, sizeof(clock), "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
+			else snprintf(clock, sizeof(clock), "%lld:%02lld", s / 60, s % 60);
+			line += std::string(" - ") + clock;
+		}
+		parts.push_back(line);
 		if (g.spectators > 0) parts.push_back(TrFmt("%s watching", {std::to_string(g.spectators)}));
 	}
 	else if (!g.saveName.empty()) parts.push_back(TrFmt("Continues the saved game \"%s\"", {g.saveName}));
@@ -589,7 +633,7 @@ void PaintList(Painter &p, const State &st)
 	}
 	PaintGhostButton(p, refreshX, toolY, refreshW, kToolH, st.loading ? "Searching..." : "Refresh", kRefresh, false, st.ready && !st.loading, mx, my);
 	// Over the room's card, the main action: making a room.
-	if (!BrowsingRooms(st)) p.Button(l.w - m - l.detailW, toolY, l.detailW, kToolH, "Create a room", kCreate, 0, mx, my, true, true);
+	p.Button(l.w - m - l.detailW, toolY, l.detailW, kToolH, "Create a room", kCreate, 0, mx, my, !RoomAway(st), true);
 
 	const int tx = m, tw = l.tableW, ty = l.bodyY, th = l.bodyH, headH = 44, rowH = l.roomy ? 52 : 46;
 	PaintGlassCard(p, tx, ty, tw, th);
@@ -738,7 +782,9 @@ void PaintList(Painter &p, const State &st)
 			const std::string hostText = g.friendHost ? g.host + Tr("  (friend)") : !g.friendIn.empty() ? g.host + "  ·  " + TrFmt("with %s", {g.friendIn}) : g.host;
 			PaintLaurelName(p, st, textX(1), y, cx[2] - textX(1) - 12, rowH, hostText, g.owner, hostPatron, hostBadge,
 				g.friendHost || !g.friendIn.empty() ? pal::redText : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			cell(2, g.playing ? std::string("In game") : std::to_string(g.players) + " / " + std::to_string(g.maxPlayers),
+			// While it is played, those who play it (its spectators' room counts its watchers).
+			const size_t inGame = !g.playerNames.empty() ? g.playerNames.size() : static_cast<size_t>(std::max(0, g.players));
+			cell(2, g.playing ? std::to_string(inGame) : std::to_string(g.players) + " / " + std::to_string(g.maxPlayers),
 				g.players < g.maxPlayers && !g.playing ? pal::text : pal::textDim);
 			cell(3, LobbyMapLabel(g), pal::textDim);
 			// What the room is played with, after a dot that says whether this PC has it: green, amber when the game must restart, red when
@@ -775,7 +821,7 @@ void PaintList(Painter &p, const State &st)
 		}
 	}
 	// An empty list: the faint mark and one line (Create a room is in the bar above).
-	if (vis.empty() && !BrowsingRooms(st) && st.ready && !skeleton && rowsTop + 200 <= ty + th - 16) {
+	if (vis.empty() && st.ready && !skeleton && rowsTop + 200 <= ty + th - 16) {
 		PaintIsotype(p, tx + tw / 2, rowsTop + 96, 64, 46);
 		p.Font(0);
 		p.Text(tx, rowsTop + 140, tw, 28, "No rooms here yet", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);

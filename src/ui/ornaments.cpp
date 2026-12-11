@@ -411,6 +411,158 @@ std::vector<uint8_t> SteamMask(int width, int height)
 	return FillOutlines(width, height, outlines, kSteamUnits);
 }
 
+// The ping icons, in a square of 100 units: layers of colour, each over the ones before it.
+using Outline = std::vector<Point>;
+
+struct Layer {
+	Outline shape;
+	uint32_t color;  // 0xAARRGGBB
+	// A pixel of ink round it, over what is underneath, so the parts stay apart when small.
+	bool rim;
+};
+
+const uint32_t kInk = 0xff1a1612;
+
+Outline Box(double x, double y, double w, double h) { return {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}; }
+
+Outline Oval(double cx, double cy, double rx, double ry)
+{
+	Outline o;
+	for (int i = 0; i < 40; i++) {
+		const double a = 2 * kPi * i / 40;
+		o.push_back({cx + rx * std::cos(a), cy + ry * std::sin(a)});
+	}
+	return o;
+}
+
+Outline RoundBox(double x, double y, double w, double h, double r)
+{
+	Outline o;
+	const Point centres[] = {{x + w - r, y + r}, {x + w - r, y + h - r}, {x + r, y + h - r}, {x + r, y + r}};
+	for (int c = 0; c < 4; c++) {
+		for (int i = 0; i <= 6; i++) {
+			const double a = kPi / 2 * (c - 1 + i / 6.0);
+			o.push_back({centres[c].x + r * std::cos(a), centres[c].y + r * std::sin(a)});
+		}
+	}
+	return o;
+}
+
+// A straight stroke from a to b, `width` across.
+Outline Bar(Point a, Point b, double width)
+{
+	const double dx = b.x - a.x, dy = b.y - a.y, n = std::hypot(dx, dy), ux = -dy / n * width / 2, uy = dx / n * width / 2;
+	return {{a.x + ux, a.y + uy}, {b.x + ux, b.y + uy}, {b.x - ux, b.y - uy}, {a.x - ux, a.y - uy}};
+}
+
+// Turned round the middle of the square, clockwise on the screen.
+Outline Turned(Outline o, double degrees)
+{
+	const double a = degrees * kPi / 180, c = std::cos(a), s = std::sin(a);
+	for (Point &p : o) p = {50 + (p.x - 50) * c - (p.y - 50) * s, 50 + (p.x - 50) * s + (p.y - 50) * c};
+	return o;
+}
+
+Outline Traced(const char *path)
+{
+	const std::vector<Outline> outlines = PathOutlines(path);
+	return outlines.empty() ? Outline() : outlines.front();
+}
+
+std::vector<Layer> PinLayers()
+{
+	return {
+		{Oval(50, 94, 15, 4), 0x73000000, false},
+		{Traced("M50 6C29 6 17 22 17 40C17 63 50 92 50 92C50 92 83 63 83 40C83 22 71 6 50 6Z"), 0xfff1eee8, true},
+		{Traced("M50 8C69 8 81 23 81 40C81 61 50 89 50 89Z"), 0xffcfc8bb, false},
+		{Oval(50, 39, 14, 14), 0xff2a2419, false},
+		{Oval(50, 39, 6.5, 6.5), 0xffc4161c, false},
+	};
+}
+
+// Two gladii crossed, each with its steel blade, red guard and pommel and a dark grip.
+std::vector<Layer> SwordsLayers()
+{
+	std::vector<Layer> l;
+	for (const double turn : {45.0, -45.0}) {
+		l.push_back({Turned(Traced("M50 4L57 16L57 62L43 62L43 16Z"), turn), 0xffe3e0da, true});
+		l.push_back({Turned(Bar({50, 15}, {50, 58}, 2.5), turn), 0xff9a968e, false});
+		l.push_back({Turned(RoundBox(36, 61, 28, 7, 2), turn), 0xffc4161c, true});
+		l.push_back({Turned(Box(45.5, 68, 9, 16), turn), 0xff5a3a22, true});
+		l.push_back({Turned(Oval(50, 89, 6, 6), turn), 0xffc4161c, true});
+	}
+	return l;
+}
+
+// A Roman vexillum: a spear with a crossbar, its cords and a fringed cloth with a "!".
+std::vector<Layer> VexillumLayers()
+{
+	const uint32_t bronze = 0xffb08a4a, gold = 0xffc99d3a, border = 0xff9a7222, mark = 0xff2a2419;
+	return {
+		{RoundBox(46.5, 12, 7, 86, 2), 0xff7a5a32, true},
+		{Traced("M50 0L57 13L43 13Z"), bronze, true},
+		{Bar({18, 25}, {16, 46}, 2), bronze, false},
+		{Bar({82, 25}, {84, 46}, 2), bronze, false},
+		{Oval(16, 48, 3, 3), gold, true},
+		{Oval(84, 48, 3, 3), gold, true},
+		{Traced("M24 66L28 76L32 66L36 76L40 66L44 76L48 66L52 76L56 66L60 76L64 66L68 76L72 66L76 76L76 66Z"), gold, true},
+		{Box(24, 24, 52, 43), 0xffe6be5a, true},
+		{Box(50, 24, 26, 43), 0x14000000, false},
+		{Bar({29.5, 29.5}, {70.5, 29.5}, 2), border, false},
+		{Bar({70.5, 29.5}, {70.5, 61.5}, 2), border, false},
+		{Bar({70.5, 61.5}, {29.5, 61.5}, 2), border, false},
+		{Bar({29.5, 61.5}, {29.5, 29.5}, 2), border, false},
+		{RoundBox(46.5, 33, 7, 16, 2.5), mark, false},
+		{Oval(50, 55, 3.8, 3.8), mark, false},
+		{RoundBox(17, 18, 66, 7, 3), bronze, true},
+		{Oval(17, 21.5, 4.5, 4.5), bronze, true},
+		{Oval(83, 21.5, 4.5, 4.5), bronze, true},
+	};
+}
+
+// Where the three shields stand: two behind, the middle one in front and higher.
+const Point kScuta[] = {{6, 26}, {64, 26}, {35, 18}};
+
+std::vector<Layer> ShieldsLayers()
+{
+	std::vector<Layer> l;
+	for (const Point &at : kScuta) {
+		l.push_back({RoundBox(at.x - 1.75, at.y - 1.75, 33.5, 61.5, 8.75), 0xffb08a4a, true});
+		l.push_back({RoundBox(at.x + 1.75, at.y + 1.75, 26.5, 54.5, 5.25), 0xff2c4a6b, false});
+		l.push_back({Bar({at.x + 15, at.y + 5}, {at.x + 15, at.y + 53}, 2.5), 0xff7fb2e5, false});
+		l.push_back({Oval(at.x + 15, at.y + 29, 6, 6), 0xffb08a4a, true});
+	}
+	return l;
+}
+
+// The shields in one colour, the middle one cut out of the two behind it by a gap.
+std::vector<uint8_t> ShieldsMask(int width, int height)
+{
+	const auto outer = [](const Point &at, double grow) { return RoundBox(at.x - 1.75 - grow, at.y - 1.75 - grow, 33.5 + 2 * grow, 61.5 + 2 * grow, 8.75 + grow); };
+	std::vector<uint8_t> mask = FillOutlines(width, height, {outer(kScuta[0], 0), outer(kScuta[1], 0)}, 100);
+	const std::vector<uint8_t> gap = FillOutlines(width, height, {outer(kScuta[2], 5)}, 100), front = FillOutlines(width, height, {outer(kScuta[2], 0)}, 100);
+	for (size_t i = 0; i < mask.size(); i++) mask[i] = std::max<uint8_t>(std::min<uint8_t>(mask[i], 255 - gap[i]), front[i]);
+	return mask;
+}
+
+std::vector<uint8_t> Grown(const std::vector<uint8_t> &mask, int width, int height)
+{
+	std::vector<uint8_t> out(mask.size());
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			uint8_t m = 0;
+			for (int dy = -1; dy <= 1; dy++) {
+				for (int dx = -1; dx <= 1; dx++) {
+					const int nx = x + dx, ny = y + dy;
+					if (nx >= 0 && ny >= 0 && nx < width && ny < height) m = std::max(m, mask[static_cast<size_t>(ny) * width + nx]);
+				}
+			}
+			out[static_cast<size_t>(y) * width + x] = m;
+		}
+	}
+	return out;
+}
+
 bool InMouse(double x, double y)
 {
 	const double x0 = 0.2, x1 = 0.8, y0 = 0.04, y1 = 0.96, mid = 0.5, split = 0.42, wall = 0.075;
@@ -480,6 +632,31 @@ std::vector<uint8_t> OrnamentMask(Ornament ornament, int width, int height)
 	case kOrnamentMouse: return Coverage(width, height, InMouse);
 	case kOrnamentSteam: return SteamMask(width, height);
 	case kOrnamentBack: return Coverage(width, height, InBack);
+	case kOrnamentShields: return ShieldsMask(width, height);
 	default: return {};
 	}
+}
+
+std::vector<uint32_t> PingIconPixels(PingIcon icon, int width, int height)
+{
+	if (width <= 0 || height <= 0) return {};
+	const std::vector<Layer> layers = icon == kPingIconSwords ? SwordsLayers() : icon == kPingIconVexillum ? VexillumLayers() : icon == kPingIconShields ? ShieldsLayers() : PinLayers();
+	std::vector<uint32_t> pixels(static_cast<size_t>(width) * height, 0);
+	const auto over = [&](const std::vector<uint8_t> &mask, uint32_t color) {
+		const uint32_t alpha = color >> 24;
+		for (size_t i = 0; i < pixels.size(); i++) {
+			const uint32_t a = mask[i] * alpha / 255;
+			if (!a) continue;
+			const uint32_t d = pixels[i];
+			uint32_t out = (a + (d >> 24) * (255 - a) / 255) << 24;
+			for (int shift = 0; shift < 24; shift += 8) out |= (((color >> shift) & 255) * a / 255 + ((d >> shift) & 255) * (255 - a) / 255) << shift;
+			pixels[i] = out;
+		}
+	};
+	for (const Layer &l : layers) {
+		const std::vector<uint8_t> mask = FillOutlines(width, height, {l.shape}, 100);
+		if (l.rim) over(Grown(mask, width, height), kInk);
+		over(mask, l.color);
+	}
+	return pixels;
 }

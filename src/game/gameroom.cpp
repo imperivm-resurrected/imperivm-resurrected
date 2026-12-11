@@ -844,6 +844,7 @@ void TakeSnapshot()
 			s.optionsText += std::string("Diplomacy locked: ") + ((s.rules & kRuleLockDiplomacy) ? "yes" : "no") + "\n";
 			s.optionsText += std::string("Cheats: ") + ((s.rules & kRuleCheats) ? "yes" : "no") + "\n";
 			s.optionsText += std::string("Respawn timers: ") + ((s.rules & kRuleNoTimers) ? "no" : "yes") + "\n";
+			s.optionsText += std::string("Fixed speed: ") + ((s.rules & kRuleFixedSpeed) ? "yes" : "no") + "\n";
 			for (const ModOption &o : ModOptions()) {
 				if (o.id == kSeasonOptionId && !s.randomMap) continue;
 				const int v = ModOptionGet(o, s.rules);
@@ -1924,6 +1925,11 @@ bool GameRoomActive()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_snap.active;
+}
+
+void *GameRoomDialog()
+{
+	return g_dlg;
 }
 
 std::string GameRoomTakeReplacedScenario()

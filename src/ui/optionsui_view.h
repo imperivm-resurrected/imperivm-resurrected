@@ -53,7 +53,7 @@ struct Card {
 };
 
 struct Page {
-	std::string title, blurb;
+	std::string title;
 	int leftW = 409;
 	std::vector<Card> left, right;
 };

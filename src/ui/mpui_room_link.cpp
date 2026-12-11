@@ -5,6 +5,7 @@
 #include <string>
 
 #include "game/gameroom.h"
+#include "game/roomhold.h"
 #include "ui/mpui_internal.h"
 
 namespace mpui_impl {
@@ -14,7 +15,7 @@ bool StartGateBlocked()
 {
 	const GameRoomSnapshot snap = GameRoomGet();
 	std::lock_guard<std::mutex> lock(g_lock);
-	return g_s.changingHost || !g_s.room.transfer.key.empty() || !StartBlocker(g_s, snap).toast.empty();
+	return RoomHeld() || g_s.changingHost || !g_s.room.transfer.key.empty() || !StartBlocker(g_s, snap).toast.empty();
 }
 }
 
@@ -36,6 +37,7 @@ void RenameRoom(const std::string &name)
 void StartRoomCountdown()
 {
 	GameRoomSetStartGate(&StartGateBlocked);
+	RoomHoldSetLeftHandler(&LeaveRoomForGame);
 	GameRoomSetAutoStart(true);
 }
 }

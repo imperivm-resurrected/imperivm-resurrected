@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/names.h"
 #include "game/mappreview.h"
+#include "game/roomhold.h"
 #include "ui/modui.h"
 #include "mods/modoptions.h"
 #include "net/rejoin.h"
@@ -47,6 +48,11 @@ void DoAction(int action, int arg)
 		return;
 	}
 	if (TourneyBlocksAction(action, arg)) return;
+	if (RoomAway(g_s) && (action == kJoin || action == kSpectate || action == kCreate || action == kCreateOk ||
+		(action == kRankedAct && (arg == kRkSearch || arg == kRkPracticeBot)))) {
+		ModUiToast("Leave your room first.");
+		return;
+	}
 	if (action != kChatFocus && action != kFieldName && action != kFieldPass && action != kChatSend &&
 		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName && action != kFieldTourney &&
 		action != kFieldCupName && action != kFieldCupDescription && action != kFieldCupCode && action != kFieldRanked && action != kFieldTeamName &&
@@ -124,8 +130,13 @@ void DoAction(int action, int arg)
 			g_s.syncConfirm = false;
 			break;
 		}
-		if (BrowsingRooms(g_s)) {
-			g_s.browseRooms = false;
+		// Away from the room the list is the main menu's Multiplayer: back goes to the main menu, the room kept.
+		if (RoomAway(g_s)) {
+			if (g_s.view == kViewList) {
+				g_s.open = false;
+				MainMenuUiOpenMultiplayerGroup();
+			}
+			else if (g_s.view != kViewTournaments || !TourneyBack()) g_s.view = kViewList;
 			break;
 		}
 		// Under a cup match's page its room stays: back moves within the tournaments' screens, the room is left only from itself.
@@ -149,12 +160,16 @@ void DoAction(int action, int arg)
 			g_flow.backToMain = true;
 		}
 		break;
-	case kBackToRoom: g_s.browseRooms = false; break;
-	case kBrowseRooms:
-		if (!g_s.game.active || !g_s.game.host || !g_s.game.online || RankedRoomLocked(g_s)) break;
-		g_s.browseRooms = true;
+	case kBackToRoom: BackToRoom(); break;
+	case kRoomAway: {
+		if (!g_s.game.active || !g_s.game.online || RankedRoomLocked(g_s) || TourneyMatchOfTag(g_s.room.info.leagueTag)) break;
 		g_s.dropOpen = false;
-		[[fallthrough]];
+		// Out of the room the player is not ready: the countdown cannot start without them.
+		const int me = g_s.game.localSlot;
+		if (me >= 0 && me < 8 && g_s.game.slots[me].ready) GameRoomToggleReady("out to the main menu");
+		RoomHoldLeave();
+		break;
+	}
 	case kRefresh:
 		g_s.lastRefresh = GetTickCount();
 		SteamRefreshLobbies();
@@ -243,7 +258,6 @@ void DoAction(int action, int arg)
 	// Not blocked by the room: the drag is the slider's (mpui_input).
 	case kGSpeedSlider: g_s.speedDrag = true; break;
 	case kJoin: {
-		if (BrowsingRooms(g_s)) break;
 		const std::vector<int> vis = Visible(g_s);
 		if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
 			const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];
@@ -1058,6 +1072,18 @@ void FieldKey(UINT msg, WPARAM wp)
 		if (edited == 2 && g_s.focus == kSearchField) SearchChanged();
 		if (edited == 2 && TourneyOwnsField(field)) TourneyFieldEdited(field);
 	}
+}
+
+void BackToRoom()
+{
+	if (!RoomAway(g_s)) return;
+	g_s.roomAway = false;
+	g_s.roomReturnAt = GetTickCount();
+	g_s.dropOpen = false;
+	g_s.view = kViewList;
+	g_s.open = true;
+	g_closeScreens = true;
+	RoomHoldReturn();
 }
 
 void OpenMpMenu(bool checkRecover)

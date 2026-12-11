@@ -24,6 +24,8 @@
 #include "hooks/displaymode.h"
 #include "game/allycolors.h"
 #include "game/autosave.h"
+#include "game/formdir.h"
+#include "game/zoomheroes.h"
 #include "ui/modui.h"
 #include "ui/conquestui.h"
 #include "ui/mpui.h"
@@ -71,6 +73,7 @@ std::mutex g_frameLock;
 // The respawn timers of the big map on g_frame, taken with it (game/zoomview.h).
 std::vector<ZoomMapTimer> g_frameTimers;
 std::vector<ZoomRoute> g_frameRoutes;
+std::vector<ZoomHeroMark> g_frameHeroes;
 std::vector<uint32_t> g_frame;
 int g_frameW = 0, g_frameH = 0;
 bool g_frameDirty = false;
@@ -462,6 +465,7 @@ void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 {
 	std::vector<ZoomMapTimer> timers;
 	std::vector<ZoomRoute> routes;
+	std::vector<ZoomHeroMark> heroes;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		fw = g_frameW;
@@ -469,8 +473,10 @@ void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 		SyncCleanLocked();
 		timers = g_frameTimers;
 		routes = g_frameRoutes;
+		heroes = g_frameHeroes;
 	}
 	image = g_clean;
+	ZoomHeroesDraw(image.data(), fw, fh, heroes);
 	ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
 	ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
 	ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
@@ -490,6 +496,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 	bool taken = false;
 	std::vector<ZoomMapTimer> timers;
 	std::vector<ZoomRoute> routes;
+	std::vector<ZoomHeroMark> heroes;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameDirty || wasVideo) {
@@ -498,6 +505,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			SyncCleanLocked();
 			timers = g_frameTimers;
 			routes = g_frameRoutes;
+			heroes = g_frameHeroes;
 			g_frameDirty = false;
 			taken = true;
 		}
@@ -510,12 +518,14 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			SyncCleanLocked();
 			timers = g_frameTimers;
 			routes = g_frameRoutes;
+			heroes = g_frameHeroes;
 			taken = true;
 		}
 	}
 	if (taken) {
 		// Outside the lock: only the changed part was copied under it, and the game thread doesn't wait for the whole image.
 		image = g_clean;
+		ZoomHeroesDraw(image.data(), fw, fh, heroes);
 		ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
 		ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
 		ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
@@ -593,9 +603,9 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.help) HelpUiDraw(buf, w, h);
 		if (n.objectives) ObjectivesUiDraw(buf, w, h);
 		ModUiDraw(buf, w, h);
-		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content too.
-		if (n.search) LeagueSearchUiDraw(buf, w, h);
 		ControlsUiDraw(buf, w, h);
+		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content and Controls too.
+		if (n.search) LeagueSearchUiDraw(buf, w, h);
 	});
 }
 
@@ -752,6 +762,7 @@ DWORD WINAPI RenderThread(LPVOID)
 void GameThreadTicks()
 {
 	AutosaveTick();
+	FormDirGameTick(ZoomViewOpen());
 	MediaFrameTick();
 	TweaksFrameTick();
 	CheatsFrameTick();
@@ -793,6 +804,7 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	// Read on the game thread, which drew the big map; outside the lock, as it takes the game's state.
 	std::vector<ZoomMapTimer> timers = ZoomViewTimers();
 	std::vector<ZoomRoute> routes = ZoomViewRoutes();
+	std::vector<ZoomHeroMark> heroes = ZoomHeroesMarks();
 	int cw = 0, ch = 0;
 	DisplayGetLogicalSize(hwnd, cw, ch);
 	{
@@ -808,6 +820,7 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 			AddFrameChange(BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc));
 			g_frameTimers.swap(timers);
 			g_frameRoutes.swap(routes);
+			g_frameHeroes.swap(heroes);
 		}
 		g_frameDirty = true;
 	}
