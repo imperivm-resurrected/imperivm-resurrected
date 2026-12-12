@@ -212,6 +212,9 @@ inline constexpr uintptr_t kZoomMapGetObjColor = 0x0060fb90;
 inline constexpr uintptr_t kZoomMapPlotUnitDot = 0x0060fca0;
 // CVXZoomMapOutlineIcon::OnDraw (__thiscall, drawing context, area painted): a settlement's outline in its owner's colour, centred on its position.
 inline constexpr uintptr_t kZoomOutlineIconDraw = 0x00610ed0;
+// CVXZoomMapOutlineIcon::HitTest (__thiscall, int point[2] of the parent), slot 29 of its vtable: the point in its rect (shorts at
+// its +16) with a pixel of its dark mask on its left and on its right, on its row.
+inline constexpr uintptr_t kZoomOutlineIconHitTest = 0x00611130;
 // CVXZoomMap::DrawLinkArrows: the dotted line, with its arrow, between a settlement and the one it supplies (the map lists them).
 inline constexpr uintptr_t kZoomMapDrawLinks = 0x006124f0;
 inline constexpr uintptr_t kZoomMapOnDraw = 0x00612fc0;
@@ -249,6 +252,9 @@ inline constexpr uintptr_t kMapViewRender = 0x00627950;
 inline constexpr uintptr_t kVisibleMgrRefreshAllBounds = 0x00627db0;
 inline constexpr uintptr_t kMapViewOnKey = 0x00627ef0;
 inline constexpr uintptr_t kDrawVisibleObjHealthBar = 0x0062ac80;
+// CUIControl::ContainsPoint (__thiscall, short point[2]): the point in the control's rect, and the control enabled. The window under the
+// mouse is found with it (CWindow::FindChildAtPoint 006320f0).
+inline constexpr uintptr_t kUIControlContainsPoint = 0x006628c0;
 inline constexpr uintptr_t kReleaseCachedFile = 0x0067d2a0;
 inline constexpr uintptr_t kFindThread = 0x00687820;
 inline constexpr uintptr_t kDestroyQuickIconBar = 0x006bcba0;
@@ -281,6 +287,8 @@ inline constexpr uintptr_t kSettlementVtable = 0x007cea80;
 inline constexpr uintptr_t kShipVtable = 0x007cf598;
 // CVXZoomMapOutlineIcon's vtable, which its ctor (00611cf0) sets at +0.
 inline constexpr uintptr_t kZoomOutlineIconVtable = 0x007d6a50;
+// Its slot for HitTest, which holds kZoomOutlineIconHitTest.
+inline constexpr uintptr_t kZoomOutlineIconHitTestSlot = 0x007d6ac4;
 inline constexpr uintptr_t kFeedbackClassName = 0x00821178;
 inline constexpr uintptr_t kMapObjClassName = 0x008212b8;
 inline constexpr uintptr_t kScriptObjClassName = 0x00821350;

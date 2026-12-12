@@ -20,11 +20,15 @@
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
 #include "game/zoomview.h"
+#include "hooks/codepatch.h"
 
 namespace {
 
 // CDesktop::PaintWindowRect (00633b30) calls a window's slot 0x24 with the drawing context and the rectangle it paints.
 typedef void(__fastcall *OutlineDraw_t)(void *self, void *edx, int *context, void *area);
+typedef int(__fastcall *IconHitTest_t)(void *self, void *edx, int *point);
+typedef int(__fastcall *ContainsPoint_t)(void *self, void *edx, short *point);
+typedef void(__fastcall *SetRect_t)(void *self, void *edx, short *rect, int notify, int unused);
 typedef int(__cdecl *MemLock_t)(unsigned handle);
 typedef void(__cdecl *MemUnlock_t)(unsigned handle);
 typedef void *(__cdecl *LockedPtr_t)(unsigned handle);
@@ -130,6 +134,29 @@ struct Contour {
 };
 std::map<void *, Contour> g_contours;
 
+// The icon's window rect (+0x10: left, top, right, bottom, shorts), which the game sizes from the dark mask.
+const size_t kWindowRect = 0x10;
+
+// The contour an icon was last drawn with, with its corner on the picture: the click follows it too. The game's masks are made for its
+// picture's size (outlines/zoomN of the world's width), so on the sharp big map they are half the building and the click with them.
+struct Fitted {
+	void *cls = nullptr;
+	int x0 = 0, y0 = 0;
+};
+std::map<void *, Fitted> g_fitted;
+
+// The icon's rect grown to its contour (never shrunk), through its SetRect (slot +8) as the game's UpdateRect does.
+void FitRect(void *self, void *cls, int x0, int y0, const Contour &c)
+{
+	const int edge = 2;
+	short want[4] = {static_cast<short>(x0 + edge), static_cast<short>(y0 + edge), static_cast<short>(x0 + c.w - 1 - edge), static_cast<short>(y0 + c.h - 1 - edge)};
+	const short *now = reinterpret_cast<const short *>(static_cast<char *>(self) + kWindowRect);
+	short rect[4] = {std::min(now[0], want[0]), std::min(now[1], want[1]), std::max(now[2], want[2]), std::max(now[3], want[3])};
+	g_fitted[self] = {cls, x0, y0};
+	if (rect[0] == now[0] && rect[1] == now[1] && rect[2] == now[2] && rect[3] == now[3]) return;
+	reinterpret_cast<SetRect_t>((*reinterpret_cast<void ***>(self))[8 / 4])(self, nullptr, rect, 1, 0);
+}
+
 // The building's picture, softened by a pixel and cut at half, and the distance of each pixel to its edge: the line sits on the edge
 // itself (its last pixel inside and the first outside), the shadow fades outside after it.
 void BuildContour(Contour &c, const std::vector<float> &shape)
@@ -208,6 +235,7 @@ bool DrawAgainstBuilding(void *self, void *dst, char *settlement, const Rgb &own
 	int clip[4] = {0, 0, dw, dh};
 	if (ZoomViewBitmap(clip)) clip[0] = std::max(clip[0], 0), clip[1] = std::max(clip[1], 0), clip[2] = std::min(clip[2], dw), clip[3] = std::min(clip[3], dh);
 	const int x0 = At<int>(self, kIconX) - W / 2, y0 = At<int>(self, kIconY) - H / 2;
+	FitRect(self, cls, x0, y0, c);
 	for (int y = 0; y < H; y++) {
 		const int sy = y0 + y;
 		if (sy < clip[1] || sy >= clip[3]) continue;
@@ -351,6 +379,7 @@ void NoteIcon(void *self)
 	void *map = *reinterpret_cast<void **>(addr::kMap);
 	if (map != g_iconsMap) {
 		g_icons.clear();
+		g_fitted.clear();
 		g_iconsMap = map;
 	}
 	if (std::find(g_icons.begin(), g_icons.end(), self) == g_icons.end() && g_icons.size() < 512) g_icons.push_back(self);
@@ -418,6 +447,29 @@ void __fastcall HookOutlineDraw(void *self, void *edx, int *context, void *area)
 
 }
 
+namespace {
+// In place of the icon's HitTest: once its rect follows the contour, the dark mask no longer lines up with it, so the contour decides
+// (the building's pixels, its line and its shadow).
+int __fastcall HookIconHitTest(void *self, void *edx, int *point)
+{
+	__try {
+		auto f = g_fitted.find(self);
+		if (f == g_fitted.end() || !point) return reinterpret_cast<IconHitTest_t>(addr::kZoomOutlineIconHitTest)(self, edx, point);
+		short p[2] = {static_cast<short>(point[0]), static_cast<short>(point[1])};
+		if (!reinterpret_cast<ContainsPoint_t>(addr::kUIControlContainsPoint)(self, nullptr, p)) return 0;
+		auto c = g_contours.find(f->second.cls);
+		if (c == g_contours.end()) return 1;
+		const int x = point[0] - f->second.x0, y = point[1] - f->second.y0;
+		if (x < 0 || y < 0 || x >= c->second.w || y >= c->second.h) return 0;
+		const size_t i = static_cast<size_t>(y) * c->second.w + x;
+		return c->second.inside[i] || c->second.line[i] > 0.1f || c->second.shade[i] > 0.1f ? 1 : 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0;
+	}
+}
+}
+
 std::vector<ZoomCave> ZoomOutlinesCaves()
 {
 	std::vector<ZoomCave> out;
@@ -432,6 +484,12 @@ std::vector<ZoomCave> ZoomOutlinesCaves()
 void InstallZoomOutlines(bool knownExe)
 {
 	if (!knownExe) return;
-	if (HookFunction(addr::kZoomOutlineIconDraw, &HookOutlineDraw, &g_origOutline)) LogI("game", "zoom map outlines: smoothed");
-	else LogE("game", "zoom map outlines: NOT available, the game's are drawn");
+	if (!HookFunction(addr::kZoomOutlineIconDraw, &HookOutlineDraw, &g_origOutline)) {
+		LogE("game", "zoom map outlines: NOT available, the game's are drawn");
+		return;
+	}
+	LogI("game", "zoom map outlines: smoothed");
+	const uintptr_t was = addr::kZoomOutlineIconHitTest, hook = reinterpret_cast<uintptr_t>(&HookIconHitTest);
+	if (!PatchCode(addr::kZoomOutlineIconHitTestSlot, &was, &hook, sizeof(hook)))
+		LogE("game", "zoom map outlines: the icon's hit test is not the expected one; buildings are clicked by the game's masks");
 }
