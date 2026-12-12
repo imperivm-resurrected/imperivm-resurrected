@@ -479,84 +479,6 @@ HitMark HitFor(const ZoomHeroMark &m)
 		m.selected};
 }
 
-// The heroes of the pile open under the mouse, by handle.
-std::set<unsigned short> g_open;
-
-// Heroes whose triangles cover each other show as one, the selected or the one in front, with how many they are. Under the mouse the pile
-// fans out round its middle, each tied to where it stands, so each can be picked; it closes when the mouse leaves. The land keeps where
-// they are.
-void Gather(std::vector<ZoomHeroMark> &marks, int mx, int my)
-{
-	const size_t n = marks.size();
-	std::vector<size_t> root(n);
-	for (size_t i = 0; i < n; i++) root[i] = i;
-	auto find = [&](size_t i) {
-		while (root[i] != i) i = root[i] = root[root[i]];
-		return i;
-	};
-	for (size_t i = 0; i < n; i++)
-		for (size_t j = i + 1; j < n; j++) {
-			const float dx = static_cast<float>(marks[i].x - marks[j].x), dy = static_cast<float>(marks[i].y - marks[j].y);
-			if (std::hypot(dx, dy) < marks[i].size * 0.8f) root[find(i)] = find(j);
-		}
-	std::map<size_t, std::vector<size_t>> piles;
-	for (size_t i = 0; i < n; i++) piles[find(i)].push_back(i);
-	std::set<unsigned short> open;
-	std::vector<bool> hidden(n, false);
-	for (auto &entry : piles) {
-		std::vector<size_t> &pile = entry.second;
-		const size_t k = pile.size();
-		if (k < 2) continue;
-		const float size = static_cast<float>(marks[pile[0]].size);
-		float cx = 0, cy = 0;
-		bool wasOpen = false;
-		size_t front = pile[0];
-		for (size_t i : pile) {
-			cx += marks[i].x;
-			cy += marks[i].y;
-			wasOpen = wasOpen || g_open.count(marks[i].handle);
-			const ZoomHeroMark &a = marks[i], &b = marks[front];
-			if (a.selected != b.selected ? a.selected : a.y > b.y) front = i;
-		}
-		cx /= k;
-		cy /= k;
-		// Far enough apart for the triangles not to touch.
-		const float rx = std::max(size * 1.3f, size * 0.75f / std::sin(kPi / k)), ry = rx * 0.9f;
-		const HitMark hit = HitFor(marks[front]);
-		const bool over = mx >= hit.l && mx <= hit.r && my >= hit.t && my <= hit.b;
-		const bool around = mx >= cx - rx - size && mx <= cx + rx + size && my >= cy - ry - size && my <= cy + ry + size;
-		if (over || (wasOpen && around)) {
-			// Each to the side it stands on, from the left round.
-			std::sort(pile.begin(), pile.end(), [&](size_t a, size_t b) {
-				const float ta = std::atan2(marks[a].y - cy, marks[a].x - cx), tb = std::atan2(marks[b].y - cy, marks[b].x - cx);
-				return ta != tb ? ta < tb : marks[a].handle < marks[b].handle;
-			});
-			for (size_t t = 0; t < k; t++) {
-				ZoomHeroMark &m = marks[pile[t]];
-				const float angle = -kPi + t * 2 * kPi / k;
-				m.tethered = true;
-				m.fromX = m.x;
-				m.fromY = m.y;
-				m.x = static_cast<int>(std::lround(cx + rx * std::cos(angle)));
-				m.y = static_cast<int>(std::lround(cy + ry * std::sin(angle)));
-				open.insert(m.handle);
-			}
-			continue;
-		}
-		ZoomHeroMark &shown = marks[front];
-		for (size_t i : pile) {
-			if (i == front) continue;
-			hidden[i] = true;
-			if (shown.behindCount < 3) shown.behind[shown.behindCount++] = marks[i].rgb;
-		}
-	}
-	g_open.swap(open);
-	size_t kept = 0;
-	for (size_t i = 0; i < n; i++)
-		if (!hidden[i]) marks[kept++] = std::move(marks[i]);
-	marks.resize(kept);
-}
-
 void Marks(std::vector<ZoomHeroMark> &out, std::vector<HitMark> &own)
 {
 	int rect[4] = {};
@@ -603,7 +525,6 @@ void Marks(std::vector<ZoomHeroMark> &out, std::vector<HitMark> &own)
 	}
 	int mx = 0, my = 0;
 	ZoomViewMouse(&mx, &my);
-	Gather(out, mx, my);
 	// The ones lower on the map in front.
 	std::sort(out.begin(), out.end(), [](const ZoomHeroMark &a, const ZoomHeroMark &b) { return a.y < b.y; });
 	for (const ZoomHeroMark &m : out) own.push_back(HitFor(m));
@@ -719,34 +640,6 @@ void DrawFrame(uint32_t *buf, int w, int h, int x, int y, const ZoomHeroFrame &f
 }
 }
 
-namespace {
-void Line(uint32_t *buf, int w, int h, float ax, float ay, float bx, float by, uint32_t rgb, float alpha)
-{
-	const int steps = static_cast<int>(std::max(std::fabs(bx - ax), std::fabs(by - ay))) + 1;
-	for (int i = 0; i <= steps; i++) {
-		const float t = static_cast<float>(i) / steps, x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
-		const int X = static_cast<int>(x), Y = static_cast<int>(y);
-		if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
-		Blend(buf[static_cast<size_t>(Y) * w + X], rgb, alpha);
-	}
-}
-
-// A fanned hero's tie to where it stands: a thin dark line and a dot of its colour on the spot.
-void DrawTie(uint32_t *buf, int w, int h, const ZoomHeroMark &m)
-{
-	Line(buf, w, h, static_cast<float>(m.x), static_cast<float>(m.y), static_cast<float>(m.fromX), static_cast<float>(m.fromY), 0, 0.55f);
-	for (int y = m.fromY - 3; y <= m.fromY + 3; y++)
-		for (int x = m.fromX - 3; x <= m.fromX + 3; x++) {
-			if (x < 0 || y < 0 || x >= w || y >= h) continue;
-			const float d = std::hypot(x + 0.5f - m.fromX, y + 0.5f - m.fromY);
-			uint32_t &p = buf[static_cast<size_t>(y) * w + x];
-			Blend(p, 0, Band(d, 1.6f, 2.8f));
-			Blend(p, m.rgb, Band(d, -10.0f, 1.6f));
-		}
-}
-
-}
-
 bool ZoomHeroesPlotted(char *object, bool selected)
 {
 	if (g_failed || !object || !GetConfig().zoomHeroSprites) return false;
@@ -839,18 +732,11 @@ bool ZoomHeroesOrderAt(int x, int y)
 void ZoomHeroesDraw(uint32_t *buf, int w, int h, const std::vector<ZoomHeroMark> &marks)
 {
 	if (!buf || w <= 0 || h <= 0) return;
-	// The ties of a fanned pile under every figure.
-	for (const ZoomHeroMark &m : marks)
-		if (m.tethered) DrawTie(buf, w, h, m);
 	for (const ZoomHeroMark &m : marks) {
 		if (m.arrow) {
 			if (m.anim) DrawFrame(buf, w, h, m.x, m.y, m.anim->frames[0], 0.0f);
 			continue;
 		}
-		// The others of a pile peek out behind, up and to the right.
-		const float step = m.size * 0.22f;
-		for (int i = m.behindCount; i-- > 0;)
-			DrawTriangle(buf, w, h, m.x + step * (i + 1), m.y - step * (i + 1), m.size, m.behind[i], false, false);
 		DrawTriangle(buf, w, h, static_cast<float>(m.x), static_cast<float>(m.y), m.size, m.rgb, m.selected, m.hover);
 	}
 }

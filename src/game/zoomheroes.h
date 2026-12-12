@@ -30,12 +30,6 @@ struct ZoomHeroMark {
 	unsigned short handle = 0;
 	// Not a hero: the game's arrow of a drag that turns the selected heroes' troops, at (x, y).
 	bool arrow = false;
-	// Heroes whose triangles cover each other: the one in front stands for them, with up to three others behind.
-	int behindCount = 0;
-	uint32_t behind[3] = {};
-	// Fanned out of such a pile under the mouse: drawn at (x, y), tied to where it stands, (fromX, fromY).
-	bool tethered = false;
-	int fromX = 0, fromY = 0;
 	// The arrow's picture; null for a hero.
 	std::shared_ptr<const ZoomHeroAnim> anim;
 };
