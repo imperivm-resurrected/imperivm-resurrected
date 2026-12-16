@@ -3,11 +3,13 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/rejoin_internal.h"
 #include "net/turnsession.h"
+#include "net/turnscope.h"
 #include "net/steamnet.h"
 #include "net/spectator.h"
 #include "net/vnet.h"
 #include "net/nettune.h"
 #include "core/buildid.h"
+#include "core/log.h"
 #include "core/leagueseats.h"
 #include "addr/net.h"
 #include "addr/state.h"
@@ -20,16 +22,9 @@
 
 namespace rejoin_impl {
 namespace {
-bool FriendsGame(const OnlineRoom &room)
-{
-	const auto &info = room.info;
-	return room.id && !info.lan && info.visibility == 1 && info.leagueTag.empty() && !info.dropAi &&
-		info.saveName.empty() && !info.spectate && !info.specLobby && !room.contentSync;
-}
-
 bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
 {
-	if (!FriendsGame(online) || !online.info.playing || online.id != room.lobby ||
+	if (!turns::EligibleRoom(online) || !online.info.playing || online.id != room.lobby ||
 		online.info.startedMs != static_cast<long long>(room.match) || online.info.owner != room.roster[room.host] ||
 		online.owner != (room.host == room.local) || SteamOwnId() != room.roster[room.local]) return false;
 	unsigned count = 0;
@@ -48,15 +43,19 @@ bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
 
 bool TurnRoomEligible()
 {
-	return GameIsMultiplayer() && SteamOnlineReady() && !RejoinBusy() && !RejoinHosting() &&
-		!SpectatorWatching() && !SpectatorViewing() && !reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)() &&
-		FriendsGame(SteamCurrentRoom());
+	if (!GameIsMultiplayer() || !SteamOnlineReady() || RejoinBusy() || RejoinHosting() ||
+		SpectatorWatching() || SpectatorViewing() || reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)()) return false;
+	const auto online = SteamCurrentRoom();
+	if (!turns::EligibleRoom(online)) return false;
+	const char *access = online.info.visibility == 1 ? "friends only" : online.info.password ? "password protected" : "public";
+	LogI("net", "coordinated turns V1.1: eligible Steam room (%s)", access);
+	return true;
 }
 
 bool TurnReadRoom(char *t, turns::Room &room)
 {
 	const auto online = SteamCurrentRoom();
-	if (!VnetActive() || !FriendsGame(online) || online.info.startedMs <= 0 || !online.info.playing ||
+	if (!VnetActive() || !turns::EligibleRoom(online) || online.info.startedMs <= 0 || !online.info.playing ||
 		CompareBuilds(BuildSha256(), online.info.build) != BuildMatch::kSame || online.info.rulesLevel != NetRulesLevel()) return false;
 	const auto game = static_cast<char *>(Game());
 	const auto settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);

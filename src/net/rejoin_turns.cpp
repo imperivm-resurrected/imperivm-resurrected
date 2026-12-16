@@ -160,7 +160,7 @@ bool TurnBeforeAdvance(char *t)
 		if (tick != kFirstTurn) return true;
 		if (!TurnRoomEligible()) {
 			g.skipped = true;
-			LogI("net", "coordinated turns: keeping native transport outside eligible friends games");
+			LogI("net", "coordinated turns: keeping native transport outside eligible Steam games");
 			return true;
 		}
 		g.game = Game();
