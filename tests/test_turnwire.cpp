@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Imperivm Resurrected contributors
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "check.h"
+#include "net/turnwire.h"
+
+#include <climits>
+#include <cstdint>
+#include <string>
+
+namespace {
+using namespace turns;
+
+Packet Example(Kind kind)
+{
+	Packet p;
+	p.kind = kind;
+	p.lobby = 0xffeeddccbbaa9900ull;
+	p.match = 0x1122334455667788ull;
+	p.mask = 0x81;
+	p.seat = 7;
+	p.roster[0] = 0x1234567811223344ull;
+	p.roster[7] = 0xfedcba9811223344ull;
+	p.input = {7, 0x12345678, 256, std::string("\x80\0\xff", 3)};
+	p.frame = {42, {{0, 1, 2, "a"}, p.input}};
+	p.state.tick = 41;
+	p.state.mask = 128;
+	p.state.delay = 77;
+	p.state.turn = 120;
+	p.state.speed = 1000;
+	p.state.clock = UINT32_MAX;
+	for (unsigned i = 0; i < 8; ++i) p.state.counters[i] = 0xdeadbe00u + i;
+	return p;
+}
+
+void RoundTripsAndTruncation()
+{
+	for (Kind kind : {Kind::Ready, Kind::Input, Kind::Frame, Kind::State, Kind::Abort}) {
+		const Packet p = Example(kind);
+		const std::string wire = Encode(p);
+		Packet out;
+		CHECK(!wire.empty());
+		CHECK(Decode(wire, out));
+		CHECK_EQ(Encode(out), wire);
+		CHECK(out.kind == kind);
+		CHECK_EQ(out.lobby, p.lobby);
+		CHECK_EQ(out.match, p.match);
+		CHECK_EQ(out.seat, p.seat);
+		CHECK_EQ(out.mask, p.mask);
+		if (kind == Kind::Ready) CHECK(out.roster == p.roster);
+		if (kind == Kind::Input) {
+			CHECK_EQ(out.input.sequence, p.input.sequence);
+			CHECK_EQ(out.input.commands, p.input.commands);
+			CHECK_EQ(out.input.packet, p.input.packet);
+		}
+		if (kind == Kind::State) {
+			CHECK_EQ(out.state.tick, p.state.tick);
+			CHECK_EQ(out.state.turn, p.state.turn);
+			CHECK_EQ(out.state.mask, p.mask);
+			CHECK_EQ(out.state.delay, 0u);
+			CHECK_EQ(out.state.speed, p.state.speed);
+			CHECK_EQ(out.state.clock, p.state.clock);
+			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
+		}
+		if (kind == Kind::Abort) {
+			const char expected[] = "IRTC\x01\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
+			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
+		}
+		out = Example(Kind::Frame);
+		out.match = 99;
+		const std::string before = Encode(out);
+		for (size_t size = 0; size < wire.size(); ++size) CHECK(!Decode(wire.substr(0, size), out));
+		CHECK(!Decode(wire + '\0', out));
+		CHECK_EQ(Encode(out), before);
+	}
+}
+
+void BadHeadersAndRosters()
+{
+	Packet out;
+	Packet p = Example(Kind::Ready);
+	const std::string good = Encode(p);
+	for (unsigned pos : {0u, 4u, 5u, 6u, 7u}) {
+		std::string bad = good;
+		bad[pos] = pos == 7 ? 3 : 99;
+		CHECK(!Decode(bad, out));
+	}
+	for (unsigned offset : {8u, 16u, 24u, 80u}) CHECK(!Decode(std::string(good).replace(offset, 8, 8, '\0'), out));
+	CHECK(!Decode(std::string(good).replace(80, 8, good, 24, 8), out));
+	CHECK(!Decode(std::string(good).replace(32, 8, good, 24, 8), out));
+	p.roster[7] = p.roster[0];
+	CHECK(Encode(p).empty());
+	p = Example(Kind::Abort);
+	p.seat = UINT_MAX;
+	CHECK(Encode(p).empty());
+	p.seat = 7;
+	p.mask = 128;
+	CHECK(Encode(p).empty());
+	p.mask = 0x181;
+	CHECK(Encode(p).empty());
+	p.mask = 0x81;
+	p.kind = static_cast<Kind>(255);
+	CHECK(Encode(p).empty());
+}
+
+void InvalidInputsAndFrames()
+{
+	Packet out;
+	Packet p = Example(Kind::Input);
+	const std::string input = Encode(p);
+	CHECK(!Decode(std::string(input).replace(24, 1, 1, '\0'), out));
+	CHECK(!Decode(std::string(input).replace(25, 4, 4, '\0'), out));
+	for (unsigned offset : {29u, 31u}) {
+		CHECK(!Decode(std::string(input).replace(offset, 2, 2, '\0'), out));
+		CHECK(!Decode(std::string(input).replace(offset, 2, 2, '\xff'), out));
+	}
+	p.input.seat = 0;
+	CHECK(Encode(p).empty());
+	p = Example(Kind::Frame);
+	const std::string frame = Encode(p);
+	CHECK(!Decode(std::string(frame).replace(24, 4, 4, '\0'), out));
+	CHECK(!Decode(std::string(frame).replace(28, 1, 1, '\xff'), out));
+	CHECK(!Decode(std::string(frame).replace(39, 1, 1, '\0'), out));
+	CHECK(!Decode(std::string(frame).replace(39, 1, 1, '\x01'), out));
+	p.frame.inputs = {p.input, {0, 2, 1, "b"}};
+	CHECK(Encode(p).empty());
+	p.frame.inputs = {p.input, p.input};
+	CHECK(Encode(p).empty());
+	p.frame.inputs.clear();
+	CHECK(Decode(Encode(p), out));
+	CHECK_EQ(out.frame.tick, 42u);
+	CHECK(out.frame.inputs.empty());
+	p = Example(Kind::State);
+	CHECK(!Decode(Encode(p).replace(24, 4, 4, '\xff'), out));
+	p.state.tick = -1;
+	CHECK(Encode(p).empty());
+}
+
+void MaximumFrame()
+{
+	Packet p = Example(Kind::Frame);
+	p.mask = 0xff;
+	p.frame.inputs.clear();
+	for (unsigned i = 0; i < kSeats; ++i)
+		p.frame.inputs.push_back({i, 1, kMaxCommands, std::string(kMaxPacket, static_cast<char>(i))});
+	const std::string wire = Encode(p);
+	CHECK_EQ(wire.size(), kMaxWire);
+	Packet out;
+	CHECK(Decode(wire, out));
+	CHECK_EQ(out.frame.inputs.size(), kSeats);
+	if (out.frame.inputs.size() == kSeats) {
+		for (unsigned i = 0; i < kSeats; ++i) {
+			CHECK_EQ(out.frame.inputs[i].seat, i);
+			CHECK(out.frame.inputs[i].packet == p.frame.inputs[i].packet);
+		}
+	}
+	CHECK(Encode(out) == wire);
+	CHECK(!Decode(wire + 'x', out));
+	p.frame.inputs.back().packet += 'x';
+	CHECK(Encode(p).empty());
+}
+}
+
+int main()
+{
+	RoundTripsAndTruncation();
+	BadHeadersAndRosters();
+	InvalidInputsAndFrames();
+	MaximumFrame();
+	return test::Summary("turnwire");
+}

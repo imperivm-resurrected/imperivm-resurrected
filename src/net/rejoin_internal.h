@@ -14,6 +14,10 @@
 #include "MinHook.h"
 #include "net/rejoin.h"
 #include "net/sharemsg.h"
+#include "net/turnqueue.h"
+
+struct SyncSnapshot;
+namespace turns { struct Room; }
 
 namespace rejoin_impl {
 
@@ -348,6 +352,21 @@ bool AskNext(const std::string &why);
 void BackTick();
 void FillRing(char *t, int myIndex);
 void SendOwnTickData(char *t);
+bool InstallTurnOrders();
+bool CaptureTurnOrders(char *t, unsigned seat, turns::Input &input);
+bool ApplyTurnOrders(char *t, const turns::Frame &frame);
+void GuardTurnFlush(void *pump, bool &handled);
+void TurnInstall(bool ready);
+void TurnReset();
+bool TurnBeforeAdvance(char *transport);
+void TurnAfterAdvance(char *transport);
+void TurnRecordState(const SyncSnapshot &state);
+void TurnReceive(uint64_t peer, const std::string &data);
+void TurnGameThreadTick();
+bool TurnRoomEligible();
+bool TurnReadRoom(char *transport, turns::Room &room);
+bool TurnSameRoom(const turns::Room &room);
+void TurnSend(uint64_t peer, const std::string &data);
 void *__fastcall HookAdvanceTick(void *tp);
 void __fastcall HookAddCommand(void *pump, void *edx, int *cmd);
 void __stdcall HookDesync(unsigned tick, unsigned hash, unsigned compared);

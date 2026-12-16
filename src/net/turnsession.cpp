@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Imperivm Resurrected contributors
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "net/turnsession.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace turns {
+namespace {
+constexpr unsigned kTimeoutMs = 12000;
+}
+
+bool Session::Start(const Room &room, unsigned tick, uint64_t now)
+{
+	*this = Session{};
+	if (room.local >= kSeats || room.host >= kSeats || !room.roster[room.host] || !room.roster[room.local]) return Fail("invalid seats");
+	room_ = room;
+	first_ = tick;
+	for (unsigned i = 0; i < kSeats; ++i) {
+		if (room.roster[i]) mask_ |= 1u << i;
+	}
+	if (!receiver_.Start(mask_, tick)) return Fail("invalid roster");
+	nextState_.fill(tick);
+	ready_ = 1u << room.local;
+	last_ = progress_ = now;
+	Packet hello;
+	hello.roster = room.roster;
+	return Broadcast(std::move(hello));
+}
+
+bool Session::Fail(const std::string &reason)
+{
+	Abort(reason);
+	return false;
+}
+
+void Session::Abort(const std::string &reason)
+{
+	if (!error_.empty()) return;
+	error_ = reason.empty() ? "session aborted" : reason;
+	output_.clear();
+	if (mask_) {
+		Packet p;
+		p.kind = Kind::Abort;
+		Broadcast(std::move(p));
+	}
+}
+
+bool Session::Broadcast(Packet p)
+{
+	p.lobby = room_.lobby;
+	p.match = room_.match;
+	p.mask = mask_;
+	p.seat = room_.local;
+	auto wire = Encode(p);
+	if (wire.empty() || output_.size() >= kWindow * 2) return Fail("cannot encode turn message");
+	output_.push_back(std::move(wire));
+	return true;
+}
+
+std::vector<std::string> Session::TakeOutput()
+{
+	std::vector<std::string> out;
+	out.swap(output_);
+	return out;
+}
+
+bool Session::AdvanceClock(uint64_t now)
+{
+	if (now < last_) return Fail("local clock moved backwards");
+	if (now - progress_ > kTimeoutMs) return Fail("turn timeout");
+	// A suspended game must not produce a burst of overdue frames on resume.
+	time_ += std::min<uint64_t>(now - last_, kStepMs);
+	last_ = now;
+	return true;
+}
+
+bool Session::Receive(uint64_t peer, const std::string &wire, uint64_t now)
+{
+	if (!Started() || !error_.empty()) return false;
+	if (!peer || peer == room_.roster[room_.local] || std::find(room_.roster.begin(), room_.roster.end(), peer) == room_.roster.end()) return true;
+	Packet p;
+	if (!Decode(wire, p)) return Fail("invalid message");
+	if (p.lobby != room_.lobby || p.match != room_.match) return true;
+	if (p.mask != mask_ || room_.roster[p.seat] != peer) return Fail("sender does not match the room");
+	return AdvanceClock(now) && Accept(std::move(p), now);
+}
+
+bool Session::Accept(Packet p, uint64_t now)
+{
+	const unsigned bit = 1u << p.seat;
+	if (p.kind == Kind::Abort) return Fail("another player stopped");
+	if (p.kind == Kind::Ready) {
+		if ((ready_ & bit) || p.roster != room_.roster) return Fail("inconsistent seat map");
+		ready_ |= bit;
+		if (ready_ == mask_) {
+			progress_ = now;
+			running_ = true;
+			if (room_.local == room_.host && !queue_.Start(mask_, receiver_.Next(), time_)) return Fail("cannot start turn queue");
+		}
+		return true;
+	}
+	if (!(ready_ & bit)) return Fail("message before seat confirmation");
+	switch (p.kind) {
+	case Kind::Input:
+		if (nextState_[p.seat] == first_ || p.input.seat != p.seat || p.input.sequence != ++sequences_[p.seat] || inputs_[p.seat].size() >= kWindow)
+			return Fail("invalid input sequence or backlog");
+		inputs_[p.seat].push_back(p.input);
+		if (room_.local == room_.host && (!running_ || !queue_.Submit(std::move(p.input), time_))) return Fail("host input queue");
+		return true;
+	case Kind::Frame:
+		if (p.seat != room_.host || frames_.size() >= kWindow || p.frame.tick != receiver_.Next() + frames_.size() ||
+			(p.frame.tick == first_ && !p.frame.inputs.empty()))
+			return Fail("invalid frame source or tick");
+		frames_.push_back(std::move(p.frame));
+		return true;
+	case Kind::State:
+		if (room_.local == room_.host && static_cast<unsigned>(p.state.tick) >= receiver_.Next())
+			return Fail("state before the host published its turn");
+		return CheckState(p.seat, p.state);
+	default:
+		return Fail("unknown message");
+	}
+}
+
+bool Session::Submit(Input input, uint64_t now)
+{
+	if (!running_ || nextState_[room_.local] == first_ || !error_.empty() || !AdvanceClock(now)) return false;
+	Packet p;
+	p.seat = room_.local;
+	p.kind = Kind::Input;
+	input.sequence = ++localSeq_;
+	p.input = std::move(input);
+	return Broadcast(p) && Accept(std::move(p), now);
+}
+
+bool Session::Matches(const Frame &frame) const
+{
+	for (const Input &in : frame.inputs) {
+		const Input &direct = inputs_[in.seat].front();
+		if (in.sequence != direct.sequence || in.commands != direct.commands || in.packet != direct.packet) return false;
+	}
+	return true;
+}
+
+bool Session::Next(uint64_t now, Frame &frame)
+{
+	if (!Started() || !error_.empty() || !AdvanceClock(now) || !running_) return false;
+	if (inTick_) return Fail("missing local state");
+	if (room_.host == room_.local && frames_.empty() && queue_.Due(time_)) {
+		Packet p;
+		p.kind = Kind::Frame;
+		if (!queue_.Pop(time_, p.frame) || !Broadcast(p)) return Fail("cannot close frame");
+		frames_.push_back(std::move(p.frame));
+	}
+	if (frames_.empty()) return false;
+	// Each player also sends its input directly. The host chooses the turn
+	// but cannot substitute commands on behalf of another Steam identity.
+	for (const Input &in : frames_.front().inputs) {
+		if (in.seat >= kSeats) return Fail("unknown seat");
+		if (inputs_[in.seat].empty()) return false;
+	}
+	if (!Matches(frames_.front()) || !receiver_.Accept(frames_.front())) return Fail("canonical frame differs from direct input");
+	frame = std::move(frames_.front());
+	frames_.pop_front();
+	for (const Input &in : frame.inputs) inputs_[in.seat].pop_front();
+	progress_ = now;
+	inTick_ = true;
+	return true;
+}
+
+bool Session::CheckState(unsigned seat, const SyncSnapshot &state)
+{
+	if (state.tick < 0 || static_cast<unsigned>(state.tick) != nextState_[seat]++) return Fail("state sequence");
+	auto &check = checks_[state.tick];
+	if (checks_.size() > kWindow) return Fail("unconfirmed states");
+	if (!check.seen) check.state = state;
+	else {
+		const std::string diff = SyncSnapshotDiff(check.state, state);
+		if (!diff.empty()) return Fail("state mismatch on tick " + std::to_string(state.tick) + " in " + diff);
+	}
+	check.seen |= 1u << seat;
+	if (check.seen == mask_) {
+		++checked_;
+		checks_.erase(state.tick);
+	}
+	return true;
+}
+
+bool Session::Record(const SyncSnapshot &state)
+{
+	if (!error_.empty()) return false;
+	if (!inTick_ || state.tick < 0 || static_cast<unsigned>(state.tick) != receiver_.Next() - 1) return Fail("wrong local state tick");
+	inTick_ = false;
+	Packet p;
+	p.kind = Kind::State;
+	p.state = state;
+	p.state.mask = mask_;
+	return CheckState(room_.local, p.state) && Broadcast(std::move(p));
+}
+}

@@ -16,6 +16,7 @@
 #include "mods/modvars.h"
 #include "net/steamnet.h"
 #include "net/steamnet_vote.h"
+#include "net/vnet.h"
 #include "i18n/tr.h"
 #include "addr/engine.h"
 #include "addr/net.h"
@@ -65,7 +66,11 @@ void InstallRejoin(bool knownExe)
 	}
 	g_hooksReady = ok;
 	LogAt(ok ? kLogInfo : kLogError, "rejoin", "hooks: %s", ok ? "ready" : "NOT available");
-	if (!InstallDesyncSnapshots()) LogE("match", "desync: could not hook the game's sync hash; a desync will not say which counter split");
+	const bool snapshots = InstallDesyncSnapshots();
+	if (!snapshots) LogE("match", "desync: could not hook the game's sync hash; a desync will not say which counter split");
+#if IMPERIVM_COORDINATED_TURNS
+	TurnInstall(ok && snapshots);
+#endif
 }
 
 bool RejoinHooksReady()
@@ -75,7 +80,12 @@ bool RejoinHooksReady()
 
 void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 {
-	if (type == kRjReport) return;
+	if (type == kRjReport) {
+#if IMPERIVM_COORDINATED_TURNS
+		if (VnetHasPeer(peer)) TurnReceive(peer, data);
+#endif
+		return;
+	}
 	// Here on the Steam thread: the computer that sent it, and maybe this one, has the game thread held by the game's desync box.
 	if (type == kRjDesync) return DesyncOnPeerMessage(peer, data);
 	std::string extra;
@@ -95,6 +105,9 @@ bool RejoinExitToMenu(void *expectedGame)
 
 void RejoinGameThreadTick()
 {
+#if IMPERIVM_COORDINATED_TURNS
+	TurnGameThreadTick();
+#endif
 	if (g_hooksReady) SteamVoteGameThreadTick();
 	RejoinGameThreadTickInner();
 	if (g_session.startCrumb) {

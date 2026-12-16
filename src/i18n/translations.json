@@ -1,4 +1,6 @@
 [
+{"en":"Coordinated turns active for all players.","es":"Turnos coordinados activos para todos los jugadores.","it":"Turni coordinati attivi per tutti i giocatori."},
+{"en":"Coordinated turns stopped. Check the match log before trying again.","es":"Se detuvieron los turnos coordinados. Consulta el registro de la partida antes de reintentar.","it":"Turni coordinati interrotti. Controlla il registro della partita prima di riprovare."},
 {"en":", DISABLED","es":", DESACTIVADO","it":", DISATTIVATO"},
 {"en":"Autosave %02dh%02d","es":"Autoguardado %02dh%02d","it":"Salvataggio automatico %02dh%02d"},
 {"en":"Autosave %02dh%02dm%02d","es":"Autoguardado %02dh%02dm%02d","it":"Salvataggio automatico %02dh%02dm%02d"},

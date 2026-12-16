@@ -6,6 +6,8 @@ struct TrRow {
 };
 
 extern const TrRow kTrRows[] = {
+	{"Coordinated turns active for all players.", "Turnos coordinados activos para todos los jugadores.", "Turni coordinati attivi per tutti i giocatori."},
+	{"Coordinated turns stopped. Check the match log before trying again.", "Se detuvieron los turnos coordinados. Consulta el registro de la partida antes de reintentar.", "Turni coordinati interrotti. Controlla il registro della partita prima di riprovare."},
 	{", DISABLED", ", DESACTIVADO", ", DISATTIVATO"},
 	{"Autosave %02dh%02d", "Autoguardado %02dh%02d", "Salvataggio automatico %02dh%02d"},
 	{"Autosave %02dh%02dm%02d", "Autoguardado %02dh%02dm%02d", "Salvataggio automatico %02dh%02dm%02d"},
