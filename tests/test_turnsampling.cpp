@@ -125,6 +125,32 @@ void Freshness()
 	samples.Observe(lobby, 3, good, 7000);
 	CHECK(!samples.Matches(r, 3, 7100));
 }
+
+void IndependentBroadcast()
+{
+	const Room r = Seats(0);
+	auto lobby = Lobby(r);
+	auto stats = Stats(r, 7);
+	NetPeerStat viewer;
+	viewer.id = 5555;
+	viewer.ping = 3000;
+	viewer.connected = true;
+	stats.push_back(viewer);
+	LobbySamples samples;
+	samples.Observe(lobby, 17, stats, 1000);
+	lobby.info.specLobby = 77;
+	lobby.info.watching = 3;
+	samples.Observe(lobby, 17, stats, 2000);
+	lobby.info.specLobby = 78;
+	lobby.info.watching = 1;
+	samples.Observe(lobby, 17, stats, 3000);
+	CHECK(samples.Matches(r, 17, 3500));
+	CHECK_EQ(samples.Read(r, 17, Stats(r, 2), 3500)[2], 30u);
+	CHECK_EQ(samples.Read(r, 17, Stats(r, 2), 3500)[7], 500u);
+	lobby.info.spectate = true;
+	samples.Observe(lobby, 17, stats, 4000);
+	CHECK(!samples.Matches(r, 17, 4100));
+}
 }
 
 int main()
@@ -132,5 +158,6 @@ int main()
 	Handoff(2, 0);
 	Handoff(7, 2);
 	Freshness();
+	IndependentBroadcast();
 	return test::Summary("turnsampling");
 }

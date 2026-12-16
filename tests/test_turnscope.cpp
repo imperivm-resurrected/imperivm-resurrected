@@ -12,6 +12,11 @@ void CheckAccess(int visibility, bool password)
 	room.info.visibility = visibility;
 	room.info.password = password;
 	CHECK(turns::EligibleRoom(room));
+	room.info.specLobby = 77;
+	room.info.specDelay = 30;
+	CHECK(turns::EligibleRoom(room));
+	room.info.watching = 3;
+	room.info.spectators = 4;
 	room.info.playing = true;
 	CHECK(turns::EligibleRoom(room));
 	const auto excluded = [&](auto change) {
@@ -28,9 +33,13 @@ void CheckAccess(int visibility, bool password)
 	excluded([](auto &r) { r.info.dropAi = true; });
 	excluded([](auto &r) { r.info.saveName = "save"; });
 	excluded([](auto &r) { r.info.spectate = true; });
-	excluded([](auto &r) { r.info.specLobby = 77; });
+	excluded([](auto &r) { r.info.specLobby = r.id; });
 	excluded([](auto &r) { r.info.specOnly = true; });
 	excluded([](auto &r) { r.contentSync = true; });
+	room.info.specLobby = 0;
+	CHECK(turns::EligibleRoom(room));
+	excluded([](auto &r) { r.info.spectate = true; });
+	excluded([](auto &r) { r.info.specOnly = true; });
 }
 }
 

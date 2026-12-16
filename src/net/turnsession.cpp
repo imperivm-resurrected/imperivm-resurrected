@@ -228,10 +228,18 @@ bool Session::CheckState(unsigned seat, const SyncSnapshot &state)
 	if (state.tick < 0 || static_cast<unsigned>(state.tick) != nextState_[seat]++) return Fail("state sequence");
 	auto &check = checks_[state.tick];
 	if (checks_.size() > kWindow) return Fail("unconfirmed states");
-	if (!check.seen) check.state = state;
-	else {
+	if (!check.seen) {
+		check.state = state;
+		check.firstSeat = seat;
+	} else {
 		const std::string diff = SyncSnapshotDiff(check.state, state);
-		if (!diff.empty()) return Fail("state mismatch on tick " + std::to_string(state.tick) + " in " + diff);
+		if (!diff.empty()) {
+			std::string why = "state mismatch on tick " + std::to_string(state.tick) + " in " + diff +
+				" (seats " + std::to_string(check.firstSeat) + " and " + std::to_string(seat);
+			if (check.state.counters[5] != state.counters[5])
+				why += ", netcmds " + std::to_string(check.state.counters[5]) + " and " + std::to_string(state.counters[5]);
+			return Fail(why + ")");
+		}
 	}
 	check.seen |= 1u << seat;
 	if (check.seen == mask_) {

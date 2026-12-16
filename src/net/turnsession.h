@@ -48,7 +48,7 @@ public:
 private:
 	struct Check {
 		SyncSnapshot state;
-		unsigned seen = 0;
+		unsigned seen = 0, firstSeat = 0;
 	};
 	bool Fail(const std::string &reason);
 	bool Broadcast(Packet packet);

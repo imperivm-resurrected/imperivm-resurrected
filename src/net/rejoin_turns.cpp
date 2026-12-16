@@ -102,6 +102,23 @@ void Announce()
 	TurnAnnounce(g.room, g.session.Coordinator());
 }
 
+bool PendingNativeTurn()
+{
+	const auto &g = g_turns;
+	const unsigned remote = g.session.Mask() & ~(1u << g.room.local);
+	if (Field<uint8_t>(g.gate, 0x108) != remote) return false;
+	unsigned commands = 0;
+	for (unsigned i = 0; i < turns::kSeats; ++i) {
+		if (!(remote & (1u << i))) continue;
+		const char *rec = Record(g.transport, i, g.tick);
+		if (!Field<void *>(rec, 0x14)) return false;
+		// Native packets have a nine-byte header and a two-byte checksum.
+		if (Field<unsigned>(rec, 0x10) > 11) commands |= 1u << i;
+	}
+	LogI("net", "coordinated turns V1.4: final native tick %u, remote mask %u, remote batches with commands %u", g.tick, remote, commands);
+	return true;
+}
+
 bool Pump()
 {
 	auto &g = g_turns;
@@ -119,7 +136,7 @@ bool Pump()
 			if (!g.session.Observe(mask, owner, now)) return Fail("cannot confirm membership");
 			if (g.session.Migrating() && !g.migratingSince) {
 				g.migratingSince = now;
-				LogI("net", "coordinated turns V1.3: migration started at tick %u, mask %u to %u", g.tick, g.session.Mask(), mask);
+				LogI("net", "coordinated turns V1.4: migration started at tick %u, mask %u to %u", g.tick, g.session.Mask(), mask);
 				UiToast(Tr("A player left. Synchronizing the remaining players..."));
 				SendAll();
 			}
@@ -184,7 +201,6 @@ bool TurnBeforeAdvance(char *t)
 		if (tick != kFirstTurn) return true;
 		if (!TurnRoomEligible()) {
 			g.skipped = true;
-			LogI("net", "coordinated turns: keeping native transport outside eligible Steam games");
 			return true;
 		}
 		g.game = Game();
@@ -212,24 +228,24 @@ bool TurnBeforeAdvance(char *t)
 	if (!g.session.Error().empty()) return Fail("turn unavailable");
 	SendAll();
 	if (g.migratingSince && !g.session.Migrating()) {
-		LogI("net", "coordinated turns V1.3: migration complete at tick %u, mask %u, owner seat %u, coordinator seat %u, %llu ms",
+		LogI("net", "coordinated turns V1.4: migration complete at tick %u, mask %u, owner seat %u, coordinator seat %u, %llu ms",
 			g.tick, g.session.Mask(), g.session.Owner(), g.session.Coordinator(), GetTickCount64() - g.migratingSince);
 		g.migratingSince = 0;
 		Announce();
 	}
 	if (!advanced) return false;
 	if (frame.tick != tick) return Fail("unexpected frame number");
+	if (Field<unsigned>(t, 0x4c) != g.room.local) return Fail("local seat changed");
 	if (tick == kFirstTurn) {
-		// Transfer authority only after every client has independently
-		// confirmed the same seats. Never switch back in a running match.
-		At<uint8_t>(g.gate, 0x108) = 0;
+		// The preceding native step has already queued the local commands
+		// for this tick. AdvanceTick must still read their remote counterparts.
+		if (!frame.inputs.empty() || !PendingNativeTurn()) return Fail("incomplete final native turn");
 		At<unsigned>(t, 0x3f0) = At<unsigned>(t, 0x3f4) = turns::kStepMs;
 		LogI("net", "coordinated turns active: tick %u, %u ms", tick, turns::kStepMs);
-		LogI("net", "coordinated turns V1.3: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
-		LogI("net", "coordinated turns V1.3: election reason: %s", g.session.ElectionReason());
+		LogI("net", "coordinated turns V1.4: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
+		LogI("net", "coordinated turns V1.4: election reason: %s", g.session.ElectionReason());
 		Announce();
-	}
-	if (Field<uint8_t>(g.gate, 0x108) || Field<unsigned>(t, 0x4c) != g.room.local) return Fail("transport membership changed");
+	} else if (Field<uint8_t>(g.gate, 0x108)) return Fail("transport membership changed");
 	if (!ApplyTurnOrders(t, frame)) return Fail("invalid native order");
 	for (const auto &input : frame.inputs) g.applied += input.commands;
 	g.advancing = true;
@@ -241,6 +257,9 @@ void TurnRecordState(const SyncSnapshot &s)
 {
 	auto &g = g_turns;
 	if (!g.advancing || g.failed || s.tick != static_cast<int>(g.tick)) return;
+	// GetHash runs after native packet decoding and before BuildLocalTick
+	// for the next turn. Cut over here so neither path drops or repeats a batch.
+	if (g.tick == kFirstTurn) At<uint8_t>(g.gate, 0x108) = 0;
 	g.state = s;
 	g.captured = true;
 }
@@ -250,7 +269,8 @@ void TurnAfterAdvance(char *t)
 	auto &g = g_turns;
 	if (!g.advancing || g.failed) return;
 	g.advancing = false;
-	if (g.transport != t || g.game != Game() || Field<unsigned>(t, 0x54) != g.tick + 1 || !g.captured || !g.session.Record(g.state)) {
+	if (g.transport != t || g.game != Game() || Field<unsigned>(t, 0x54) != g.tick + 1 || !g.captured ||
+		Field<uint8_t>(g.gate, 0x108) || !g.session.Record(g.state)) {
 		Fail("incomplete native turn");
 		return;
 	}
