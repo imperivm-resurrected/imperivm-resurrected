@@ -21,6 +21,9 @@ Packet Example(Kind kind)
 	p.seat = 7;
 	p.roster[0] = 0x1234567811223344ull;
 	p.roster[7] = 0xfedcba9811223344ull;
+	p.owner = 7;
+	p.costs[0] = 500;
+	p.coordinator = 0;
 	p.input = {7, 0x12345678, 256, std::string("\x80\0\xff", 3)};
 	p.frame = {42, {{0, 1, 2, "a"}, p.input}};
 	p.state.tick = 41;
@@ -35,7 +38,7 @@ Packet Example(Kind kind)
 
 void RoundTripsAndTruncation()
 {
-	for (Kind kind : {Kind::Ready, Kind::Input, Kind::Frame, Kind::State, Kind::Abort}) {
+	for (Kind kind : {Kind::Ready, Kind::Input, Kind::Frame, Kind::State, Kind::Abort, Kind::Confirm}) {
 		const Packet p = Example(kind);
 		const std::string wire = Encode(p);
 		Packet out;
@@ -47,7 +50,18 @@ void RoundTripsAndTruncation()
 		CHECK_EQ(out.match, p.match);
 		CHECK_EQ(out.seat, p.seat);
 		CHECK_EQ(out.mask, p.mask);
-		if (kind == Kind::Ready) CHECK(out.roster == p.roster);
+		if (kind == Kind::Ready) {
+			CHECK(out.roster == p.roster);
+			CHECK_EQ(out.owner, p.owner);
+			CHECK(out.costs == p.costs);
+			CHECK_EQ(wire.size(), 105u);
+			CHECK_EQ(wire.substr(88, 3), std::string("\x07\xf4\x01"));
+		}
+		if (kind == Kind::Confirm) {
+			CHECK_EQ(out.coordinator, p.coordinator);
+			CHECK_EQ(wire.size(), 25u);
+			CHECK_EQ(wire[5], 6);
+		}
 		if (kind == Kind::Input) {
 			CHECK_EQ(out.input.sequence, p.input.sequence);
 			CHECK_EQ(out.input.commands, p.input.commands);
@@ -63,16 +77,45 @@ void RoundTripsAndTruncation()
 			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
 		}
 		if (kind == Kind::Abort) {
-			const char expected[] = "IRTC\x01\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
+			const char expected[] = "IRTC\x02\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
 			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
 		}
 		out = Example(Kind::Frame);
 		out.match = 99;
 		const std::string before = Encode(out);
+		CHECK(!Decode(std::string(wire).replace(4, 1, 1, '\x01'), out));
 		for (size_t size = 0; size < wire.size(); ++size) CHECK(!Decode(wire.substr(0, size), out));
 		CHECK(!Decode(wire + '\0', out));
 		CHECK_EQ(Encode(out), before);
 	}
+}
+
+void InvalidElectionFields()
+{
+	Packet out;
+	Packet ready = Example(Kind::Ready);
+	const std::string good = Encode(ready);
+	CHECK(!Decode(good.substr(0, 88).replace(4, 1, 1, '\x01'), out));
+	Packet confirm = Example(Kind::Confirm);
+	const std::string vote = Encode(confirm);
+	for (unsigned invalid : {1u, kSeats, 255u}) {
+		ready.owner = confirm.coordinator = invalid;
+		CHECK(Encode(ready).empty());
+		CHECK(Encode(confirm).empty());
+		CHECK(!Decode(std::string(good).replace(88, 1, 1, static_cast<char>(invalid)), out));
+		CHECK(!Decode(std::string(vote).replace(24, 1, 1, static_cast<char>(invalid)), out));
+	}
+	ready = Example(Kind::Ready);
+	// A measurement must refer to another occupied seat.
+	for (unsigned seat : {1u, 7u}) {
+		ready.costs[seat] = 1;
+		CHECK(Encode(ready).empty());
+		CHECK(!Decode(std::string(good).replace(89 + seat * 2, 1, 1, '\x01'), out));
+		ready.costs[seat] = 0;
+	}
+	ready.costs[0] = UINT16_MAX;
+	CHECK(Decode(Encode(ready), out));
+	CHECK(out.costs == ready.costs);
 }
 
 void BadHeadersAndRosters()
@@ -164,6 +207,7 @@ void MaximumFrame()
 int main()
 {
 	RoundTripsAndTruncation();
+	InvalidElectionFields();
 	BadHeadersAndRosters();
 	InvalidInputsAndFrames();
 	MaximumFrame();

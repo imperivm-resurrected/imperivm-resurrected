@@ -24,7 +24,7 @@ struct Frame {
 	std::vector<Input> inputs;
 };
 
-// The host timestamps arrivals. Sender clocks never participate in a deadline.
+// The coordinator timestamps arrivals. Sender clocks never participate in a deadline.
 class TurnQueue {
 public:
 	bool Start(unsigned mask, unsigned firstTick, uint64_t now);

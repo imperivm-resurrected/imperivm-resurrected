@@ -23,9 +23,12 @@ bool Session::Start(const Room &room, unsigned tick, uint64_t now)
 	if (!receiver_.Start(mask_, tick)) return Fail("invalid roster");
 	nextState_.fill(tick);
 	ready_ = 1u << room.local;
+	costs_[room.local] = room.costs;
 	last_ = progress_ = now;
 	Packet hello;
 	hello.roster = room.roster;
+	hello.owner = room.host;
+	hello.costs = room.costs;
 	return Broadcast(std::move(hello));
 }
 
@@ -87,37 +90,59 @@ bool Session::Receive(uint64_t peer, const std::string &wire, uint64_t now)
 	return AdvanceClock(now) && Accept(std::move(p), now);
 }
 
+bool Session::Confirm(unsigned seat, unsigned candidate, uint64_t now)
+{
+	// Steam orders messages per sender. A fast peer may confirm before the
+	// last Ready from a different peer reaches us. Our own vote is mandatory.
+	const unsigned bit = 1u << seat;
+	if ((confirmed_ & bit) || (proposed_ != kSeats && proposed_ != candidate))
+		return Fail("inconsistent coordinator confirmation");
+	proposed_ = candidate;
+	confirmed_ |= bit;
+	if (confirmed_ != mask_) return true;
+	if (election_.seat != proposed_) return Fail("coordinator disagreement");
+	if (room_.local == election_.seat && !queue_.Start(mask_, receiver_.Next(), time_)) return Fail("cannot start turn queue");
+	progress_ = now;
+	running_ = true;
+	return true;
+}
+
 bool Session::Accept(Packet p, uint64_t now)
 {
 	const unsigned bit = 1u << p.seat;
 	if (p.kind == Kind::Abort) return Fail("another player stopped");
 	if (p.kind == Kind::Ready) {
-		if ((ready_ & bit) || p.roster != room_.roster) return Fail("inconsistent seat map");
+		if ((ready_ & bit) || p.roster != room_.roster || p.owner != room_.host) return Fail("inconsistent seat map or owner");
+		costs_[p.seat] = p.costs;
 		ready_ |= bit;
-		if (ready_ == mask_) {
-			progress_ = now;
-			running_ = true;
-			if (room_.local == room_.host && !queue_.Start(mask_, receiver_.Next(), time_)) return Fail("cannot start turn queue");
-		}
-		return true;
+		if (ready_ != mask_) return true;
+		election_ = Elect(mask_, room_.host, costs_);
+		if (election_.seat >= kSeats) return Fail("invalid election");
+		progress_ = now;
+		Packet vote;
+		vote.kind = Kind::Confirm;
+		vote.coordinator = election_.seat;
+		return Confirm(room_.local, election_.seat, now) && Broadcast(std::move(vote));
 	}
 	if (!(ready_ & bit)) return Fail("message before seat confirmation");
+	if (p.kind == Kind::Confirm) return Confirm(p.seat, p.coordinator, now);
+	if (!(confirmed_ & bit) || election_.seat >= kSeats) return Fail("message before coordinator confirmation");
 	switch (p.kind) {
 	case Kind::Input:
 		if (nextState_[p.seat] == first_ || p.input.seat != p.seat || p.input.sequence != ++sequences_[p.seat] || inputs_[p.seat].size() >= kWindow)
 			return Fail("invalid input sequence or backlog");
 		inputs_[p.seat].push_back(p.input);
-		if (room_.local == room_.host && (!running_ || !queue_.Submit(std::move(p.input), time_))) return Fail("host input queue");
+		if (room_.local == election_.seat && (!running_ || !queue_.Submit(std::move(p.input), time_))) return Fail("coordinator input queue");
 		return true;
 	case Kind::Frame:
-		if (p.seat != room_.host || frames_.size() >= kWindow || p.frame.tick != receiver_.Next() + frames_.size() ||
+		if (p.seat != election_.seat || frames_.size() >= kWindow || p.frame.tick != receiver_.Next() + frames_.size() ||
 			(p.frame.tick == first_ && !p.frame.inputs.empty()))
 			return Fail("invalid frame source or tick");
 		frames_.push_back(std::move(p.frame));
 		return true;
 	case Kind::State:
-		if (room_.local == room_.host && static_cast<unsigned>(p.state.tick) >= receiver_.Next())
-			return Fail("state before the host published its turn");
+		if (room_.local == election_.seat && static_cast<unsigned>(p.state.tick) >= receiver_.Next())
+			return Fail("state before the coordinator published its turn");
 		return CheckState(p.seat, p.state);
 	default:
 		return Fail("unknown message");
@@ -148,14 +173,14 @@ bool Session::Next(uint64_t now, Frame &frame)
 {
 	if (!Started() || !error_.empty() || !AdvanceClock(now) || !running_) return false;
 	if (inTick_) return Fail("missing local state");
-	if (room_.host == room_.local && frames_.empty() && queue_.Due(time_)) {
+	if (election_.seat == room_.local && frames_.empty() && queue_.Due(time_)) {
 		Packet p;
 		p.kind = Kind::Frame;
 		if (!queue_.Pop(time_, p.frame) || !Broadcast(p)) return Fail("cannot close frame");
 		frames_.push_back(std::move(p.frame));
 	}
 	if (frames_.empty()) return false;
-	// Each player also sends its input directly. The host chooses the turn
+	// Each player also sends its input directly. The coordinator chooses the turn
 	// but cannot substitute commands on behalf of another Steam identity.
 	for (const Input &in : frames_.front().inputs) {
 		if (in.seat >= kSeats) return Fail("unknown seat");

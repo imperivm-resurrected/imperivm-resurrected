@@ -48,7 +48,7 @@ bool TurnRoomEligible()
 	const auto online = SteamCurrentRoom();
 	if (!turns::EligibleRoom(online)) return false;
 	const char *access = online.info.visibility == 1 ? "friends only" : online.info.password ? "password protected" : "public";
-	LogI("net", "coordinated turns V1.1: eligible Steam room (%s)", access);
+	LogI("net", "coordinated turns V1.2: eligible Steam room (%s)", access);
 	return true;
 }
 
@@ -82,6 +82,7 @@ bool TurnReadRoom(char *t, turns::Room &room)
 		}
 		if (!room.roster[i]) return false;
 	}
+	room.costs = TurnRoomCosts(room);
 	return room.host < turns::kSeats && SamePlayers(online, room);
 }
 

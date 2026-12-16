@@ -12,7 +12,7 @@
 namespace turns {
 namespace {
 constexpr char kMagic[] = "IRTC";
-constexpr unsigned kVersion = 1;
+constexpr unsigned kVersion = 2;
 static_assert(kSeats == 8 && kMaxCommands <= UINT16_MAX && kMaxPacket <= UINT16_MAX);
 
 bool Active(unsigned mask, unsigned seat)
@@ -35,14 +35,18 @@ bool ValidBody(const Packet &p)
 {
 	switch (p.kind) {
 	case Kind::Ready:
+		if (!Active(p.mask, p.owner)) return false;
 		for (unsigned i = 0; i < kSeats; ++i) {
 			if ((p.roster[i] != 0) != Active(p.mask, i)) return false;
+			if (p.costs[i] && (i == p.seat || !p.roster[i])) return false;
 			if (!p.roster[i]) continue;
 			for (unsigned j = 0; j < i; ++j) {
 				if (p.roster[j] == p.roster[i]) return false;
 			}
 		}
 		return true;
+	case Kind::Confirm:
+		return Active(p.mask, p.coordinator);
 	case Kind::Input:
 		return p.input.seat == p.seat && ValidBatch(p.input, p.mask);
 	case Kind::Frame: {
@@ -127,6 +131,11 @@ std::string Encode(const Packet &p)
 	switch (p.kind) {
 	case Kind::Ready:
 		for (uint64_t id : p.roster) Put(out, id, 8);
+		Put(out, p.owner, 1);
+		for (uint16_t cost : p.costs) Put(out, cost, 2);
+		break;
+	case Kind::Confirm:
+		Put(out, p.coordinator, 1);
 		break;
 	case Kind::Input:
 		PutBatch(out, p.input);
@@ -165,6 +174,11 @@ bool Decode(const std::string &wire, Packet &packet)
 	switch (p.kind) {
 	case Kind::Ready:
 		for (auto &id : p.roster) id = in.Get(8);
+		p.owner = in.Number(1);
+		for (auto &cost : p.costs) cost = static_cast<uint16_t>(in.Get(2));
+		break;
+	case Kind::Confirm:
+		p.coordinator = in.Number(1);
 		break;
 	case Kind::Input:
 		if (!in.Batch(p.input)) return false;

@@ -14,6 +14,7 @@
 #include "MinHook.h"
 #include "net/rejoin.h"
 #include "net/sharemsg.h"
+#include "net/turnelection.h"
 #include "net/turnqueue.h"
 
 struct SyncSnapshot;
@@ -363,6 +364,9 @@ void TurnAfterAdvance(char *transport);
 void TurnRecordState(const SyncSnapshot &state);
 void TurnReceive(uint64_t peer, const std::string &data);
 void TurnGameThreadTick();
+void TurnLobbyTick();
+turns::LinkCosts TurnRoomCosts(const turns::Room &room);
+void TurnAnnounce(const turns::Room &room, unsigned coordinator);
 bool TurnRoomEligible();
 bool TurnReadRoom(char *transport, turns::Room &room);
 bool TurnSameRoom(const turns::Room &room);

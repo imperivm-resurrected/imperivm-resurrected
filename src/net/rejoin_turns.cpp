@@ -112,6 +112,8 @@ bool Pump()
 	for (const auto &m : pending.entries) {
 		if (!g.session.Receive(m.peer, m.data, now)) return Fail("invalid peer message");
 	}
+	// Receiving the last seat map produces a confirmation before any frame exists.
+	if (!pending.entries.empty()) SendAll();
 	return true;
 }
 }
@@ -196,7 +198,9 @@ bool TurnBeforeAdvance(char *t)
 		At<uint8_t>(g.gate, 0x108) = 0;
 		At<unsigned>(t, 0x3f0) = At<unsigned>(t, 0x3f4) = turns::kStepMs;
 		LogI("net", "coordinated turns active: tick %u, %u ms", tick, turns::kStepMs);
-		UiToast(Tr("Coordinated turns active for all players."));
+		LogI("net", "coordinated turns V1.2: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
+		LogI("net", "coordinated turns V1.2: election reason: %s", g.session.ElectionReason());
+		TurnAnnounce(g.room, g.session.Coordinator());
 	}
 	if (Field<uint8_t>(g.gate, 0x108) || Field<unsigned>(t, 0x4c) != g.room.local) return Fail("transport membership changed");
 	if (!ApplyTurnOrders(t, frame)) return Fail("invalid native order");
@@ -232,7 +236,10 @@ void TurnAfterAdvance(char *t)
 void TurnGameThreadTick()
 {
 	auto &g = g_turns;
-	if (!g.game) return;
+	if (!g.game) {
+		if (g_installed) TurnLobbyTick();
+		return;
+	}
 	if (g.game != Game() || g.transport != Transport()) {
 		TurnReset();
 		return;

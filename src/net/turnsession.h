@@ -10,14 +10,17 @@
 #include <vector>
 
 #include "core/syncdiag.h"
+#include "net/turnelection.h"
 #include "net/turnqueue.h"
 #include "net/turnwire.h"
 
 namespace turns {
 struct Room {
 	uint64_t lobby = 0, match = 0;
+	// host is always the Steam owner. Election never changes this seat.
 	unsigned local = 0, host = 0;
 	std::array<uint64_t, kSeats> roster{};
+	LinkCosts costs{};
 };
 
 class Session {
@@ -31,6 +34,8 @@ public:
 	void Abort(const std::string &reason);
 	const std::string &Error() const { return error_; }
 	unsigned Checked() const { return checked_; }
+	unsigned Coordinator() const { return election_.seat; }
+	const char *ElectionReason() const { return election_.reason; }
 	bool Started() const { return mask_ != 0; }
 	std::vector<std::string> TakeOutput();
 
@@ -42,11 +47,15 @@ private:
 	bool Fail(const std::string &reason);
 	bool Broadcast(Packet packet);
 	bool Accept(Packet packet, uint64_t now);
+	bool Confirm(unsigned seat, unsigned candidate, uint64_t now);
 	bool CheckState(unsigned seat, const SyncSnapshot &state);
 	bool AdvanceClock(uint64_t now);
 	bool Matches(const Frame &frame) const;
 
 	Room room_;
+	CostTable costs_{};
+	Election election_;
+	unsigned proposed_ = kSeats, confirmed_ = 0;
 	unsigned mask_ = 0, ready_ = 0, localSeq_ = 0, checked_ = 0, first_ = 0;
 	uint64_t time_ = 0, last_ = 0, progress_ = 0;
 	bool running_ = false, inTick_ = false;

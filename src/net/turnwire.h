@@ -7,16 +7,19 @@
 #include <string>
 
 #include "core/syncdiag.h"
+#include "net/turnelection.h"
 #include "net/turnqueue.h"
 
 namespace turns {
-enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort };
+enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort, Confirm };
 
 struct Packet {
 	Kind kind = Kind::Ready;
 	uint64_t lobby = 0, match = 0;
 	unsigned seat = 0, mask = 0;
 	std::array<uint64_t, kSeats> roster{};
+	unsigned owner = 0, coordinator = 0;
+	LinkCosts costs{};
 	Input input;
 	Frame frame;
 	SyncSnapshot state;

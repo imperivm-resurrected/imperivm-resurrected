@@ -35,6 +35,8 @@ Packet Message(Kind kind, unsigned seat, unsigned count = 2)
 	p.seat = seat;
 	p.mask = (1u << count) - 1;
 	p.roster = r.roster;
+	p.owner = r.host;
+	p.coordinator = r.host;
 	return p;
 }
 
@@ -62,19 +64,28 @@ struct Delivery {
 	std::string wire;
 };
 
-void AllToAll(unsigned count, unsigned slowLink)
+void AllToAll(unsigned count, unsigned slow, unsigned slowLink, unsigned owner, unsigned expectedCoordinator)
 {
 	// A virtual clock drives the same Session and encoded messages on each peer.
-	// Each direction costs 15 ms, except links to the last player.
-	const unsigned slow = count - 1;
+	// Each direction costs 15 ms, except links to the slow player.
+	const auto delay = [&](unsigned i, unsigned j) { return i == slow || j == slow ? slowLink : 15u; };
 	const unsigned late = (2 * slowLink - 1) / kStepMs;
 	constexpr unsigned batches = 250;
 	const unsigned total = 1 + batches + late;
-	std::array<Session, 4> peers;
-	std::array<unsigned, 4> consumed{}, own{};
-	std::array<uint64_t, 4> previous{};
+	std::array<Session, kSeats> peers;
+	std::array<Room, kSeats> rooms;
+	std::array<unsigned, kSeats> consumed{}, own{}, hellos{}, votes{}, published{};
+	std::array<uint64_t, kSeats> previous{};
 	std::multimap<uint64_t, Delivery> transit;
-	for (unsigned i = 0; i < count; ++i) CHECK(peers[i].Start(Seats(i, count), kFirst, 0));
+	for (unsigned i = 0; i < count; ++i) {
+		auto &r = rooms[i];
+		r = Seats(i, count);
+		r.host = owner;
+		for (unsigned j = 0; j < count; ++j) {
+			if (i != j) r.costs[j] = static_cast<uint16_t>(2 * delay(i, j));
+		}
+		CHECK(peers[i].Start(r, kFirst, 0));
+	}
 	for (uint64_t now = 0; now <= total * kStepMs + 4 * slowLink; now += 5) {
 		while (!transit.empty() && transit.begin()->first <= now) {
 			const auto &d = transit.begin()->second;
@@ -91,7 +102,7 @@ void AllToAll(unsigned count, unsigned slowLink)
 				if (!n) CHECK(frame.inputs.empty());
 				else CHECK_EQ(now - previous[i], kStepMs);
 				previous[i] = now;
-				const unsigned expected = (n > 0 && n <= batches ? slow : 0) + (n > late ? 1u : 0u);
+				const unsigned expected = (n > 0 && n <= batches ? count - 1 : 0) + (n > late ? 1u : 0u);
 				CHECK_EQ(frame.inputs.size(), expected);
 				for (const Input &b : frame.inputs) {
 					CHECK_EQ(b.sequence, b.seat == slow ? n - late : n);
@@ -107,20 +118,45 @@ void AllToAll(unsigned count, unsigned slowLink)
 				return;
 			}
 			for (const auto &wire : peer.TakeOutput()) {
+				Packet packet;
+				CHECK(Decode(wire, packet));
+				CHECK_EQ(packet.seat, i);
+				CHECK_EQ(packet.lobby, rooms[i].lobby);
+				CHECK_EQ(packet.match, rooms[i].match);
+				CHECK_EQ(packet.mask, (1u << count) - 1);
+				if (packet.kind == Kind::Ready) {
+					CHECK_EQ(packet.owner, owner);
+					CHECK(packet.roster == rooms[i].roster);
+					CHECK(packet.costs == rooms[i].costs);
+					++hellos[i];
+				} else if (packet.kind == Kind::Confirm) {
+					CHECK_EQ(packet.coordinator, expectedCoordinator);
+					++votes[i];
+				} else if (packet.kind == Kind::Frame) {
+					CHECK_EQ(i, expectedCoordinator);
+					CHECK_EQ(packet.frame.tick, kFirst + published[i]);
+					++published[i];
+				}
 				for (unsigned j = 0; j < count; ++j) {
 					if (i == j) continue;
-					const unsigned delay = i == slow || j == slow ? slowLink : 15;
-					transit.emplace(now + delay, Delivery{Seats(i, count).roster[i], j, wire});
+					transit.emplace(now + delay(i, j), Delivery{rooms[i].roster[i], j, wire});
 				}
 			}
 		}
 	}
 	CHECK(transit.empty());
 	for (unsigned i = 0; i < count; ++i) {
+		CHECK_EQ(peers[i].Coordinator(), expectedCoordinator);
+		const char *reason = count == 2 ? "fewer than three players" :
+			owner == expectedCoordinator ? "owner has best or equal score" : "better connections";
+		CHECK_EQ(std::string(peers[i].ElectionReason()), std::string(reason));
+		CHECK_EQ(hellos[i], 1u);
+		CHECK_EQ(votes[i], 1u);
+		CHECK_EQ(published[i], i == expectedCoordinator ? total : 0u);
 		CHECK_EQ(consumed[i], total);
 		CHECK_EQ(own[i], batches);
 		CHECK_EQ(peers[i].Checked(), total);
-		CHECK_EQ(previous[i] - previous[0], i == 0 ? 0u : (i == slow ? slowLink : 15u));
+		CHECK_EQ(previous[i] - previous[expectedCoordinator], i == expectedCoordinator ? 0u : delay(i, expectedCoordinator));
 	}
 }
 
@@ -131,6 +167,11 @@ void Ready(Session &s, unsigned local = 0, unsigned count = 2)
 	CHECK_EQ(s.TakeOutput().size(), 1u);
 	for (unsigned i = 0; i < count; ++i) {
 		if (i != local) CHECK(s.Receive(r.roster[i], Encode(Message(Kind::Ready, i, count)), 0));
+	}
+	CHECK_EQ(s.Coordinator(), r.host);
+	CHECK_EQ(s.TakeOutput().size(), 1u);
+	for (unsigned i = 0; i < count; ++i) {
+		if (i != local) CHECK(s.Receive(r.roster[i], Encode(Message(Kind::Confirm, i, count)), 0));
 	}
 }
 
@@ -218,6 +259,108 @@ void FirstFrameAndAuthority()
 	CHECK(!s.Receive(host.roster[0], Encode(host), 120));
 }
 
+void ElectionAgreement()
+{
+	const Room r = Seats(0, 3);
+	Session s;
+	Frame f;
+	auto send = [&](const Packet &p, uint64_t now = 0) { return s.Receive(r.roster[p.seat], Encode(p), now); };
+	auto first = Message(Kind::Ready, 1, 3);
+	const auto last = Message(Kind::Ready, 2, 3);
+	auto vote = Message(Kind::Confirm, 1, 3);
+	const auto other = Message(Kind::Confirm, 2, 3);
+	CHECK(s.Start(r, kFirst, 0));
+	CHECK(!send(vote));
+	CHECK(s.Start(r, kFirst, 0));
+	first.owner = 1;
+	CHECK(!send(first));
+	first.owner = r.host;
+
+	// Reliable delivery orders packets from each sender, not across senders.
+	CHECK(s.Start(r, kFirst, 0));
+	CHECK(send(first));
+	CHECK(send(vote));
+	CHECK(!s.Next(150, f));
+	CHECK(send(last, 200));
+	CHECK(!s.Next(500, f));
+	CHECK(s.Error().empty());
+	CHECK(send(other, 500));
+	CHECK(!s.Next(500 + kStepMs - 1, f));
+	CHECK(s.Next(500 + kStepMs, f));
+	CHECK(!send(other, 700));
+
+	CHECK(s.Start(r, kFirst, 0));
+	CHECK(send(first));
+	CHECK(send(last));
+	vote.coordinator = 1;
+	CHECK(!send(vote));
+	CHECK(!s.Next(500, f));
+	CHECK(!s.Error().empty());
+
+	CHECK(s.Start(r, kFirst, 0));
+	CHECK(send(first));
+	CHECK(send(vote));
+	CHECK(!send(last));
+	CHECK(!s.Error().empty());
+
+	CHECK(s.Start(r, kFirst, 0));
+	CHECK(send(first));
+	CHECK(send(last));
+	CHECK(send(other));
+	CHECK(!s.Next(12001, f));
+	CHECK(!s.Error().empty());
+}
+
+void OwnerCannotPublishAfterElection()
+{
+	Session s;
+	Room r = Seats(2, 4);
+	r.costs = {500, 30, 0, 30};
+	CHECK(s.Start(r, kFirst, 0));
+	for (unsigned i : {0u, 1u, 3u}) {
+		auto p = Message(Kind::Ready, i, 4);
+		for (unsigned j = 0; j < 4; ++j) {
+			if (i != j) p.costs[j] = i == 0 || j == 0 ? 500 : 30;
+		}
+		CHECK(s.Receive(r.roster[i], Encode(p), 0));
+	}
+	for (unsigned i : {0u, 1u, 3u}) {
+		auto p = Message(Kind::Confirm, i, 4);
+		p.coordinator = 1;
+		CHECK(s.Receive(r.roster[i], Encode(p), 0));
+	}
+	CHECK_EQ(s.Coordinator(), 1u);
+	auto forged = Message(Kind::Frame, r.host, 4);
+	forged.frame.tick = kFirst;
+	CHECK(!s.Receive(r.roster[r.host], Encode(forged), kStepMs));
+	CHECK(!s.Error().empty());
+}
+
+void DelayedConfirmation()
+{
+	const Room r = Seats(1, 3);
+	Packet turn = Message(Kind::Frame, 0, 3);
+	turn.frame.tick = kFirst;
+	Session s;
+	Frame f;
+	auto prepare = [&] {
+		CHECK(s.Start(r, kFirst, 0));
+		for (unsigned i : {0u, 2u}) CHECK(s.Receive(r.roster[i], Encode(Message(Kind::Ready, i, 3)), 10));
+	};
+	prepare();
+	CHECK(!s.Receive(r.roster[0], Encode(turn), 120));
+
+	// A frame can overtake a third player's confirmation. Do not execute it until all agree.
+	prepare();
+	CHECK(s.Receive(r.roster[0], Encode(Message(Kind::Confirm, 0, 3)), 20));
+	CHECK(s.Receive(r.roster[0], Encode(turn), 150));
+	CHECK(!s.Next(150, f));
+	CHECK(s.Error().empty());
+	CHECK(s.Receive(r.roster[2], Encode(Message(Kind::Confirm, 2, 3)), 250));
+	CHECK(s.Next(250, f));
+	CHECK_EQ(f.tick, kFirst);
+}
+
 void ConfirmDirectInput(bool change)
 {
 	Session s;
@@ -296,6 +439,9 @@ void SparseRoom()
 	CHECK(guest.Start(r, kFirst, 0));
 	for (const auto &wire : host.TakeOutput()) CHECK(guest.Receive(100, wire, 10));
 	for (const auto &wire : guest.TakeOutput()) CHECK(host.Receive(101, wire, 10));
+	for (const auto &wire : host.TakeOutput()) CHECK(guest.Receive(100, wire, 20));
+	CHECK_EQ(host.Coordinator(), 7u);
+	CHECK_EQ(guest.Coordinator(), 7u);
 	Frame frame;
 	CHECK(host.Next(10 + kStepMs, frame));
 	CHECK(host.Record(State(kFirst, 7)));
@@ -337,12 +483,18 @@ void MissingMessagesAndBounds()
 
 int main()
 {
-	AllToAll(2, 15);
-	AllToAll(2, 250);
-	AllToAll(4, 15);
-	AllToAll(4, 250);
+	AllToAll(2, 1, 15, 0, 0);
+	AllToAll(2, 1, 250, 0, 0);
+	AllToAll(4, 3, 15, 2, 2);
+	AllToAll(4, 3, 250, 0, 0);
+	AllToAll(4, 0, 250, 0, 1);
+	AllToAll(8, 0, 250, 0, 1);
+	AllToAll(8, 7, 250, 7, 0);
 	HandshakeAndScope();
 	FirstFrameAndAuthority();
+	ElectionAgreement();
+	OwnerCannotPublishAfterElection();
+	DelayedConfirmation();
 	ConfirmDirectInput(false);
 	ConfirmDirectInput(true);
 	DivergenceAndAbort();
