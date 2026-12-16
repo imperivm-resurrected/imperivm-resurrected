@@ -12,7 +12,7 @@
 namespace turns {
 namespace {
 constexpr char kMagic[] = "IRTC";
-constexpr unsigned kVersion = 2;
+constexpr unsigned kVersion = 3;
 static_assert(kSeats == 8 && kMaxCommands <= UINT16_MAX && kMaxPacket <= UINT16_MAX);
 
 bool Active(unsigned mask, unsigned seat)
@@ -47,8 +47,14 @@ bool ValidBody(const Packet &p)
 		return true;
 	case Kind::Confirm:
 		return Active(p.mask, p.coordinator);
+	case Kind::Freeze:
+	case Kind::Resume:
+		return p.remaining != p.mask && (p.remaining & p.mask) == p.remaining && (p.remaining & (p.remaining - 1)) &&
+			Active(p.remaining, p.seat) && Active(p.remaining, p.owner) && Active(p.remaining, p.coordinator) &&
+			p.next && p.next < INT_MAX;
 	case Kind::Input:
 		return p.input.seat == p.seat && ValidBatch(p.input, p.mask);
+	case Kind::Replay:
 	case Kind::Frame: {
 		if (!p.frame.tick || p.frame.tick >= INT_MAX || p.frame.inputs.size() > kSeats) return false;
 		unsigned floor = 0;
@@ -83,6 +89,7 @@ void PutBatch(std::string &out, const Input &b)
 	Put(out, b.commands, 2);
 	Put(out, b.packet.size(), 2);
 	out += b.packet;
+	out.append(reinterpret_cast<const char *>(b.proof.data()), b.proof.size());
 }
 
 struct Reader {
@@ -113,7 +120,8 @@ struct Reader {
 		if (!ok || !size || size > kMaxPacket || size > data.size()) return false;
 		b.packet.assign(data.data(), size);
 		data.remove_prefix(size);
-		return true;
+		for (auto &byte : b.proof) byte = static_cast<uint8_t>(Get(1));
+		return ok;
 	}
 };
 }
@@ -133,13 +141,23 @@ std::string Encode(const Packet &p)
 		for (uint64_t id : p.roster) Put(out, id, 8);
 		Put(out, p.owner, 1);
 		for (uint16_t cost : p.costs) Put(out, cost, 2);
+		out.append(reinterpret_cast<const char *>(p.publicKey.data()), p.publicKey.size());
 		break;
 	case Kind::Confirm:
 		Put(out, p.coordinator, 1);
 		break;
+	case Kind::Freeze:
+	case Kind::Resume:
+		Put(out, p.remaining, 1);
+		Put(out, p.owner, 1);
+		Put(out, p.coordinator, 1);
+		Put(out, p.next, 4);
+		Put(out, p.history, 8);
+		break;
 	case Kind::Input:
 		PutBatch(out, p.input);
 		break;
+	case Kind::Replay:
 	case Kind::Frame:
 		Put(out, p.frame.tick, 4);
 		Put(out, p.frame.inputs.size(), 1);
@@ -176,13 +194,23 @@ bool Decode(const std::string &wire, Packet &packet)
 		for (auto &id : p.roster) id = in.Get(8);
 		p.owner = in.Number(1);
 		for (auto &cost : p.costs) cost = static_cast<uint16_t>(in.Get(2));
+		for (auto &byte : p.publicKey) byte = static_cast<uint8_t>(in.Get(1));
 		break;
 	case Kind::Confirm:
 		p.coordinator = in.Number(1);
 		break;
+	case Kind::Freeze:
+	case Kind::Resume:
+		p.remaining = in.Number(1);
+		p.owner = in.Number(1);
+		p.coordinator = in.Number(1);
+		p.next = in.Number(4);
+		p.history = in.Get(8);
+		break;
 	case Kind::Input:
 		if (!in.Batch(p.input)) return false;
 		break;
+	case Kind::Replay:
 	case Kind::Frame: {
 		p.frame.tick = in.Number(4);
 		const unsigned count = in.Number(1);

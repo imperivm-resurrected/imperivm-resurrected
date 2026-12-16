@@ -14,10 +14,12 @@ inline constexpr unsigned kStepMs = 120;
 inline constexpr unsigned kMaxPacket = 0x5000;
 inline constexpr unsigned kMaxCommands = 256;
 inline constexpr unsigned kWindow = 32;
+using Proof = std::array<uint8_t, 64>;
 
 struct Input {
 	unsigned seat = 0, sequence = 0, commands = 0;
 	std::string packet;
+	Proof proof{};
 };
 struct Frame {
 	unsigned tick = 0;
@@ -27,7 +29,7 @@ struct Frame {
 // The coordinator timestamps arrivals. Sender clocks never participate in a deadline.
 class TurnQueue {
 public:
-	bool Start(unsigned mask, unsigned firstTick, uint64_t now);
+	bool Start(unsigned mask, unsigned firstTick, uint64_t now, const std::array<unsigned, kSeats> &consumed = {});
 	bool Submit(Input input, uint64_t now);
 	bool Due(uint64_t now) const;
 	bool Pop(uint64_t now, Frame &frame);
@@ -48,6 +50,8 @@ private:
 class Receiver {
 public:
 	bool Start(unsigned mask, unsigned firstTick);
+	bool Reduce(unsigned mask);
+	const std::array<unsigned, kSeats> &Consumed() const { return last_; }
 	bool Accept(const Frame &frame);
 	unsigned Next() const { return next_; }
 private:

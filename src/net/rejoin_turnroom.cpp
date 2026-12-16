@@ -22,22 +22,37 @@
 
 namespace rejoin_impl {
 namespace {
-bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
+bool Membership(const OnlineRoom &online, const turns::Room &room, unsigned &mask, unsigned &owner)
 {
 	if (!turns::EligibleRoom(online) || !online.info.playing || online.id != room.lobby ||
-		online.info.startedMs != static_cast<long long>(room.match) || online.info.owner != room.roster[room.host] ||
-		online.owner != (room.host == room.local) || SteamOwnId() != room.roster[room.local]) return false;
-	unsigned count = 0;
-	for (unsigned i = 0; i < turns::kSeats; ++i) {
-		if (!room.roster[i]) continue;
-		bool found = false;
-		for (const auto &m : online.members) {
-			if (m.id == room.roster[i] && m.owner == (i == room.host) && m.me == (i == room.local)) found = true;
-		}
-		if (!found) return false;
-		++count;
+		online.info.startedMs != static_cast<long long>(room.match) || room.local >= turns::kSeats ||
+		!room.roster[room.local] || SteamOwnId() != room.roster[room.local]) return false;
+	// Steam can change GetLobbyOwner before the new owner publishes hostid.
+	// Wait for one consistent snapshot, keeping the original seat numbers.
+	unsigned present = 0, host = turns::kSeats;
+	for (const auto &m : online.members) {
+		if (!m.id) return false;
+		unsigned seat = 0;
+		while (seat < turns::kSeats && room.roster[seat] != m.id) ++seat;
+		if (seat == turns::kSeats || (present & (1u << seat)) ||
+			m.owner != (m.id == online.info.owner) || m.me != (seat == room.local)) return false;
+		present |= 1u << seat;
+		if (m.owner) host = seat;
 	}
-	return count >= 2 && count == online.members.size();
+	if (!(present & (1u << room.local)) || host == turns::kSeats || online.owner != (host == room.local)) return false;
+	mask = present;
+	owner = host;
+	return true;
+}
+
+bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
+{
+	unsigned mask, owner;
+	if (!Membership(online, room, mask, owner) || owner != room.host || online.members.size() < 2) return false;
+	for (unsigned i = 0; i < turns::kSeats; ++i) {
+		if (room.roster[i] && !(mask & (1u << i))) return false;
+	}
+	return true;
 }
 }
 
@@ -48,7 +63,7 @@ bool TurnRoomEligible()
 	const auto online = SteamCurrentRoom();
 	if (!turns::EligibleRoom(online)) return false;
 	const char *access = online.info.visibility == 1 ? "friends only" : online.info.password ? "password protected" : "public";
-	LogI("net", "coordinated turns V1.2: eligible Steam room (%s)", access);
+	LogI("net", "coordinated turns V1.3: eligible Steam room (%s)", access);
 	return true;
 }
 
@@ -86,10 +101,10 @@ bool TurnReadRoom(char *t, turns::Room &room)
 	return room.host < turns::kSeats && SamePlayers(online, room);
 }
 
-bool TurnSameRoom(const turns::Room &room)
+bool TurnReadMembership(const turns::Room &room, unsigned &mask, unsigned &owner)
 {
 	return SteamOnlineReady() && !RejoinBusy() && !RejoinHosting() && !SpectatorWatching() &&
-		!SpectatorViewing() && SamePlayers(SteamCurrentRoom(), room);
+		!SpectatorViewing() && Membership(SteamCurrentRoom(), room, mask, owner);
 }
 
 void TurnSend(uint64_t peer, const std::string &data)

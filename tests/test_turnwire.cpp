@@ -24,7 +24,9 @@ Packet Example(Kind kind)
 	p.owner = 7;
 	p.costs[0] = 500;
 	p.coordinator = 0;
+	p.publicKey[63] = 123;
 	p.input = {7, 0x12345678, 256, std::string("\x80\0\xff", 3)};
+	p.input.proof[42] = 200;
 	p.frame = {42, {{0, 1, 2, "a"}, p.input}};
 	p.state.tick = 41;
 	p.state.mask = 128;
@@ -38,7 +40,7 @@ Packet Example(Kind kind)
 
 void RoundTripsAndTruncation()
 {
-	for (Kind kind : {Kind::Ready, Kind::Input, Kind::Frame, Kind::State, Kind::Abort, Kind::Confirm}) {
+	for (Kind kind : {Kind::Ready, Kind::Input, Kind::Frame, Kind::State, Kind::Abort, Kind::Confirm, Kind::Replay}) {
 		const Packet p = Example(kind);
 		const std::string wire = Encode(p);
 		Packet out;
@@ -54,7 +56,8 @@ void RoundTripsAndTruncation()
 			CHECK(out.roster == p.roster);
 			CHECK_EQ(out.owner, p.owner);
 			CHECK(out.costs == p.costs);
-			CHECK_EQ(wire.size(), 105u);
+			CHECK_EQ(wire.size(), 169u);
+			CHECK(out.publicKey == p.publicKey);
 			CHECK_EQ(wire.substr(88, 3), std::string("\x07\xf4\x01"));
 		}
 		if (kind == Kind::Confirm) {
@@ -66,6 +69,7 @@ void RoundTripsAndTruncation()
 			CHECK_EQ(out.input.sequence, p.input.sequence);
 			CHECK_EQ(out.input.commands, p.input.commands);
 			CHECK_EQ(out.input.packet, p.input.packet);
+			CHECK(out.input.proof == p.input.proof);
 		}
 		if (kind == Kind::State) {
 			CHECK_EQ(out.state.tick, p.state.tick);
@@ -77,7 +81,7 @@ void RoundTripsAndTruncation()
 			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
 		}
 		if (kind == Kind::Abort) {
-			const char expected[] = "IRTC\x02\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
+			const char expected[] = "IRTC\x03\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
 			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
 		}
 		out = Example(Kind::Frame);
@@ -87,6 +91,31 @@ void RoundTripsAndTruncation()
 		for (size_t size = 0; size < wire.size(); ++size) CHECK(!Decode(wire.substr(0, size), out));
 		CHECK(!Decode(wire + '\0', out));
 		CHECK_EQ(Encode(out), before);
+	}
+}
+
+void MigrationMessages()
+{
+	for (Kind kind : {Kind::Freeze, Kind::Resume}) {
+		Packet p = Example(kind), out;
+		p.mask = 0x85;
+		p.remaining = 0x81;
+		p.next = 200;
+		p.history = kind == Kind::Resume ? 0xfedcba9876543210ull : 0;
+		const auto wire = Encode(p);
+		CHECK_EQ(wire.size(), 39u);
+		CHECK(Decode(wire, out));
+		CHECK(out.kind == kind && out.remaining == p.remaining && out.next == p.next && out.history == p.history);
+		CHECK_EQ(Encode(out), wire);
+		for (size_t n = 0; n < wire.size(); ++n) CHECK(!Decode(wire.substr(0, n), out));
+		CHECK(!Decode(wire + 'x', out));
+		CHECK(!Decode(std::string(wire).replace(4, 1, 1, '\x02'), out));
+		for (unsigned mask : {0u, 1u, 5u, 0x80u, 0x83u, 0x85u}) {
+			CHECK(!Decode(std::string(wire).replace(24, 1, 1, static_cast<char>(mask)), out));
+		}
+		for (unsigned pos : {25u, 26u}) CHECK(!Decode(std::string(wire).replace(pos, 1, 1, '\x02'), out));
+		CHECK(!Decode(std::string(wire).replace(27, 4, 4, '\0'), out));
+		CHECK(!Decode(std::string(wire).replace(27, 4, 4, '\xff'), out));
 	}
 }
 
@@ -163,8 +192,8 @@ void InvalidInputsAndFrames()
 	const std::string frame = Encode(p);
 	CHECK(!Decode(std::string(frame).replace(24, 4, 4, '\0'), out));
 	CHECK(!Decode(std::string(frame).replace(28, 1, 1, '\xff'), out));
-	CHECK(!Decode(std::string(frame).replace(39, 1, 1, '\0'), out));
-	CHECK(!Decode(std::string(frame).replace(39, 1, 1, '\x01'), out));
+	CHECK(!Decode(std::string(frame).replace(39 + sizeof(Proof), 1, 1, '\0'), out));
+	CHECK(!Decode(std::string(frame).replace(39 + sizeof(Proof), 1, 1, '\x01'), out));
 	p.frame.inputs = {p.input, {0, 2, 1, "b"}};
 	CHECK(Encode(p).empty());
 	p.frame.inputs = {p.input, p.input};
@@ -207,6 +236,7 @@ void MaximumFrame()
 int main()
 {
 	RoundTripsAndTruncation();
+	MigrationMessages();
 	InvalidElectionFields();
 	BadHeadersAndRosters();
 	InvalidInputsAndFrames();

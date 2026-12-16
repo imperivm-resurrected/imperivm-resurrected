@@ -20,13 +20,14 @@ bool ValidInput(const Input &in, unsigned mask, const std::array<unsigned, kSeat
 }
 }
 
-bool TurnQueue::Start(unsigned mask, unsigned firstTick, uint64_t now)
+bool TurnQueue::Start(unsigned mask, unsigned firstTick, uint64_t now, const std::array<unsigned, kSeats> &consumed)
 {
 	*this = TurnQueue{};
 	if (!ValidStart(mask, firstTick) || now > UINT64_MAX - kStepMs) return false;
 	mask_ = mask;
 	next_ = firstTick;
 	latest_ = now;
+	last_ = consumed;
 	deadline_ = now + kStepMs;
 	return true;
 }
@@ -68,6 +69,13 @@ bool Receiver::Start(unsigned mask, unsigned firstTick)
 	*this = Receiver{};
 	if (!ValidStart(mask, firstTick)) return false;
 	next_ = firstTick;
+	mask_ = mask;
+	return true;
+}
+
+bool Receiver::Reduce(unsigned mask)
+{
+	if (!ValidStart(mask, next_) || (mask & mask_) != mask || mask == mask_) return false;
 	mask_ = mask;
 	return true;
 }

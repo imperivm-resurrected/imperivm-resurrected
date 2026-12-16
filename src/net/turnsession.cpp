@@ -26,6 +26,7 @@ bool Session::Start(const Room &room, unsigned tick, uint64_t now)
 	costs_[room.local] = room.costs;
 	last_ = progress_ = now;
 	Packet hello;
+	if (!CreateKey(hello.publicKey)) return Fail("cannot create match key");
 	hello.roster = room.roster;
 	hello.owner = room.host;
 	hello.costs = room.costs;
@@ -86,7 +87,16 @@ bool Session::Receive(uint64_t peer, const std::string &wire, uint64_t now)
 	Packet p;
 	if (!Decode(wire, p)) return Fail("invalid message");
 	if (p.lobby != room_.lobby || p.match != room_.match) return true;
-	if (p.mask != mask_ || room_.roster[p.seat] != peer) return Fail("sender does not match the room");
+	if (room_.roster[p.seat] != peer) return Fail("sender does not match the room");
+	if (!(mask_ & (1u << p.seat))) return true;
+	if (move_.source != kSeats && !(move_.remaining & (1u << p.seat))) return true;
+	if (p.mask != mask_) {
+		// A new turn can overtake a different peer's final Resume.
+		if (p.mask != move_.remaining || !(move_.resumed & (1u << p.seat)) || move_.future.size() >= kWindow * kSeats)
+			return Fail("unexpected turn roster");
+		move_.future.push_back(std::move(p));
+		return true;
+	}
 	return AdvanceClock(now) && Accept(std::move(p), now);
 }
 
@@ -114,6 +124,7 @@ bool Session::Accept(Packet p, uint64_t now)
 	if (p.kind == Kind::Ready) {
 		if ((ready_ & bit) || p.roster != room_.roster || p.owner != room_.host) return Fail("inconsistent seat map or owner");
 		costs_[p.seat] = p.costs;
+		publicKeys_[p.seat] = p.publicKey;
 		ready_ |= bit;
 		if (ready_ != mask_) return true;
 		election_ = Elect(mask_, room_.host, costs_);
@@ -127,14 +138,23 @@ bool Session::Accept(Packet p, uint64_t now)
 	if (!(ready_ & bit)) return Fail("message before seat confirmation");
 	if (p.kind == Kind::Confirm) return Confirm(p.seat, p.coordinator, now);
 	if (!(confirmed_ & bit) || election_.seat >= kSeats) return Fail("message before coordinator confirmation");
+	if (move_.resumed & bit) return Fail("old traffic after resume");
 	switch (p.kind) {
+	case Kind::Freeze:
+	case Kind::Resume:
+		return Marker(p, now);
+	case Kind::Replay:
+		return Replay(std::move(p));
 	case Kind::Input:
-		if (nextState_[p.seat] == first_ || p.input.seat != p.seat || p.input.sequence != ++sequences_[p.seat] || inputs_[p.seat].size() >= kWindow)
+		if ((move_.frozen & bit) || nextState_[p.seat] == first_ || p.input.seat != p.seat ||
+			p.input.sequence != ++sequences_[p.seat] || inputs_[p.seat].size() >= kWindow)
 			return Fail("invalid input sequence or backlog");
 		inputs_[p.seat].push_back(p.input);
-		if (room_.local == election_.seat && (!running_ || !queue_.Submit(std::move(p.input), time_))) return Fail("coordinator input queue");
+		if (!Migrating() && room_.local == election_.seat && (!running_ || !queue_.Submit(std::move(p.input), time_))) return Fail("coordinator input queue");
 		return true;
 	case Kind::Frame:
+		if (move_.frozen & bit) return Fail("frame after freeze");
+		if (Migrating() && !(move_.remaining & bit)) return true;
 		if (p.seat != election_.seat || frames_.size() >= kWindow || p.frame.tick != receiver_.Next() + frames_.size() ||
 			(p.frame.tick == first_ && !p.frame.inputs.empty()))
 			return Fail("invalid frame source or tick");
@@ -151,11 +171,12 @@ bool Session::Accept(Packet p, uint64_t now)
 
 bool Session::Submit(Input input, uint64_t now)
 {
-	if (!running_ || nextState_[room_.local] == first_ || !error_.empty() || !AdvanceClock(now)) return false;
+	if (!running_ || Migrating() || nextState_[room_.local] == first_ || !error_.empty() || !AdvanceClock(now)) return false;
 	Packet p;
 	p.seat = room_.local;
 	p.kind = Kind::Input;
 	input.sequence = ++localSeq_;
+	if (!Sign(input)) return Fail("cannot sign local batch");
 	p.input = std::move(input);
 	return Broadcast(p) && Accept(std::move(p), now);
 }
@@ -164,7 +185,7 @@ bool Session::Matches(const Frame &frame) const
 {
 	for (const Input &in : frame.inputs) {
 		const Input &direct = inputs_[in.seat].front();
-		if (in.sequence != direct.sequence || in.commands != direct.commands || in.packet != direct.packet) return false;
+		if (in.sequence != direct.sequence || in.commands != direct.commands || in.packet != direct.packet || in.proof != direct.proof) return false;
 	}
 	return true;
 }
@@ -173,7 +194,8 @@ bool Session::Next(uint64_t now, Frame &frame)
 {
 	if (!Started() || !error_.empty() || !AdvanceClock(now) || !running_) return false;
 	if (inTick_) return Fail("missing local state");
-	if (election_.seat == room_.local && frames_.empty() && queue_.Due(time_)) {
+	if (Migrating() && !Migrate(now)) return false;
+	if (!Migrating() && election_.seat == room_.local && frames_.empty() && queue_.Due(time_)) {
 		Packet p;
 		p.kind = Kind::Frame;
 		if (!queue_.Pop(time_, p.frame) || !Broadcast(p)) return Fail("cannot close frame");
@@ -184,11 +206,17 @@ bool Session::Next(uint64_t now, Frame &frame)
 	// but cannot substitute commands on behalf of another Steam identity.
 	for (const Input &in : frames_.front().inputs) {
 		if (in.seat >= kSeats) return Fail("unknown seat");
-		if (inputs_[in.seat].empty()) return false;
+		if (!inputs_[in.seat].empty()) continue;
+		// A closing peer can disappear halfway through a broadcast. Only
+		// recover its missing direct copy from an authenticated replay.
+		if (!Migrating() || (move_.remaining & (1u << in.seat))) return false;
+		if (!Verify(in)) return Fail("invalid proof for departed player");
+		inputs_[in.seat].push_back(in);
 	}
 	if (!Matches(frames_.front()) || !receiver_.Accept(frames_.front())) return Fail("canonical frame differs from direct input");
 	frame = std::move(frames_.front());
 	frames_.pop_front();
+	Remember(frame);
 	for (const Input &in : frame.inputs) inputs_[in.seat].pop_front();
 	progress_ = now;
 	inTick_ = true;

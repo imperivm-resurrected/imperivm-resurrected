@@ -42,7 +42,7 @@ turns::LinkCosts TurnRoomCosts(const turns::Room &room)
 	if (generation != SteamMembership()) return {};
 	unsigned measured = 0;
 	for (const auto cost : costs) measured += cost != 0;
-	LogI("net", "coordinated turns V1.2: %u measured links, lobby history %s, membership %u", measured,
+	LogI("net", "coordinated turns V1.3: %u measured links, lobby history %s, membership %u", measured,
 		g_samples.Matches(room, generation, now) ? "matched" : "unavailable", generation);
 	return costs;
 }
@@ -62,6 +62,6 @@ void TurnAnnounce(const turns::Room &room, unsigned coordinator)
 	} else {
 		UiToast(TrFmt("Coordinated turns active. %s hosts the room. %s coordinates the turns.", {name(room.host), name(coordinator)}));
 	}
-	LogI("net", "coordinated turns V1.2: election complete, membership %u", SteamMembership());
+	LogI("net", "coordinated turns V1.3: election complete, membership %u", SteamMembership());
 }
 }

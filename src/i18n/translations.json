@@ -1,4 +1,5 @@
 [
+{"en":"A player left. Synchronizing the remaining players...","es":"Ha salido un jugador. Sincronizando a los demás...","it":"Un giocatore è uscito. Sincronizzazione degli altri giocatori in corso..."},
 {"en":"Coordinated turns active. %s hosts the room. %s coordinates the turns.","es":"Turnos coordinados activos. %s mantiene la sala. %s coordina los turnos.","it":"Turni coordinati attivi. %s ospita la stanza. %s coordina i turni."},
 {"en":"Coordinated turns active. %s hosts the room and coordinates the turns.","es":"Turnos coordinados activos. %s mantiene la sala y coordina los turnos.","it":"Turni coordinati attivi. %s ospita la stanza e coordina i turni."},
 {"en":"Coordinated turns stopped. Check the match log before trying again.","es":"Se detuvieron los turnos coordinados. Consulta el registro de la partida antes de reintentar.","it":"Turni coordinati interrotti. Controlla il registro della partita prima di riprovare."},

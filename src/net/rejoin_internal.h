@@ -369,7 +369,7 @@ turns::LinkCosts TurnRoomCosts(const turns::Room &room);
 void TurnAnnounce(const turns::Room &room, unsigned coordinator);
 bool TurnRoomEligible();
 bool TurnReadRoom(char *transport, turns::Room &room);
-bool TurnSameRoom(const turns::Room &room);
+bool TurnReadMembership(const turns::Room &room, unsigned &mask, unsigned &owner);
 void TurnSend(uint64_t peer, const std::string &data);
 void *__fastcall HookAdvanceTick(void *tp);
 void __fastcall HookAddCommand(void *pump, void *edx, int *cmd);

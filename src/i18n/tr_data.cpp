@@ -6,6 +6,7 @@ struct TrRow {
 };
 
 extern const TrRow kTrRows[] = {
+	{"A player left. Synchronizing the remaining players...", "Ha salido un jugador. Sincronizando a los demás...", "Un giocatore è uscito. Sincronizzazione degli altri giocatori in corso..."},
 	{"Coordinated turns active. %s hosts the room. %s coordinates the turns.", "Turnos coordinados activos. %s mantiene la sala. %s coordina los turnos.", "Turni coordinati attivi. %s ospita la stanza. %s coordina i turni."},
 	{"Coordinated turns active. %s hosts the room and coordinates the turns.", "Turnos coordinados activos. %s mantiene la sala y coordina los turnos.", "Turni coordinati attivi. %s ospita la stanza e coordina i turni."},
 	{"Coordinated turns stopped. Check the match log before trying again.", "Se detuvieron los turnos coordinados. Consulta el registro de la partida antes de reintentar.", "Turni coordinati interrotti. Controlla il registro della partita prima di riprovare."},

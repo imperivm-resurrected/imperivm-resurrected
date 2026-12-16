@@ -45,7 +45,7 @@ struct GameTurns {
 	turns::Session session;
 	std::deque<turns::Input> held;
 	SyncSnapshot state;
-	uint64_t started = 0, lastCheck = 0;
+	uint64_t started = 0, lastCheck = 0, invalidSince = 0, migratingSince = 0;
 	unsigned tick = 0, sent = 0, applied = 0;
 	bool advancing = false, captured = false, failed = false, exiting = false, skipped = false;
 };
@@ -56,19 +56,19 @@ void SendAll()
 	auto &g = g_turns;
 	for (const auto &wire : g.session.TakeOutput()) {
 		for (unsigned i = 0; i < turns::kSeats; ++i) {
-			if (i != g.room.local && g.room.roster[i]) TurnSend(g.room.roster[i], wire);
+			if (i != g.room.local && (g.session.Destinations() & (1u << i))) TurnSend(g.room.roster[i], wire);
 		}
 	}
 }
 
-bool Fail(const char *why)
+bool Fail(const char *why, bool notify = true)
 {
 	auto &g = g_turns;
 	if (!g.failed) {
 		g.failed = true;
 		g.session.Abort(why);
 		LogE("net", "coordinated turns stopped at tick %u after %u checked states: %s", g.tick, g.session.Checked(), g.session.Error().c_str());
-		SendAll();
+		if (notify) SendAll();
 	}
 	return false;
 }
@@ -85,7 +85,7 @@ bool Collect()
 	}
 	// The first coordinated frame is empty. Keep orders issued while
 	// agreeing on the roster until the local engine confirms that frame.
-	if (g.tick <= kFirstTurn) return true;
+	if (g.tick <= kFirstTurn || g.session.Migrating()) return true;
 	while (!g.held.empty()) {
 		g.sent += g.held.front().commands;
 		if (!g.session.Submit(std::move(g.held.front()), GetTickCount64())) return Fail("cannot submit input");
@@ -95,13 +95,35 @@ bool Collect()
 	return true;
 }
 
+void Announce()
+{
+	auto &g = g_turns;
+	g.room.host = g.session.Owner();
+	TurnAnnounce(g.room, g.session.Coordinator());
+}
+
 bool Pump()
 {
 	auto &g = g_turns;
 	const uint64_t now = GetTickCount64();
 	if (now - g.lastCheck >= 250) {
 		g.lastCheck = now;
-		if (!TurnSameRoom(g.room)) return Fail("room, host or membership changed");
+		unsigned mask, owner;
+		if (!TurnReadMembership(g.room, mask, owner)) {
+			// A local exit or an incomplete Steam owner update is not a
+			// reason to send an Abort to the players staying in the match.
+			if (!g.invalidSince) g.invalidSince = now;
+			if (now - g.invalidSince >= 10000) return Fail("Steam room unavailable", false);
+		} else {
+			g.invalidSince = 0;
+			if (!g.session.Observe(mask, owner, now)) return Fail("cannot confirm membership");
+			if (g.session.Migrating() && !g.migratingSince) {
+				g.migratingSince = now;
+				LogI("net", "coordinated turns V1.3: migration started at tick %u, mask %u to %u", g.tick, g.session.Mask(), mask);
+				UiToast(Tr("A player left. Synchronizing the remaining players..."));
+				SendAll();
+			}
+		}
 	}
 	Inbox pending;
 	{
@@ -186,11 +208,16 @@ bool TurnBeforeAdvance(char *t)
 	}
 	if (!Pump() || !Collect()) return false;
 	turns::Frame frame;
-	if (!g.session.Next(GetTickCount64(), frame)) {
-		if (!g.session.Error().empty()) return Fail("turn unavailable");
-		return false;
-	}
+	const bool advanced = g.session.Next(GetTickCount64(), frame);
+	if (!g.session.Error().empty()) return Fail("turn unavailable");
 	SendAll();
+	if (g.migratingSince && !g.session.Migrating()) {
+		LogI("net", "coordinated turns V1.3: migration complete at tick %u, mask %u, owner seat %u, coordinator seat %u, %llu ms",
+			g.tick, g.session.Mask(), g.session.Owner(), g.session.Coordinator(), GetTickCount64() - g.migratingSince);
+		g.migratingSince = 0;
+		Announce();
+	}
+	if (!advanced) return false;
 	if (frame.tick != tick) return Fail("unexpected frame number");
 	if (tick == kFirstTurn) {
 		// Transfer authority only after every client has independently
@@ -198,9 +225,9 @@ bool TurnBeforeAdvance(char *t)
 		At<uint8_t>(g.gate, 0x108) = 0;
 		At<unsigned>(t, 0x3f0) = At<unsigned>(t, 0x3f4) = turns::kStepMs;
 		LogI("net", "coordinated turns active: tick %u, %u ms", tick, turns::kStepMs);
-		LogI("net", "coordinated turns V1.2: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
-		LogI("net", "coordinated turns V1.2: election reason: %s", g.session.ElectionReason());
-		TurnAnnounce(g.room, g.session.Coordinator());
+		LogI("net", "coordinated turns V1.3: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
+		LogI("net", "coordinated turns V1.3: election reason: %s", g.session.ElectionReason());
+		Announce();
 	}
 	if (Field<uint8_t>(g.gate, 0x108) || Field<unsigned>(t, 0x4c) != g.room.local) return Fail("transport membership changed");
 	if (!ApplyTurnOrders(t, frame)) return Fail("invalid native order");

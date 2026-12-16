@@ -338,7 +338,7 @@ std::string NetSimSignature()
 	in.rejoinHooks = RejoinHooksReady();
 	in.dropHooks = NetDropHooksReady();
 #if IMPERIVM_COORDINATED_TURNS
-	return SimSignatureText(in) + ",ct=12";
+	return SimSignatureText(in) + ",ct=13";
 #else
 	return SimSignatureText(in);
 #endif
