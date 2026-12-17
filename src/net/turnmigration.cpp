@@ -42,7 +42,13 @@ void Session::Remember(const Frame &frame)
 
 bool Session::Observe(unsigned mask, unsigned owner, uint64_t now)
 {
+	if (Removed()) return true;
 	if (!Started() || !error_.empty() || !AdvanceClock(now)) return false;
+	if (Removed()) return true;
+	// Steam may still list the lagging seat until its game thread exits.
+	// This is not a second departure and must not freeze the survivors.
+	mask &= ~excluded_;
+	if (owner < kSeats && (excluded_ & (1u << owner))) owner = Coordinator();
 	if (owner >= kSeats || !(mask & (1u << owner)) || !(mask & (1u << room_.local)) || (mask & mask_) != mask)
 		return Fail("invalid Steam membership");
 	if (Migrating()) {
@@ -181,7 +187,7 @@ bool Session::FinishMigration(uint64_t now)
 	}
 	checks_.clear();
 	if (!receiver_.Reduce(m.remaining)) return Fail("invalid resumed roster");
-	mask_ = ready_ = confirmed_ = m.remaining;
+	wireMask_ = mask_ = ready_ = confirmed_ = m.remaining;
 	room_.host = m.owner;
 	election_ = m.election;
 	proposed_ = Coordinator();
@@ -190,6 +196,7 @@ bool Session::FinishMigration(uint64_t now)
 	for (unsigned i = 0; i < kSeats; ++i) {
 		if (!(mask_ & (1u << i))) {
 			inputs_[i].clear();
+			awaitingDirect_[i].clear();
 			room_.roster[i] = 0;
 			continue;
 		}

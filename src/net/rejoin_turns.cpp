@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Imperivm Resurrected contributors
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "net/rejoin_internal.h"
+#include "net/turnrender.h"
 #include "net/turnsession.h"
 #include "net/turnwire.h"
 #include "addr/state.h"
@@ -20,8 +21,12 @@
 namespace rejoin_impl {
 namespace {
 constexpr unsigned kFirstTurn = 20;
-constexpr unsigned kMaxInbox = turns::kSeats * turns::kWindow * 3;
-constexpr unsigned kInboxBytes = 4 * 1024 * 1024;
+constexpr unsigned kMaxHeldBatches = 256;
+// Size the inbox for a full window of frames, their direct copies and
+// the extra outstanding inputs. Leave room for state and exclusion packets.
+constexpr unsigned kInboxWindow = turns::kWindow + turns::kInputCredit;
+constexpr unsigned kMaxInbox = turns::kSeats * kInboxWindow * 3;
+constexpr unsigned kInboxBytes = (turns::kWindow + kInboxWindow) * turns::kMaxWire + 1024 * 1024;
 struct Message {
 	uint64_t peer;
 	std::string data;
@@ -47,23 +52,75 @@ struct GameTurns {
 	SyncSnapshot state;
 	uint64_t started = 0, lastCheck = 0, invalidSince = 0, migratingSince = 0;
 	unsigned tick = 0, sent = 0, applied = 0;
+	unsigned advancedEarly = 0, lastRecoveryLog = 0, announcedExcluded = 0;
+	bool recoveryLogged = false;
+	bool recovering = false;
 	bool advancing = false, captured = false, failed = false, exiting = false, skipped = false;
 };
 GameTurns g_turns;
 
+void NoteExclusions()
+{
+	auto &g = g_turns;
+	const unsigned delta = g.session.Excluded() & ~g.announcedExcluded;
+	if (!delta) return;
+	g.announcedExcluded |= delta;
+	LogI("net", "coordinated turns V1.4R: exclusion at tick %u, removed mask %u, mask %u, seat %u",
+		g.tick, delta, g.session.Mask(), g.room.local);
+	if (g.session.Removed()) return;
+	if (delta & (delta - 1)) UiToast(Tr("Several players fell too far behind. The match continues without them."));
+	else UiToast(Tr("A player fell too far behind. The match continues without them."));
+}
+
+void RecoverLocalTurn()
+{
+	auto &g = g_turns;
+	// AdvanceTick just consumed one frame. A second published turn can be
+	// approached sooner without advancing the simulation outside its update.
+	const unsigned queued = g.session.QueuedFrames();
+	const turns::LocalWindow window{Field<unsigned>(g.game, 0x124c), Field<unsigned>(g.game, 0x1250),
+		Field<unsigned>(g.game, 0x1254), Field<unsigned>(g.transport, 0x74)};
+	const bool hold = g.tick <= kFirstTurn || g.session.Migrating() || g.room.local == g.session.Coordinator() || Field<int>(g.game, 0x1240);
+	const unsigned advance = window.RecoveryAdvance(queued, hold);
+	// CVXTimer uses separate wall and simulation windows. Bring forward only
+	// the local deadline, leaving the full game interval (+0x125c/+0x1260),
+	// turn number, commands and sync hash to the engine on every update.
+	if (advance) {
+		At<unsigned>(g.game, 0x1254) = window.until - advance;
+		++g.advancedEarly;
+	}
+	if ((advance != 0) == g.recovering) return;
+	g.recovering = advance != 0;
+	// A slightly slow machine can catch up every few turns. Rate-limit
+	// start/finish pairs, keeping the cumulative count for diagnosis.
+	if (g.recovering) {
+		g.recoveryLogged = !g.lastRecoveryLog || g.tick - g.lastRecoveryLog >= 100 || queued >= 8;
+		if (g.recoveryLogged) g.lastRecoveryLog = g.tick;
+	}
+	if (g.recoveryLogged)
+		LogI("net", "coordinated turns V1.4R: local recovery %s at tick %u, seat %u, queued %u, checked %u, advanced early %u, mask %u",
+			g.recovering ? "started" : "complete", g.tick, g.room.local, queued, g.session.Checked(), g.advancedEarly, g.session.Mask());
+}
+
 void SendAll()
 {
 	auto &g = g_turns;
+	if (g.exiting || g.session.Removed()) return;
 	for (const auto &wire : g.session.TakeOutput()) {
+		// An exclusion must also reach the player leaving the old roster.
+		const unsigned recipients = g.session.Recipients(wire);
 		for (unsigned i = 0; i < turns::kSeats; ++i) {
-			if (i != g.room.local && (g.session.Destinations() & (1u << i))) TurnSend(g.room.roster[i], wire);
+			if (i != g.room.local && (recipients & (1u << i))) TurnSend(g.room.roster[i], wire);
 		}
 	}
+	NoteExclusions();
 }
 
 bool Fail(const char *why, bool notify = true)
 {
 	auto &g = g_turns;
+	// A local timeout or exclusion is terminal only for this machine.
+	if (g.exiting || g.session.Removed()) return false;
 	if (!g.failed) {
 		g.failed = true;
 		g.session.Abort(why);
@@ -76,17 +133,17 @@ bool Fail(const char *why, bool notify = true)
 bool Collect()
 {
 	auto &g = g_turns;
-	if (g.failed) return false;
+	if (g.failed || g.exiting || g.session.Removed()) return false;
 	turns::Input input;
 	if (!CaptureTurnOrders(g.transport, g.room.local, input)) return Fail("cannot capture native orders");
 	if (input.commands) {
-		if (g.held.size() >= turns::kWindow) return Fail("local input backlog");
+		if (g.held.size() >= kMaxHeldBatches) return Fail("local input backlog");
 		g.held.push_back(std::move(input));
 	}
 	// The first coordinated frame is empty. Keep orders issued while
 	// agreeing on the roster until the local engine confirms that frame.
 	if (g.tick <= kFirstTurn || g.session.Migrating()) return true;
-	while (!g.held.empty()) {
+	while (!g.held.empty() && g.session.HasInputCredit()) {
 		g.sent += g.held.front().commands;
 		if (!g.session.Submit(std::move(g.held.front()), GetTickCount64())) return Fail("cannot submit input");
 		g.held.pop_front();
@@ -115,7 +172,7 @@ bool PendingNativeTurn()
 		// Native packets have a nine-byte header and a two-byte checksum.
 		if (Field<unsigned>(rec, 0x10) > 11) commands |= 1u << i;
 	}
-	LogI("net", "coordinated turns V1.4: final native tick %u, remote mask %u, remote batches with commands %u", g.tick, remote, commands);
+	LogI("net", "coordinated turns V1.4R: final native tick %u, remote mask %u, remote batches with commands %u", g.tick, remote, commands);
 	return true;
 }
 
@@ -134,9 +191,10 @@ bool Pump()
 		} else {
 			g.invalidSince = 0;
 			if (!g.session.Observe(mask, owner, now)) return Fail("cannot confirm membership");
+			if (g.session.Removed()) return false;
 			if (g.session.Migrating() && !g.migratingSince) {
 				g.migratingSince = now;
-				LogI("net", "coordinated turns V1.4: migration started at tick %u, mask %u to %u", g.tick, g.session.Mask(), mask);
+				LogI("net", "coordinated turns V1.4R: migration started at tick %u, mask %u to %u", g.tick, g.session.Mask(), mask);
 				UiToast(Tr("A player left. Synchronizing the remaining players..."));
 				SendAll();
 			}
@@ -150,6 +208,7 @@ bool Pump()
 	if (pending.overflow) return Fail("receive backlog");
 	for (const auto &m : pending.entries) {
 		if (!g.session.Receive(m.peer, m.data, now)) return Fail("invalid peer message");
+		if (g.session.Removed()) return false;
 	}
 	// Receiving the last seat map produces a confirmation before any frame exists.
 	if (!pending.entries.empty()) SendAll();
@@ -161,6 +220,12 @@ void TurnInstall(bool ready)
 {
 	g_installed = ready && InstallTurnOrders();
 	LogAt(g_installed ? kLogInfo : kLogError, "net", "coordinated turns preview: %s", g_installed ? "ready" : "hooks unavailable");
+}
+
+bool TurnRecovering(const void *game)
+{
+	const auto &g = g_turns;
+	return g.recovering && !g.failed && !g.exiting && !g.session.Removed() && g.game == game && !g.session.Migrating();
 }
 
 void TurnReset()
@@ -188,8 +253,12 @@ void TurnReceive(uint64_t peer, const std::string &data)
 void GuardTurnFlush(void *pump, bool &handled)
 {
 	auto &g = g_turns;
-	if (!g.transport || !g.session.Started() || g.game != Game() || g.transport != Transport() || Field<void *>(g.transport, 0x28) != pump) return;
-	handled = !Collect();
+	if (!g.transport || g.game != Game() || g.transport != Transport() || Field<void *>(g.transport, 0x28) != pump) return;
+	if (g.exiting || g.session.Removed()) {
+		handled = true;
+		return;
+	}
+	if (g.session.Started()) handled = !Collect();
 }
 
 bool TurnBeforeAdvance(char *t)
@@ -210,7 +279,7 @@ bool TurnBeforeAdvance(char *t)
 		g.started = GetTickCount64();
 		if (!g_installed || !g.gate) return Fail("missing native hooks or gate");
 	}
-	if (g.failed) return false;
+	if (g.failed || g.exiting || g.session.Removed()) return false;
 	if (g.game != Game() || g.transport != t || g.gate != Field<char *>(t, 0x50) || tick != g.tick || g.advancing)
 		return Fail("unexpected transport or tick");
 	if (!g.session.Started()) {
@@ -225,10 +294,11 @@ bool TurnBeforeAdvance(char *t)
 	if (!Pump() || !Collect()) return false;
 	turns::Frame frame;
 	const bool advanced = g.session.Next(GetTickCount64(), frame);
+	if (g.session.Removed()) return false;
 	if (!g.session.Error().empty()) return Fail("turn unavailable");
 	SendAll();
 	if (g.migratingSince && !g.session.Migrating()) {
-		LogI("net", "coordinated turns V1.4: migration complete at tick %u, mask %u, owner seat %u, coordinator seat %u, %llu ms",
+		LogI("net", "coordinated turns V1.4R: migration complete at tick %u, mask %u, owner seat %u, coordinator seat %u, %llu ms",
 			g.tick, g.session.Mask(), g.session.Owner(), g.session.Coordinator(), GetTickCount64() - g.migratingSince);
 		g.migratingSince = 0;
 		Announce();
@@ -242,8 +312,8 @@ bool TurnBeforeAdvance(char *t)
 		if (!frame.inputs.empty() || !PendingNativeTurn()) return Fail("incomplete final native turn");
 		At<unsigned>(t, 0x3f0) = At<unsigned>(t, 0x3f4) = turns::kStepMs;
 		LogI("net", "coordinated turns active: tick %u, %u ms", tick, turns::kStepMs);
-		LogI("net", "coordinated turns V1.4: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
-		LogI("net", "coordinated turns V1.4: election reason: %s", g.session.ElectionReason());
+		LogI("net", "coordinated turns V1.4R: owner seat %u, coordinator seat %u", g.room.host, g.session.Coordinator());
+		LogI("net", "coordinated turns V1.4R: election reason: %s", g.session.ElectionReason());
 		Announce();
 	} else if (Field<uint8_t>(g.gate, 0x108)) return Fail("transport membership changed");
 	if (!ApplyTurnOrders(t, frame)) return Fail("invalid native order");
@@ -275,6 +345,7 @@ void TurnAfterAdvance(char *t)
 		return;
 	}
 	SendAll();
+	RecoverLocalTurn();
 	if ((g.tick - kFirstTurn) % 250 == 0)
 		LogI("net", "coordinated turns: tick %u, checked %u, local orders %u, scheduled %u", g.tick, g.session.Checked(), g.sent, g.applied);
 	++g.tick;
@@ -291,8 +362,17 @@ void TurnGameThreadTick()
 		TurnReset();
 		return;
 	}
-	if (!g.failed && g.session.Started() && !g.advancing) Pump();
-	if (g.failed && !g.exiting) {
+	if (g.exiting || g.advancing) return;
+	if (!g.failed && !g.session.Removed() && g.session.Started()) Pump();
+	if (g.session.Removed()) {
+		g.exiting = true;
+		g.recovering = false;
+		g.held.clear();
+		NoteExclusions();
+		LogI("net", "coordinated turns V1.4R: local exit at tick %u, seat %u, mask %u", g.tick, g.room.local, g.session.Mask());
+		UiToast(Tr("You fell too far behind to catch up. Returning to the menu."), true);
+		RejoinExitToMenu(g.game);
+	} else if (g.failed) {
 		g.exiting = true;
 		UiToast(Tr("Coordinated turns stopped. Check the match log before trying again."), true);
 		RejoinExitToMenu(g.game);

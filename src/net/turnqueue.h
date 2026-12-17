@@ -13,7 +13,8 @@ inline constexpr unsigned kSeats = 8;
 inline constexpr unsigned kStepMs = 120;
 inline constexpr unsigned kMaxPacket = 0x5000;
 inline constexpr unsigned kMaxCommands = 256;
-inline constexpr unsigned kWindow = 32;
+inline constexpr unsigned kWindow = 128;
+inline constexpr unsigned kInputCredit = 32;
 using Proof = std::array<uint8_t, 64>;
 
 struct Input {
@@ -33,6 +34,7 @@ public:
 	bool Submit(Input input, uint64_t now);
 	bool Due(uint64_t now) const;
 	bool Pop(uint64_t now, Frame &frame);
+	bool Reduce(unsigned mask);
 	unsigned Next() const { return next_; }
 
 private:

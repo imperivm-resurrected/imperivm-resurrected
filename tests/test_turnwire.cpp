@@ -81,7 +81,7 @@ void RoundTripsAndTruncation()
 			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
 		}
 		if (kind == Kind::Abort) {
-			const char expected[] = "IRTC\x03\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
+			const char expected[] = "IRTC\x0e\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11";
 			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
 		}
 		out = Example(Kind::Frame);
@@ -208,6 +208,31 @@ void InvalidInputsAndFrames()
 	CHECK(Encode(p).empty());
 }
 
+void Exclusion()
+{
+	Packet p = Example(Kind::Exclude), decoded;
+	p.oldest = 20;
+	p.next = p.oldest + kWindow;
+	p.remaining = 128;
+	const auto wire = Encode(p);
+	CHECK_EQ(wire.size(), 33u);
+	CHECK(Decode(wire, decoded));
+	CHECK(decoded.kind == Kind::Exclude);
+	CHECK_EQ(decoded.next, p.next);
+	CHECK_EQ(decoded.remaining, p.remaining);
+	CHECK_EQ(decoded.oldest, p.oldest);
+	for (size_t size = 0; size < wire.size(); ++size) CHECK(!Decode(wire.substr(0, size), decoded));
+	for (unsigned m : {0u, 1u, 0x81u, 0x82u}) {
+		p.remaining = m;
+		CHECK(Encode(p).empty());
+	}
+	p.remaining = 128;
+	++p.oldest;
+	CHECK(Encode(p).empty());
+	p.oldest -= 2;
+	CHECK(Encode(p).empty());
+}
+
 void MaximumFrame()
 {
 	Packet p = Example(Kind::Frame);
@@ -240,6 +265,7 @@ int main()
 	InvalidElectionFields();
 	BadHeadersAndRosters();
 	InvalidInputsAndFrames();
+	Exclusion();
 	MaximumFrame();
 	return test::Summary("turnwire");
 }

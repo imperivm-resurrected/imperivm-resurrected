@@ -12,7 +12,7 @@
 namespace turns {
 namespace {
 constexpr char kMagic[] = "IRTC";
-constexpr unsigned kVersion = 3;
+constexpr unsigned kVersion = 14;
 static_assert(kSeats == 8 && kMaxCommands <= UINT16_MAX && kMaxPacket <= UINT16_MAX);
 
 bool Active(unsigned mask, unsigned seat)
@@ -47,6 +47,9 @@ bool ValidBody(const Packet &p)
 		return true;
 	case Kind::Confirm:
 		return Active(p.mask, p.coordinator);
+	case Kind::Exclude:
+		return p.remaining != p.mask && (p.remaining & p.mask) == p.remaining && Active(p.remaining, p.seat) &&
+			p.next < INT_MAX && p.oldest && p.oldest < p.next && p.next - p.oldest == kWindow;
 	case Kind::Freeze:
 	case Kind::Resume:
 		return p.remaining != p.mask && (p.remaining & p.mask) == p.remaining && (p.remaining & (p.remaining - 1)) &&
@@ -146,6 +149,11 @@ std::string Encode(const Packet &p)
 	case Kind::Confirm:
 		Put(out, p.coordinator, 1);
 		break;
+	case Kind::Exclude:
+		Put(out, p.remaining, 1);
+		Put(out, p.next, 4);
+		Put(out, p.oldest, 4);
+		break;
 	case Kind::Freeze:
 	case Kind::Resume:
 		Put(out, p.remaining, 1);
@@ -198,6 +206,11 @@ bool Decode(const std::string &wire, Packet &packet)
 		break;
 	case Kind::Confirm:
 		p.coordinator = in.Number(1);
+		break;
+	case Kind::Exclude:
+		p.remaining = in.Number(1);
+		p.next = in.Number(4);
+		p.oldest = in.Number(4);
 		break;
 	case Kind::Freeze:
 	case Kind::Resume:

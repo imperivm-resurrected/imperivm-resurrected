@@ -48,6 +48,16 @@ bool TurnQueue::Due(uint64_t now) const
 	return mask_ && now >= deadline_ && now >= latest_;
 }
 
+bool TurnQueue::Reduce(unsigned mask)
+{
+	if (!mask || (mask & mask_) != mask || mask == mask_) return false;
+	for (unsigned i = 0; i < kSeats; ++i) {
+		if (!(mask & (1u << i))) pending_[i].clear();
+	}
+	mask_ = mask;
+	return true;
+}
+
 bool TurnQueue::Pop(uint64_t now, Frame &frame)
 {
 	if (!Due(now) || next_ >= INT_MAX || deadline_ > UINT64_MAX - kStepMs) return false;

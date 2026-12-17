@@ -32,6 +32,11 @@ public:
 	bool Migrating() const { return (move_.frozen & (1u << room_.local)) != 0; }
 	unsigned Mask() const { return mask_; }
 	unsigned Destinations() const { return Migrating() ? move_.remaining : mask_; }
+	unsigned Recipients(const std::string &wire) const;
+	unsigned Excluded() const { return excluded_; }
+	bool Removed() const { return (excluded_ & (1u << room_.local)) != 0; }
+	unsigned QueuedFrames() const { return static_cast<unsigned>(frames_.size()); }
+	bool HasInputCredit() const;
 	unsigned Owner() const { return room_.host; }
 	bool Submit(Input input, uint64_t now);
 	// A false return without a failure means the game should poll again.
@@ -55,8 +60,11 @@ private:
 	bool Accept(Packet packet, uint64_t now);
 	bool Confirm(unsigned seat, unsigned candidate, uint64_t now);
 	bool CheckState(unsigned seat, const SyncSnapshot &state);
+	bool CheckDeadline();
+	bool Exclude(const Packet &p);
+	void LeaveLocally();
 	bool AdvanceClock(uint64_t now);
-	bool Matches(const Frame &frame) const;
+	bool ConfirmInputs(const Frame &frame) const;
 	struct Migration {
 		unsigned remaining = 0, owner = 0, frozen = 0, resumed = 0;
 		Election election;
@@ -89,12 +97,16 @@ private:
 	CostTable costs_{};
 	Election election_;
 	unsigned proposed_ = kSeats, confirmed_ = 0;
+	// Input/state packets from a third peer can overtake an exclusion.
+	// Keep their wire roster stable until the next ordinary migration.
+	unsigned wireMask_ = 0, excluded_ = 0;
 	unsigned mask_ = 0, ready_ = 0, localSeq_ = 0, checked_ = 0, first_ = 0;
 	uint64_t time_ = 0, last_ = 0, progress_ = 0;
 	bool running_ = false, inTick_ = false;
 	TurnQueue queue_;
 	Receiver receiver_;
 	std::array<std::deque<Input>, kSeats> inputs_;
+	std::array<std::deque<Proof>, kSeats> awaitingDirect_;
 	std::array<unsigned, kSeats> sequences_{}, nextState_{};
 	std::deque<Frame> frames_;
 	std::map<unsigned, Check> checks_;

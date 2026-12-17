@@ -11,7 +11,7 @@
 #include "net/turnqueue.h"
 
 namespace turns {
-enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort, Confirm, Freeze, Replay, Resume };
+enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort, Confirm, Freeze, Replay, Resume, Exclude };
 
 struct Packet {
 	Kind kind = Kind::Ready;
@@ -19,7 +19,7 @@ struct Packet {
 	unsigned seat = 0, mask = 0;
 	std::array<uint64_t, kSeats> roster{};
 	unsigned owner = 0, coordinator = 0;
-	unsigned remaining = 0, next = 0;
+	unsigned remaining = 0, next = 0, oldest = 0;
 	uint64_t history = 0;
 	LinkCosts costs{};
 	Proof publicKey{};

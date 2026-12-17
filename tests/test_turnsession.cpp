@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace turns;
@@ -361,37 +362,67 @@ void DelayedConfirmation()
 	CHECK_EQ(f.tick, kFirst);
 }
 
-void ConfirmDirectInput(bool change)
+enum class CopyCase { Direct, Substituted, EarlyFrame, BadProof, LateConflict };
+
+void ConfirmDirectInput(CopyCase mode)
 {
-	Session s;
-	Ready(s, 1, 3);
-	auto r = Seats(1, 3);
-	Packet fromHost = Message(Kind::Frame, 0, 3);
-	fromHost.frame.tick = kFirst;
-	CHECK(s.Receive(r.roster[0], Encode(fromHost), 120));
+	std::array<Session, 3> peers;
+	const auto r = Seats(0, 3);
+	for (unsigned i = 0; i < 3; ++i) CHECK(peers[i].Start(Seats(i, 3), kFirst, 0));
+	auto flush = [&](uint64_t now) {
+		std::array<std::vector<std::string>, 3> out;
+		for (unsigned i = 0; i < 3; ++i) out[i] = peers[i].TakeOutput();
+		for (unsigned i = 0; i < 3; ++i) {
+			for (const auto &wire : out[i]) {
+				for (unsigned j = 0; j < 3; ++j) {
+					if (i != j) CHECK(peers[j].Receive(r.roster[i], wire, now));
+				}
+			}
+		}
+	};
+	flush(5);
+	flush(10);
 	Frame f;
-	CHECK(s.Next(120, f));
-	CHECK(s.Record(State(kFirst, 1)));
-	for (unsigned i : {0u, 2u}) {
-		auto state = Message(Kind::State, i, 3);
-		state.state = State(kFirst, i);
-		CHECK(s.Receive(r.roster[i], Encode(state), 150));
+	CHECK(peers[0].Next(130, f));
+	CHECK(peers[0].Record(State(kFirst, 0)));
+	flush(135);
+	for (unsigned i : {1u, 2u}) {
+		CHECK(peers[i].Next(135, f));
+		CHECK(peers[i].Record(State(kFirst, i)));
 	}
-	auto direct = Message(Kind::Input, 2, 3);
-	direct.input = Batch(2, 1);
-	++fromHost.frame.tick;
-	fromHost.frame.inputs.push_back(direct.input);
-	if (change) fromHost.frame.inputs[0].packet += 'x';
-	CHECK(s.Receive(r.roster[0], Encode(fromHost), 240));
-	CHECK(!s.Next(240, f));
-	CHECK(s.Error().empty());
-	CHECK(s.Receive(r.roster[2], Encode(direct), 250));
-	CHECK_EQ(s.Next(250, f), !change);
-	CHECK_EQ(s.Error().empty(), !change);
-	if (!change) {
-		CHECK(s.Record(State(kFirst + 1, 1)));
-		CHECK(!s.Receive(r.roster[2], Encode(direct), 251));
+	flush(140);
+	CHECK(peers[2].Submit(Batch(2, 1), 145));
+	const auto out = peers[2].TakeOutput();
+	CHECK_EQ(out.size(), 1u);
+	if (out.size() != 1) return;
+	Packet direct;
+	CHECK(Decode(out.front(), direct));
+	CHECK(direct.kind == Kind::Input);
+	Session &s = peers[1];
+	CHECK(peers[0].Receive(r.roster[2], out.front(), 150));
+	CHECK(peers[0].Next(250, f));
+	Packet full = Message(Kind::Frame, 0, 3);
+	full.frame = f;
+	CHECK_EQ(f.inputs.size(), 1u);
+	if (f.inputs.empty()) return;
+	const bool originalFirst = mode == CopyCase::Direct || mode == CopyCase::Substituted;
+	if (originalFirst) CHECK(s.Receive(r.roster[2], out.front(), 150));
+	if (mode == CopyCase::Substituted) full.frame.inputs[0].packet += 'x';
+	if (mode == CopyCase::BadProof) full.frame.inputs[0].proof[0] ^= 1;
+	CHECK(s.Receive(r.roster[0], Encode(full), 255));
+	const bool valid = mode != CopyCase::Substituted && mode != CopyCase::BadProof;
+	CHECK_EQ(s.Next(255, f), valid);
+	CHECK_EQ(s.Error().empty(), valid);
+	if (!valid) return;
+	CHECK_EQ(f.tick, kFirst + 1);
+	CHECK(s.Record(State(f.tick, 1)));
+	if (mode == CopyCase::LateConflict) {
+		direct.input.packet += 'x';
+		CHECK(!s.Receive(r.roster[2], Encode(direct), 390));
+		return;
 	}
+	if (!originalFirst) CHECK(s.Receive(r.roster[2], out.front(), 390));
+	CHECK(!s.Receive(r.roster[2], out.front(), 395));
 }
 
 void DivergenceAndAbort()
@@ -463,7 +494,10 @@ void MissingMessagesAndBounds()
 	Frame f;
 	Ready(s, 1);
 	CHECK(!s.Next(12001, f));
-	CHECK(!s.Error().empty());
+	CHECK(s.Error().empty() && !s.Removed());
+	CHECK(!s.Next(2 * kWindow * kStepMs + 1, f));
+	CHECK(s.Error().empty() && s.Removed());
+	CHECK(s.TakeOutput().empty());
 	HostFirst(s);
 	for (unsigned i = 1; i <= kWindow; ++i) CHECK(s.Submit(Batch(0, i), kStepMs));
 	CHECK(!s.Submit(Batch(0, kWindow + 1), kStepMs));
@@ -471,9 +505,22 @@ void MissingMessagesAndBounds()
 	HostFirst(s);
 	for (unsigned i = 1; i <= kWindow; ++i) {
 		CHECK(s.Next((i + 1) * kStepMs, f));
-		CHECK_EQ(s.Record(State(kFirst + i, 0)), i != kWindow);
+		CHECK(s.Record(State(kFirst + i, 0)));
+		const auto out = s.TakeOutput();
+		CHECK_EQ(s.Mask(), i == kWindow ? 1u : 3u);
+		CHECK_EQ(out.size(), i == kWindow ? 3u : 2u);
+		if (i == kWindow && !out.empty()) {
+			Packet p;
+			CHECK(Decode(out.front(), p));
+			CHECK(p.kind == Kind::Exclude);
+			CHECK_EQ(s.Recipients(out.front()), 3u);
+			CHECK_EQ(s.Recipients(out.back()), 1u);
+		}
 	}
-	CHECK(!s.Error().empty());
+	CHECK(s.Error().empty());
+	CHECK_EQ(s.Checked(), kWindow + 1);
+	CHECK(s.Observe(1, 0, (kWindow + 2) * kStepMs));
+	CHECK(s.Next((kWindow + 2) * kStepMs, f));
 	Ready(s);
 	CHECK(s.Next(120, f));
 	CHECK(!s.Next(240, f));
@@ -495,8 +542,8 @@ int main()
 	ElectionAgreement();
 	OwnerCannotPublishAfterElection();
 	DelayedConfirmation();
-	ConfirmDirectInput(false);
-	ConfirmDirectInput(true);
+	for (const auto mode : {CopyCase::Direct, CopyCase::Substituted, CopyCase::EarlyFrame,
+		CopyCase::BadProof, CopyCase::LateConflict}) ConfirmDirectInput(mode);
 	DivergenceAndAbort();
 	SparseRoom();
 	MissingMessagesAndBounds();

@@ -6,6 +6,9 @@ struct TrRow {
 };
 
 extern const TrRow kTrRows[] = {
+	{"You fell too far behind to catch up. Returning to the menu.", "Has acumulado demasiado retraso para recuperar el ritmo. Vuelves al menú.", "Sei rimasto troppo indietro per recuperare. Ritorno al menu."},
+	{"A player fell too far behind. The match continues without them.", "Un jugador ha acumulado demasiado retraso. La partida continúa sin él.", "Un giocatore è rimasto troppo indietro. La partita continua senza di lui."},
+	{"Several players fell too far behind. The match continues without them.", "Varios jugadores han acumulado demasiado retraso. La partida continúa sin ellos.", "Più giocatori sono rimasti troppo indietro. La partita continua senza di loro."},
 	{"A player left. Synchronizing the remaining players...", "Ha salido un jugador. Sincronizando a los demás...", "Un giocatore è uscito. Sincronizzazione degli altri giocatori in corso..."},
 	{"Coordinated turns active. %s hosts the room. %s coordinates the turns.", "Turnos coordinados activos. %s mantiene la sala. %s coordina los turnos.", "Turni coordinati attivi. %s ospita la stanza. %s coordina i turni."},
 	{"Coordinated turns active. %s hosts the room and coordinates the turns.", "Turnos coordinados activos. %s mantiene la sala y coordina los turnos.", "Turni coordinati attivi. %s ospita la stanza e coordina i turni."},
