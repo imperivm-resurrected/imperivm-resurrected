@@ -1,15 +1,17 @@
-# Coordinated turns V1.4R playtest · 128 outstanding turns
+# Coordinated turns in Steam matches
 
-The Steam owner keeps the room, settings and start controls. The group elects a player to schedule turns. Once the coordinated session is running, the group can survive a departure when at least two humans remain. Election never calls the Steam ownership transfer, leaves or recreates the lobby, resets connections or asks players to rejoin. Keep a copy of the previous DLL. A disagreement or a timeout can still end the match.
+Public, password-protected and friends-only Steam matches with at least two human players use coordinated turns automatically. Everyone needs the same build. The Steam owner keeps the room, settings and start controls. The group elects a player to schedule turns without transferring ownership or reconnecting. Once the coordinated session is running, the group can survive a departure when at least two humans remain. A disagreement or a timeout can still end the match.
 
 ## Build and run
 
-In a Visual Studio x86 developer prompt with the usual dependencies and the Steamworks SDK, use this CMake option. Standard builds leave it off.
+The release script (`build.bat`) and fresh CMake configurations enable coordinated turns by default. For a comparison build, developers can pass `-DIMPERIVM_COORDINATED_TURNS=OFF` to CMake in a separate build directory. To build the default DLL, use a Visual Studio x86 developer prompt with the usual dependencies and the Steamworks SDK.
 
 ```bat
-cmake -S . -B build/turns -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMPERIVM_BUILD_TESTS=OFF -DIMPERIVM_COORDINATED_TURNS=ON -DSTEAMWORKS_SDK="%STEAMWORKS_SDK%"
+cmake -S . -B build/turns -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMPERIVM_BUILD_TESTS=OFF -DSTEAMWORKS_SDK="%STEAMWORKS_SDK%"
 cmake --build build/turns --target winmm
 ```
+
+## Testing on separate PCs
 
 1. Distribute one identical build of `winmm.dll` to the testers. Compare its SHA-256 on all PCs. Close the game, back up each existing DLL outside the game directory and copy the test DLL next to `gbr.exe`. Leave the Steam runtime, profiles and installed content in place.
 2. Launch through Steam with identical gameplay mods and simulation settings. Create a fresh **Password protected**, **Public** or **Friends only** game. Enable spectators in the Game tab. Use eight human players in two teams of four. Give an additional observer the same DLL and content. For the password test, join from the room list. A direct Steam invitation can skip the password prompt. Check that the wrong password is refused, then join with the right one.
@@ -40,11 +42,11 @@ The original transport queues commands one turn ahead. Step 19 already staged it
 
 Each participant sends each command batch directly to every other participant using the existing reliable share channel and the previously unused report message ID. The coordinator timestamps arrivals on its own clock and closes a frame at 120 ms intervals. It takes at most one available batch per seat per turn, in seat order. Late batches retain their sequence and wait for the next available frame. Each receiver checks the scheduled bytes against the direct copy. If the frame arrives first, a valid signature from the original seat allows immediate processing. The late direct copy is checked against the proof and consumed exactly once. Steam retries saturated sends independently per peer.
 
-After agreement the native wait mask is cleared for this game. The preview checks the game clock, speed, turn duration and all eight native sync counters by tick across the active roster. This replaces the original peer barrier for that session. The game thread polls for frames without sleeping. A mismatched state, invalid packet, exhausted message buffer or failed migration can still stop the coordinated match. A unilateral return to native lockstep would risk divergent histories.
+After agreement the native wait mask is cleared for this game. Each participant checks the game clock, speed, turn duration and all eight native sync counters by tick across the active roster. This replaces the original peer barrier for that session. The game thread polls for frames without sleeping. A mismatched state, invalid packet, exhausted message buffer or failed migration can still stop the coordinated match. A unilateral return to native lockstep would risk divergent histories.
 
 ## Local recovery and exclusion
 
-Playtest builds activate coordinated turns automatically in eligible rooms. There is no lobby selector on this branch. All participants still simulate the game. A slow coordinator can therefore affect the whole group.
+All participants still simulate the game. A slow coordinator can therefore affect the whole group.
 
 - When another published frame is already queued, only that guest can advance its next local deadline by 60 ms and skip extra zoom overlay work. It executes every native simulation step in order. The coordinator keeps its 120 ms interval throughout recovery.
 - Just before closing a frame, the coordinator compares the next tick to each guest's oldest unconfirmed state. If 128 are pending, the new frame would create the 129th. A confirmation received before this decision can still save the seat. The limit covers 15.36 seconds of simulated turn intervals. A small persistent processing deficit can take much longer to accumulate.
@@ -68,7 +70,7 @@ The player lobby can advertise a separate Steam lobby for the broadcast. Only me
 
 ## Scope
 
-The pilot covers ordinary Steam matches with at least two human players. Steam represents password-protected rooms as public rooms with a separate access check. The existing join and invitation rules remain in force. A public room is visible to other users. Only start with the testers you expected. A single human playing against AI cannot form a coordinated session and may return to the menu after the seat check times out.
+Steam represents password-protected rooms as public rooms with a separate access check. The existing join and invitation rules remain in force. If the local player is the only human and the game expects no remote players, the session keeps the original transport, including when playing against AI. A momentarily incomplete Steam roster alone cannot trigger that decision.
 
 Ranked matches, tournaments, unlisted rooms, loaded saves, viewing clients, ongoing content sync and LAN games stay on their original paths. The handoff requires a running session and at least two remaining human players. It cannot restore an ended match, add or re-admit players, force Steam to detect a silent network outage, or override the game's victory conditions. A second exit during agreement, a prolonged stall, contradictory membership, an invalid signature or a gap beyond the replay window can stop the game. The coordinator has a scheduling advantage. A slow owner can still delay native startup. Session checks and native packet length checks do not validate every gameplay action.
 

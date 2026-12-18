@@ -45,6 +45,16 @@ void CheckAccess(int visibility, bool password)
 
 int main()
 {
+	for (unsigned local = 0; local < turns::kSeats; ++local) {
+		const unsigned me = 1u << local;
+		const unsigned other = 1u << ((local + 1) % turns::kSeats);
+		CHECK(turns::OnlyLocalHuman(local, 0, me));
+		CHECK(!turns::OnlyLocalHuman(local, other, me | other));
+		CHECK(!turns::OnlyLocalHuman(local, 0, me | other));
+		CHECK(!turns::OnlyLocalHuman(local, other, me));
+		CHECK(!turns::OnlyLocalHuman(local, 0, 0));
+	}
+	CHECK(!turns::OnlyLocalHuman(turns::kSeats, 0, 0));
 	CheckAccess(0, false);
 	CheckAccess(0, true);
 	CheckAccess(1, false);

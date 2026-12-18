@@ -268,7 +268,7 @@ bool TurnBeforeAdvance(char *t)
 	const unsigned tick = Field<unsigned>(t, 0x54);
 	if (!g.game) {
 		if (tick != kFirstTurn) return true;
-		if (!TurnRoomEligible()) {
+		if (!TurnRoomEligible(t)) {
 			g.skipped = true;
 			return true;
 		}

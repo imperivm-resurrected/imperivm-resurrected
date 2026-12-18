@@ -367,7 +367,7 @@ void TurnGameThreadTick();
 void TurnLobbyTick();
 turns::LinkCosts TurnRoomCosts(const turns::Room &room);
 void TurnAnnounce(const turns::Room &room, unsigned coordinator);
-bool TurnRoomEligible();
+bool TurnRoomEligible(char *transport);
 bool TurnReadRoom(char *transport, turns::Room &room);
 bool TurnReadMembership(const turns::Room &room, unsigned &mask, unsigned &owner);
 void TurnSend(uint64_t peer, const std::string &data);

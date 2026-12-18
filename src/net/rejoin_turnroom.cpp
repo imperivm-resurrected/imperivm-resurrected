@@ -22,6 +22,27 @@
 
 namespace rejoin_impl {
 namespace {
+bool HumanSeat(char *game, const char *settings, unsigned seat)
+{
+	const char *player = layout::PlayerAt(game, seat);
+	return Field<int>(player, layout::kPlayerState) == layout::kStatePlaying && !Field<void *>(player, layout::kPlayerAi) &&
+		Field<int>(layout::SettingsEntry(settings, seat), layout::kEntryType) == 0;
+}
+
+bool PlayingAlone(char *transport)
+{
+	const auto gate = Field<char *>(transport, 0x50);
+	const auto game = static_cast<char *>(Game());
+	const auto settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);
+	const unsigned local = Field<unsigned>(transport, 0x4c);
+	if (!gate || !game || !settings || local >= turns::kSeats || layout::LocalPlayer(game) != layout::PlayerAt(game, local)) return false;
+	unsigned humans = 0;
+	for (unsigned i = 0; i < turns::kSeats; ++i) {
+		if (HumanSeat(game, settings, i)) humans |= 1u << i;
+	}
+	return turns::OnlyLocalHuman(local, Field<uint8_t>(gate, 0x108), humans);
+}
+
 bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
 {
 	unsigned mask, owner;
@@ -33,7 +54,7 @@ bool SamePlayers(const OnlineRoom &online, const turns::Room &room)
 }
 }
 
-bool TurnRoomEligible()
+bool TurnRoomEligible(char *transport)
 {
 	const auto skip = [](const char *why) {
 		LogI("net", "coordinated turns V1.4: keeping native transport (%s)", why);
@@ -46,6 +67,7 @@ bool TurnRoomEligible()
 	if (reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)()) return skip("replay");
 	const auto online = SteamCurrentRoom();
 	if (const auto why = turns::RoomExclusion(online)) return skip(why);
+	if (PlayingAlone(transport)) return skip("only one human player");
 	const char *access = online.info.visibility == 1 ? "friends only" : online.info.password ? "password protected" : "public";
 	LogI("net", "coordinated turns V1.4: eligible Steam room (%s)", access);
 	LogI("net", "coordinated turns V1.4: spectator lobby %s, viewers %d, delay %d s",
@@ -71,9 +93,7 @@ bool TurnReadRoom(char *t, turns::Room &room)
 	const unsigned mask = Field<uint8_t>(gate, 0x108) | (1u << room.local);
 	for (unsigned i = 0; i < turns::kSeats; ++i) {
 		if (!(mask & (1u << i))) continue;
-		const char *p = layout::PlayerAt(game, i);
-		if (Field<int>(p, layout::kPlayerState) != layout::kStatePlaying || Field<void *>(p, layout::kPlayerAi) ||
-			Field<int>(layout::SettingsEntry(settings, i), layout::kEntryType) != 0) return false;
+		if (!HumanSeat(game, settings, i)) return false;
 		const int number = RoomNumberOfAddress(Field<uint32_t>(settings, 0xdc8 + 4 * i));
 		for (const auto &m : online.members) {
 			if (i == room.local ? !m.me : (!number || m.number != number || m.me)) continue;

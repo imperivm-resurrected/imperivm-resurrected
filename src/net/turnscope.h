@@ -8,6 +8,13 @@
 #include <cstdint>
 
 namespace turns {
+// A transiently incomplete Steam member list cannot decide the transport.
+// The native gate omits the local seat. AI slots have no remote connection.
+inline bool OnlyLocalHuman(unsigned local, unsigned remoteMask, unsigned humans)
+{
+	return local < kSeats && !remoteMask && humans == (1u << local);
+}
+
 inline const char *RoomExclusion(const OnlineRoom &room)
 {
 	const auto &info = room.info;

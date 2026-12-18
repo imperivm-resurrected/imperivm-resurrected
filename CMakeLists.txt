@@ -19,7 +19,7 @@ project(imperivm_resurrected LANGUAGES C CXX)
 
 option(IMPERIVM_BUILD_DLL "Build winmm.dll (needs the Steamworks SDK)" ON)
 option(IMPERIVM_BUILD_TESTS "Build the unit tests" ON)
-option(IMPERIVM_COORDINATED_TURNS "Enable the coordinated turns playtest in ordinary Steam rooms" OFF)
+option(IMPERIVM_COORDINATED_TURNS "Use coordinated turns in ordinary Steam matches" ON)
 
 if(NOT MSVC)
 	message(FATAL_ERROR "The mod targets MSVC (the game is a 32-bit Windows executable).")

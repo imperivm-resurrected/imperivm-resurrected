@@ -43,7 +43,7 @@ const files = walk(SRC, '', []).sort();
 
 const include = ['/I' + SRC, '/I' + minhook, '/I' + miniaudio, '/I' + miniz, '/I' + libarchive];
 if (steamRoot) include.push('/I' + steamRoot);
-const flags = ['/nologo', '/Zs', '/std:c++17', '/utf-8', '/EHsc', '/W3', '/DNDEBUG', ...include];
+const flags = ['/nologo', '/Zs', '/std:c++17', '/utf-8', '/EHsc', '/W3', '/DNDEBUG', '/DIMPERIVM_COORDINATED_TURNS=1', ...include];
 
 const chunks = [];
 const per = Math.max(1, Math.ceil(files.length / Math.max(1, os.cpus().length)));
