@@ -8,6 +8,7 @@ namespace addr {
 
 inline constexpr uintptr_t kSendPacket = 0x00404df0;
 inline constexpr uintptr_t kTransportLog = 0x00405660;
+inline constexpr uintptr_t kTickPacketChecksum = 0x004057b0;
 inline constexpr uintptr_t kBuildLocalTick = 0x00405bb0;
 inline constexpr uintptr_t kNetReportDesync = 0x00406e30;
 inline constexpr uintptr_t kTransportCtor = 0x004071b0;
@@ -16,6 +17,7 @@ inline constexpr uintptr_t kDelaySite = 0x00407ca1;
 inline constexpr uintptr_t kDelayResume = 0x00407caa;
 inline constexpr uintptr_t kAdvanceTickCaller = 0x00407fb8;
 inline constexpr uintptr_t kGameAdvUpdate = 0x004ccc80;
+inline constexpr uintptr_t kClearCommandList = 0x004cd270;
 inline constexpr uintptr_t kWantsToQuitExecute = 0x004e60c0;
 inline constexpr uintptr_t kSurrenderExecute = 0x004e6250;
 inline constexpr uintptr_t kNetworkSplitExecute = 0x004e68c0;
@@ -39,6 +41,7 @@ inline constexpr uintptr_t kReplaySettings = 0x0058d340;
 inline constexpr uintptr_t kReplayCtor = 0x0058d450;
 inline constexpr uintptr_t kReplayDtor = 0x0058d470;
 inline constexpr uintptr_t kReplaySerialize = 0x0058d8c0;
+inline constexpr uintptr_t kTickMemoryFileCtor = 0x0062f4c0;
 inline constexpr uintptr_t kShellSendChat = 0x0064c460;
 inline constexpr uintptr_t kSendPlayerInfo = 0x0064c8c0;
 inline constexpr uintptr_t kBroadcastGameDesc = 0x0064c990;
@@ -46,6 +49,9 @@ inline constexpr uintptr_t kAddFoundGame = 0x0064d090;
 inline constexpr uintptr_t kShellDtor = 0x0064d660;
 inline constexpr uintptr_t kShellRemovePlayer = 0x0064d780;
 inline constexpr uintptr_t kCTCPAddrGetIP = 0x0064fdd0;
+inline constexpr uintptr_t kTickStreamAttach = 0x0067dbd0;
+inline constexpr uintptr_t kTickStreamClose = 0x0067e2b0;
+inline constexpr uintptr_t kTickStreamDtor = 0x0067feb0;
 inline constexpr uintptr_t kNetComputeGameVersionHash = 0x006d98d0;
 inline constexpr uintptr_t kNetUiCallback = 0x006e1b90;
 // GameSpy SDK: peerLeaveRoomA(peer, roomType, reason), which reads the peer without checking it.

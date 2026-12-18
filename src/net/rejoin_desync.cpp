@@ -67,6 +67,9 @@ uint32_t __fastcall HookGetHash(void *state)
 		else g_ring[g_ringNext] = s;
 		g_ringNext = (g_ringNext + 1) % kSnapshotsKept;
 	}
+#if IMPERIVM_COORDINATED_TURNS
+	TurnRecordState(s);
+#endif
 	return g_origGetHash(state);
 }
 
@@ -243,6 +246,9 @@ void NoteLocalTimerTouch(const char *what, void *from)
 
 void RejoinNetworkStarted()
 {
+#if IMPERIVM_COORDINATED_TURNS
+	TurnReset();
+#endif
 	SteamVoteNetworkStarted();
 	DesyncSnapshotsReset();
 }

@@ -4,6 +4,7 @@
 #include "net/spectator.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
+#include "net/turnrender.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
@@ -591,9 +592,14 @@ int __fastcall HookGameUpdate(void *game)
 {
 	CrashLogLoadingEnd();
 	// A C++ exception must not unwind through the game's frames.
-	Guard("game update ticks", [] {
+#if IMPERIVM_COORDINATED_TURNS
+	const bool recovering = rejoin_impl::TurnRecovering(game);
+#else
+	const bool recovering = false;
+#endif
+	Guard("game update ticks", [recovering] {
 		UnitArtPreload();
-		g_updateTicks += ZoomFogGameThreadTick();
+		if (!recovering) g_updateTicks += ZoomFogGameThreadTick();
 		QuickIconsGameThreadTick();
 		HealthBarsGameTick();
 		NoteIconsGameTick();

@@ -123,7 +123,16 @@ void *__fastcall AdvanceTickInner(void *tp)
 namespace rejoin_impl {
 void *__fastcall HookAdvanceTick(void *tp)
 {
+#if IMPERIVM_COORDINATED_TURNS
+	if (!TurnBeforeAdvance(static_cast<char *>(tp))) {
+		*reinterpret_cast<int *>(static_cast<char *>(tp) + 0x20) = 0;
+		return nullptr;
+	}
+#endif
 	void *r = AdvanceTickInner(tp);
+#if IMPERIVM_COORDINATED_TURNS
+	TurnAfterAdvance(static_cast<char *>(tp));
+#endif
 	NetTuneAfterAdvance(tp);
 	LeagueSyncAfterAdvance(tp);
 	return r;

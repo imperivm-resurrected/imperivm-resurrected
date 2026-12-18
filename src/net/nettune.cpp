@@ -337,7 +337,11 @@ std::string NetSimSignature()
 	in.crashFixSites = TweaksCrashFixSites();
 	in.rejoinHooks = RejoinHooksReady();
 	in.dropHooks = NetDropHooksReady();
+#if IMPERIVM_COORDINATED_TURNS
+	return SimSignatureText(in) + ",ct=14128";
+#else
 	return SimSignatureText(in);
+#endif
 }
 
 std::string NetRulesLevel()
