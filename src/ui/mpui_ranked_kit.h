@@ -67,6 +67,9 @@ struct FoundBox {
 	int x, y, w, h;
 };
 FoundBox PaintFoundBox(Painter &p, const State &st, int maxW, int maxH);
+// Between the two sides, from `top` and `h` tall round `mid`: "VS" over a ring with the seconds left to answer, or, once the match is
+// played from the panel, the room's countdown, what is left to be ready or a spinner.
+void PaintMatchClock(Painter &p, const State &st, int mid, int top, int h);
 // The season's options as the match found lists them, a label over a value: the preset, the fog of war, the explored map, the
 // civilizations, the diplomacy and the spectators. The labels are not translated yet.
 struct MatchFact {

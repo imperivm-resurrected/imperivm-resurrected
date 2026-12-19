@@ -20,6 +20,7 @@
 #include "hooks/audio.h"
 #include "game/civs.h"
 #include "game/controls.h"
+#include "game/tickparts.h"
 #include "net/spectator.h"
 #include "net/spectatorbatch.h"
 #include "net/spectatorpov.h"
@@ -874,9 +875,15 @@ void ViewerFail(const std::string &why)
 	SteamLeaveLobby();
 }
 
-void RequestReplayLoad(const std::string &vfs, std::optional<bool> freeAttachment)
+// Those of the host's match. It only takes viewers of its own version (HostHello), so its units keep their route as this version's do.
+ReplayRules BroadcastRules()
 {
-	GameStageReplayFreeAttachment(vfs, freeAttachment);
+	return {g_v.header.freeAttachment, true, true};
+}
+
+void RequestReplayLoad(const std::string &vfs, const ReplayRules &rules)
+{
+	GameStageReplayRules(vfs, rules);
 	reinterpret_cast<Assign_t>(addr::kStringAssign)(reinterpret_cast<void *>(addr::kSaveName), nullptr, vfs.c_str(), static_cast<unsigned>(vfs.size()));
 	*reinterpret_cast<int *>(addr::kReplayRequest) = 1;
 	if (char *frame = *reinterpret_cast<char **>(addr::kMenuFrame)) *reinterpret_cast<int *>(frame + 0x6c) = 1;
@@ -1013,7 +1020,7 @@ void ViewerHandle(const Msg &m)
 		g_v.loadAt = GetTickCount();
 		SetStatus("Loading the game...");
 		LogI("spectator", "loading the broadcast (%u buckets up to tick %u)", g_v.header.buckets, g_v.header.visible);
-		RequestReplayLoad(vfs, g_v.header.freeAttachment);
+		RequestReplayLoad(vfs, BroadcastRules());
 		break;
 	}
 	case kSpTicks:
@@ -1264,7 +1271,7 @@ void ViewerTick(std::deque<Msg> &msgs)
 
 bool StartReload(uint8_t *game, unsigned target, bool broadcast)
 {
-	const auto freeAttachment = broadcast ? g_v.header.freeAttachment : GameReplayFreeAttachment();
+	const ReplayRules rules = broadcast ? BroadcastRules() : GameReplayRules();
 	EnsureScratchDir();
 	const std::string vfs = ScratchVfs("rewind.dmo");
 	DeleteFileA(DiskOf(vfs).c_str());
@@ -1283,7 +1290,7 @@ bool StartReload(uint8_t *game, unsigned target, bool broadcast)
 	g_curMs = 0;
 	g_sk.ffActive = false;
 	LogW("spectator", "going back, from tick %u to %u", g_sk.reloadClock, target);
-	RequestReplayLoad(vfs, freeAttachment);
+	RequestReplayLoad(vfs, rules);
 	return true;
 }
 
@@ -1460,7 +1467,7 @@ void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 			At<int>(timer, kWindowTo) += back;
 			return;
 		}
-		g_origRunTicks(timer, edx, target);
+		RunTicksInParts(g_origRunTicks, timer, target);
 		return;
 	}
 	unsigned &cur = At<unsigned>(game, kGameTick);

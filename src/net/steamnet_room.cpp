@@ -506,6 +506,7 @@ void AddChatLine(uint64_t id, const std::string &who, const std::string &text)
 	SYSTEMTIME now;
 	GetLocalTime(&now);
 	l.minute = now.wHour * 60 + now.wMinute;
+	l.at = GetTickCount();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_room.chat.push_back(l);
 	g_room.chatSerial++;

@@ -7,6 +7,7 @@
 #include "game/controls.h"
 #include "game/diplomacy.h"
 #include "game/gamehook.h"
+#include "game/worldzoom.h"
 #include "core/legacy.h"
 #include "i18n/tr.h"
 #include "core/log.h"
@@ -25,6 +26,7 @@
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
+#include "core/keypixel.h"
 #include "core/winpath.h"
 
 void ComputeBarKeys();
@@ -57,6 +59,8 @@ struct Action {
 	unsigned char defMods;
 	Kind kind;
 	KeyRule rule;
+	// What it comes with here, when it is not the game's key (defVk, the one the game understands).
+	unsigned short ourVk = 0, ourVk2 = 0;
 };
 
 const char kGroupHint[] = "Ctrl creates; Shift adds";
@@ -70,7 +74,7 @@ const Action kActions[] = {
 	{"last_alert", kPageCamera, "Go to last alert", "", 'Q', 0, kNotif, kRuleAny},
 
 	{"cancel", kPageSelection, "Cancel", "the command or the selection; if there is none, opens the menu", VK_ESCAPE, 0, kGeneral, kRuleAny},
-	{"next_hero", kPageSelection, "Next hero", "with Shift, the previous one", VK_OEM_COMMA, 0, kGeneral, kRulePlain},
+	{"next_hero", kPageSelection, "Next hero", "with Shift, the previous one; also Shift and the wheel", VK_OEM_COMMA, 0, kGeneral, kRulePlain, VK_SPACE, VK_OEM_COMMA},
 	{"hero_group", kPageSelection, "Select the hero's group", "", VK_F7, 0, kGeneral, kRuleAny},
 	{"keep_healthiest", kPageSelection, "Keep the healthiest", "half; with Ctrl, those above 2/3 health", VK_PRIOR, 0, kGeneral, kRulePlain},
 	{"keep_wounded", kPageSelection, "Keep the most wounded", "half", VK_NEXT, 0, kGeneral, kRulePlain},
@@ -106,7 +110,7 @@ const Action kActions[] = {
 	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRulePlain},
 	{"info_panel", kPageInterface, "Switch the info panel tab", "", 'I', 0, kInfobar, kRuleAny},
 
-	{"minimap", kPageInterface, "Minimap", "a tap opens or closes it; held down, only while you press it", VK_SPACE, 0, kGeneral, kRuleAny},
+	{"minimap", kPageInterface, "Whole map", "also by pressing the wheel; again, back to the normal view", VK_SPACE, 0, kGeneral, kRuleAny, VK_END},
 
 	{"performance_panel", kPageMod, "Performance panel", "off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
 	{"replay_pause", kPageMod, "Replay: pause", "pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
@@ -125,6 +129,17 @@ const Action kActions[] = {
 	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
 	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
 };
+KeySpec DefaultOf(const Action &a, int slot)
+{
+	KeySpec k;
+	if (slot) k.vk = a.ourVk2;
+	else {
+		k.vk = a.ourVk ? a.ourVk : a.defVk;
+		k.mods = a.defMods;
+	}
+	return k;
+}
+
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
 const int kFirstModAction = kActionCount - 16;
 
@@ -191,9 +206,8 @@ std::vector<Order> g_orders;
 
 bool g_gridMode = false;
 bool g_barLetters = true;
-int g_zoomBoxMode = kZoomBoxCtrl;
 int g_pingClickMode = kPingClickAlt;
-const char *const kPingClickNames[kPingClickModes] = {"alt", "ctrl", "shift", "off"};
+const char *const kPingClickNames[kPingClickModes] = {"alt", "off"};
 const char kGridKeys[] = "QWERTYUIOPASDFGHJKLZXCVBNM";
 
 FILETIME g_fileTime = {};
@@ -497,9 +511,8 @@ void LoadControls()
 	g_fileSeen = FileTime(g_fileTime);
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
-		g_bind[i].vk = kActions[i].defVk;
-		g_bind[i].mods = kActions[i].defMods;
-		g_bind2[i] = KeySpec();
+		g_bind[i] = DefaultOf(kActions[i], 0);
+		g_bind2[i] = DefaultOf(kActions[i], 1);
 		char buf[96];
 		GetPrivateProfileStringA("Keys", kActions[i].id, "\x01", buf, sizeof(buf), path.c_str());
 		if (buf[0] == '\x01') continue;
@@ -525,13 +538,11 @@ void LoadControls()
 	g_gridMode = _stricmp(mode, "grid") == 0;
 	g_barLetters = GetPrivateProfileIntA("General", "LettersOnBar", 1, path.c_str()) != 0;
 	{
-		char box[16];
-		GetPrivateProfileStringA("General", "ZoomBox", "ctrl", box, sizeof(box), path.c_str());
-		g_zoomBoxMode = _stricmp(box, "alt") == 0 ? kZoomBoxAlt : _stricmp(box, "shift") == 0 ? kZoomBoxShift : _stricmp(box, "off") == 0 ? kZoomBoxOff : kZoomBoxCtrl;
-		GetPrivateProfileStringA("General", "PingClick", "alt", box, sizeof(box), path.c_str());
+		char click[16];
+		GetPrivateProfileStringA("General", "PingClick", "alt", click, sizeof(click), path.c_str());
 		g_pingClickMode = kPingClickAlt;
 		for (int i = 0; i < kPingClickModes; i++) {
-			if (_stricmp(box, kPingClickNames[i]) == 0) g_pingClickMode = i;
+			if (_stricmp(click, kPingClickNames[i]) == 0) g_pingClickMode = i;
 		}
 	}
 	g_orderOverrides.clear();
@@ -584,7 +595,7 @@ Decision Decide(unsigned short vk, unsigned char mods)
 			if (kActions[i].kind == kMod || !b.vk || b.vk != vk || (mods & b.mods) != b.mods) continue;
 			int bits = 0;
 			for (unsigned char m = b.mods; m; m >>= 1) bits += m & 1;
-			const bool custom = slot || b.vk != kActions[i].defVk || b.mods != kActions[i].defMods;
+			const bool custom = b != DefaultOf(kActions[i], slot);
 			const int score = bits * 2 + (custom ? 1 : 0);
 			if (score > bestScore) {
 				best = i;
@@ -707,6 +718,9 @@ unsigned short CameraKey(unsigned short vk)
 	return vk;
 }
 
+// MapScrollMessageHook's own message: a step of the scroll.
+const int kScrollTick = 0x19a87453;
+
 unsigned g_heldBits = 0;
 unsigned short g_heldVk[16] = {};
 
@@ -724,6 +738,13 @@ unsigned ArrowBit(unsigned short vk)
 int __cdecl HookScrollHook(char *msg, void *out)
 {
 	const int id = *reinterpret_cast<int *>(msg + 0x10);
+	if (id == kScrollTick) {
+		// Its step moves the continuous zoom's camera, not the game's view (game/worldzoom.h).
+		WorldZoomScrollBegin();
+		const int r = g_origScrollHook(msg, out);
+		WorldZoomScrollEnd();
+		return r;
+	}
 	volatile unsigned *bits = reinterpret_cast<volatile unsigned *>(addr::kScrollBits);
 	volatile int *token = reinterpret_cast<volatile int *>(addr::kScrollToken);
 	if (id == 0x101 && g_heldBits) {
@@ -1039,17 +1060,12 @@ void SaveControls()
 		WritePrivateProfileStringA("General", "LettersOnBar", "0", path.c_str());
 		count++;
 	}
-	if (g_zoomBoxMode != kZoomBoxCtrl) {
-		static const char *const kNames[kZoomBoxModes] = {"ctrl", "alt", "shift", "off"};
-		WritePrivateProfileStringA("General", "ZoomBox", kNames[g_zoomBoxMode], path.c_str());
-		count++;
-	}
 	if (g_pingClickMode != kPingClickAlt) {
 		WritePrivateProfileStringA("General", "PingClick", kPingClickNames[g_pingClickMode], path.c_str());
 		count++;
 	}
 	for (int i = 0; i < kActionCount; i++) {
-		if (g_bind[i].vk == kActions[i].defVk && g_bind[i].mods == kActions[i].defMods && !g_bind2[i].vk) continue;
+		if (g_bind[i] == DefaultOf(kActions[i], 0) && g_bind2[i] == DefaultOf(kActions[i], 1)) continue;
 		WritePrivateProfileStringA("Keys", kActions[i].id, SpecPair(g_bind[i], g_bind2[i]).c_str(), path.c_str());
 		count++;
 	}
@@ -1087,8 +1103,8 @@ std::vector<ControlInfo> ControlsList()
 		c.rule = a.rule;
 		c.context = a.kind == kMod ? -1 : 0;
 		c.withOrders = a.kind == kInfobar || a.kind == kNotif;
-		c.def.vk = a.defVk;
-		c.def.mods = a.defMods;
+		c.def = DefaultOf(a, 0);
+		c.def2 = DefaultOf(a, 1);
 		c.key = g_bind[i];
 		c.key2 = g_bind2[i];
 		out.push_back(c);
@@ -1227,9 +1243,8 @@ void ControlsResetRow(const std::string &id, bool order)
 	else {
 		for (int i = 0; i < kActionCount; i++) {
 			if (id != kActions[i].id) continue;
-			g_bind[i].vk = kActions[i].defVk;
-			g_bind[i].mods = kActions[i].defMods;
-			g_bind2[i] = KeySpec();
+			g_bind[i] = DefaultOf(kActions[i], 0);
+			g_bind2[i] = DefaultOf(kActions[i], 1);
 		}
 	}
 	LogI("controls", "%s as in the game", id.c_str());
@@ -1239,14 +1254,12 @@ void ControlsResetRow(const std::string &id, bool order)
 void ControlsResetAll()
 {
 	for (int i = 0; i < kActionCount; i++) {
-		g_bind[i].vk = kActions[i].defVk;
-		g_bind[i].mods = kActions[i].defMods;
-		g_bind2[i] = KeySpec();
+		g_bind[i] = DefaultOf(kActions[i], 0);
+		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
 	g_orderOverrides.clear();
 	g_gridMode = false;
 	g_barLetters = true;
-	g_zoomBoxMode = kZoomBoxCtrl;
 	g_pingClickMode = kPingClickAlt;
 	ApplyOrders();
 	SaveControls();
@@ -1429,6 +1442,11 @@ bool MouseBound(unsigned short vk)
 	return false;
 }
 
+}
+
+bool ControlsMouseBound(unsigned short vk)
+{
+	return MouseBound(vk);
 }
 
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down)
@@ -1682,18 +1700,20 @@ void ComputeBarKeys()
 	g_barTick = now;
 }
 
-void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
+RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 {
-	if (!face) return;
+	RECT painted = {};
+	if (!face) return painted;
 	std::vector<BarKey> keys;
 	{
 		std::lock_guard<std::mutex> lock(g_barMx);
-		if (GetTickCount() - g_barTick > 300) return;
-		if (*reinterpret_cast<void **>(addr::kGame) == nullptr) return;
+		if (GetTickCount() - g_barTick > 300) return painted;
+		if (*reinterpret_cast<void **>(addr::kGame) == nullptr) return painted;
 		keys = g_barKeys;
 	}
-	if (keys.empty()) return;
+	if (keys.empty()) return painted;
 	g_barDrawn = true;
+	for (const BarKey &k : keys) UnionRect(&painted, &painted, &k.r);
 	static HDC dc = nullptr;
 	static HBITMAP bmp = nullptr;
 	static uint32_t *bits = nullptr;
@@ -1739,7 +1759,7 @@ void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 			if (wl > 1) MultiByteToWideChar(CP_UTF8, 0, label.c_str(), -1, &wtext[0], wl);
 			if (!dc) {
 				dc = CreateCompatibleDC(nullptr);
-				if (!dc) return;
+				if (!dc) return painted;
 			}
 			SelectObject(dc, font);
 			SIZE size = {};
@@ -1764,7 +1784,7 @@ void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 				bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, reinterpret_cast<void **>(&bits), nullptr, 0);
 				if (!bmp || !bits) {
 					bits = nullptr;
-					return;
+					return painted;
 				}
 				HGDIOBJ old = SelectObject(dc, bmp);
 				if (old && old != bmp) DeleteObject(old);
@@ -1854,10 +1874,11 @@ void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 				uint32_t &dst = buf[static_cast<size_t>(ty) * w + tx];
 				const uint32_t rb = (src & 0xff00ff) + ((((dst & 0xff00ff) * (255 - a)) >> 8) & 0xff00ff);
 				const uint32_t g = (src & 0x00ff00) + ((((dst & 0x00ff00) * (255 - a)) >> 8) & 0x00ff00);
-				dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
+				dst = OpacityOver(dst, a) | (rb & 0xff00ff) | (g & 0x00ff00);
 			}
 		}
 	}
+	return painted;
 }
 
 bool ControlsBarLetters()
@@ -1869,27 +1890,6 @@ void ControlsSetBarLetters(bool on)
 {
 	g_barLetters = on;
 	SaveControls();
-}
-
-int ControlsZoomBoxMode()
-{
-	return g_zoomBoxMode;
-}
-
-void ControlsSetZoomBoxMode(int mode)
-{
-	g_zoomBoxMode = mode >= 0 && mode < kZoomBoxModes ? mode : kZoomBoxCtrl;
-	SaveControls();
-}
-
-unsigned ControlsZoomBoxVk()
-{
-	switch (g_zoomBoxMode) {
-	case kZoomBoxAlt: return VK_MENU;
-	case kZoomBoxShift: return VK_SHIFT;
-	case kZoomBoxOff: return 0;
-	default: return VK_CONTROL;
-	}
 }
 
 int ControlsPingClickMode()
@@ -1905,17 +1905,7 @@ void ControlsSetPingClickMode(int mode)
 
 unsigned ControlsPingClickVk()
 {
-	switch (g_pingClickMode) {
-	case kPingClickCtrl: return VK_CONTROL;
-	case kPingClickShift: return VK_SHIFT;
-	case kPingClickOff: return 0;
-	default: return VK_MENU;
-	}
-}
-
-unsigned ControlsZoomBoxAddVk()
-{
-	return g_zoomBoxMode == kZoomBoxShift ? VK_CONTROL : VK_SHIFT;
+	return g_pingClickMode == kPingClickOff ? 0 : VK_MENU;
 }
 
 std::string ControlsExport()

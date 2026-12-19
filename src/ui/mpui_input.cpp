@@ -271,6 +271,9 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		else if (LinkOfferShown(g_s) && (wp == VK_ESCAPE || (wp == VK_RETURN && g_s.tabAction < 0))) {
 			DoAction(wp == VK_ESCAPE ? kLinkOfferNo : kLinkOfferYes, 0);
 		}
+		else if (wp == VK_ESCAPE && EmojiPanelShown(g_s)) {
+			DoAction(kEmojiClose, 0);
+		}
 		else if (g_s.dropOpen && (wp == VK_UP || wp == VK_DOWN || wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
 			DropKeyMove(wp);
 		}

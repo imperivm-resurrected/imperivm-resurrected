@@ -362,6 +362,7 @@ std::vector<Part> CompactParts(const View &v, const Fonts &f)
 			parts.push_back({Caps(StateText(v)), pal::caption, f.caption});
 		}
 		if (v.set.showCpu && v.cpuThread >= 0) parts.push_back({L"CPU " + Dec(v.cpuThread, 0) + L" %", LoadColor(v.cpuThread), f.text});
+		if (v.set.showGpu && v.gpuProcess >= 0) parts.push_back({L"GPU " + Dec(v.gpuProcess, 0) + L" %", LoadColor(v.gpuProcess), f.text});
 		if (v.set.showMemory && v.addrTotalGB > 0) parts.push_back({Dec(v.addrUsedGB, 1) + L" GB", MemColor(v.addrUsedGB / v.addrTotalGB), f.text});
 	}
 	if (v.set.net) {
@@ -471,7 +472,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		h += tilesH;
 		if (v.set.graphFrame) h += graphH + m.S(4);
 		h += sumH;
-		h += rowH * ((v.set.showCpu ? 1 : 0) + (v.set.showMemory ? 1 : 0) + (v.set.showSim ? 1 : 0));
+		h += rowH * ((v.set.showCpu ? 1 : 0) + (v.set.showGpu ? 1 : 0) + (v.set.showMemory ? 1 : 0) + (v.set.showSim ? 1 : 0));
 	}
 	if (netOn) {
 		if (perfOn) h += rowH + m.S(4);
@@ -572,6 +573,20 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 			}
 			Parts(p, pad + labelW, y, rowH, parts, gap);
 			if (v.set.graphCpu) DrawSpark(p, sparkX, y + sparkY, sparkW, sparkHh, v.cpuSpark, 100, v.set.window);
+			y += rowH;
+		}
+		if (v.set.showGpu) {
+			label(L"GPU");
+			std::vector<Part> parts;
+			if (v.gpuProcess >= 0) {
+				parts.push_back({TrW(L"game ") + Dec(v.gpuProcess, 0) + L" %", LoadColor(v.gpuProcess), f.value});
+				parts.push_back({TrW(L"total ") + Dec(v.gpuTotal, 0) + L" %", pal::textDim, f.text});
+			}
+			else {
+				parts.push_back({L"–", pal::disabled, f.value});
+			}
+			Parts(p, pad + labelW, y, rowH, parts, gap);
+			if (v.set.graphGpu) DrawSpark(p, sparkX, y + sparkY, sparkW, sparkHh, v.gpuSpark, 100, v.set.window);
 			y += rowH;
 		}
 		if (v.set.showMemory) {
@@ -692,7 +707,7 @@ void PaintMenu(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 	const Fonts f(v.s);
 	static HDC measure = CreateCompatibleDC(nullptr);
 	Pen m = {measure, v.s, &cv};
-	const int pad = m.S(10), w = m.S(360), rowH = m.S(26), labelW = m.S(74), chipH = m.S(19), chipGap = m.S(4), chipPad = m.S(6);
+	const int pad = m.S(10), rowH = m.S(26), labelW = m.S(74), chipH = m.S(19), chipGap = m.S(4), chipPad = m.S(6);
 	struct Chip {
 		std::wstring text;
 		int kind, arg;
@@ -707,9 +722,9 @@ void PaintMenu(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 	std::vector<MenuRow> rows;
 	rows.push_back({TrW(L"Panel view"), {{TrW(L"Compact view"), kHitMode, 1, s.compact}, {TrW(L"Full view"), kHitMode, 0, !s.compact}}});
 	rows.push_back({TrW(L"Show"), {{TrW(L"Performance"), kHitSection, 0, s.perf}, {TrW(L"Network"), kHitSection, 1, s.net}}});
-	rows.push_back({TrW(L"Rows"), {{TrW(L"Lows"), kHitData, 0, s.showLows}, {L"CPU", kHitData, 1, s.showCpu}, {TrW(L"Memory"), kHitData, 2, s.showMemory},
+	rows.push_back({TrW(L"Rows"), {{TrW(L"Lows"), kHitData, 0, s.showLows}, {L"CPU", kHitData, 1, s.showCpu}, {L"GPU", kHitData, 4, s.showGpu}, {TrW(L"Memory"), kHitData, 2, s.showMemory},
 		{TrW(L"Simulation"), kHitData, 3, s.showSim}}});
-	rows.push_back({TrW(L"Graphs"), {{TrW(L"Frame time"), kHitGraph, 0, s.graphFrame}, {L"CPU", kHitGraph, 1, s.graphCpu}, {TrW(L"Memory"), kHitGraph, 2, s.graphMemory},
+	rows.push_back({TrW(L"Graphs"), {{TrW(L"Frame time"), kHitGraph, 0, s.graphFrame}, {L"CPU", kHitGraph, 1, s.graphCpu}, {L"GPU", kHitGraph, 4, s.graphGpu}, {TrW(L"Memory"), kHitGraph, 2, s.graphMemory},
 		{L"Ping", kHitGraph, 3, s.graphPing}}});
 	{
 		MenuRow r = {TrW(L"Time window"), {}};
@@ -735,6 +750,12 @@ void PaintMenu(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		MenuRow r = {TrW(L"Refresh rate"), {}};
 		for (int i = 0; i < 3; i++) r.chips.push_back({Dec(kRefreshes[i] / 1000.0, kRefreshes[i] % 1000 ? (kRefreshes[i] % 100 ? 2 : 1) : 0) + L" s", kHitRefresh, i, s.refresh == kRefreshes[i]});
 		rows.push_back(r);
+	}
+	int w = m.S(360);
+	for (const MenuRow &r : rows) {
+		int rowW = pad + labelW;
+		for (const Chip &c : r.chips) rowW += (c.corner >= 0 ? m.S(30) : m.Width(c.text, f.text) + chipPad * 2) + chipGap;
+		w = std::max(w, rowW - chipGap + pad);
 	}
 	const int headH = m.S(30), buttonH = m.S(40);
 	const int h = headH + rowH * static_cast<int>(rows.size()) + buttonH + m.S(4);
@@ -808,7 +829,8 @@ void Baked::Bake(const ui::Canvas &cv, int opacity)
 		const uint32_t src = cv.bits[i] & 0xffffff;
 		const uint32_t a = src == back || src == graph || src == idle || src == hatch ? aBack : aFront;
 		const uint32_t r = ((src >> 16) & 255) * a / 255, g = ((src >> 8) & 255) * a / 255, b = (src & 255) * a / 255;
-		pre[i] = (r << 16) | (g << 8) | b;
+		// The opacity goes as the colours do; with 1 more, over an opaque pixel it stays opaque.
+		pre[i] = std::min(255u, a + 1) << 24 | (r << 16) | (g << 8) | b;
 		const uint32_t k = 255 - a;
 		inv[i] = k * 0x01010101u;
 	}
@@ -819,7 +841,7 @@ void Baked::Blend(uint32_t *buf, int bw, int bh, int ox, int oy) const
 	if (!buf || w <= 0 || h <= 0) return;
 	const int x0 = std::max(0, -ox), x1 = std::min(w, bw - ox);
 	if (x1 <= x0) return;
-	const __m128i zero = _mm_setzero_si128(), opaque = _mm_set1_epi32(static_cast<int>(0xff000000u));
+	const __m128i zero = _mm_setzero_si128();
 	for (int y = std::max(0, -oy); y < std::min(h, bh - oy); y++) {
 		uint32_t *dst = buf + static_cast<size_t>(oy + y) * bw + ox;
 		const uint32_t *p = pre.data() + static_cast<size_t>(y) * w, *k = inv.data() + static_cast<size_t>(y) * w;
@@ -830,12 +852,12 @@ void Baked::Blend(uint32_t *buf, int bw, int bh, int ox, int oy) const
 			const __m128i lo = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(d, zero), _mm_unpacklo_epi8(i, zero)), 8);
 			const __m128i hi = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(d, zero), _mm_unpackhi_epi8(i, zero)), 8);
 			const __m128i out = _mm_adds_epu8(_mm_packus_epi16(lo, hi), _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + x)));
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + x), _mm_or_si128(out, opaque));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + x), out);
 		}
 		for (; x < x1; x++) {
 			const uint32_t d = dst[x], kk = k[x] & 255;
 			const uint32_t rb = (((d & 0xff00ff) * kk) >> 8) & 0xff00ff, g = (((d & 0x00ff00) * kk) >> 8) & 0x00ff00;
-			dst[x] = 0xff000000u | ((rb | g) + p[x]);
+			dst[x] = (((d >> 24) * kk >> 8) << 24 | rb | g) + p[x];
 		}
 	}
 }

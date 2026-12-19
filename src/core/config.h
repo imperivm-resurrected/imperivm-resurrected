@@ -47,8 +47,8 @@ struct Config {
 	int panelOpacity = 90;
 	// [Perf]: what the performance panel shows (its graphs and its rows), the time its graphs and numbers cover (s), its size (%), how
 	// often its numbers change (ms) and how long a capture of frame times lasts (s).
-	bool perfGraphFrame = true, perfGraphCpu = false, perfGraphMemory = false, perfGraphPing = true;
-	bool perfShowLows = true, perfShowCpu = true, perfShowMemory = true, perfShowSim = true;
+	bool perfGraphFrame = true, perfGraphCpu = false, perfGraphGpu = false, perfGraphMemory = false, perfGraphPing = true;
+	bool perfShowLows = true, perfShowCpu = true, perfShowGpu = true, perfShowMemory = true, perfShowSim = true;
 	int perfWindow = 30;
 	int perfScale = 100;
 	int perfRefresh = 500;
@@ -71,7 +71,6 @@ struct Config {
 	bool autosaveOnExit = false;
 	int autosaveSlots = 3;
 	bool crashFix = true;
-	bool smoothScroll = true;
 	int healthBarOwners = 0;
 	bool healthBarHeroesOnly = false;
 	// [Game] AllyColors: on this PC, the player blue, allies yellow and enemies red in the game (game/allycolors.h).
@@ -80,15 +79,14 @@ struct Config {
 	int allyPalette = 0;
 	uint32_t allyRgb[3] = {0x0000ff, 0xffff00, 0xff0000};
 	bool pauseInBackground = false;
-	// [Game] RespawnTimers: the big map marks the item sites seen and the time until their item is back (game/respawnsites.h).
+	// [Game] RespawnTimers: the time until the item sites seen have their item back (game/respawnsites.h).
 	bool respawnTimers = true;
+	// [Map] ZoomExtras: the icons of the groups 6 to 0 on the bar (game/quickicons.h).
 	bool zoomExtras = true;
-	bool zoomFog = true;
-	// [Map] SharpMap: the big map's picture is made at twice the game's width, from finer terrain tiles (game/zoomsharp.h).
-	bool zoomSharp = true;
-	// [Map] HeroSprites: heroes on the big map as their own figure in their colour (game/zoomheroes.h).
-	bool zoomHeroSprites = true;
-	int zoomRefreshMs = 16;
+	// [Map] ZoomSpeed: how far each step of the wheel takes the camera (game/worldzoom.h), in percent (50 to 200).
+	int zoomSpeed = 100;
+	// [Map] OwnerOutlines: from afar, the outline of each settlement and army in its player's colour.
+	bool ownerOutlines = true;
 
 	bool modOverrides = true;
 

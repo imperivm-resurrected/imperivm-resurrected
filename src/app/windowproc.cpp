@@ -13,7 +13,7 @@
 #include "game/controls.h"
 #include "game/loadcurtain.h"
 #include "game/playerpov_capture.h"
-#include "game/zoomview.h"
+#include "game/worldzoom.h"
 #include "hooks/audio.h"
 #include "hooks/displaymode.h"
 #include "hooks/tweaks.h"
@@ -86,9 +86,9 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 {
 	result = 0;
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
-		bool zoomHandled = false;
-		Guard("zoom map", [&] { zoomHandled = ZoomViewHandleMouse(hwnd, msg, wp, lp); });
-		if (zoomHandled) return true;
+		bool worldHandled = false;
+		Guard("continuous zoom", [&] { worldHandled = WorldZoomHandleMouse(hwnd, msg, wp, lp); });
+		if (worldHandled) return true;
 	}
 	if (SpectatorHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
 	if (CheatsHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
@@ -167,8 +167,11 @@ LRESULT GameWindowHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	// A screen that waits for the player is not a loading one.
 	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp()) LoadCurtainLift("the player acts");
 	if ((msg == WM_ACTIVATEAPP && !wp) || msg == WM_KILLFOCUS || msg == WM_MOUSELEAVE || msg == WM_CANCELMODE ||
-		(msg == WM_CAPTURECHANGED && lp && reinterpret_cast<HWND>(lp) != hwnd))
+		(msg == WM_CAPTURECHANGED && lp && reinterpret_cast<HWND>(lp) != hwnd)) {
 		PlayerPovHide();
+		// Leaving the window is not losing the mouse: a press held out of it comes back with its release.
+		if (msg != WM_MOUSELEAVE) Guard("continuous zoom", [] { WorldZoomButtonsLost(); });
+	}
 	if (OverlayHandleMouse(hwnd, msg, wp, lp) || InterfaceTakes(hwnd, msg, wp, lp)) {
 		if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) PlayerPovHide();
 		return 0;

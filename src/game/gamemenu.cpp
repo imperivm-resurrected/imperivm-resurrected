@@ -145,6 +145,15 @@ void SetCoveredStatistics(void *dlg)
 	reinterpret_cast<void(__fastcall *)(void *, void *, int, int)>(addr::kInvalidateRect)(current, nullptr, 0, 1);
 }
 
+void HideNativeDialog(void *dlg, bool keepControls)
+{
+	for (char *child = *reinterpret_cast<char **>(static_cast<char *>(dlg) + 0x20); child; child = *reinterpret_cast<char **>(child + 0x18)) {
+		if (!HasFlags(child, kFlagVisible)) continue;
+		if (keepControls && (IsVisibleOfKind(child, addr::kClassNameCUIButton) || IsVisibleOfKind(child, addr::kClassNameCUITextW))) continue;
+		SetVisible(child, false);
+	}
+}
+
 void *ConfirmOpen()
 {
 	if (!g_origConfirmSetup) return nullptr;

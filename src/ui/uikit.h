@@ -17,8 +17,10 @@
 #include <tuple>
 #include <vector>
 
+#include "core/keypixel.h"
 #include "core/log.h"
 #include "i18n/tr.h"
+#include "ui/emoji.h"
 #include "ui/ornaments.h"
 
 namespace ui {
@@ -598,11 +600,7 @@ struct Painter {
 		const std::wstring ws = W(t);
 		std::vector<std::wstring> lines;
 		std::wstring cur;
-		auto fits = [&](const std::wstring &text, int limit) {
-			SIZE sz = {};
-			sz = TextExtent(dc, text);
-			return sz.cx <= S(limit);
-		};
+		auto fits = [&](const std::wstring &text, int limit) { return LineWidth(dc, text) <= S(limit); };
 		auto limit = [&]() { return lines.empty() ? width - firstIndent : width; };
 		size_t pos = 0;
 		while (pos <= ws.size()) {
@@ -624,10 +622,7 @@ struct Painter {
 				cur.clear();
 			}
 			while (!word.empty() && !fits(word, limit())) {
-				int count = 0;
-				SIZE sz = {};
-				GetTextExtentExPointW(dc, word.c_str(), static_cast<int>(word.size()), S(limit()), &count, nullptr, &sz);
-				if (count < 1) count = 1;
+				const int count = LineFit(dc, word, S(limit()));
 				lines.push_back(word.substr(0, count));
 				word.erase(0, count);
 			}
@@ -639,8 +634,7 @@ struct Painter {
 	void LineW(int x, int y, int w, int h, const std::wstring &ws, COLORREF c)
 	{
 		RECT r = R(x, y, w, h);
-		SetTextColor(dc, c);
-		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+		DrawLine(dc, r, ws, c);
 	}
 	// Keeps the painting inside `r` (canvas pixels), or inside the pane's bounds without one.
 	void ClipPixels(const RECT *r)
@@ -1025,7 +1019,7 @@ inline void Blend(uint32_t *buf, int w, int h, const Canvas &c, int ox, int oy, 
 			uint32_t &dst = drow[ox + x];
 			uint32_t rb = ((src & 0xff00ff) * alpha + (dst & 0xff00ff) * (255 - alpha)) >> 8;
 			uint32_t g = ((src & 0x00ff00) * alpha + (dst & 0x00ff00) * (255 - alpha)) >> 8;
-			dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
+			dst = OpacityOver(dst, alpha) | (rb & 0xff00ff) | (g & 0x00ff00);
 		}
 	}
 }

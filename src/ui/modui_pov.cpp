@@ -7,9 +7,9 @@
 #include <cstdlib>
 #include <utility>
 
+#include "game/bigmap.h"
 #include "game/controls.h"
 #include "game/playerpov_capture.h"
-#include "game/zoomview.h"
 #include "net/spectator.h"
 #include "ui/modui_internal.h"
 
@@ -19,7 +19,7 @@ SpectatorPovPicture SpectatorPovPrepare(int width, int height)
 {
 	SpectatorPovPicture picture;
 	PlayerPovView view;
-	if (width <= 0 || height <= 0 || !SpectatorFollowPov(view) || view.strategicMap != ZoomViewOpen()) return picture;
+	if (width <= 0 || height <= 0 || !SpectatorFollowPov(view) || view.strategicMap != BigMapShown()) return picture;
 	SpectatorState state;
 	if (!SpectatorControls(state) || state.follow != view.player || state.followPaused || state.busy) return picture;
 	picture.width = width;

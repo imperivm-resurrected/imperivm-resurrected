@@ -75,6 +75,9 @@ struct ModInfo {
 	bool newSinceStart = false;
 	unsigned fileCount = 0;
 	bool noGameFiles = false;
+	// The campaign (Imperivm 1 or 2) it is the content of: it is in no profile (mods/mods_campaign.h).
+	int campaign = 0;
+	bool hasAdventure = false;
 	std::string hash;
 	std::string gameplayHash;
 };

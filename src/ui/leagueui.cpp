@@ -27,6 +27,7 @@
 #include "ui/fullscreen.h"
 #include "ui/leagueemblem.h"
 #include "ui/leaguerankart.h"
+#include "ui/widgets.h"
 
 using namespace ui;
 
@@ -520,20 +521,9 @@ void PaintLeagueBadgeTip(Painter &p, int screenW, int screenH)
 	if (b.kind == LeagueBadgeKind::Trophy && b.count >= 2) title += "  \xC3\x97" + std::to_string(b.count);
 	const std::string click = g_tip.clickable && g_tip.hint ? Tr(g_tip.hint) : std::string();
 	p.raw = true;
-	p.Font(1);
-	int w = p.TextWidth(title);
-	p.Font(3);
-	w = std::max({w, p.TextWidth(line), p.TextWidth(click)}) + 24;
-	const int h = click.empty() ? 58 : 80;
-	const int x = std::max(4, std::min(g_tip.x, screenW - w - 4));
-	const int y = g_tip.y + h > screenH - 4 ? std::max(4, g_tip.y - h - 40) : g_tip.y;
-	p.Fill(x, y, w, h, pal::panel);
-	p.Frame(x, y, w, h, ink);
-	p.Font(1);
-	p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
-	p.Font(3);
-	p.Text(x + 12, y + 31, w - 20, 18, line, pal::caption, DT_LEFT | DT_TOP | DT_SINGLELINE);
-	if (!click.empty()) p.Text(x + 12, y + 53, w - 20, 18, click, pal::textDim, DT_LEFT | DT_TOP | DT_SINGLELINE);
+	std::vector<TipLine> lines = {{line, pal::caption}};
+	if (!click.empty()) lines.push_back({click, pal::textDim});
+	PaintTipBox(p, g_tip.x, g_tip.y, 40, title, ink, lines, screenW, screenH);
 	p.raw = false;
 }
 

@@ -109,6 +109,8 @@ struct OnlineChatLine {
 	uint64_t id = 0;
 	std::string who, text;
 	int minute = 0;
+	// GetTickCount when it arrived.
+	uint32_t at = 0;
 	bool system = false;
 	// A system line saying that a patron joined. Join lines also carry the id and name of who joined.
 	bool patron = false;

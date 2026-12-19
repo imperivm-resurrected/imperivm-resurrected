@@ -23,10 +23,11 @@
 #include "core/log.h"
 #include "core/winpath.h"
 #include "i18n/tr.h"
+#include "game/bigmap.h"
 #include "game/chat.h"
+#include "game/worldcam.h"
 #include "game/controls.h"
 #include "game/gamelayout.h"
-#include "game/zoomview.h"
 #include "hooks/hookcount.h"
 
 namespace {
@@ -153,12 +154,12 @@ ChatMatch Build(const RawMatch &raw)
 {
 	ChatMatch m;
 	if (!raw.game || raw.editor) return m;
-	const bool zoomMap = ZoomViewOpen();
-	m.onScreen = raw.shown || zoomMap;
+	m.onScreen = raw.shown || BigMapShown();
 	m.playing = m.onScreen && !raw.demo && raw.local >= 0 && raw.local < 16;
 	m.watching = m.onScreen && raw.demo;
 	m.severalHumans = raw.severalHumans;
 	m.local = raw.local;
+	if (raw.local >= 0 && raw.local < kSlots) m.localRgb = raw.players[raw.local].rgb;
 	m.alive = raw.localState == layout::kStatePlaying;
 	m.enemies = raw.enemies;
 	m.clockMs = raw.clock;
@@ -703,23 +704,24 @@ void UpdateMarkLabels()
 	RawMatch raw;
 	if (!g_marks.empty() && ReadRaw(raw) && raw.game) {
 		const ChatMatch m = Build(raw);
-		// On the zoom map when it is open, else on the main view.
-		const bool zoomMap = ZoomViewOpen();
+		const bool bigMap = BigMapShown();
+		const WorldCamSample cam = WorldCamAt(WorldCamNow());
 		const int spanX = std::max(1, raw.visible[2] - raw.visible[0]), spanY = std::max(1, raw.visible[3] - raw.visible[1]);
 		for (const Mark &mark : g_marks) {
 			if (mark.sender < 0 || mark.sender >= kSlots || mark.x < 0 || !NodeShown(mark, raw.clock)) continue;
 			const RawPlayer &p = raw.players[mark.sender];
 			if (!p.exists) continue;
 			ChatMarkLabel l;
-			if (zoomMap) {
-				if (!ZoomViewPointOnScreen(mark.x, mark.y, &l.x, &l.y)) continue;
+			if (bigMap || !raw.haveVisible || !m.haveView) continue;
+			if (cam.on) {
+				l.x = static_cast<int>(cam.mcx + (mark.x - cam.cx) * cam.z);
+				l.y = static_cast<int>(cam.mcy + (mark.y - cam.cy) * cam.z);
 			}
 			else {
-				if (!raw.haveVisible || !m.haveView) continue;
 				l.x = m.viewLeft + (mark.x - raw.visible[0]) * (m.viewRight - m.viewLeft) / spanX;
 				l.y = m.viewTop + (mark.y - raw.visible[1]) * (m.viewBottom - m.viewTop) / spanY;
-				if (l.x < m.viewLeft || l.x >= m.viewRight || l.y < m.viewTop || l.y >= m.viewBottom) continue;
 			}
+			if (l.x < m.viewLeft || l.x >= m.viewRight || l.y < m.viewTop || l.y >= m.viewBottom) continue;
 			l.name = p.name;
 			l.rgb = p.rgb;
 			labels.push_back(l);
@@ -727,7 +729,7 @@ void UpdateMarkLabels()
 	}
 	static size_t s_logged = 0;
 	if (labels.size() != s_logged) {
-		LogD("game", "chat: %u of %u marks named on the %s", static_cast<unsigned>(labels.size()), static_cast<unsigned>(g_marks.size()), ZoomViewOpen() ? "zoom map" : "main view");
+		LogD("game", "chat: %u of %u marks named", static_cast<unsigned>(labels.size()), static_cast<unsigned>(g_marks.size()));
 		s_logged = labels.size();
 	}
 	std::lock_guard<std::mutex> lock(g_labelLock);
@@ -771,14 +773,20 @@ bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type,
 	const ChatMatch m = Build(raw);
 	int point[2] = {-1, -1};
 	const char *from = "the camera (the mouse is not over the map)";
-	if (haveMouse && ZoomViewScreenPoint(mouseX, mouseY, point)) {
-		from = "the zoom map";
-	}
-	else if (haveMouse && m.haveView && raw.haveVisible && mouseX >= m.viewLeft && mouseX < m.viewRight && mouseY >= m.viewTop && mouseY < m.viewBottom &&
+	if (haveMouse && !BigMapShown() && m.haveView && raw.haveVisible && mouseX >= m.viewLeft && mouseX < m.viewRight && mouseY >= m.viewTop && mouseY < m.viewBottom &&
 		(!m.haveBar || mouseY < m.barTop)) {
-		const int spanX = std::max(1, m.viewRight - m.viewLeft), spanY = std::max(1, m.viewBottom - m.viewTop);
-		point[0] = raw.visible[0] + (mouseX - m.viewLeft) * (raw.visible[2] - raw.visible[0]) / spanX;
-		point[1] = raw.visible[1] + (mouseY - m.viewTop) * (raw.visible[3] - raw.visible[1]) / spanY;
+		const WorldCamSample cam = WorldCamAt(WorldCamNow());
+		if (cam.on) {
+			float wx = 0, wy = 0;
+			WorldCamToWorld(cam, static_cast<float>(mouseX), static_cast<float>(mouseY), wx, wy);
+			point[0] = static_cast<int>(wx);
+			point[1] = static_cast<int>(wy);
+		}
+		else {
+			const int spanX = std::max(1, m.viewRight - m.viewLeft), spanY = std::max(1, m.viewBottom - m.viewTop);
+			point[0] = raw.visible[0] + (mouseX - m.viewLeft) * (raw.visible[2] - raw.visible[0]) / spanX;
+			point[1] = raw.visible[1] + (mouseY - m.viewTop) * (raw.visible[3] - raw.visible[1]) / spanY;
+		}
 		from = "the map view";
 	}
 	else if (!CameraCentre(raw, point[0], point[1])) {
@@ -836,13 +844,9 @@ bool GameMapWindowAt(int x, int y)
 
 bool ChatPointOnMap(int x, int y, int *area, const char *&why)
 {
-	if (ZoomViewOpen()) {
-		if (!ZoomViewBitmap(area)) {
-			why = "the big map could not be read";
-			return false;
-		}
-		why = "outside the big map's picture";
-		return x >= area[0] && x < area[2] && y >= area[1] && y < area[3];
+	if (BigMapShown()) {
+		why = "the big map is open";
+		return false;
 	}
 	const ChatMatch m = ChatReadMatch();
 	if (!m.haveView) {

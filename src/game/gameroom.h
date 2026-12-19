@@ -18,7 +18,7 @@ const unsigned kSiteMask = kSiteCaves | kSiteRuins | kSiteStrongholds | kSiteIte
 const unsigned kRuleBlindPick = 0x10000;
 const unsigned kRuleLockDiplomacy = 0x40000;
 const unsigned kRuleCheats = 0x8000000;
-// The respawn timers of the big map are not allowed (game/respawnsites.h); without it, as in rooms of older builds, they are.
+// The respawn timers of the map are not allowed (game/respawnsites.h); without it, as in rooms of older builds, they are.
 const unsigned kRuleNoTimers = 0x40000000;
 // Nobody can change the game speed during the game (game/options.h); without it, as in rooms of older builds, everybody can.
 const unsigned kRuleFixedSpeed = 0x80000000u;
@@ -187,6 +187,8 @@ void GameRoomRename(const std::string &name);
 struct GameRoomChatLine {
 	std::string who, text;
 	int minute = 0;
+	// GetTickCount when it arrived.
+	uint32_t at = 0;
 };
 void GameRoomSendChat(const std::string &who, const std::string &text);
 // On the game thread, send the LAN warning before its 30 seconds start.

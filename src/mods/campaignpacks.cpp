@@ -39,6 +39,16 @@ const CampaignPack *CampaignPackFor(int game)
 	return nullptr;
 }
 
+int CampaignGameOfPack(const std::string &id)
+{
+	for (const CampaignPack &pack : Packs()) {
+		for (const std::string &known : pack.ids) {
+			if (_stricmp(known.c_str(), id.c_str()) == 0) return pack.game;
+		}
+	}
+	return 0;
+}
+
 CampaignPackState CampaignPackStateOf(const CampaignPack &pack, const std::vector<std::pair<std::string, std::string>> &installed)
 {
 	bool any = false, all = true, older = false;
@@ -64,14 +74,16 @@ CampaignPackView CampaignPackViewOf(int game)
 	v.bytes = pack->bytes;
 	v.published = Published(*pack);
 	std::vector<std::pair<std::string, std::string>> installed;
-	bool waiting = false;
+	bool waiting = false, whole = false;
 	for (const ModInfo &m : ModsList()) {
 		installed.push_back({m.id, m.version});
+		// A pack with the adventures and their classes together stands for all the others.
+		whole = whole || (m.campaign == game && m.gameplay && m.hasAdventure && CompareVersions(m.version, pack->version) >= 0);
 		for (const std::string &id : pack->ids) waiting = waiting || (_stricmp(m.id.c_str(), id.c_str()) == 0 && DlPendingFor(m.folder));
 	}
 	v.state = CampaignPackStateOf(*pack, installed);
 	// The update is downloaded and goes in when the game restarts: asking for it again would download it again.
-	if (v.state == CampaignPackState::kOutdated && waiting) v.state = CampaignPackState::kInstalled;
+	if (v.state == CampaignPackState::kOutdated && (waiting || whole)) v.state = CampaignPackState::kInstalled;
 	CampaignPackProgress(game, v);
 	return v;
 }

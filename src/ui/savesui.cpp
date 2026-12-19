@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -17,12 +18,15 @@
 #include "core/log.h"
 #include "ui/modui.h"
 #include "game/autosave.h"
+#include "game/battlelist.h"
+#include "mods/mods_campaign.h"
 #include "mods/mods.h"
 #include "net/mpsave.h"
 #include "ui/mpui.h"
 #include "mods/savelib.h"
 #include "ui/savesui.h"
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/scrollpane.h"
 #include "ui/textedit.h"
 #include "ui/widgets.h"
@@ -101,7 +105,9 @@ enum Action {
 	kTab,
 	kRow,
 	kHeader,
-	kSort,
+	kSortOpen,
+	kSortPick,
+	kSortClose,
 	kShowAuto,
 	kLoad,
 	kRename,
@@ -119,6 +125,8 @@ enum Action {
 	kSaveOver,
 	kNameField,
 };
+
+const char *const kSortNames[] = {"Date", "Name"};
 
 enum Focus { kFocusNone = 0, kFocusSearch = 1, kFocusRename = 2, kFocusName = 3 };
 
@@ -139,6 +147,7 @@ struct State {
 	int tab = 0;
 	bool showAuto = false;
 	int sort = 0;
+	bool sortOpen = false;
 	std::vector<SaveRec> recs;
 	std::string selPath;
 	std::string selGroup;
@@ -835,6 +844,7 @@ DelPlan PlanDelete(const State &st, const View &v)
 
 void DoAction(State &st, int action, int arg)
 {
+	if (action != kSortOpen) st.sortOpen = false;
 	if (st.renaming && action != kRenameField && action != kRenameOk && action != kRenameCancel) {
 		if (action == kRow || action == kHeader || action == kBlank) {
 			DoAction(st, kRenameOk, 0);
@@ -900,8 +910,12 @@ void DoAction(State &st, int action, int arg)
 			EditSelectAll(st.nameText, st.edit);
 		}
 		break;
-	case kSort:
-		st.sort ^= 1;
+	case kSortOpen:
+		st.sortOpen = !st.sortOpen;
+		break;
+	case kSortPick:
+		st.tabAction = -1;
+		st.sort = std::max(0, std::min(static_cast<int>(std::size(kSortNames)) - 1, arg));
 		st.list.scroll = 0;
 		break;
 	case kShowAuto:
@@ -936,6 +950,23 @@ void DoAction(State &st, int action, int arg)
 		if (st.mode == 1) break;
 		if (sel && st.sel.size() == 1) {
 			const ModCheck mc = CheckFor(st, *sel);
+			// A campaign of Imperivm I or II is loaded with its own content, and anything else without it.
+			std::vector<std::string> ids;
+			for (const SaveMod &m : sel->mods) ids.push_back(m.id);
+			int campaign = CampaignGameOfMods(ids);
+			// Those of the first conversions do not name the content with the classes.
+			if (!campaign) campaign = BattleGameOf(CampaignOf(st, *sel));
+			if (campaign != ModsCampaignSession() && mc.missing.empty()) {
+				const std::string path = sel->vfsPath;
+				LogI("saves", "\"%s\" is played with other content (campaign %d), asking to restart", path.c_str(), campaign);
+				ModUiAsk("Restart the game", campaign ? "The campaign is loaded on its own, without touching your content." : "The campaign is closed and your content comes back.",
+					"Restart", [campaign, path] {
+						CampaignResume resume;
+						resume.save = path;
+						if (!ModsRestartForCampaign(campaign, resume)) ModUiToast("This campaign is not fully installed: download it from its card first.", true);
+					});
+				break;
+			}
 			if (mc.blocked) {
 				LogW("saves", "\"%s\" not loaded: missing mods (%s)", sel->vfsPath.c_str(), Join(mc.missing).c_str());
 				ModUiToast(TrFmt("You can't load this game: you are missing content (%s). See the list in the game's details.", {ShortList(mc.missing)}), true);
@@ -1121,9 +1152,24 @@ void FieldKey(State &st, UINT msg, WPARAM wp)
 	}
 }
 
+// The order menu by keyboard: it opens with Enter on its button, the arrows move along it and Enter chooses.
+bool SortKey(State &st, WPARAM wp)
+{
+	const int count = static_cast<int>(std::size(kSortNames));
+	const int at = st.tabAction == kSortPick ? st.tabArg : st.sort;
+	if (wp == VK_ESCAPE) {
+		st.sortOpen = false;
+		return true;
+	}
+	if (wp != VK_UP && wp != VK_DOWN) return false;
+	st.tabAction = kSortPick;
+	st.tabArg = std::max(0, std::min(count - 1, at + (wp == VK_DOWN ? 1 : -1)));
+	return true;
+}
+
 bool TabSkip(int action)
 {
-	return action == kRow || action == kHeader || action == kHeaderToggle || action == kBlank || action == kNone;
+	return action == kRow || action == kHeader || action == kHeaderToggle || action == kBlank || action == kNone || action == kSortClose;
 }
 
 void TabStep(State &st, bool back)
@@ -1502,11 +1548,28 @@ void PaintSearch(Painter &p, const State &st, int x, int y, int w, int h, int cl
 	p.Button(x + w - clearW - inset, y + (h - clearH) / 2, clearW, clearH, "\xC3\x97", kClearSearch, 0, st.mouseX, st.mouseY, true, false, 1);
 }
 
+// Where the order menu hangs from, in this frame.
+RECT g_sortAnchor = {};
+
+void PaintSortCombo(Painter &p, const State &st, int x, int y, int w, int h)
+{
+	PaintCombo(p, x, y, w, h, Tr("Order: ") + Tr(kSortNames[st.sort]), st.sortOpen, true, st.mouseX, st.mouseY, kSortOpen, 0, &g_sortAnchor);
+}
+
+// Over everything else, with the rest of the screen out of the mouse's reach.
+void PaintSortMenu(Painter &p, const State &st, int canvasW, int canvasH)
+{
+	if (!st.sortOpen) return;
+	ClearHoverTip();
+	p.noHover = false;
+	PaintDropMenu(p, g_sortAnchor, ToDropItems({kSortNames[0], kSortNames[1]}), st.sort, 0, canvasW, canvasH, kSortPick, kSortClose, st.mouseX, st.mouseY, 100);
+}
+
 void PaintPanel(Painter &p, State &st)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const Layout &l = st.lay;
-	p.noHover = st.confirm != 0;
+	p.noHover = st.confirm != 0 || st.sortOpen;
 	const View &v = PaintedViewOf(st);
 	const bool save = st.mode == 1;
 	if (l.full) {
@@ -1515,8 +1578,9 @@ void PaintPanel(Painter &p, State &st)
 		const int ty = l.toolY, th = l.toolH, searchW = 340, sortW = 200, clearW = 26, clearH = 24;
 		PaintSearch(p, st, l.lx, ty, searchW, th, clearW, clearH, 6);
 		const int sortX = l.lx + searchW + 16;
-		p.Button(sortX, ty, sortW, th, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
+		PaintSortCombo(p, st, sortX, ty, sortW, th);
 		PaintSwitch(p, sortX + sortW + 24, ty + (th - 24) / 2, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
+		HoverTip(p, sortX + sortW + 24, ty, p.TextWidth("Show autosaves") + 40, th, mx, my, "Show autosaves", "Also lists the games the game saved on its own.");
 		PaintList(p, st, v);
 		PaintDetail(p, st, v);
 		const SaveRec *rec = FindRec(st, st.selPath);
@@ -1532,6 +1596,8 @@ void PaintPanel(Painter &p, State &st)
 		bx += l.buttonW + gap;
 		p.Button(bx, l.buttonY, l.buttonW, l.buttonH, "Delete", kDelete, 0, mx, my, rec != nullptr && !st.renaming);
 		PaintConfirm(p, st);
+		PaintSortMenu(p, st, l.w, l.h);
+		PaintHoverTip(p, l.w, l.h);
 		return;
 	}
 	PaintWindowCard(p, kDesignW, kDesignH);
@@ -1571,12 +1637,12 @@ void PaintPanel(Painter &p, State &st)
 	if (save) {
 		PaintEditField(p, 16, 100, 300, 28, st.nameText, "E.g.: Before the siege", st.focus == kFocusName, false, st.edit, kNameField);
 		PaintSearch(p, st, 328, 100, 200, 28, 22, 20, 4);
-		p.Button(540, 100, 150, 28, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
+		PaintSortCombo(p, st, 540, 100, 150, 28);
 		PaintSwitch(p, 706, 102, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
 	}
 	else {
 		PaintSearch(p, st, 16, 100, 250, 28, 22, 20, 4);
-		p.Button(278, 100, 150, 28, st.sort == 0 ? "Sort: date" : "Sort: name", kSort, 0, mx, my);
+		PaintSortCombo(p, st, 278, 100, 150, 28);
 		PaintSwitch(p, 446, 102, st.showAuto, "Show autosaves", true, kShowAuto, 0, mx, my);
 	}
 
@@ -1591,6 +1657,7 @@ void PaintPanel(Painter &p, State &st)
 		p.Button(326, 590, 120, 36, "Delete", kDelete, 0, mx, my, rec != nullptr && !st.renaming);
 		p.Button(kDesignW - 16 - 120, 590, 120, 36, "Back", kClose, 0, mx, my);
 		PaintConfirm(p, st);
+		PaintSortMenu(p, st, kDesignW, kDesignH);
 		return;
 	}
 	const bool room = rec && rec->online && rec->kind == kSaveStrategy && !InGame();
@@ -1606,6 +1673,7 @@ void PaintPanel(Painter &p, State &st)
 	p.Button(kDesignW - 16 - 120, 590, 120, 36, "Back", kClose, 0, mx, my);
 
 	PaintConfirm(p, st);
+	PaintSortMenu(p, st, kDesignW, kDesignH);
 }
 
 }
@@ -1876,7 +1944,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 		st.mouseDown = true;
 		st.tabAction = -1;
 		const POINT pt = {st.mouseX, st.mouseY};
-		if (!st.confirm && (ListDown(st.modList, st.modGeom, pt) || ListDown(st.list, st.listGeom, pt))) break;
+		if (!st.confirm && !st.sortOpen && (ListDown(st.modList, st.modGeom, pt) || ListDown(st.list, st.listGeom, pt))) break;
 		if (!st.confirm) {
 			ScrollTo to;
 			if (ScrollbarMouse(st.paneDrag, st.hits, msg, wp, pt, to)) {
@@ -1921,7 +1989,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MBUTTONUP:
 		break;
 	case WM_MOUSEWHEEL:
-		if (!st.confirm && !st.detailScroll.Wheel(st.panes, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp)) &&
+		if (!st.confirm && !st.sortOpen && !st.detailScroll.Wheel(st.panes, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp)) &&
 			!ListWheel(st.modList, st.modGeom, POINT{st.mouseX, st.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) {
 			st.list.scroll -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 60;
 			st.list.scroll = std::max(0, std::min(st.list.scroll, st.listGeom.maxScroll));
@@ -1941,6 +2009,7 @@ bool HandleImpl(UINT msg, WPARAM wp, LPARAM lp)
 			else if (wp == VK_RETURN) DoAction(st, st.confirm == 2 ? kSaveOver : kDelOne, 0);
 			break;
 		}
+		if (st.sortOpen && SortKey(st, wp)) break;
 		if (wp == VK_TAB) {
 			TabStep(st, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
 			break;

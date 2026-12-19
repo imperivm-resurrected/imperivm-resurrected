@@ -81,7 +81,8 @@ void MpUiGameThreadTick()
 		}
 	}
 	const bool active = GameRoomActive();
-	if (GameRoomOnlineNameActive() && !active && !g_s.open && !g_s.connecting &&
+	// A message of the game closes the mod's screen while it is up, without the player having left.
+	if (GameRoomOnlineNameActive() && !active && !g_s.open && !g_s.connecting && g_gameModal == 0 &&
 		*reinterpret_cast<void **>(addr::kGame) == nullptr && GetTickCount() - g_flow.lastLobbyUpdate > 2000) {
 		GameRoomRestoreProfileName();
 	}

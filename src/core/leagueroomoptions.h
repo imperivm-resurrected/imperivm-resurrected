@@ -18,7 +18,7 @@ enum class LeagueRoomPreset { Competitive, Classic, Various };
 struct LeagueRoomRequest {
 	std::string preset;
 	int fog = -1, explored = -1, hideCivs = -1, cheats = -1;
-	// The respawn timers of the big map: 0 forbidden, 1 allowed.
+	// The respawn timers of the map: 0 forbidden, 1 allowed.
 	int timers = -1;
 	// "locked", "free" (or "open").
 	std::string diplomacy;

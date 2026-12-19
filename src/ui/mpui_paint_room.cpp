@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "ui/gestures.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/names.h"
@@ -22,6 +23,7 @@
 #include "net/spectator.h"
 
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/leaguemapthumb.h"
 #include "ui/leagueui.h"
 #include "ui/leaguerewards.h"
@@ -811,6 +813,11 @@ void PaintPlayerTable(Painter &p, const State &st, const RoomFacts &f, int x, in
 	p.TextCaps(c.color, hy, c.colorW + 8, hh, "Color", pal::caption, head, 2);
 	p.TextCaps(c.bonus, hy, c.bonusW, hh, "Bonus", pal::caption, head, 2);
 	if (c.statusOn) p.TextCaps(c.status, hy, c.statusW, hh, "Status", pal::caption, head, 2);
+	const auto explain = [&](int cx, int cw, const char *title, const char *text) { HoverTip(p, cx, hy, cw, hh, st.mouseX, st.mouseY, title, text); };
+	explain(c.team, c.teamW, "Team", "Players with the same team begin as allies.");
+	explain(c.civ, c.civW, "Civilization", "The people each player begins with: their units and their buildings.");
+	explain(c.bonus, c.bonusW, "Bonus", "The boost each player begins with: gold or a level 12 hero.");
+	if (c.statusOn) explain(c.status, c.statusW, "Status", "The game can start when every player is ready.");
 
 	PaneSpec spec;
 	spec.id = kPaneRoomTable;
@@ -1213,8 +1220,16 @@ void PaintChatBlock(Painter &p, const State &st, int cardX, int cardY, int cardW
 	p.TextCaps(x, y, w, 20, "Chat", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
 	const int fieldH = 40, sendW = 104, logTop = y + 30;
 	PaintChatLog(p, st, x, logTop, w, y + h - fieldH - 10 - logTop);
-	PaintField(p, st, x, y + h - fieldH, w - sendW - 10, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus);
-	p.Button(x + w - sendW, y + h - fieldH, sendW, fieldH, "Send", kChatSend, 0, st.mouseX, st.mouseY, true, false, 4);
+	const int rowY = y + h - fieldH, fieldW = w - sendW - fieldH - 2 * 10, emojiX = x + fieldW + 10;
+	EmojiPanelUnder(p, {x, rowY, w, fieldH, fieldW, sendW});
+	SetGestureLook(OwnChatColor(st), static_cast<int>(GetTickCount() & 0xffffff));
+	PaintField(p, st, x, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus);
+	const bool hot = p.Hover(emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY);
+	p.Fill(emojiX, rowY, fieldH, fieldH, st.emojis.open ? pal::wellOn : hot ? pal::wellHover : pal::well);
+	PaintEmojiButtonFace(p, emojiX, rowY, fieldH, fieldH, 24);
+	p.AddHit(emojiX, rowY, fieldH, fieldH, kEmojiOpen, 0);
+	HoverTip(p, emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY, "Emojis and gestures", "Put emojis and animated gestures in your message.");
+	p.Button(x + w - sendW, rowY, sendW, fieldH, "Send", kChatSend, 0, st.mouseX, st.mouseY, true, false, 4);
 }
 
 void PaintRoomTab(Painter &p, const State &st, const RoomFacts &f, const RoomLayout &l)
@@ -1349,6 +1364,12 @@ void PaintSpectate(Painter &p, const State &st)
 }
 
 namespace mpui_impl {
+bool EmojiPanelShown(const State &st)
+{
+	return st.emojis.open && st.game.active && st.game.online && st.roomTab != 1 && !st.dropOpen && !st.setupDialog && !st.changingHost &&
+		!(st.game.picker && !SaveMapPicking(st)) && !st.dropAsk && !st.swapAskFrom && !RoomAway(st);
+}
+
 void PaintScreen(Painter &p, const State &st)
 {
 	if (st.reconnectingHost) {
@@ -1372,7 +1393,7 @@ void PaintScreen(Painter &p, const State &st)
 	}
 	const bool linkOffer = LinkOfferShown(st);
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
-	p.noHover = st.dropOpen || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
+	p.noHover = st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.game.active && st.game.picker && !hiddenRoom) || linkOffer;
 	if (st.game.active && !hiddenRoom) {
 		PaintGameRoom(p, st);
@@ -1382,6 +1403,10 @@ void PaintScreen(Painter &p, const State &st)
 			return;
 		}
 		PaintDropList(p, st);
+		if (EmojiPanelShown(st)) {
+			UseSharedFonts(p);
+			PaintRoomEmojiPanel(p, st);
+		}
 		if (st.setupDialog) {
 			UseSharedFonts(p);
 			if (st.setupDialog == kTransferOpen) PaintHostChoices(p, st);

@@ -212,7 +212,6 @@ void SetExtras(Values &v, const Config &c)
 	SetSystemExtras(v, c);
 	SetDisplayExtras(v, c);
 	SetPanelExtras(v, c);
-	v.checks[kSmoothCamera] = c.smoothScroll;
 	v.combos[kHealthBars] = c.healthBarOwners;
 	v.combos[kAllyPalette] = c.allyPalette;
 	v.combos[kAllySelf] = static_cast<int>(c.allyRgb[0]);
@@ -220,11 +219,13 @@ void SetExtras(Values &v, const Config &c)
 	v.combos[kAllyEnemies] = static_cast<int>(c.allyRgb[2]);
 	v.checks[kHealthBarHeroes] = c.healthBarHeroesOnly;
 	v.checks[kRespawnTimers] = c.respawnTimers;
+	v.checks[kOwnerOutlines] = c.ownerOutlines;
 	v.checks[kPauseInBackground] = c.pauseInBackground;
 	v.checks[kChatBadges] = c.chatBadges;
 	v.checks[kMatchFoundSound] = c.matchFoundSound;
 	v.checks[kAlertFront] = c.alertFront;
 	v.checks[kAllyColors] = c.allyColors;
+	v.scrolls[kZoomSpeed] = c.zoomSpeed;
 	v.scrolls[kMasterVolume] = c.masterVolume;
 	v.scrolls[kNatureVolume] = c.natureVolume;
 	v.scrolls[kAlertVolume] = c.alertVolume;
@@ -276,11 +277,12 @@ void SetUpdateStatus(Values &v)
 void CopyExtras(Values &to, const Values &from)
 {
 	CopySystemExtras(to, from);
-	for (int id : {kSmoothCamera, kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers}) CopyId(to.checks, from.checks, id);
+	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines}) CopyId(to.checks, from.checks, id);
 	CopyId(to.combos, from.combos, kHealthBars);
 	CopyId(to.combos, from.combos, kAllyPalette);
 	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
 	CopyDisplayExtras(to, from);
+	CopyId(to.scrolls, from.scrolls, kZoomSpeed);
 	for (int id : kSoundScrolls) CopyId(to.scrolls, from.scrolls, id);
 	CopyId(to.combos, from.combos, kOutputDevice);
 	CopyId(to.items, from.items, kOutputDevice);
@@ -357,7 +359,6 @@ void CommitExtras(const Values &v)
 {
 	Config &c = MutableConfig();
 	ApplyPanelSettings(c, v);
-	c.smoothScroll = CheckOr(v, kSmoothCamera, c.smoothScroll);
 	const auto bars = v.combos.find(kHealthBars);
 	if (bars != v.combos.end()) c.healthBarOwners = bars->second;
 	const auto palette = v.combos.find(kAllyPalette);
@@ -371,6 +372,8 @@ void CommitExtras(const Values &v)
 	}
 	c.healthBarHeroesOnly = CheckOr(v, kHealthBarHeroes, c.healthBarHeroesOnly);
 	c.respawnTimers = CheckOr(v, kRespawnTimers, c.respawnTimers);
+	c.ownerOutlines = CheckOr(v, kOwnerOutlines, c.ownerOutlines);
+	c.zoomSpeed = std::clamp(ScrollOr(v, kZoomSpeed, c.zoomSpeed), 50, 200);
 	c.pauseInBackground = CheckOr(v, kPauseInBackground, c.pauseInBackground);
 	c.chatBadges = CheckOr(v, kChatBadges, c.chatBadges);
 	c.matchFoundSound = CheckOr(v, kMatchFoundSound, c.matchFoundSound);
@@ -407,11 +410,9 @@ const Row *FindRow(const State &st, int id)
 	static std::vector<Page> pages;
 	pages = BuildPages(st.view.values);
 	for (const Page &page : pages) {
-		for (const std::vector<Card> *column : {&page.left, &page.right}) {
-			for (const Card &card : *column) {
-				for (const Row &row : card.rows) {
-					if (row.id == id) return &row;
-				}
+		for (const Card &card : page.cards) {
+			for (const Row &row : card.rows) {
+				if (row.id == id) return &row;
 			}
 		}
 	}

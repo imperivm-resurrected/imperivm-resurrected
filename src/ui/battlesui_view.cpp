@@ -11,6 +11,7 @@
 
 #include "game/battlelist.h"
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/medal.h"
 #include "ui/patronui.h"
 #include "ui/widgets.h"
@@ -272,6 +273,7 @@ void PaintSegment(Painter &p, int x, int y, int w, const BattlesSnapshot &s, boo
 
 void PaintDifficulty(Painter &p, int x, int y, int w, const View &v)
 {
+	HoverTip(p, x, y, w, 22 + kSegmentH, v.mouseX, v.mouseY, "Difficulty", "How hard the enemy plays. The medal marks the ones you have already won.");
 	p.Font(4);
 	SetTextCharacterExtra(p.dc, p.S(1));
 	p.Text(x, y, w, 18, Upper("Difficulty"), pal::caption);
@@ -501,7 +503,7 @@ void PaintDetail(Painter &p, int x, int y, int w, int h, const View &v, PaintOut
 		p.Text(x + kPad, cy - 34, w - kPad * 2, 24, "The game restarts once to load it.", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.Font(1);
 		const int bw = std::max(220, p.TextWidth("Activate and play") + 48);
-		p.Button(x + (w - bw) / 2, cy + 8, bw, kButtonH, "Activate and play", kActPureSwitch, s.tab, v.mouseX, v.mouseY, !s.starting && !v.loading, true);
+		p.Button(x + (w - bw) / 2, cy + 8, bw, kButtonH, "Activate and play", kActCampaign, s.tab, v.mouseX, v.mouseY, !s.starting && !v.loading, true);
 		return;
 	}
 	const BattleTitle title = SplitBattleTitle(BattleTitleWithoutGame(s.lists[s.selList][s.selIndex].title));
@@ -877,8 +879,8 @@ void PaintCampaignCard(Painter &p, int x, int y, int w, int h, int tab, int slot
 		const std::string done = v.done[tab] >= 0 ? "  \xC2\xB7  " + TrFmt("%s% done", {std::to_string(v.done[tab])}) : std::string();
 		TextAsIs(p, tx, y + h - 36, tw, 24, CountText(tab, n) + done, pal::textDim);
 	}
-	// Downloaded but not in the content in use: one click mounts the campaign alone and restarts the game (PlayPureCampaign).
-	else if (v.packs[tab].installed) p.Button(tx, y + h - 36, tw, 28, "Activate and play", kActPureSwitch, tab, v.mouseX, v.mouseY, enabled, true);
+	// Downloaded but not in the content in use: one click mounts the campaign alone and restarts the game (ModsRestartForCampaign).
+	else if (v.packs[tab].installed) p.Button(tx, y + h - 36, tw, 28, "Activate and play", kActCampaign, tab, v.mouseX, v.mouseY, enabled, true);
 	if (v.savedInTab[tab] > 0 && !offer) {
 		p.Font(4);
 		const std::string badge = Tr("In progress");
@@ -1025,25 +1027,6 @@ void PaintScreen(Painter &p, int screenW, const ScreenView &brand, const View &v
 	PaintDetail(p, detailX, b.top, b.x + b.w - detailX, b.bottom - b.top, v, out);
 }
 
-// Over the screen, which stays still behind it: only the dialog's buttons answer.
-void PaintPureDialog(Painter &p, int screenW, const View &v)
-{
-	static const uint32_t kVeil = 0xff000000u;
-	p.ImageBlend(0, 0, screenW, kScreenH, &kVeil, 1, 1, 150);
-	const std::string text = TrFmt("The Imperivm I and II campaigns are played without other gameplay mods, so that they are faithful to the original. You now have active: %s.",
-		{v.pureMods});
-	const int w = 640;
-	p.Font(0);
-	p.raw = true;
-	const int textH = p.Measure(w - 48, text);
-	p.raw = false;
-	const Dialog d = DialogBegin(p, screenW, kScreenH, w, std::max(220, 60 + 16 + textH + 24 + kDialogBtnH + 16), "Original campaign");
-	p.raw = true;
-	DialogText(p, d, 76, text, pal::text, 0);
-	p.raw = false;
-	DialogButtons(p, d, {{"Play without them (restarts the game)", kActPureSwitch, v.pureTab, true}, {"Cancel", kActPureCancel}}, v.mouseX, v.mouseY);
-}
-
 }
 
 int RowTop(const BattlesSnapshot &s, int list, int index)
@@ -1070,14 +1053,8 @@ int ScreenWidth(int frameW, int frameH)
 
 void PaintBattlesScreen(Painter &p, int screenW, const ScreenView &brand, const View &v, PaintOut &out)
 {
-	if (v.pureTab < 0) {
-		PaintScreen(p, screenW, brand, v, out);
-		return;
-	}
-	View behind = v;
-	behind.mouseX = behind.mouseY = -10000;
-	PaintScreen(p, screenW, brand, behind, out);
-	PaintPureDialog(p, screenW, v);
+	PaintScreen(p, screenW, brand, v, out);
+	PaintHoverTip(p, screenW, kScreenH);
 }
 
 }

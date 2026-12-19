@@ -12,6 +12,7 @@
 #include "game/mappreview.h"
 #include "game/roomhold.h"
 #include "ui/modui.h"
+#include "mods/mods_campaign.h"
 #include "mods/modoptions.h"
 #include "net/rejoin.h"
 #include "net/vnet.h"
@@ -25,6 +26,17 @@ using namespace mpui_impl;
 
 namespace {
 std::atomic<int> g_openSection{-1};
+
+// The room's chat, Steam's or the local network's.
+bool SendToRoom(const std::string &text)
+{
+	if (text.empty()) return false;
+	const bool lan = !g_s.room.id && g_s.lan && GameRoomActive();
+	if (!g_s.room.id && !lan) return false;
+	if (lan) GameRoomSendChat(g_s.player, text);
+	else SteamSendChat(text);
+	return true;
+}
 }
 
 namespace mpui_impl {
@@ -53,7 +65,7 @@ void DoAction(int action, int arg)
 		ModUiToast("Leave your room first.");
 		return;
 	}
-	if (action != kChatFocus && action != kFieldName && action != kFieldPass && action != kChatSend &&
+	if (action != kChatFocus && action != kEmojiOpen && action != kEmojiClose && action != kEmojiTab && action != kEmojiPick && action != kEmojiForget && action != kFieldName && action != kFieldPass && action != kChatSend &&
 		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName && action != kFieldTourney &&
 		action != kFieldCupName && action != kFieldCupDescription && action != kFieldCupCode && action != kFieldRanked && action != kFieldTeamName &&
 		action != kFieldTeamSearch && action != kFieldCupTime) {
@@ -286,14 +298,24 @@ void DoAction(int action, int arg)
 	case kFieldJoinPass: FocusField(kJoinPassField); break;
 	case kFieldSearch: FocusField(kSearchField); break;
 	case kChatSend:
-		if (!g_s.chatInput.empty() && g_s.room.id) {
-			SteamSendChat(g_s.chatInput);
-			g_s.chatInput.clear();
-		}
-		else if (!g_s.chatInput.empty() && g_s.lan && GameRoomActive()) {
-			GameRoomSendChat(g_s.player, g_s.chatInput);
-			g_s.chatInput.clear();
-		}
+		g_s.emojis.open = false;
+		if (SendToRoom(g_s.chatInput)) g_s.chatInput.clear();
+		break;
+	case kEmojiOpen:
+		EmojiPanelOpen(g_s.emojis);
+		g_s.dropOpen = false;
+		g_s.scrolls.pos.erase(kPaneEmojis);
+		if (g_s.focus != kChatField) FocusField(kChatField);
+		break;
+	case kEmojiClose: g_s.emojis.open = false; break;
+	case kEmojiPick:
+		if (g_s.focus != kChatField) FocusField(kChatField);
+		EmojiPanelPick(g_s.emojis, arg, g_s.chatInput, g_s.edit, kRoomChatBytes);
+		break;
+	case kEmojiForget: EmojiPanelForget(g_s.emojis, arg); break;
+	case kEmojiTab:
+		g_s.emojis.tab = arg;
+		g_s.scrolls.pos.erase(kPaneEmojis);
 		break;
 	case kInvite:
 		if (RoomHasNoSeat(g_s)) {
@@ -1007,7 +1029,7 @@ void SearchChanged()
 bool TabSkip(int a)
 {
 	return a == kNone || a == kSelect || a == kPickRow || a == kColResize ||
-		a == kGDropClose || a == kSort;
+		a == kGDropClose || a == kEmojiClose || a == kSort;
 }
 }
 }
@@ -1096,7 +1118,7 @@ void OpenMpMenu(bool checkRecover)
 	g_s.view = kViewList;
 	g_s.mods = ModsList();
 	g_s.profiles = ModsProfileNames();
-	g_s.createProfile = ModsMountedProfile().name;
+	g_s.createProfile = ModsOwnProfileName();
 	g_s.createProfileInfo = ProfileSummaryFor(g_s.createProfile), g_s.createModsList = ListState();
 	g_s.saves = ListSaves();
 	g_s.createSave = -1;

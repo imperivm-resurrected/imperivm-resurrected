@@ -1019,21 +1019,11 @@ void DashedH(Painter &p, int x, int y, int w, COLORREF c, int dash = 5, int gap 
 void PaintTip(Painter &p, const View &v, const Tip &tip)
 {
 	if (tip.lines.empty()) return;
-	int w = 0;
-	for (size_t i = 0; i < tip.lines.size(); i++) {
-		p.Font(i == 0 ? 4 : 3);
-		w = std::max(w, RawWidth(p, tip.lines[i].first));
-	}
-	w += 22;
-	const int lineH = 22, h = static_cast<int>(tip.lines.size()) * lineH + 12;
-	const int x = std::max(8, std::min(tip.x, v.screenW - 8 - w)), y = std::max(8, std::min(tip.y, v.screenH - 8 - h));
-	p.Fill(x + 3, y + 3, w, h, pal::shadow);
-	p.Fill(x, y, w, h, pal::panel);
-	p.Frame(x, y, w, h, pal::edge);
-	for (size_t i = 0; i < tip.lines.size(); i++) {
-		p.Font(i == 0 ? 4 : 3);
-		TextAsIs(p, x + 11, y + 6 + static_cast<int>(i) * lineH, w - 22, lineH, tip.lines[i].first, tip.lines[i].second);
-	}
+	std::vector<TipLine> lines;
+	for (size_t i = 1; i < tip.lines.size(); i++) lines.push_back({tip.lines[i].first, tip.lines[i].second});
+	p.raw = true;
+	PaintTipBox(p, tip.x, tip.y, 40, tip.lines[0].first, tip.lines[0].second, lines, v.screenW, v.screenH);
+	p.raw = false;
 }
 
 int MouseX(const Painter &p, const View &v) { return static_cast<int>((v.mouseX - p.ox) / p.s); }

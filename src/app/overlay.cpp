@@ -7,13 +7,13 @@
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
-#include "game/mapfog.h"
 #include "game/quickicons.h"
 #include "game/unitpreload.h"
 #include "game/noteicons.h"
 #include "game/respawnsites.h"
-#include "game/zoomview.h"
+#include "game/worldzoom.h"
 #include "core/crashlog.h"
+#include "core/gpumeter.h"
 #include "core/guard.h"
 #include "core/logfiles.h"
 #include "core/perfstats.h"
@@ -132,12 +132,13 @@ struct History {
 		for (int i = 0; i < count; i++) out.push_back(v[(next + kSize - count + i) % kSize]);
 	}
 };
-History g_cpuHist, g_memHist;
+History g_cpuHist, g_gpuHist, g_memHist;
 std::map<uint64_t, History> g_pingHist;
 
 // The figures taken once a second.
 struct Second {
 	perf::CpuMeter cpu{9000000};
+	perf::GpuUse gpu;
 	int cores = 1;
 	double addrUsed = 0, addrTotal = 0, privateBytes = 0;
 	NetTurnSecond turn;
@@ -221,10 +222,12 @@ overlay::Settings SettingsOf(const Config &c)
 	s.compact = c.panelCompact;
 	s.showLows = c.perfShowLows;
 	s.showCpu = c.perfShowCpu;
+	s.showGpu = c.perfShowGpu;
 	s.showMemory = c.perfShowMemory;
 	s.showSim = c.perfShowSim;
 	s.graphFrame = c.perfGraphFrame;
 	s.graphCpu = c.perfGraphCpu;
+	s.graphGpu = c.perfGraphGpu;
 	s.graphMemory = c.perfGraphMemory;
 	s.graphPing = c.perfGraphPing;
 	s.window = c.perfWindow;
@@ -294,7 +297,7 @@ void FinishCapture(double now)
 	g_capture.toastUntil = GetTickCount() + 10000;
 }
 
-// Once a second: CPU, memory, the network's turns, the simulation, and the small graphs' points.
+// Once a second: CPU, graphics card, memory, the network's turns, the simulation, and the small graphs' points.
 void TakeSecond(double now, bool net)
 {
 	Second &sec = g_second;
@@ -307,6 +310,7 @@ void TakeSecond(double now, bool net)
 		if (const HANDLE game = g_gameThread.load()) GetThreadTimes(game, &tc, &te, &tk, &tu);
 		sec.cpu.Update(static_cast<uint64_t>(now * 10000.0), FileTime100ns(k) + FileTime100ns(u), FileTime100ns(tk) + FileTime100ns(tu), sec.cores);
 	}
+	sec.gpu = GetConfig().showPerf && GetConfig().perfShowGpu ? perf::GpuMeterTake() : perf::GpuUse();
 	{
 		MEMORYSTATUSEX ms = {sizeof(ms)};
 		GlobalMemoryStatusEx(&ms);
@@ -354,6 +358,7 @@ void TakeSecond(double now, bool net)
 	sec.lastClockAt = now;
 	sec.lastTurns = turns;
 	g_cpuHist.Push(sec.cpu.thread);
+	g_gpuHist.Push(sec.gpu.process);
 	g_memHist.Push(static_cast<float>(sec.addrUsed));
 	if (net) {
 		const std::vector<NetPeerStat> stats = SteamNetStats();
@@ -406,6 +411,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	v.cpuThread = sec.cpu.thread;
 	v.cpuProcess = sec.cpu.process;
 	v.cores = sec.cores;
+	v.gpuProcess = sec.gpu.process;
+	v.gpuTotal = sec.gpu.total;
 	v.addrUsedGB = sec.addrUsed;
 	v.addrTotalGB = sec.addrTotal;
 	v.privateGB = sec.privateBytes;
@@ -423,6 +430,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	v.delaySec = sec.delaySec;
 	v.cpuSpark.color = ui::pal::warn;
 	g_cpuHist.CopyTo(v.cpuSpark.values);
+	v.gpuSpark.color = ui::pal::text;
+	g_gpuHist.CopyTo(v.gpuSpark.values);
 	v.memSpark.color = ui::pal::ok;
 	g_memHist.CopyTo(v.memSpark.values);
 	v.peers.clear();
@@ -523,13 +532,13 @@ void ApplyMenuHit(const Hit &hit)
 		if (hit.arg == 1 && (!c.showNet || c.showPerf)) c.showNet = !c.showNet;
 		break;
 	case overlay::kHitData: {
-		bool *flags[] = {&c.perfShowLows, &c.perfShowCpu, &c.perfShowMemory, &c.perfShowSim};
-		if (hit.arg >= 0 && hit.arg < 4) *flags[hit.arg] = !*flags[hit.arg];
+		bool *flags[] = {&c.perfShowLows, &c.perfShowCpu, &c.perfShowMemory, &c.perfShowSim, &c.perfShowGpu};
+		if (hit.arg >= 0 && hit.arg < 5) *flags[hit.arg] = !*flags[hit.arg];
 		break;
 	}
 	case overlay::kHitGraph: {
-		bool *flags[] = {&c.perfGraphFrame, &c.perfGraphCpu, &c.perfGraphMemory, &c.perfGraphPing};
-		if (hit.arg >= 0 && hit.arg < 4) *flags[hit.arg] = !*flags[hit.arg];
+		bool *flags[] = {&c.perfGraphFrame, &c.perfGraphCpu, &c.perfGraphMemory, &c.perfGraphPing, &c.perfGraphGpu};
+		if (hit.arg >= 0 && hit.arg < 5) *flags[hit.arg] = !*flags[hit.arg];
 		break;
 	}
 	case overlay::kHitWindow: c.perfWindow = overlay::kWindows[std::max(0, std::min(2, hit.arg))]; break;
@@ -593,11 +602,10 @@ int __fastcall HookGameUpdate(void *game)
 	// A C++ exception must not unwind through the game's frames.
 	Guard("game update ticks", [] {
 		UnitArtPreload();
-		g_updateTicks += ZoomFogGameThreadTick();
 		QuickIconsGameThreadTick();
 		HealthBarsGameTick();
 		NoteIconsGameTick();
-		ZoomViewGameTick();
+		WorldZoomGameTick(g_updateDepth == 0);
 		RespawnSitesGameTick();
 		ControlsGameTick();
 		DisplayRefreshWindowCursor();
@@ -935,7 +943,7 @@ DWORD WINAPI PainterThread(LPVOID)
 
 }
 
-void DrawPerfOverlay(uint32_t *buf, int w, int h, int, int outW, int outH)
+RECT DrawPerfOverlay(uint32_t *buf, int w, int h, int, int outW, int outH)
 {
 	if (!g_painterStarted.exchange(true)) {
 		HANDLE thread = CreateThread(nullptr, 0, PainterThread, nullptr, 0, nullptr);
@@ -957,7 +965,7 @@ void DrawPerfOverlay(uint32_t *buf, int w, int h, int, int outW, int outH)
 	if (g_front.w <= 0) {
 		std::lock_guard<std::mutex> ui(g_uiMx);
 		g_panel = g_menu = {};
-		return;
+		return {};
 	}
 	int ox = 0, oy = 0;
 	PanelOrigin(w, h, s, ox, oy);
@@ -976,4 +984,7 @@ void DrawPerfOverlay(uint32_t *buf, int w, int h, int, int outW, int outH)
 	g_frameW = w;
 	g_frameH = h;
 	g_scale = s;
+	RECT painted = g_panel;
+	if (menu) UnionRect(&painted, &g_panel, &g_menu);
+	return painted;
 }

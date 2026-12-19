@@ -8,10 +8,13 @@
 #include "core/tournament.h"
 #include "core/config.h"
 #include "core/names.h"
+#include "core/winpath.h"
 #include "mods/modoptions.h"
 #include "game/civs.h"
 #include "net/rejoin.h"
 
+#include "ui/gestures.h"
+#include "ui/hovertip.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_tourney.h"
@@ -343,11 +346,13 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 			y += 24;
 		};
 		auto valueRow = [&](const std::string &label, const std::string &value, COLORREF color) {
+			HoverTip(p, x, y, w, 26, st.mouseX, st.mouseY, label, RoomOptionHelp(label.c_str()));
 			p.Text(x, y, w / 2, 26, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.Text(x + w / 2, y, w - w / 2, 26, value, color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			y += 28;
 		};
 		auto toggleRow = [&](const std::string &label, bool on) {
+			HoverTip(p, x, y, w, 26, st.mouseX, st.mouseY, label, RoomOptionHelp(label.c_str()));
 			p.Text(x, y, w - kBigToggleW - 12, 26, label, on ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			PaintBigToggle(p, x + w - kBigToggleW, y + (26 - kBigToggleH) / 2, on, true, false);
 			y += 28;
@@ -898,10 +903,13 @@ void PaintCreate(Painter &p, const State &st)
 	p.Text(lx, y, 190, fieldH, "Name", pal::textDim);
 	PaintField(p, st, fx, y, fw, fieldH, st.nameInput, Tr("Game of ") + st.player, st.focus == kNameField, kFieldName);
 	y += step;
+	const auto explain = [&](const char *title, const char *text) { HoverTip(p, lx, y, fx + fw - lx, fieldH, mx, my, title, text); };
+	explain("Players", "How many players fit in the room, counting you.");
 	p.Text(lx, y, 190, fieldH, "Players", pal::textDim);
 	Combo(p, st, fx, y, 240, fieldH, std::to_string(st.createPlayers) + Tr(" players"), kDropPlayers, 0, true);
 	y += step;
 	static const char *const kVisibility[] = {"Public", "Password protected", "Friends only", "Local network"};
+	explain("Visibility", "Public: anyone sees the room and can join. Password protected: only whoever knows it. Friends only: your Steam friends. Local network: computers on your own network.");
 	p.Text(lx, y, 190, fieldH, "Visibility", pal::textDim);
 	Combo(p, st, fx, y, fw, fieldH, kVisibility[st.createVisibility % 4], kDropVisibility, 0, true);
 	const bool lan = st.createVisibility == 3;
@@ -915,11 +923,13 @@ void PaintCreate(Painter &p, const State &st)
 		y += step;
 	}
 	p.Font(0);
+	explain("Game", "A new game, or one saved online to go on with it.");
 	p.Text(lx, y, 190, fieldH, "Game", pal::textDim);
 	Combo(p, st, fx, y, fw, fieldH, !lan && st.createSave >= 0 && st.createSave < static_cast<int>(st.saves.size()) ? SaveLabel(st.saves[st.createSave]) : "New game",
 		kDropSaveGame, 0, !st.saves.empty() && !lan);
 	y += step;
 	p.Font(0);
+	explain("Content", "The content profile the room is played with. Every player needs the same content.");
 	p.Text(lx, y, 190, fieldH, "Content", pal::textDim);
 	Combo(p, st, fx, y, fw, fieldH, ModsProfileLabel(st.createProfile), kDropProfile, 0, st.profiles.size() > 1);
 	y += fieldH + 8;
@@ -1327,6 +1337,18 @@ void ChatNameBadge(Painter &p, int nameX, int y, int w, int h, const std::string
 	p.raw = false;
 }
 
+// The colour of who sent the line, in the room's seats.
+uint32_t ChatColorOf(const State &st, const OnlineChatLine &l)
+{
+	for (int i = 0; i < 8; i++) {
+		const GameRoomSlot &s = st.game.slots[i];
+		if (!s.used || s.type != 3 || !PlayerNameMatches(s.name, l.who)) continue;
+		const COLORREF c = SlotColor(st, st.game, i);
+		return static_cast<uint32_t>(GetRValue(c)) << 16 | static_cast<uint32_t>(GetGValue(c)) << 8 | GetBValue(c);
+	}
+	return 0xc4161c;
+}
+
 std::string ChatTime(int minute)
 {
 	char buf[8];
@@ -1356,6 +1378,8 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 		int y, h, timeW, indent, lineH;
 		std::string text;
 		std::vector<std::wstring> lines;
+		// How tall each line is: the ones with a gesture, more than `lineH`.
+		std::vector<int> heights;
 	};
 	std::vector<Item> items;
 	int total = 4;
@@ -1385,8 +1409,13 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 			p.Font(3);
 			const int laurelW = PatronOf(l.id).tier != PatronTier::None ? kChatLaurel + 3 : 0;
 			it.indent = static_cast<int>(std::ceil(timeW + 6 + laurelW + nameW + 6));
-			it.lines = p.WrapLines(l.text, it.indent, textW);
-			it.h = static_cast<int>(it.lines.size()) * lineH;
+			it.lines = p.WrapLines(WithFewGestures(l.text), it.indent, textW);
+			it.h = 0;
+			for (const std::wstring &line : it.lines) {
+				const int tall = LineTall(p.dc, line);
+				it.heights.push_back(tall > p.S(lineH) + 1 ? static_cast<int>(std::ceil(tall / p.s)) : lineH);
+				it.h += it.heights.back();
+			}
 		}
 		it.timeW = timeW;
 		it.y = total;
@@ -1445,14 +1474,16 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 		p.Font(3);
 		// The boxes reach below the line: the name is in a larger type than the line is measured in, and DrawText clips.
 		const int boxH = it.lineH + 6;
-		p.Text(x + pad, py, it.timeW, boxH, ChatTime(l.minute), pal::textDim, DT_LEFT | DT_TOP | DT_SINGLELINE);
+		// Beside a gesture the name goes in the middle of its height.
+		const int ly = py + (it.heights[0] - it.lineH) / 2;
+		p.Text(x + pad, ly, it.timeW, boxH, ChatTime(l.minute), pal::textDim, DT_LEFT | DT_TOP | DT_SINGLELINE);
 		const int laurelX = x + pad + it.timeW + 6;
 		const LeagueBadge badge = ChatBadgeOf(l.id);
 		// With a badge the name goes alone, the badge after it and then the colon.
 		const std::string who = badge.Shown() ? l.who : l.who + ":";
 		p.Font(1);
 		// The name is in a larger type than the line: it sits in the middle of the line's height, as the time and the message do.
-		const int nameH = p.Measure(200, "A"), nameY = py + (it.lineH - nameH) / 2;
+		const int nameH = p.Measure(200, "A"), nameY = ly + (it.lineH - nameH) / 2;
 		if (tier != PatronTier::None) {
 			const int nameX = laurelX + kChatLaurel + 3, nameW = x + pad + textW - nameX;
 			const int laurelY = nameY + (nameH - kChatLaurel) / 2;
@@ -1466,9 +1497,12 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 			if (badge.Shown()) ChatNameBadge(p, laurelX, nameY, nameW - LeagueBadgeRoom(badge) - 12, nameH, l.who, badge, me ? pal::redText : pal::text, st.mouseX, st.mouseY);
 		}
 		p.Font(3);
+		SetGestureLook(ChatColorOf(st, l), static_cast<int>(GetTickCount() - l.at));
+		int lineY = py;
 		for (size_t k = 0; k < it.lines.size(); k++) {
 			const int shift = k == 0 ? it.indent : 0;
-			p.LineW(x + pad + shift, py + static_cast<int>(k) * it.lineH, textW - shift, it.lineH, it.lines[k], pal::text);
+			p.LineW(x + pad + shift, lineY, textW - shift, it.heights[k], it.lines[k], pal::text);
+			lineY += it.heights[k];
 		}
 	}
 	p.Unclip();

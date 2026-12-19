@@ -20,6 +20,7 @@ enum Ornament {
 	kOrnamentSteam,  // the Steam logo: a disc with its piston cut out
 	kOrnamentBack,  // an arrow pointing left, drawn with a pen: meant for a square
 	kOrnamentShields,  // three shields side by side, the middle one in front
+	kOrnamentRecent,  // a clock whose rim is an arrow that turns back: meant for a square
 	kOrnamentCount
 };
 

@@ -232,6 +232,22 @@ bool InBack(double x, double y)
 	return SegmentDistance(x, y, tip, tail) <= pen || SegmentDistance(x, y, tip, upper) <= pen || SegmentDistance(x, y, tip, lower) <= pen;
 }
 
+bool InRecent(double x, double y)
+{
+	const Point center = {0.54, 0.5};
+	const double rim = 0.375, pen = 0.045, left = center.x - rim;
+	// The arrow's head, where the rim ends on the left, pointing down.
+	if (y >= 0.45 && y <= 0.64 && std::fabs(x - left) <= (0.64 - y) / 0.19 * 0.155) return true;
+	const double dx = x - center.x, dy = y - center.y;
+	// The rim is open between the head and the lower left, where it begins with a round end.
+	const bool open = dx < 0 && dy > 0 && dy < -dx * 1.35;
+	if (!open && std::fabs(std::hypot(dx, dy) - rim) <= pen) return true;
+	const double turn = std::atan(1.35);
+	if (std::hypot(dx + rim * std::cos(turn), dy - rim * std::sin(turn)) <= pen) return true;
+	static const Point noon = {0.54, 0.28}, hour = {0.69, 0.59};
+	return SegmentDistance(x, y, center, noon) <= pen || SegmentDistance(x, y, center, hour) <= pen;
+}
+
 // The Steam logo as Simple Icons draws it (CC0 1.0; the logo is Valve's trademark), in a square of 24 units.
 const char kSteamPath[] =
 	"M11.979 0C5.678 0 .511 4.86.022 11.037l6.432 2.658c.545-.371 1.203-.59 1.912-.59.063 0 .125.004.188.006l2.861-4.142V8.91c0-2.495 2.028-4.524 "
@@ -633,6 +649,7 @@ std::vector<uint8_t> OrnamentMask(Ornament ornament, int width, int height)
 	case kOrnamentSteam: return SteamMask(width, height);
 	case kOrnamentBack: return Coverage(width, height, InBack);
 	case kOrnamentShields: return ShieldsMask(width, height);
+	case kOrnamentRecent: return Coverage(width, height, InRecent);
 	default: return {};
 	}
 }

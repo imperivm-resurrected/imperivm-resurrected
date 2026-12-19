@@ -17,6 +17,8 @@ void DisplayAttachWindow(HWND hwnd);
 HWND DisplayGameWindow();
 // The hotspot in logical game pixels, while the foreground game's picture is directly under the mouse.
 bool DisplayGameCursor(int &x, int &y);
+// The same hotspot in the window's own client pixels, as a mouse message of the window carries it.
+bool DisplayGameCursorClient(int &x, int &y);
 
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h);
 

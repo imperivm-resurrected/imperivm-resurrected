@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 THIONG
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "check.h"
+
+#define NOMINMAX
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include "game/worldcam.h"
+
+namespace {
+const float kBounds[4] = {0, 0, 16000, 8000};
+const float kW = 1600, kH = 900, kMin = 0.1f;
+
+int64_t Ms(double ms)
+{
+	LARGE_INTEGER f;
+	QueryPerformanceFrequency(&f);
+	return static_cast<int64_t>(ms * static_cast<double>(f.QuadPart) / 1000.0);
+}
+
+void Start(float cx, float cy, int64_t now) { WorldCamStart(kW / 2, kH / 2, kW, kH, cx, cy, kMin, 4, kBounds, now); }
+
+// The notches of a fast turn, `every` ms apart, the mouse moving `slip` pixels at each.
+int64_t Turn(float lx, float ly, float by, int notches, double every, float slip, int64_t now)
+{
+	for (int i = 0; i < notches; i++) {
+		WorldCamZoomAt(lx + slip * i, ly, std::clamp(WorldCamTarget() * by, kMin, 1.0f), now);
+		now += Ms(every);
+	}
+	return now;
+}
+
+// Out to the whole map and back in, fast: the camera ends where it began, also beside the map's edges.
+void OutAndBack()
+{
+	const float places[][2] = {{8000, 4000}, {1000, 600}, {15000, 7400}, {2500, 7000}};
+	const float cursors[][2] = {{800, 450}, {100, 80}, {1500, 850}, {1300, 200}};
+	for (const auto &at : places) {
+		for (const auto &c : cursors) {
+			int64_t now = WorldCamNow();
+			Start(at[0], at[1], now);
+			const WorldCamSample before = WorldCamAt(now);
+			now = Turn(c[0], c[1], 0.8f, 12, 12, 1, now);
+			now = Turn(c[0], c[1], 1.25f, 12, 12, 1, now);
+			const WorldCamSample after = WorldCamAt(now + Ms(1000));
+			CHECK(std::fabs(after.z - 1) < 0.001f);
+			CHECK(std::fabs(after.cx - before.cx) < 1 && std::fabs(after.cy - before.cy) < 1);
+		}
+	}
+}
+
+// Away from the edges the point under the cursor does not move while it zooms.
+void Anchor()
+{
+	int64_t now = WorldCamNow();
+	Start(8000, 4000, now);
+	float wx, wy, x, y;
+	WorldCamToWorld(WorldCamAt(now), 1100, 300, wx, wy);
+	for (int i = 0; i < 5; i++) {
+		WorldCamZoomAt(1100, 300, WorldCamTarget() * 0.8f, now);
+		for (int k = 0; k < 4; k++) {
+			now += Ms(5);
+			WorldCamToWorld(WorldCamAt(now), 1100, 300, x, y);
+			CHECK(std::fabs(x - wx) < 0.5f && std::fabs(y - wy) < 0.5f);
+		}
+	}
+}
+
+// A turn is over when the mouse goes elsewhere or the camera is moved: the next one takes what is under the cursor then.
+void NewTurn()
+{
+	int64_t now = WorldCamNow();
+	Start(8000, 4000, now);
+	now = Turn(800, 450, 0.8f, 2, 12, 0, now) + Ms(500);
+	WorldCamPan(500, 0, now);
+	float wx, wy, x, y;
+	WorldCamToWorld(WorldCamAt(now), 1000, 450, wx, wy);
+	WorldCamZoomAt(1000, 450, 1, now);
+	WorldCamToWorld(WorldCamAt(now + Ms(1000)), 1000, 450, x, y);
+	CHECK(std::fabs(x - wx) < 0.5f && std::fabs(y - wy) < 0.5f);
+}
+
+void AtOnce()
+{
+	const int64_t now = WorldCamNow();
+	Start(3000, 2000, now);
+	WorldCamZoomNow(kW / 2, kH / 2, kMin, now);
+	CHECK(WorldCamAt(now).z == kMin);
+	CHECK(WorldCamSettled(now));
+	float wx, wy, x, y;
+	WorldCamToWorld(WorldCamAt(now), 600, 400, wx, wy);
+	WorldCamZoomNow(600, 400, 1, now);
+	const WorldCamSample s = WorldCamAt(now), later = WorldCamAt(now + Ms(300));
+	WorldCamToWorld(s, 600, 400, x, y);
+	CHECK(s.z == 1);
+	CHECK(std::fabs(x - wx) < 0.5f && std::fabs(y - wy) < 0.5f);
+	CHECK(std::fabs(s.cx - later.cx) < 0.01f && std::fabs(s.cy - later.cy) < 0.01f);
+}
+
+// Every step moves the camera at any speed, and whatever the z a turn starts from, it ends on the game's own when it goes through it.
+void WheelSpeed()
+{
+	CHECK(std::fabs(WorldCamWheelTarget(0.5f, -1, 100) - 0.4f) < 1e-4f);
+	for (int speed = 50; speed <= 200; speed++) {
+		for (float start = 0.06f; start < 1; start *= 1.013f) {
+			float z = start;
+			bool own = false;
+			for (int i = 0; i < 80 && z < 4; i++) {
+				const float to = WorldCamWheelTarget(z, 1, speed);
+				CHECK(to > z * 1.03f || (to == 1 && z < 1));
+				z = to;
+				own = own || z == 1;
+			}
+			CHECK(own && z >= 4);
+			own = false;
+			for (int i = 0; i < 80 && z > start; i++) {
+				const float to = WorldCamWheelTarget(z, -1, speed);
+				CHECK(to < z * 0.97f || (to == 1 && z > 1));
+				z = to;
+				own = own || z == 1;
+			}
+			CHECK(own && z <= start);
+		}
+	}
+	CHECK(WorldCamWheelTarget(0.5f, 1, 200) > WorldCamWheelTarget(0.5f, 1, 100) && WorldCamWheelTarget(0.5f, 1, 100) > WorldCamWheelTarget(0.5f, 1, 50));
+}
+}
+
+int main()
+{
+	WheelSpeed();
+	OutAndBack();
+	Anchor();
+	NewTurn();
+	AtOnce();
+	return test::Summary("worldcam");
+}

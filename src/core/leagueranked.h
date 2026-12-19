@@ -19,7 +19,7 @@
 struct LeagueRoomSettings {
 	std::string preset;
 	int hideCivs = -1, fog = -1, explored = -1, cheats = -1;
-	// The respawn timers of the big map: 0 forbidden, 1 allowed, -1 not said (allowed).
+	// The respawn timers of the map: 0 forbidden, 1 allowed, -1 not said (allowed).
 	int timers = -1;
 	std::string diplomacy;
 	// The game type by its key in the game's texts ("[cm] competitive conquest", a mode of the season's content); empty: elimination.
@@ -87,6 +87,8 @@ struct LeaguePlayerCard {
 	// 2v2: the player came with a duo partner, and their side in the ticket (1 or 2; 0 in a 1v1).
 	bool duo = false;
 	int team = 0;
+	// Who it is was taken away (LeagueHideRivals): only the rank, the side and whether they accepted are left.
+	bool hidden = false;
 };
 
 // A side of a 2v2 match: 1 or 2, and its two players.
@@ -177,6 +179,9 @@ struct LeagueMatchTicket {
 bool LeagueParseMatch(const Json &j, LeagueMatchTicket &out);
 // The player of the ticket with that SteamID, or the other one; null when there is none.
 const LeaguePlayerCard *LeagueTicketPlayer(const LeagueMatchTicket &t, const std::string &steamId, bool other);
+// Who the others of a match found are is not told until everyone accepted, so that nobody declines for who it is: every card of the
+// queue's answer and of the ticket but `own`'s and their duo partner's is left hidden.
+void LeagueHideRivals(LeagueQueueAnswer &found, LeagueMatchTicket &ticket, const std::string &own);
 // The lobby the server gives, as a number; 0 when there is none yet.
 uint64_t LeagueTicketLobby(const LeagueMatchTicket &t);
 // "ranked:<id>", what the host's Steam room carries in its "irm" data.

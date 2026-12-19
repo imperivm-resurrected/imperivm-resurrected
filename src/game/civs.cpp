@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "game/civs.h"
+#include "game/campaignclasses.h"
 #include "game/civroom.h"
 #include "game/gamelayout.h"
 #include "game/gamemodes.h"
@@ -425,6 +426,7 @@ bool ScopedName(const char *name, std::string &out)
 
 void *__fastcall HookFindClass(void *registry, void *edx, const char *name)
 {
+	if (void *copy = CampaignScopedClass(name)) return copy;
 	std::string mapped;
 	if (t_cityScope && ScopedName(name, mapped)) {
 		const Civ *keep = t_cityScope;
@@ -565,7 +567,7 @@ void *__cdecl HookRandomName(void *out, int race)
 
 int __cdecl HookCatapult(int race)
 {
-	return g_origCatapult(BaseOf(race));
+	return reinterpret_cast<int>(CampaignSiegeMachine(reinterpret_cast<void *>(g_origCatapult(BaseOf(race)))));
 }
 
 Native_t g_origBestTemple = nullptr;

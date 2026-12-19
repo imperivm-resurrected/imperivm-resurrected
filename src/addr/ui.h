@@ -9,15 +9,38 @@ namespace addr {
 inline constexpr uintptr_t kIsNewUpdateAvailable = 0x00408a30;
 inline constexpr uintptr_t kUpdateXmlExists = 0x00408ab0;
 inline constexpr uintptr_t kChatDialogCtor = 0x004e4f00;
+// The orders that carry a selection to every player (__fastcall command): check it again, and add to it.
+inline constexpr uintptr_t kSelFilterExecute = 0x004e57f0;
+inline constexpr uintptr_t kSelAddExecute = 0x004e6a10;
 inline constexpr uintptr_t kCmdIndexOfName = 0x004e9000;
 inline constexpr uintptr_t kRegisterCommands = 0x004ee870;
 inline constexpr uintptr_t kNotifGetGroup = 0x0055d8c0;
 inline constexpr uintptr_t kPostNotificationAtPos = 0x0055da00;
 inline constexpr uintptr_t kSelectionClear = 0x005b8960;
+// list<ushort>::push_back (__thiscall list, value; ret 4).
+inline constexpr uintptr_t kHandleListPushBack = 0x005b8c70;
+// CSelection::Add (__thiscall selection, handle) and AddAll (another selection); ret 4.
+inline constexpr uintptr_t kSelectionAdd = 0x005b9170;
 inline constexpr uintptr_t kSelectionRevalidate = 0x005b9560;
+inline constexpr uintptr_t kSelectionAddAll = 0x005b9610;
 inline constexpr uintptr_t kLoadGameInfoFromFile = 0x005bf560;
+// CSelectionManager::UpdateBarsVisibility (__fastcall manager).
+inline constexpr uintptr_t kUpdateBarsVisibility = 0x005e1690;
+// PlayObjectSelectSound (__cdecl object).
+inline constexpr uintptr_t kPlayObjectSelectSound = 0x005e2f80;
+// CBoxSelectFunctor::SelectInRect (__thiscall functor, left, top, right, bottom; ret 16).
+inline constexpr uintptr_t kSelectInRect = 0x005e2ff0;
+// RefreshHeroArmyVisuals (__cdecl hero or null).
+inline constexpr uintptr_t kRefreshHeroArmyVisuals = 0x005e3870;
 inline constexpr uintptr_t kRebuildCommandList = 0x005e7710;
+// CSelectionManager::ApplySelection (__thiscall manager, rebuild the bars now, always; ret 8).
+inline constexpr uintptr_t kApplySelection = 0x005e7910;
+// After the ApplySelection of AddToSelection, and after the one of the box in OnMessage.
+inline constexpr uintptr_t kAddToSelectionApplied = 0x005e7df2;
+inline constexpr uintptr_t kBoxDragApplied = 0x005ead15;
 inline constexpr uintptr_t kPlayMovieFile = 0x005f97d0;
+// StartObjectBrightness (__cdecl object).
+inline constexpr uintptr_t kStartObjectBrightness = 0x00603210;
 inline constexpr uintptr_t kLoadPlayerColorTable = 0x006081b0;
 inline constexpr uintptr_t kWindowHasFlags = 0x00631ca0;
 inline constexpr uintptr_t kModifyFlags = 0x00631cc0;
@@ -26,6 +49,9 @@ inline constexpr uintptr_t kInvalidateRect = 0x00631f60;
 inline constexpr uintptr_t kWindowPostMessage = 0x006321e0;
 inline constexpr uintptr_t kComboGetSelected = 0x006617d0;
 inline constexpr uintptr_t kComboSetSelected = 0x006617f0;
+// CUIDarkFrame::Draw (__thiscall frame, dc, area it does not read; ret 8): halves the pixels under it,
+// as under a tooltip. Its rect is the frame's own, in inclusive shorts.
+inline constexpr uintptr_t kDarkFrameDraw = 0x00663c70;
 inline constexpr uintptr_t kSetSelectedItem = 0x00664a50;
 inline constexpr uintptr_t kItemListRemove = 0x00664ef0;
 inline constexpr uintptr_t kListSelectExclusive = 0x00664ff0;
@@ -38,8 +64,6 @@ inline constexpr uintptr_t kSetTextUtf8 = 0x00670570;
 inline constexpr uintptr_t kPumpMessages = 0x00676960;
 // The menus' listener that plays Sounds/UI/click.wav on every click message (cdecl, one argument: the message).
 inline constexpr uintptr_t kUiClickSound = 0x006b0d10;
-// SetCursorByName (__cdecl name): every cursor the game sets, the move's at each move of the mouse over the big map.
-inline constexpr uintptr_t kSetCursorByName = 0x006b1740;
 inline constexpr uintptr_t kOnCommandClicked = 0x006b3500;
 inline constexpr uintptr_t kOnHotkeyChar = 0x006b3620;
 inline constexpr uintptr_t kCmdBarRebuild = 0x006b3d60;
@@ -55,6 +79,8 @@ inline constexpr uintptr_t kMenuDeletingDtor = 0x006ce940;
 inline constexpr uintptr_t kQueueSurrenderCommand = 0x006ceeb0;
 inline constexpr uintptr_t kGameMenuOnShow = 0x006cef30;
 inline constexpr uintptr_t kGameMenuOnMessage = 0x006cf150;
+// CVXUIHolder::ApplyGroupSelection (__fastcall holder): the units of the groups clicked on a building's bar.
+inline constexpr uintptr_t kApplyGroupSelection = 0x006d3250;
 inline constexpr uintptr_t kMainMenuDtor = 0x006d7e90;
 inline constexpr uintptr_t kMainMenuCtor = 0x006d7fc0;
 inline constexpr uintptr_t kMainMenuOnShow = 0x006d82c0;
@@ -129,7 +155,6 @@ inline constexpr uintptr_t kClassNameCVXUIMultiplayerLobby = 0x0082ef50;
 inline constexpr uintptr_t kClassNameCVXUIOptions = 0x0082ef54;
 inline constexpr uintptr_t kClassNameCVXUIOBLobby = 0x0082f7b8;
 inline constexpr uintptr_t kPlayerColorTable = 0x009d152c;
-inline constexpr uintptr_t kZoomDialog = 0x009d2cc4;
 inline constexpr uintptr_t kOptionsDialog = 0x00a83530;
 inline constexpr uintptr_t kSaveDlg = 0x00a83714;
 inline constexpr uintptr_t kLoadDlg = 0x00a83718;

@@ -8,6 +8,7 @@
 #include "ui/modui.h"
 #include "ui/optionsui.h"
 #include "ui/savesui.h"
+#include "mods/mods_campaign.h"
 #include "mods/savelib.h"
 #include "net/hosthandoff.h"
 #include "addr/state.h"
@@ -103,6 +104,7 @@ void __fastcall HookLobbyUpdate(void *self)
 			reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(*locator))[0])(*locator, nullptr, 1);
 			*locator = nullptr;
 		}
+		GameRoomUseOnlineName(SteamOnlinePlayerName());
 		LogI("lobby", "creating the game in-engine (HostGame)");
 		reinterpret_cast<HostGame_t>(addr::kFnHostGame)(0, 0, 0);
 		return;
@@ -255,7 +257,7 @@ bool MpUiHostSave(const std::string &path)
 	g_s.createSave = idx;
 	g_s.createVisibility = 0;
 	g_s.passInput.clear();
-	g_s.createProfile = ModsMountedProfile().name;
+	g_s.createProfile = ModsOwnProfileName();
 	LogI("saves", "online game: the room is created to load it");
 	DoAction(kCreateOk, 0);
 	return true;

@@ -10,12 +10,12 @@
 
 #include "addr/state.h"
 #include "addr/world.h"
+#include "game/bigmap.h"
 #include "game/chat.h"
 #include "game/controls.h"
 #include "game/gamelayout.h"
 #include "game/playerpov_capture.h"
 #include "game/playerpov_sample.h"
-#include "game/zoomview.h"
 #include "hooks/displaymode.h"
 #include "hooks/selectionguard.h"
 
@@ -62,14 +62,13 @@ bool GameplayInput()
 {
 	const HWND window = DisplayGameWindow();
 	if (!window || GetForegroundWindow() != window || DisplaySteamOverlayOpen()) return false;
-	return ZoomViewOpen() ? ZoomViewAcceptsMouse() : ControlsMapHasFocus();
+	return BigMapShown() ? !GameDialogOpen() : ControlsMapHasFocus();
 }
 
 PovPoint CapturePoint(int x, int y)
 {
 	if (x < 0 || x >= g.width || y < 0 || y >= g.height) return {};
-	int px = 0, py = 0, zoomPoint[2] = {};
-	if (ZoomViewScreenPoint(x, y, zoomPoint)) return {PovSpace::Map, zoomPoint[0], zoomPoint[1]};
+	int px = 0, py = 0;
 	Rect pixels, map;
 	if (BarRect(pixels) && Project(pixels, kFraction, x, y, px, py)) return {PovSpace::Bar, px, py, ControlsPovCommandAt(x, y)};
 	if (MapRects(pixels, map) && Project(pixels, map, x, y, px, py) && GameMapWindowAt(x, y)) return {PovSpace::Map, px, py};
@@ -158,14 +157,12 @@ void PlayerPovMouse(unsigned msg, int x, int y)
 	PlayerPovFrame frame;
 	if (!MatchClock(frame.clock)) return;
 	frame.cursor = CapturePoint(x, y);
-	frame.strategicMap = ZoomViewOpen();
+	frame.strategicMap = BigMapShown();
 	if (left) {
 		g.down = frame.cursor;
 		g.downX = x;
 		g.downY = y;
-		const unsigned boxKey = ControlsZoomBoxVk();
-		g.leftDown = g.down.space == PovSpace::Map && (!frame.strategicMap ||
-			(ZoomViewBoxUses(boxKey) && (GetKeyState(static_cast<int>(boxKey)) & 0x8000)));
+		g.leftDown = g.down.space == PovSpace::Map && !frame.strategicMap;
 		g.dragging = false;
 	}
 	if (g.dragging) frame.dragStart = g.down;
@@ -181,7 +178,7 @@ void PlayerPovCollect(uint32_t clock, int width, int height, std::vector<PlayerP
 	if (!g.samples.PollDue(GetTickCount())) return;
 	PlayerPovFrame frame;
 	frame.clock = clock;
-	frame.strategicMap = ZoomViewOpen();
+	frame.strategicMap = BigMapShown();
 	int x = 0, y = 0;
 	if (!GameplayInput()) {
 		PlayerPovHide();
@@ -198,9 +195,7 @@ bool PlayerPovScreenPoint(const PovPoint &point, int width, int height, int &x, 
 	Rect pixels, map;
 	switch (point.space) {
 	case PovSpace::Map:
-		if (ZoomViewOpen()) {
-			if (!ZoomViewPointOnScreen(point.x, point.y, &x, &y)) return false;
-		} else if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
+		if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
 		break;
 	case PovSpace::Bar:
 		if (!BarRect(pixels) || !Project(kFraction, pixels, point.x, point.y, x, y)) return false;

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 THIONG
+// Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+// A supply route (the mules a village sends to its stronghold): from the settlement that sends to the one supplied, as points of the
+// game's projected space, in the colour of the sender's owner (0xRRGGBB).
+struct SupplyRoute {
+	int ax = 0, ay = 0, bx = 0, by = 0;
+	uint32_t rgb = 0;
+};
+
+// The routes the local player may see. Game thread; a fault in the game's memory is the caller's to catch.
+void ReadSupplyRoutes(std::vector<SupplyRoute> &routes);
+// A map object's position in the world. False when the object is not one of the game's own classes.
+bool MapObjectPosition(char *object, int &x, int &y);
+// A world point in the projected space: y squashed to 0xb5/256, minus the land's height there.
+void MapProject(void *map, int wx, int wy, int &x, int &y);

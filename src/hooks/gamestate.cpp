@@ -16,7 +16,8 @@
 namespace {
 // All three replay operations run on the game thread. The previous replay can still be alive while the new file is loading.
 std::string g_stagedPath;
-std::optional<bool> g_stagedRule, g_replayRule, g_previousRule;
+ReplayRules g_stagedRules;
+std::optional<ReplayRules> g_replayRules, g_previousRules;
 void *g_previousSettings = nullptr;
 
 std::string ReplayPathKey(std::string path)
@@ -25,17 +26,20 @@ std::string ReplayPathKey(std::string path)
 	return path;
 }
 
-std::optional<bool> ReadReplayRule(const char *path)
+ReplayRules ReadReplayRules(const char *path)
 {
+	ReplayRules rules;
 	const std::string key = ReplayPathKey(path ? path : "");
 	const std::string staged = std::exchange(g_stagedPath, {});
-	if (!key.empty() && key == staged) return g_stagedRule;
-	if (key.empty() || key.find("/spectator/") != std::string::npos) return std::nullopt;
+	if (!key.empty() && key == staged) return g_stagedRules;
+	if (key.empty() || key.find("/spectator/") != std::string::npos) return rules;
 	Json side;
-	if (!ReadJsonFile(winpath::GameDir() + "\\" + path + ".mods.json", side) || !side.GetBool("online")) return std::nullopt;
-	const Json *rule = side.Get("freeUnitAttachment");
-	if (!rule || rule->type != Json::Bool) return std::nullopt;
-	return rule->b;
+	if (!ReadJsonFile(winpath::GameDir() + "\\" + path + ".mods.json", side)) return rules;
+	rules.keepsRepeated = side.GetBool("keepsRepeatedOrders");
+	rules.shortQueue = side.GetBool("shortOrderQueue");
+	const Json *attach = side.Get("freeUnitAttachment");
+	if (side.GetBool("online") && attach && attach->type == Json::Bool) rules.freeAttach = attach->b;
+	return rules;
 }
 }
 
@@ -45,28 +49,28 @@ bool GameIsMultiplayer()
 	return game && *reinterpret_cast<uintptr_t *>(game) == addr::kMultiplayerVtable;
 }
 
-std::optional<bool> GameReplayFreeAttachment()
+ReplayRules GameReplayRules()
 {
-	if (!g_replayRule && !g_previousRule) return std::nullopt;
-	if (!reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)()) return std::nullopt;
-	if (g_previousSettings && g_previousSettings == *reinterpret_cast<void **>(addr::kGameSettings)) return g_previousRule;
-	return g_replayRule;
+	if (!g_replayRules && !g_previousRules) return {};
+	if (!reinterpret_cast<int(__cdecl *)()>(addr::kIsDemoPlayback)()) return {};
+	const bool previous = g_previousSettings && g_previousSettings == *reinterpret_cast<void **>(addr::kGameSettings);
+	return (previous ? g_previousRules : g_replayRules).value_or(ReplayRules());
 }
 
-void GameStageReplayFreeAttachment(const std::string &vfsPath, std::optional<bool> freeAttach)
+void GameStageReplayRules(const std::string &vfsPath, const ReplayRules &rules)
 {
 	g_stagedPath = ReplayPathKey(vfsPath);
-	g_stagedRule = freeAttach;
+	g_stagedRules = rules;
 }
 
 void *GameLoadReplayWithRules(const char *vfsPath, void *(__cdecl *load)(const char *))
 {
-	g_previousRule = GameReplayFreeAttachment();
+	g_previousRules = GameReplayRules();
 	g_previousSettings = *reinterpret_cast<void **>(addr::kGameSettings);
-	g_replayRule = ReadReplayRule(vfsPath);
+	g_replayRules = ReadReplayRules(vfsPath);
 	void *error = load(vfsPath);
-	if (error) g_replayRule = g_previousSettings == *reinterpret_cast<void **>(addr::kGameSettings) ? g_previousRule : std::nullopt;
+	if (error) g_replayRules = g_previousSettings == *reinterpret_cast<void **>(addr::kGameSettings) ? g_previousRules : std::nullopt;
 	g_previousSettings = nullptr;
-	g_previousRule.reset();
+	g_previousRules.reset();
 	return error;
 }

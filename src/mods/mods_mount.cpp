@@ -6,6 +6,7 @@
 #include <set>
 #include <algorithm>
 #include "MinHook.h"
+#include "mods/mods_campaign.h"
 #include "mods/downloads.h"
 #include "mods/lang.h"
 #include "i18n/tr.h"
@@ -163,13 +164,15 @@ void MountProfileLayers(void *list)
 	DlCleanLeftovers();
 	ModsApplyPendingUninstalls();
 	ModsScan();
+	CampaignDropReplaced();
 	ModsPruneMissing();
 	std::string name = ModsActiveProfileName();
 	if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
 		name = ShowStartupPicker(name);
 		ModsSetActiveProfileName(name);
 	}
-	ModProfile p = ModsLoadProfile(name);
+	ModProfile p = ModsLoadProfile(name), campaign;
+	if (CampaignSessionProfile(p, campaign)) p = campaign;
 	p.mods = ModsLoadOrder(p.mods);
 	std::map<std::string, std::string> signatures;
 	for (const std::string &folder : p.mods) {

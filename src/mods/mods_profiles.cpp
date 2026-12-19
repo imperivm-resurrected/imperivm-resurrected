@@ -197,6 +197,10 @@ ModProfile ModsLoadProfile(const std::string &name)
 		p.name = kOriginal;
 		p.mods.clear();
 	}
+	std::lock_guard<std::mutex> lock(g_lock);
+	p.mods.erase(std::remove_if(p.mods.begin(), p.mods.end(), [](const std::string &folder) {
+		return std::any_of(g_mods.begin(), g_mods.end(), [&](const ModInfo &m) { return m.campaign && _stricmp(m.folder.c_str(), folder.c_str()) == 0; });
+	}), p.mods.end());
 	return p;
 }
 

@@ -531,6 +531,8 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		Caps(p, ix, y + 20, iw, 20, "Your ranked match", pal::redText);
 		const std::vector<LeagueMatchTeam> teams = MatchTeams(v);
 		const std::string own = std::to_string(SteamOwnId());
+		// Before everyone accepts it is not said who they are.
+		const bool found = v.phase == LeagueRankedPhase::Found || v.phase == LeagueRankedPhase::Accepted;
 		const bool teamMatch = LeagueQueueIsTeam(v.searchQueue) || (v.ticketLoaded && LeagueQueueIsTeam(v.ticket.queue)) || !v.found.teams.empty();
 		if (teamMatch) {
 			// A 2v2: the player's own rank, with whom and against whom.
@@ -541,11 +543,12 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 			auto nameOf = [](const LeaguePlayerCard &c, const char *fallback) { return c.name.empty() ? Tr(fallback) : c.name; };
 			Display(p, 40);
 			p.raw = true;
-			p.Text(x + 16, y + 222, w - 32, 46, TrFmt("With %s", {partner ? nameOf(*partner, "your partner") : Tr("your partner")}), pal::text,
+			const bool alone = partner && partner->hidden;
+			p.Text(x + 16, y + 222, w - 32, 46, alone ? Tr("Match found") : TrFmt("With %s", {partner ? nameOf(*partner, "your partner") : Tr("your partner")}), pal::text,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.raw = false;
 			p.Font(0);
-			const std::string against = others.size() >= 2 ? TrFmt("Against %s and %s", {nameOf(others[0], "Opponent"), nameOf(others[1], "Opponent")}) : Tr("Against the other team");
+			const std::string against = others.size() >= 2 && !found ? TrFmt("Against %s and %s", {nameOf(others[0], "Opponent"), nameOf(others[1], "Opponent")}) : Tr("Against the other team");
 			RawText(p, x + 16, y + 268, w - 32, 22, against, pal::body, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
 		else {
@@ -553,7 +556,7 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 			Display(p, 44);
 			p.raw = true;
 			const std::string other = v.opponent.name.empty() ? Tr("Opponent") : v.opponent.name;
-			p.Text(x + 16, y + 226, w - 32, 50, TrFmt("Against %s", {other}), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			p.Text(x + 16, y + 226, w - 32, 50, found ? Tr("Match found") : TrFmt("Against %s", {other}), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.raw = false;
 		}
 		p.Font(0);

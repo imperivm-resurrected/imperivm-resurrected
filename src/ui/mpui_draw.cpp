@@ -15,6 +15,7 @@
 #include "addr/state.h"
 
 #include "game/mappreview.h"
+#include "ui/hovertip.h"
 #include "ui/leaguemastery.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/leagueui.h"
@@ -138,7 +139,7 @@ bool OverlayActive(const State &st)
 	if (st.changingHost) return true;
 	// Away from the room, only the lobby's own windows: the room is open but not on screen.
 	if (RoomAway(st)) return st.dropOpen || st.searching || st.passPrompt || st.syncConfirm || st.syncPhase;
-	if (st.game.active) return st.dropOpen || st.setupDialog || (st.game.picker && !SaveMapPicking(st));
+	if (st.game.active) return st.dropOpen || st.setupDialog || EmojiPanelShown(st) || (st.game.picker && !SaveMapPicking(st));
 	return st.dropOpen || st.searching || st.connecting || st.passPrompt || st.syncConfirm || st.syncPhase || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.room.id && st.room.info.spectate) ||
 		(st.room.id && !st.gameClosedAt);
@@ -172,6 +173,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 				c.who = l.who;
 				c.text = l.text;
 				c.minute = l.minute;
+				c.at = l.at;
 				g_s.room.chat.push_back(c);
 			}
 		}
@@ -286,6 +288,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		ApplySaveLook(g_s.game);
 		RedirectReplacedRaces(g_s.game);
 		if (!g_s.game.active && (g_s.dropKind <= kDropPreset || g_s.dropKind == kDropBonus || g_s.dropKind == kDropTeam)) g_s.dropOpen = false;
+		if (!EmojiPanelShown(g_s)) g_s.emojis.open = false;
 		if (g_s.dropOpen && g_s.dropKind == kDropSlot && (g_flow.arrivingIds[g_s.dropIndex & 7] || g_s.game.slots[g_s.dropIndex & 7].joining)) {
 			g_s.dropOpen = false;
 		}
@@ -345,6 +348,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	}
 	PaintScreen(r.p, st);
 	LeagueBadgeClicksEnd();
+	if (OverlayActive(st) || st.dropOpen || st.speedDrag) ClearHoverTip();
+	PaintHoverTip(r.p, st.viewW, st.viewH);
 	PaintPatronTip(r.p, st.viewW, st.viewH);
 	PaintLeagueBadgeTip(r.p, st.viewW, st.viewH);
 	PaintMasteryTip(r.p, st.viewW, st.viewH);
@@ -354,7 +359,11 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.hits = std::move(r.hits);
-	g_s.paneAreas = OverlayActive(st) ? std::vector<PaneArea>() : std::move(r.panes);
+	g_s.paneAreas = OverlayActive(st) && !EmojiPanelShown(st) ? std::vector<PaneArea>() : std::move(r.panes);
+	// Over the room only the panel's own list takes the wheel.
+	if (EmojiPanelShown(st)) {
+		g_s.paneAreas.erase(std::remove_if(g_s.paneAreas.begin(), g_s.paneAreas.end(), [](const PaneArea &a) { return a.id != kPaneEmojis; }), g_s.paneAreas.end());
+	}
 	if (g_s.lobbyReveal && g_lobbyScrollOut >= 0) {
 		g_s.scrolls.pos[kPaneLobbyRooms] = g_lobbyScrollOut;
 		g_s.lobbyReveal = false;

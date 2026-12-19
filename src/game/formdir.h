@@ -8,8 +8,3 @@
 void InstallFormDir(bool knownExe);
 // Ends a drag of the land the game lost the release of (each frame, game thread); `bigMapUp` drops it without an order.
 void FormDirGameTick(bool bigMapUp);
-// The selection holds a hero the player commands: its own, or an ally's that grants it control.
-bool FormDirCanTurn();
-// Ends a drag as the game's on the land: the order that turns the selected heroes' troops towards (dx, dy) of the world, then their
-// move to `start` (a point of the world) after it. `replace` as without Shift.
-bool FormDirDragEnd(int dx, int dy, const int *start, bool replace);

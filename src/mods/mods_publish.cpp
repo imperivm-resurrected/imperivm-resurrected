@@ -4,6 +4,8 @@
 #include <windows.h>
 #include "MinHook.h"
 #include "hooks/audio.h"
+#include "hooks/movestart.h"
+#include "hooks/orderqueue.h"
 #include "i18n/tr.h"
 #include "core/log.h"
 #include "mods/gbref.h"
@@ -201,6 +203,8 @@ void ModsOnSaveWritten(const std::string &gamePath, bool online)
 	const unsigned rules = ModRulesActive();
 	if (rules) j.Set("rules", Json::MakeNumber(static_cast<double>(rules)));
 	if (online && EndsWith(gamePath, ".dmo")) j.Set("freeUnitAttachment", Json::MakeBool((rules & kRuleFreeAttach) != 0));
+	if (EndsWith(gamePath, ".dmo") && MoveStartKeepsRepeated()) j.Set("keepsRepeatedOrders", Json::MakeBool(true));
+	if (EndsWith(gamePath, ".dmo") && OrderQueueShort()) j.Set("shortOrderQueue", Json::MakeBool(true));
 	j.Set("session", Json::MakeString(SaveSessionCurrent()));
 		if (ModVarsCount() > 0) j.Set("variables", ModVarsToJson());
 	{

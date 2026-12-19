@@ -3,7 +3,9 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/mainmenuui.h"
 
+#include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
@@ -20,6 +22,7 @@
 #include "ui/controlsui.h"
 #include "ui/creditsui.h"
 #include "ui/mainmenuui_view.h"
+#include "mods/mods_campaign.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
 #include "ui/optionsui.h"
@@ -57,7 +60,9 @@ const Spec kSingleSpecs[] = {
 	{0x1004, "Load game", "LoadGame"},
 };
 
-const int kIdAdditionalContent = 0x1041, kIdMultiplayer = 0x1003;
+const int kIdAdditionalContent = 0x1041, kIdMultiplayer = 0x1003, kIdGreatBattles = 0x1009;
+// What is played with the player's own content: out of a campaign's.
+const int kOwnContentIds[] = {kMultiRooms, kMultiRanked, kMultiTournaments, kIdMultiplayer, 0x1002, 0x1010, 0x1060};
 // A screen asked for a group's submenu to be open when the menu comes back (the multiplayer screen's Back).
 std::atomic<int> g_groupWanted{1};
 const DWORD kLabelsEveryMs = 1000;
@@ -297,6 +302,14 @@ void Click(int id)
 {
 	void *dlg = ShownDialog();
 	if (!dlg || !id) return;
+	if (ModsCampaignSession() && std::find(std::begin(kOwnContentIds), std::end(kOwnContentIds), id) != std::end(kOwnContentIds)) {
+		ModUiAsk("Restart the game", "The campaign is closed and your content comes back.", "Restart", [id] {
+			CampaignResume resume;
+			resume.menu = id;
+			ModsRestartForCampaign(0, resume);
+		});
+		return;
+	}
 	// A row of the multiplayer group: the game's Multiplayer button, and the screen opens on that section.
 	if (id == kMultiRooms || id == kMultiRanked || id == kMultiTournaments) {
 		MpUiOpenSection(id == kMultiRanked ? MpSection::Ranked : id == kMultiTournaments ? MpSection::Tournaments : MpSection::Rooms);
@@ -304,6 +317,20 @@ void Click(int id)
 	}
 	// The game's dialog can close itself and call back into the mod: no lock here.
 	NativeButtonClick(dlg, id);
+}
+
+// After a restart for a campaign's content, or for the player's again: what was being opened.
+void Resume()
+{
+	const CampaignResume resume = ModsTakeResume();
+	if (resume.Empty()) return;
+	LogI("ui", "main menu: going on after the restart (save \"%s\", tab %d, button %#x)", resume.save.c_str(), resume.tab, resume.menu);
+	if (!resume.save.empty()) SavesUiLoadSave(resume.save);
+	else if (resume.tab >= 0) {
+		BattlesUiOpenTab(resume.tab);
+		Click(kIdGreatBattles);
+	}
+	else Click(resume.menu);
 }
 
 void OpenGroup(View &v, int group, bool focusFirst)
@@ -441,6 +468,7 @@ void MainMenuUiGameTick()
 		return;
 	}
 	Sync(dlg, false);
+	if (!OtherScreenOnTop()) Resume();
 }
 
 void MainMenuUiShown(void *dlg)

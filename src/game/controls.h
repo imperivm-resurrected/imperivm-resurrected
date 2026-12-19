@@ -34,6 +34,8 @@ enum ModKey {
 };
 bool ControlsModKeyPressed(int id, unsigned vk);
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down);
+// Some key action of the game has that mouse button.
+bool ControlsMouseBound(unsigned short vk);
 bool ControlsEatChar(unsigned msg, unsigned wp);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
@@ -77,7 +79,7 @@ struct ControlInfo {
 	KeyRule rule = kRuleAny;
 	bool withOrders = false;
 	ControlKey key, def;
-	ControlKey key2;
+	ControlKey key2, def2;
 	std::vector<std::string> ids;
 };
 
@@ -91,18 +93,14 @@ std::string ControlsGridKeys();
 std::string ControlsSnapshot();
 void ControlsRestore(const std::string &snapshot);
 void ControlsGameTick();
-// The key of each button of the bars, on a plate at its bottom centre, in the typeface `face`; on the render thread.
-void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face);
+// The key of each button of the bars, on a plate at its bottom centre, in the typeface `face`; on the render thread. Returns what it
+// painted over.
+struct tagRECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face);
 bool ControlsBarKeysChanged();
 bool ControlsBarLetters();
 void ControlsSetBarLetters(bool on);
-enum ZoomBoxMode { kZoomBoxCtrl, kZoomBoxAlt, kZoomBoxShift, kZoomBoxOff, kZoomBoxModes };
-int ControlsZoomBoxMode();
-void ControlsSetZoomBoxMode(int mode);
-unsigned ControlsZoomBoxVk();
-unsigned ControlsZoomBoxAddVk();
-// The click that marks a position for the allies. Ctrl and Shift mark only on the big map: on the battlefield they select.
-enum PingClickMode { kPingClickAlt, kPingClickCtrl, kPingClickShift, kPingClickOff, kPingClickModes };
+// The click that marks a position for the allies: with Alt, or none.
+enum PingClickMode { kPingClickAlt, kPingClickOff, kPingClickModes };
 int ControlsPingClickMode();
 void ControlsSetPingClickMode(int mode);
 unsigned ControlsPingClickVk();

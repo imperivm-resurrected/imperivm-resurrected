@@ -1358,7 +1358,7 @@ long __fastcall HookEnvGetInt(void *env, void *edx, const char *key)
 		const bool lock = stockLock || strcmp(key, "GM_LockedAttachment") == 0 || strcmp(key, "modo") == 0;
 		if (lock || strcmp(key, "GM_FreeAttachment") == 0) {
 			const std::optional<bool> freeAttach = GameIsMultiplayer() ?
-				std::optional<bool>((ModRulesActive() & kRuleFreeAttach) != 0) : GameReplayFreeAttachment();
+				std::optional<bool>((ModRulesActive() & kRuleFreeAttach) != 0) : GameReplayRules().freeAttach;
 			if (freeAttach.has_value()) return lock ? !*freeAttach : *freeAttach;
 			if (stockLock) return 0;
 		}
@@ -1676,7 +1676,7 @@ int LocalMinute()
 void AddChatLine(const std::string &who, const std::string &text)
 {
 	std::lock_guard<std::mutex> lock(g_chatLock);
-	g_chatLines.push_back({who, text, LocalMinute()});
+	g_chatLines.push_back({who, text, LocalMinute(), GetTickCount()});
 	g_chatSerial++;
 	if (g_chatLines.size() > 300) g_chatLines.erase(g_chatLines.begin());
 }

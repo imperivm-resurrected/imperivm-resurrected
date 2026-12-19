@@ -21,8 +21,8 @@
 #include "game/adventureresult.h"
 #include "game/battlelist.h"
 #include "game/greatbattles.h"
-#include "mods/campaignmods.h"
 #include "mods/campaignpacks.h"
+#include "mods/mods_campaign.h"
 #include "mods/mods.h"
 #include "mods/savelib.h"
 #include "ui/battlesui_view.h"
@@ -82,6 +82,8 @@ struct SavesCache {
 };
 SavesCache g_saves;
 bool g_savesWasOpen = false, g_modsWasOpen = false;
+// The tab the screen opens on next time, or -1 (BattlesUiOpenTab).
+int g_openTab = -1;
 
 std::string TimeText(uint64_t ft)
 {
@@ -553,67 +555,25 @@ std::string ContinuePath(int which, int &tab)
 
 int GameOfTab(int tab) { return tab == kBattlesTabImperivm1 ? 1 : tab == kBattlesTabImperivm2 ? 2 : 0; }
 
-std::vector<CampaignModEntry> InstalledMods()
+void PlayCampaign(int tab, const std::string &save)
 {
-	std::vector<CampaignModEntry> out;
-	for (const ModInfo &m : ModsList()) {
-		CampaignModEntry e;
-		e.folder = m.folder;
-		e.id = m.id;
-		e.name = m.name;
-		e.version = m.version;
-		e.gameplay = m.gameplay;
-		e.cosmetic = !m.gameplay && m.forbidden.empty();
-		out.push_back(std::move(e));
-	}
-	return out;
+	CampaignResume resume;
+	resume.tab = tab;
+	resume.save = save;
+	if (!ModsRestartForCampaign(GameOfTab(tab), resume)) UiToast(Tr("This campaign is not fully installed: download it from its card first."), true);
 }
 
-// The campaigns of Imperivm I and II are only played with their own packs: with other gameplay mods mounted, the dialog asks first.
-bool HoldForPureCampaign(int tab)
+// What is played with other content than the mounted one (a campaign of Imperivm I or II, or anything else while in one of them)
+// needs a restart: the game asks for it, and goes on with the save, or with the tab, after it.
+bool HoldForContent(int tab, const std::string &save)
 {
-	const CampaignPack *pack = CampaignPackFor(GameOfTab(tab));
-	if (!pack) return false;
-	const std::vector<std::string> foreign = CampaignForeignMods(pack->ids, ModsMountedProfile().mods, InstalledMods());
-	if (foreign.empty()) return false;
-	std::string names;
-	for (const std::string &name : foreign) names += (names.empty() ? "" : ", ") + name;
-	LogI("ui", "adventure screen: the start of tab %d is held back, other gameplay mods are active: %s", tab, names.c_str());
-	{
-		std::lock_guard<std::mutex> lock(g_lock);
-		g_s.view.pureTab = tab;
-		g_s.view.pureMods = names;
-	}
+	if (tab < 0 || GameOfTab(tab) == ModsCampaignSession()) return false;
+	LogI("ui", "adventure screen: tab %d is played with other content, asking to restart", tab);
+	ModUiAsk("Restart the game", GameOfTab(tab) ? "The campaign is loaded on its own, without touching your content." : "The campaign is closed and your content comes back.",
+		"Restart", [tab, save] { PlayCampaign(tab, save); });
 	// With the menu still the game draws no frame of its own.
 	UiWakeGameThread();
 	return true;
-}
-
-void PlayPureCampaign(int tab)
-{
-	{
-		std::lock_guard<std::mutex> lock(g_lock);
-		g_s.view.pureTab = -1;
-		g_s.view.pureMods.clear();
-	}
-	const CampaignPack *pack = CampaignPackFor(GameOfTab(tab));
-	if (!pack) return;
-	std::vector<std::string> folders;
-	if (!CampaignProfileFolders(pack->ids, ModsMountedProfile().mods, InstalledMods(), folders)) {
-		LogI("content", "campaign %s: not every pack is installed, the profile stays as it is", pack->name.c_str());
-		UiToast(Tr("This campaign is not fully installed: download it from its card first."), true);
-		return;
-	}
-	ModProfile p = ModsLooseProfileWith(folders);
-	p.mods = folders;
-	if (!ModsSaveProfile(p)) {
-		LogW("content", "campaign %s: the profile \"%s\" could not be saved", pack->name.c_str(), p.name.c_str());
-		UiToast(Tr("The profile with the mods could not be saved."), true);
-		return;
-	}
-	ModsSetActiveProfileName(p.name);
-	LogI("content", "campaign %s: restarting with \"%s\" (%u mods, no other gameplay mods)", pack->name.c_str(), p.name.c_str(), static_cast<unsigned>(p.mods.size()));
-	ModsRestartGame();
 }
 
 void Execute(const Command &cmd)
@@ -635,20 +595,11 @@ void Execute(const Command &cmd)
 		g_s.view.listScroll = g_s.view.descScroll = 0;
 		break;
 	}
-	case kActPureSwitch: PlayPureCampaign(cmd.arg); return;
-	case kActPureCancel: {
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			g_s.view.pureTab = -1;
-			g_s.view.pureMods.clear();
-		}
-		UiWakeGameThread();
-		return;
-	}
+	case kActCampaign: PlayCampaign(cmd.arg, ""); return;
 	case kActContinue: {
 		int tab = -1;
 		const std::string path = ContinuePath(cmd.arg, tab);
-		if (path.empty() || HoldForPureCampaign(tab)) return;
+		if (path.empty() || HoldForContent(tab, path)) return;
 		LogI("ui", "adventure screen: continuing \"%s\"", path.c_str());
 		SavesUiLoadSave(path);
 		// The load screen closes once the game is loading; it stays open when its checks stopped the load.
@@ -683,7 +634,7 @@ void Execute(const Command &cmd)
 			tab = g_s.view.snap.tab;
 		}
 		if (!same) BattlesSelect(list, index);
-		if (cmd.start && !HoldForPureCampaign(tab)) BattlesStart();
+		if (cmd.start && !HoldForContent(tab, "")) BattlesStart();
 		break;
 	}
 	case kActDifficulty: BattlesSetDifficulty(cmd.arg); break;
@@ -694,7 +645,7 @@ void Execute(const Command &cmd)
 			const BattlesSnapshot &s = g_s.view.snap;
 			if (s.selList >= 0 && !s.starting) tab = s.tab;
 		}
-		if (!HoldForPureCampaign(tab)) BattlesStart();
+		if (!HoldForContent(tab, "")) BattlesStart();
 		break;
 	}
 	case kActIntro: BattlesPlayIntro(); break;
@@ -737,35 +688,6 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 	std::lock_guard<std::mutex> lock(g_lock);
 	View &v = g_s.view;
 	const POINT at = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
-	// The dialog of a campaign held back: the lists behind it do not scroll and Escape closes it.
-	if (v.pureTab >= 0) {
-		switch (msg) {
-		case WM_MOUSEMOVE:
-			v.mouseX = at.x;
-			v.mouseY = at.y;
-			return false;
-		case WM_LBUTTONDOWN: {
-			g_s.mouseDown = true;
-			int arg = 0;
-			cmd.action = HitActionAt(g_s.hits, at, arg, kActNone);
-			cmd.arg = arg;
-			// Until the dialog's first frame the hits are still the screen's.
-			if (cmd.action != kActPureSwitch && cmd.action != kActPureCancel) cmd.action = kActNone;
-			return true;
-		}
-		case WM_LBUTTONUP:
-			g_s.mouseDown = false;
-			ListUp(g_s.listDrag);
-			ListUp(g_s.descDrag);
-			return true;
-		case WM_KEYDOWN:
-			if (wp == VK_ESCAPE) cmd.action = kActPureCancel;
-			return true;
-		case WM_KEYUP:
-		case WM_CHAR: return true;
-		default: return msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST;
-		}
-	}
 	switch (msg) {
 	case WM_MOUSEMOVE:
 		v.mouseX = at.x;
@@ -832,6 +754,8 @@ bool Handle(UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 
 }
 
+void BattlesUiOpenTab(int tab) { g_openTab = tab; }
+
 void BattlesUiGameTick()
 {
 	static bool told = false;
@@ -871,6 +795,14 @@ void BattlesUiGameTick()
 		due = !g_s.active || GetTickCount() - g_s.lastRead >= kReadEveryMs;
 	}
 	if (due) Refresh();
+	if (g_openTab >= 0 && BattlesDialogOpen()) {
+		const int tab = g_openTab;
+		g_openTab = -1;
+		Command cmd;
+		cmd.action = kActOpenTab;
+		cmd.arg = tab;
+		Execute(cmd);
+	}
 }
 
 bool BattlesUiNeedsDraw()

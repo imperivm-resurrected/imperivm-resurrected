@@ -38,8 +38,8 @@ struct Metrics {
 	// Where a row with a hint puts its name and the hint under it.
 	int nameY, nameH, hintY, hintH;
 };
-constexpr Metrics kWindowMetrics = {34, 46, 30, 30, 22, 24, 132, 30, 8, 26, 132, 28, 36, 26, 5, 20, 25, 16};
-constexpr Metrics kScreenMetrics = {46, 62, 40, 40, 30, 32, 190, 36, 10, 32, 150, 34, 56, 32, 8, 24, 34, 20};
+constexpr Metrics kWindowMetrics = {34, 46, 30, 30, 30, 24, 132, 30, 8, 26, 132, 28, 36, 26, 5, 20, 25, 16};
+constexpr Metrics kScreenMetrics = {46, 62, 40, 40, 38, 32, 190, 36, 10, 32, 150, 34, 56, 32, 8, 24, 34, 20};
 
 const Metrics &MetricsFor(bool full)
 {
@@ -87,7 +87,7 @@ Layout LayoutFor(bool full, int w, int h)
 enum Action {
 	kNone = 0, kClose, kNav, kCell, kRowReset, kSearchField, kClearSearch, kSwap, kAssignAnyway,
 	kCancelPending, kModeLetter, kModePosition, kUndo, kViewList, kViewKeys, kKbKey, kKbLayer, kKbGo,
-	kBarLetters, kCopyConfig, kPasteConfig, kBoxMode, kPingMode, kResetAll, kResetAllYes, kOptionsTab,
+	kBarLetters, kCopyConfig, kPasteConfig, kPingMode, kResetAll, kResetAllYes, kOptionsTab,
 };
 // What the options do once the screen closed as their tab: nothing, Back, or the tab of that page.
 const int kNoAfter = -1, kAfterBack = -2;
@@ -103,7 +103,6 @@ struct State {
 	std::vector<Ref> clash;
 	bool grid = false;
 	bool barLetters = true;
-	int boxMode = 0;
 	int pingMode = 0;
 	int page = kPageCamera;
 	ListState list;
@@ -160,7 +159,7 @@ ControlKey KeyOf(const ControlInfo &r, int slot)
 
 bool IsDefault(const ControlInfo &r)
 {
-	return r.key == r.def && !r.key2.vk;
+	return r.key == r.def && r.key2 == r.def2;
 }
 
 bool ClashKeys(const ControlInfo &a, ControlKey ka, const ControlInfo &b, ControlKey kb, bool grid)
@@ -197,7 +196,6 @@ void Refresh(State &st)
 	st.rows = ControlsList();
 	st.grid = ControlsGridMode();
 	st.barLetters = ControlsBarLetters();
-	st.boxMode = ControlsZoomBoxMode();
 	st.pingMode = ControlsPingClickMode();
 	st.clash.assign(st.rows.size() * 2, Ref());
 	for (size_t i = 0; i < st.rows.size(); i++) {
@@ -507,8 +505,10 @@ void DrawNav(Painter &p, const State &st, const Layout &l, int mx, int my)
 		if (!PageShown(st, page)) continue;
 		if (page == kPageCamera || page == kPageUnits) {
 			if (page == kPageUnits) y += 10;
-			p.Font(4);
-			p.Text(x + 10, y, w - 20, m.navLabelH, page == kPageCamera ? "GENERAL" : "COMMANDS", pal::caption);
+			const char *name = page == kPageCamera ? "GENERAL" : "COMMANDS";
+			p.Font(2);
+			p.Text(x + 14, y, w - 28, m.navLabelH - 8, name, pal::text);
+			p.Fill(x + 14, y + m.navLabelH - 7, std::min(w - 28, p.TextWidth(name)), 2, pal::red);
 			y += m.navLabelH;
 		}
 		const bool sel = st.search.empty() && st.page == page;
@@ -658,7 +658,7 @@ void DrawRow(Painter &p, const State &st, const Layout &l, int row, int y, int l
 			p.Text(cx, cy, cellW, ch, slot ? "—" : "No key", slot ? pal::edgeHot : pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		else {
-			const bool custom = slot == 1 || k != r.def;
+			const bool custom = k != (slot ? r.def2 : r.def);
 			DrawKey(p, cx, cy, cellW, ch, k, clash ? pal::bad : pal::edgeHot, clash ? pal::bad : custom ? kSpecial : pal::text);
 		}
 		hit(cx, cy, cellW, ch, kCell, row * 2 + slot);
@@ -1135,10 +1135,7 @@ struct Banner {
 	int stride;
 };
 
-const char *const kBoxText = "Hold the key and drag over the big map to select the troops and heroes inside the box; hold the other one of Shift and Ctrl to add to your "
-							 "selection. Without the key, a click takes you to that place, as in the original game.";
-const char *const kPingText = "Hold the key and click the map to mark that point for your allies. Ctrl and Shift only mark on the big map; with the box key, a "
-							  "click marks and a drag selects.";
+const char *const kPingText = "Hold the key and click the map to mark that point for your allies.";
 const char *const kLetterText = "Each command has its own letter (M move, A attack…): the game's or the one you set here. They change depending on the unit or building.";
 const char *const kPositionText = "The key follows the button's position: Q for the first, W for the second… The same for any unit or building.";
 // The example keys at the right of the command banner, and the room its text leaves them.
@@ -1147,7 +1144,7 @@ constexpr int kExampleKeyW = 36, kExampleKeyGap = 8, kExampleW = 5 * kExampleKey
 int OrdersTextW(int bw) { return bw - 18 - kExampleW - 20 - 14; }
 
 // The banners grow with their text, which is longer in some languages and wraps more on a narrow screen.
-Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, bool box)
+Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, bool ping)
 {
 	Banner b;
 	b.x = l.full ? l.listX - l.pad : l.listX + 8;
@@ -1157,41 +1154,29 @@ Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st,
 	b.segY = 46;
 	b.textY = b.segY + m.controlH + 8;
 	p.Font(3);
-	if (box) b.h = std::max(b.h, b.textY + std::max(p.Measure(b.w - 28, kBoxText), p.Measure(b.w - 28, kPingText)) + 8);
+	if (ping) b.h = std::max(b.h, b.textY + p.Measure(b.w - 28, kPingText) + 8);
 	else b.h = std::max(b.h, kOrdersTextY + p.Measure(OrdersTextW(b.w), st.grid ? kPositionText : kLetterText) + 6 + kOrdersToggleH);
 	b.textH = b.h - b.textY - 6;
 	b.stride = b.h + (l.full ? b.gap : 10);
 	return b;
 }
 
-void PaintBoxBanners(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
+void PaintPingBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
 {
 	const Metrics &m = MetricsFor(l.full);
 	const int bx = b.x, bw = b.w, by = l.top, bh = b.h;
 	PaintGlassCard(p, bx, by, bw, bh);
 	p.Font(1);
-	p.Text(bx + 14, by + 8, bw - 28, 28, "Box selection on the big map (M)", pal::text);
-	static const char *const kBoxLabels[kZoomBoxModes] = {"Ctrl + drag", "Alt + drag", "Shift + drag", "Off"};
-	static const char *const kPingLabels[kPingClickModes] = {"Alt + click", "Ctrl + click", "Shift + click", "Off"};
+	p.Text(bx + 14, by + 8, bw - 28, 28, "Mark position with the mouse", pal::text);
+	static const char *const kPingLabels[kPingClickModes] = {"Alt + click", "Off"};
 	int segW = l.full ? 150 : 120;
-	for (int i = 0; i < kZoomBoxModes; i++) segW = p.ButtonWidth(kBoxLabels[i], segW);
 	for (int i = 0; i < kPingClickModes; i++) segW = p.ButtonWidth(kPingLabels[i], segW);
-	segW = std::min(segW, (bw - 28) / std::max<int>(kZoomBoxModes, kPingClickModes));
-	const int segX = bx + 14;
-	for (int i = 0; i < kZoomBoxModes; i++) {
-		p.Button(segX + i * segW, by + b.segY, segW, m.controlH, kBoxLabels[i], kBoxMode, i, mx, my, true, st.boxMode == i, 4);
-	}
-	p.Font(3);
-	p.TextWrapped(bx + 14, by + b.textY, bw - 28, b.textH, kBoxText, pal::textDim);
-	const int py = by + bh + b.gap;
-	PaintGlassCard(p, bx, py, bw, bh);
-	p.Font(1);
-	p.Text(bx + 14, py + 8, bw - 28, 28, "Mark position with the mouse", pal::text);
+	segW = std::min(segW, (bw - 28) / static_cast<int>(kPingClickModes));
 	for (int i = 0; i < kPingClickModes; i++) {
-		p.Button(segX + i * segW, py + b.segY, segW, m.controlH, kPingLabels[i], kPingMode, i, mx, my, true, st.pingMode == i, 4);
+		p.Button(bx + 14 + i * segW, by + b.segY, segW, m.controlH, kPingLabels[i], kPingMode, i, mx, my, true, st.pingMode == i, 4);
 	}
 	p.Font(3);
-	p.TextWrapped(bx + 14, py + b.textY, bw - 28, b.textH, kPingText, pal::textDim);
+	p.TextWrapped(bx + 14, by + b.textY, bw - 28, b.textH, kPingText, pal::textDim);
 }
 
 void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
@@ -1292,16 +1277,16 @@ ListOut PaintListView(Painter &p, const State &st, const Layout &l, int mx, int 
 	DrawNav(p, st, l, mx, my);
 
 	const bool ordersBanner = st.search.empty() && ControlsPageIsOrders(st.page);
-	const bool boxBanner = st.search.empty() && st.page == kPageMod;
-	const bool banner = ordersBanner || boxBanner;
-	const Banner b = BannerFor(p, l, m, st, boxBanner);
-	if (boxBanner) PaintBoxBanners(p, st, l, b, mx, my);
+	const bool pingBanner = st.search.empty() && st.page == kPageMod;
+	const bool banner = ordersBanner || pingBanner;
+	const Banner b = BannerFor(p, l, m, st, pingBanner);
+	if (pingBanner) PaintPingBanner(p, st, l, b, mx, my);
 	if (ordersBanner) PaintOrdersBanner(p, st, l, b, mx, my);
 
 	const Columns cols = Cols(l);
-	int colsY = l.top + (boxBanner ? 2 * b.stride - 2 : banner ? b.stride : 0);
+	int colsY = l.top + (banner ? b.stride : 0);
 	if (l.full) {
-		const int cardTop = l.top + (boxBanner ? 2 * b.stride : banner ? b.stride : 0);
+		const int cardTop = l.top + (banner ? b.stride : 0);
 		PaintGlassCard(p, l.listX - l.pad, cardTop, l.listW + 2 * l.pad, listBottom + l.pad - cardTop);
 		colsY = cardTop + 8;
 	}
@@ -1369,18 +1354,18 @@ void PaintFooter(Painter &p, const State &st, const Layout &l, int mx, int my)
 	if (l.full) {
 		// Back, at the top right, closes the screen.
 		const int bx = l.navX - l.pad, bw = 170, gap = 12;
-		p.Button(bx, by, bw, bh, "Export", kCopyConfig, 0, mx, my);
-		p.Button(bx + bw + gap, by, bw, bh, "Import", kPasteConfig, 0, mx, my);
-		p.Button(bx + (bw + gap) * 2, by, bw, bh, "Reset all", kResetAll, 0, mx, my);
+		p.Button(bx, by, bw, bh, "Export", kCopyConfig, 0, mx, my, true, false, 0);
+		p.Button(bx + bw + gap, by, bw, bh, "Import", kPasteConfig, 0, mx, my, true, false, 0);
+		p.Button(bx + (bw + gap) * 2, by, bw, bh, "Reset", kResetAll, 0, mx, my, true, false, 0);
 		int right = l.listX + l.listW + l.pad;
 		if (st.inOptions) right = PaintViewSwitch(p, st, right, by, bh, 150, mx, my) - gap;
 		if (canUndo) p.Button(right - bw, by, bw, bh, "Undo", kUndo, 0, mx, my);
 	}
 	else {
 		p.Fill(16, fy + 2, kW - 32, 1, pal::hairline);
-		p.Button(24, by, 96, bh, "Export", kCopyConfig, 0, mx, my, true, false, 4);
-		p.Button(24 + 96 + 8, by, 96, bh, "Import", kPasteConfig, 0, mx, my, true, false, 4);
-		p.Button(24 + (96 + 8) * 2, by, p.ButtonWidth("Reset all", 110), bh, "Reset all", kResetAll, 0, mx, my, true, false, 4);
+		p.Button(24, by, 96, bh, "Export", kCopyConfig, 0, mx, my, true, false, 3);
+		p.Button(24 + 96 + 8, by, 96, bh, "Import", kPasteConfig, 0, mx, my, true, false, 3);
+		p.Button(24 + (96 + 8) * 2, by, p.ButtonWidth("Reset", 96, 3), bh, "Reset", kResetAll, 0, mx, my, true, false, 3);
 		p.Button(kW - 24 - 130, by, 130, bh, "Close", kClose, 0, mx, my, true, true);
 		int right = kW - 24 - 130 - 12;
 		if (st.inOptions) right = PaintViewSwitch(p, st, right, by, bh, 96, mx, my) - 12;
@@ -1450,16 +1435,8 @@ void PaintStatus(Painter &p, const State &st, const Layout &l)
 
 void PaintHoverTip(Painter &p, const Layout &l, const std::string &status, COLORREF color, int mx, int my, int ox, int oy, float s)
 {
-	p.Font(3);
-	const int tw = std::min(300, p.TextWidth(status));
-	const int th = p.Measure(tw, status);
-	const int bw = tw + 20, bh = th + 12;
-	int bx = static_cast<int>((mx - ox) / s) + 14, by = static_cast<int>((my - oy) / s) + 20;
-	bx = std::min(bx, l.w - bw - 8);
-	if (by + bh > l.h - 8) by = static_cast<int>((my - oy) / s) - bh - 8;
-	p.Fill(bx, by, bw, bh, pal::panel);
-	p.Frame(bx, by, bw, bh, color == pal::bad ? pal::bad : pal::edge);
-	p.TextWrapped(bx + 10, by + 6, tw + 4, th + 2, status, color == pal::bad ? pal::body : pal::text);
+	const int x = static_cast<int>((mx - ox) / s) + 14, y = static_cast<int>((my - oy) / s) + 20;
+	PaintTipBox(p, x, y, 28, std::string(), pal::redText, {{status, color == pal::bad ? pal::body : pal::text}}, l.w, l.h);
 }
 
 void PaintCaptureTip(Painter &p, const Layout &l)
@@ -1517,7 +1494,7 @@ void ControlsUiDraw(uint32_t *buf, int w, int h)
 		p.Font(3);
 		need = std::max(need, p.TextWidth(detail));
 		const int cw = std::min(l.w - 32, std::max(560, need + 32));
-		PaintAskCard(p, (l.w - cw) / 2, l.footerY - kAskCardH - 8, cw, question, detail, {{"Reset all", kResetAllYes, true}}, mx, my);
+		PaintAskCard(p, (l.w - cw) / 2, l.footerY - kAskCardH - 8, cw, question, detail, {{"Reset", kResetAllYes, true}}, mx, my);
 	}
 	PaintStatus(p, st, l);
 	if (!HoverSettled(hits, mx, my)) status.clear();
@@ -1746,11 +1723,6 @@ void Activate(State &st, int action, int arg, POINT pt)
 	case kKbGo:
 		GoToRow(st, arg);
 		break;
-	case kBoxMode:
-		ControlsSetZoomBoxMode(arg);
-		Refresh(st);
-		SetStatus(st, st.boxMode == kZoomBoxOff ? "Box selection on the big map is off." : "Box selection on the big map changed.", false);
-		break;
 	case kPingMode:
 		ControlsSetPingClickMode(arg);
 		Refresh(st);
@@ -1895,7 +1867,7 @@ static bool HandleLocked(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	case WM_MOUSEWHEEL:
 		if (st.view == 1) {
-			// The "Reset all" question lies over the list.
+			// The question of the reset lies over the list.
 			if (Asking(st)) return true;
 			st.kbList.scroll -= GET_WHEEL_DELTA_WPARAM(wp) * 52 / WHEEL_DELTA;
 			st.kbList.scroll = std::max(0, std::min(st.kbList.scroll, st.kbGeom.maxScroll));

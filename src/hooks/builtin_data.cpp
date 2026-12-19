@@ -36,6 +36,14 @@ const BuiltinText kPatches[] = {
 		"\t\t\telse if (level < 12 && EnvReadString(.player, \"TridentWarrierExp1\") == \"researched\") level = 12;\n"
 		"\t\t}\n",
 		"2beedbd677309454d1915cc385dc7958d3873fb2e8ce03bf1def130ef2917ac2"},
+	{"data/subai/hero_detach_behavior.vs",
+		"@replace if( distance > nDetachDistance ) {\n"
+		"\t\t\t\t\t// A shut gate of their own stronghold between them: it stays in the army, and goes in when it can.\n"
+		"\t\t\t\t\tif( distance > nDetachDistance && Mod_GateParts(u, this) ) {\n"
+		"\t\t\t\t\t\tif( u.command == \"idle\" && !.InHolder )\n"
+		"\t\t\t\t\t\t\tu.SetCommand(\"approach_hero\", this);\n"
+		"\t\t\t\t\t} else if( distance > nDetachDistance ) {\n",
+		"621d417d7dbac3335b8af55c59af9429b188d5f6049b656385d20d22d29d70f6"},
 	{"data/subai/hero_hold_position.vs",
 		"@replace if(u.IsAlive())\n"
 		"\t// BestTargetForPos only takes targets inside the hero's own reach (17), while melee units hit from up to 40:\n"

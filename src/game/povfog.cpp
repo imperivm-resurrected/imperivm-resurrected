@@ -8,8 +8,8 @@
 #include "core/log.h"
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
-#include "game/mapfog.h"
 #include "game/povfog.h"
+#include "game/worldhooks.h"
 
 namespace {
 // CVXGame settings and CVXFog's local drawing options. The replay loader clears both drawing flags for the neutral viewer.
@@ -35,6 +35,8 @@ char *Game() { return *reinterpret_cast<char **>(addr::kGame); }
 
 void __fastcall DrawWorldFog(void *fog, void *edx, void *surface, void *rect)
 {
+	// The continuous zoom draws its own fog over its world (game/worldhooks.h).
+	if (WorldSilencePainting()) return;
 	WithPovFog([&] { g_draw(fog, edx, surface, rect); });
 }
 
@@ -96,7 +98,6 @@ void PovFogFollow(const void *game, int player)
 	if (!g_ready) return;
 	if (!game || static_cast<unsigned>(player) >= layout::kSettingsEntryCount) player = -1;
 	if (game == g_game && player == g_player) return;
-	if (player >= 0 || g_player >= 0) ZoomFogViewerChanged();
 	const bool redraw = player >= 0 || (g_player >= 0 && game == g_game);
 	g_game = game;
 	g_player = player;

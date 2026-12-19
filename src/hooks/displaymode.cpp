@@ -924,6 +924,18 @@ bool DisplayGameCursor(int &x, int &y)
 	return true;
 }
 
+bool DisplayGameCursorClient(int &x, int &y)
+{
+	if (!g_gameWnd || GetForegroundWindow() != g_gameWnd || g_steamOverlay || !g_origGetClientRect) return false;
+	POINT cursor = {};
+	if (!(g_origGetCursorPos ? g_origGetCursorPos(&cursor) : GetCursorPos(&cursor)) || WindowFromPoint(cursor) != g_gameWnd) return false;
+	const RECT picture = GameImageOnScreen();
+	if (!PtInRect(&picture, cursor) || !ScreenToClient(g_gameWnd, &cursor)) return false;
+	x = cursor.x;
+	y = cursor.y;
+	return true;
+}
+
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h)
 {
 	if (g_faking && g_logW > 0) {

@@ -12,6 +12,7 @@
 #include "i18n/tr.h"
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
+#include "ui/widgets.h"
 
 using namespace ui;
 
@@ -120,18 +121,6 @@ void PaintMasteryTip(Painter &p, int screenW, int screenH)
 	const std::string wins = m.wins == 1 ? Tr("1 ranked win") : TrFmt("%s ranked wins", {std::to_string(m.wins)});
 	const std::string line = wins + "  \xC2\xB7  " + (m.Top() ? Tr("Top mastery") : LeagueMasteryNextText(m));
 	p.raw = true;
-	p.Font(1);
-	int w = p.TextWidth(title);
-	p.Font(3);
-	w = std::max(w, p.TextWidth(line)) + 24;
-	const int h = 58;
-	const int x = std::max(4, std::min(g_tip.x, screenW - w - 4));
-	const int y = g_tip.y + h > screenH - 4 ? std::max(4, g_tip.y - h - 40) : g_tip.y;
-	p.Fill(x, y, w, h, pal::panel);
-	p.Frame(x, y, w, h, ink);
-	p.Font(1);
-	p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
-	p.Font(3);
-	p.Text(x + 12, y + 31, w - 20, 18, line, pal::caption, DT_LEFT | DT_TOP | DT_SINGLELINE);
+	PaintTipBox(p, g_tip.x, g_tip.y, 40, title, ink, {{line, pal::caption}}, screenW, screenH);
 	p.raw = false;
 }

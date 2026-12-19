@@ -207,6 +207,7 @@ void GameMenuUiGameTick(bool rendererAvailable)
 		}
 	}
 	SetCoveredStatistics(covered ? dlg : nullptr);
+	if (rendererAvailable && (screen == kScreenMenu || screen == kScreenConfirm || screen == kScreenEnd)) HideNativeDialog(dlg, screen == kScreenEnd);
 	if (!refresh) return;
 	const StatsFilters opening = opened ? OpeningFilters() : StatsFilters();
 	View fresh;

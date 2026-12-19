@@ -7,6 +7,7 @@
 
 #include "core/versioncmp.h"
 #include "ui/modui_internal.h"
+#include "ui/widgets.h"
 
 using namespace modui_impl;
 
@@ -68,12 +69,7 @@ void SetTip(const std::string &text, int x, int y)
 void PaintTip(Painter &p, const State &st)
 {
 	if (g_tip.text.empty()) return;
-	p.Font(3);
-	const int w = std::min(460, p.TextWidth(g_tip.text) + 20), h = 30;
-	const int x = std::max(8, std::min(st.viewW - w - 8, g_tip.x)), y = std::min(st.viewH - h - 6, g_tip.y + 2);
-	p.Fill(x, y, w, h, pal::panel);
-	p.Frame(x, y, w, h, pal::edge);
-	p.Text(x + 10, y, w - 14, h, g_tip.text, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	PaintTipBox(p, g_tip.x, g_tip.y + 2, 40, std::string(), pal::redText, {{g_tip.text, pal::body}}, st.viewW, st.viewH);
 	g_tip.text.clear();
 }
 
@@ -1317,7 +1313,8 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 	else {
 		const bool repair = m->noGameFiles && m->gbId && !hasUpdate;
 		const int mainW = hasUpdate || repair ? 190 : dw;
-		p.Button(dx, mainY, mainW, btnH, active ? "Disable" : "Enable", kSetActive, 0, mx, my, !st.busy, !active);
+		if (m->campaign) p.Text(dx, mainY, mainW, btnH, "It is loaded when you play its campaign", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		else p.Button(dx, mainY, mainW, btnH, active ? "Disable" : "Enable", kSetActive, 0, mx, my, !st.busy, !active);
 		if (hasUpdate) p.Button(dx + mainW + 8, mainY, dw - mainW - 8, btnH, Tr("Update to version ") + update.version, kUpdateMod, 0, mx, my, !st.dl.active, true);
 		if (repair) p.Button(dx + mainW + 8, mainY, dw - mainW - 8, btnH, "Reinstall from GameBanana", kReinstall, 0, mx, my, !st.dl.active, true);
 	}
@@ -1607,7 +1604,8 @@ void PaintInstalled(Painter &p, const State &st)
 			if (p.Hover(switchX - 6, y, switchHitW, kModRowH, mx, my)) SetTip("Not installed: click to remove it from the profile", switchX - 360, y + kModRowH);
 			p.AddHit(switchX - 6, y, switchHitW, kModRowH, kForget, i);
 		}
-		else {
+		// A campaign's pack has no switch: it is loaded to play it.
+		else if (!m->campaign) {
 			const bool hov = p.Hover(switchX - 6, y, switchHitW, kModRowH, mx, my);
 			PaintBigToggle(p, switchX, y + (kModRowH - kBigToggleH) / 2, r.active, true, hov);
 			if (hov) SetTip(r.active ? "Enabled: click to disable" : "Disabled: click to enable", switchX - 180, y + kModRowH);

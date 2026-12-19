@@ -710,10 +710,17 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 	// Its AI helpers, under names of their own (the campaign's RunAIHelper calls are renamed to them): the game's helpers
 	// of the same names stay as they are for every other game.
 	for (const f of src.aiHelpers) {
-		const text = portScript(f.read().toString('latin1'), classLiterals, constants, classSets, src.label, specialities).src;
+		let text = portScript(f.read().toString('latin1'), classLiterals, constants, classSets, src.label, specialities).src;
+		if (f.name === 'siege gate') text = S.siegeGateCrew(text).src;
 		files.set(`data/ai helpers/${lower(aiProfile)} ${f.name}.vs`, Buffer.from(withFormations(text), 'latin1'));
 	}
 	if (src.aiHelpers.length) report.add(section, `data/ai helpers/${lower(aiProfile)} *.vs: ${src.label}'s AI helpers (${src.aiHelpers.map((f) => f.name).join(', ')})`);
+	// Which unit beats which, for the AI: the mod's DLL has the game read it instead of its own. The Teutons go by the ids gbr.exe asks for.
+	if (src.counterUnits) {
+		const text = src.counterUnits.toString('latin1').replace(/\bTeuton(?:Archer|Wolf)\b/g, (c) => M.CLASS_SUBSTITUTES[c]);
+		files.set(`${scriptDir(src)}counterunits.xml`, Buffer.from(text, 'latin1'));
+		report.add(section, `${scriptDir(src)}counterunits.xml: ${src.label}'s counter-units`);
+	}
 	// Imperivm I's combat values, which Great Battles of Rome's classes cannot hold: the mod's DLL reads them to fight as
 	// Imperivm I did (imperivm-re/analisis/i1-vs-gbr/combate.md).
 	const stats = plan.defs.filter((d) => d.built.stats && Object.keys(d.built.stats).length);

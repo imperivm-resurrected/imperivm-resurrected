@@ -11,6 +11,7 @@
 #include "game/gamemodes.h"
 #include "game/mappreview.h"
 #include "mods/modoptions.h"
+#include "ui/hovertip.h"
 #include "ui/mpui_internal.h"
 
 using namespace mpui_impl;
@@ -62,8 +63,42 @@ std::string RoomRandomMapType(const State &st)
 }
 
 namespace mpui_impl {
+const char *RoomOptionHelp(const char *label)
+{
+	static const struct {
+		const char *label, *text;
+	} kHelp[] = {
+		{"Preset", "Classic: like the original game. Competitive: 5000 gold, normal population, no bonuses, unexplored map with fog and diplomacy locked. Various: 10000 gold, high population, with bonuses, explored map and no fog. Competitive and Various also turn on shared control."},
+		{"Map type", "The terrain the random map is made with, or a scenario already drawn."},
+		{"Size", "How big the random map is. Some types of map do not exist in every size."},
+		{"Remove from map", "Neutral sites that are not generated on the random map: ruins, caves, item locations and strongholds (these only appear on large maps)."},
+		{"Mode", "What has to be done to win the game."},
+		{"Game type", "What has to be done to win the game."},
+		{"Limit", "The time or the points that end the game, in the modes that have them. Elimination has none."},
+		{"Population", "How many people each player can have: the more, the bigger the armies."},
+		{"Starting gold", "The gold each player begins with."},
+		{"Game speed", "The speed the game starts at, for every player. During the game it is changed from the options, unless it is fixed."},
+		{"Spectators", "Who can watch the game without playing, and with how much delay. It can be changed while the room is open."},
+		{"No fog of war", "You see everything on the map, also where your troops are not."},
+		{"Explored map", "The terrain of the whole map is visible from the start."},
+		{"Shared control", "Allies can give orders to each other's troops."},
+		{"Bonuses", "At the start, each player picks a boost: gold or a level 12 hero."},
+		{"Hide civilizations", "In the room nobody sees the others' civilization, only their own."},
+		{"Free unit attachment", "Troops of another civilization can be placed under a hero's command (as in Alternative mode)."},
+		{"Lock diplomacy", "The ceasefire can't be changed during the game."},
+		{"Allow cheats", "Players can open the cheats panel during the game."},
+		{"Fixed game speed", "Nobody can change the game speed during the game: it is played at the room's."},
+		{"Respawn timers", "Each player may see on the map when the mushrooms, healing water and ruins they have seen have their item again."},
+		{"Team colors", "Each team gets a family of colors: team 1 reds, team 2 blues, team 3 greens and team 4 yellows. While it is on, the colors follow the teams."},
+	};
+	for (const auto &h : kHelp) {
+		if (strcmp(h.label, label) == 0) return h.text;
+	}
+	return "";
+}
+
 namespace {
-const int kCellH = 40, kSectionH = 36, kHelpH = 56, kBoxH = 30;
+const int kCellH = 40, kSectionH = 36, kFootH = 56, kBoxH = 30;
 
 struct OptionGrid {
 	Painter &p;
@@ -71,7 +106,6 @@ struct OptionGrid {
 	int x, w, top, bottom;
 	int colW, y;
 	int col = 0;
-	const char *help = nullptr;
 
 	OptionGrid(Painter &painter, const State &state, int gx, int gw, int gtop, int gbottom, int startY)
 		: p(painter), st(state), x(gx), w(gw), top(gtop), bottom(gbottom), colW((gw - 20) / 2), y(startY)
@@ -105,20 +139,20 @@ struct OptionGrid {
 		}
 		y += kSectionH - 10;
 	}
-	// Hover and the help line of a cell; returns whether the mouse is on it.
-	bool Hover(const char *cellHelp)
+	// The hover of a cell and the box that explains it (RoomOptionHelp without a text of its own); returns whether the mouse is on it.
+	bool Hover(const char *label, const char *cellHelp)
 	{
 		const int cx = CellX();
 		const bool hov = Shown(kCellH) && p.Hover(cx - 4, y, colW + 8, kCellH, st.mouseX, st.mouseY) && p.Hover(x - 8, top, w + 16, bottom - top, st.mouseX, st.mouseY);
 		if (hov) {
 			p.Fill(cx - 4, y + 1, colW + 8, kCellH - 2, pal::selected);
-			if (cellHelp && *cellHelp) help = cellHelp;
+			HoverTip(p, cx, y, colW, kCellH, st.mouseX, st.mouseY, label, cellHelp && *cellHelp ? cellHelp : RoomOptionHelp(label));
 		}
 		return hov;
 	}
 	void Combo(const char *label, const std::string &value, bool special, bool enabled, int kind, int index, const char *cellHelp)
 	{
-		Hover(cellHelp);
+		Hover(label, cellHelp);
 		const int cx = CellX(), boxW = std::min(240, colW / 2 + 24), boxX = cx + colW - boxW, cy = y + (kCellH - kBoxH) / 2;
 		p.Font(3);
 		p.Text(cx, y, boxX - cx - 8, kCellH, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -138,7 +172,7 @@ struct OptionGrid {
 	// A slider of 1 to 100, shown as `percent`; its drag is mpui_input's.
 	void Slider(const char *label, int value, int percent, bool special, bool enabled, int action, const char *cellHelp)
 	{
-		Hover(cellHelp);
+		Hover(label, cellHelp);
 		const int cx = CellX(), boxW = std::min(240, colW / 2 + 24), boxX = cx + colW - boxW, valueW = 58, sw = boxW - valueW;
 		p.Font(3);
 		p.Text(cx, y, boxX - cx - 8, kCellH, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -153,7 +187,7 @@ struct OptionGrid {
 	}
 	void Toggle(const char *label, bool on, bool enabled, int action, int arg, const char *cellHelp)
 	{
-		const bool hov = Hover(cellHelp) && enabled;
+		const bool hov = Hover(label, cellHelp) && enabled;
 		const int cx = CellX(), tx = cx + colW - kBigToggleW, ty = y + (kCellH - kBigToggleH) / 2;
 		p.Font(3);
 		p.Text(cx, y, tx - cx - 8, kCellH, label, on ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -253,7 +287,10 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 	const bool canEdit = host && !(g.online && LocalReady(g)) && !RankedRoomLocked(st);
 	const std::string saveName = g.host ? st.hostSave.name : st.room.info.saveName;
 	PaintGlassCard(p, x, y, w, h);
-	const int listTop = y + 8, listBottom = y + h - kHelpH, listH = listBottom - listTop;
+	// Under the options, the host's buttons of the setups, or who can change them for a guest; with neither, the options take the space.
+	const bool setups = host && !load && !RankedRoomLocked(st) && !g.optionsLocked, guest = !host && g.online;
+	const int footH = setups || guest ? kFootH : 8;
+	const int listTop = y + 8, listBottom = y + h - footH, listH = listBottom - listTop;
 	const int gx = x + 28, gw = w - 56 - 10;
 	int scroll;
 	{
@@ -303,13 +340,13 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 			}
 			grid.Combo(label, v, false, enabled && index >= 0, kDropOption, index < 0 ? 0 : index, nullptr);
 		};
-		auto checkRow = [&](int id, const char *label, const char *published, bool inverted, const char *help) {
+		auto checkRow = [&](int id, const char *label, const char *published, bool inverted) {
 			int index;
 			bool enabled;
 			const bool checked = gameValue(id, published, index, enabled) == "yes";
-			grid.Toggle(label, checked != inverted, enabled && index >= 0, kGOptToggle, id, help);
+			grid.Toggle(label, checked != inverted, enabled && index >= 0, kGOptToggle, id, nullptr);
 		};
-		auto ruleRow = [&](unsigned bit, const char *label, bool inLoad, const char *help) {
+		auto ruleRow = [&](unsigned bit, const char *label, bool inLoad, const char *help = nullptr) {
 			grid.Toggle(label, (g.rules & bit) != 0, canEdit && (!load || inLoad), kGRuleToggle, static_cast<int>(bit), help);
 		};
 		grid.Section("MAP");
@@ -319,8 +356,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 				bool enabled;
 				return gameValue(id, key, index, enabled);
 			});
-			grid.Combo("Preset", preset >= 0 ? kPresets[preset].name : "Custom setup", preset != 0, canEdit, kDropPreset, 0,
-				"Classic: like the original game. Competitive: 5000 gold, normal population, no bonuses, unexplored map with fog and diplomacy locked. Various: 10000 gold, high population, with bonuses, explored map and no fog. Competitive and Various also turn on shared control.");
+			grid.Combo("Preset", preset >= 0 ? kPresets[preset].name : "Custom setup", preset != 0, canEdit, kDropPreset, 0, nullptr);
 		}
 		comboRow(0x1000, "Map type", "Map type");
 		comboRow(0x01000008, "Size", "Map size");
@@ -334,8 +370,7 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 				if (g.siteFlags & site.bit) removed += (removed.empty() ? "" : ", ") + Tr(site.name);
 			}
 			grid.Combo("Remove from map", !g.randomMap ? "Only on random maps" : removed.empty() ? "None" : removed, g.randomMap && !removed.empty(),
-				canEdit && g.randomMap, kDropSites, 0,
-				"Neutral sites that are not generated on the random map: ruins, caves, item locations and strongholds (these only appear on large maps).");
+				canEdit && g.randomMap, kDropSites, 0, nullptr);
 			const std::vector<ModOption> &mods = ModOptions();
 			for (size_t oi = 0; oi < mods.size(); oi++) {
 				const ModOption &mo = mods[oi];
@@ -355,30 +390,26 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 			const int pace = held ? SpeedPace(st.speedTry) : g.gameSpeed >= kRoomSpeedMin ? g.gameSpeed : g.normalSpeed;
 			const int percent = SpeedPercent(pace);
 			grid.Slider("Game speed", held ? st.speedTry : SpeedSlider(pace), percent, percent != SpeedPercent(g.normalSpeed), canEdit && !g.optionsLocked,
-				kGSpeedSlider,
-				"The speed the game starts at, for every player. During the game it is changed from the options, unless it is fixed.");
+				kGSpeedSlider, nullptr);
 		}
 		if (g.online) {
 			grid.Combo("Spectators", SpectatorChoice(st), false, host && canEdit, kDropSpectators, 0,
-				host ? "Who can watch the game without playing, and with how much delay. It can be changed while the room is open."
-					 : "The host decides whether the game can be watched and with how much delay.");
+				host ? nullptr : "The host decides whether the game can be watched and with how much delay.");
 		}
 		grid.Section("RULES");
-		checkRow(0x1007, "No fog of war", "No fog", false, "You see everything on the map, also where your troops are not.");
-		checkRow(0x1008, "Explored map", "Map pre-explored", false, "The terrain of the whole map is visible from the start.");
-		checkRow(0x100a, "Shared control", "Shared control", false, "Allies can give orders to each other's troops.");
-		checkRow(0x10a7, "Bonuses", "Disable bonuses", true, "At the start, each player picks a boost: gold or a level 12 hero.");
-		if (!load) ruleRow(kRuleBlindPick, "Hide civilizations", false, "In the room nobody sees the others' civilization, only their own.");
-		ruleRow(kRuleFreeAttach, "Free unit attachment", true, "Troops of another civilization can be placed under a hero's command (as in Alternative mode).");
-		ruleRow(kRuleLockDiplomacy, "Lock diplomacy", true, "The ceasefire can't be changed during the game.");
-		ruleRow(kRuleCheats, "Allow cheats", true, "Players can open the cheats panel during the game.");
-		ruleRow(kRuleFixedSpeed, "Fixed game speed", true, "Nobody can change the game speed during the game: it is played at the room's.");
+		checkRow(0x1007, "No fog of war", "No fog", false);
+		checkRow(0x1008, "Explored map", "Map pre-explored", false);
+		checkRow(0x100a, "Shared control", "Shared control", false);
+		checkRow(0x10a7, "Bonuses", "Disable bonuses", true);
+		if (!load) ruleRow(kRuleBlindPick, "Hide civilizations", false);
+		ruleRow(kRuleFreeAttach, "Free unit attachment", true);
+		ruleRow(kRuleLockDiplomacy, "Lock diplomacy", true);
+		ruleRow(kRuleCheats, "Allow cheats", true);
+		ruleRow(kRuleFixedSpeed, "Fixed game speed", true);
 		// Stored the other way round, so that rooms and saves of older builds allow them.
-		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers),
-			"Each player may see on the big map when the mushrooms, healing water and ruins they have seen have their item again.");
+		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers), nullptr);
 		if (!load && (!g.online || st.room.id)) {
-			grid.Toggle("Team colors", TeamColorsOn(st, g), canEdit, kGTeamColors, 0,
-				"Each team gets a family of colors: team 1 reds, team 2 blues, team 3 greens and team 4 yellows. While it is on, the colors follow the teams.");
+			grid.Toggle("Team colors", TeamColorsOn(st, g), canEdit, kGTeamColors, 0, nullptr);
 		}
 		{
 			const std::vector<ModOption> &mods = ModOptions();
@@ -415,21 +446,20 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		ScrollbarPaint(p, x + w - 14, listTop, listH, contentH, listH, view, geom, mx, my);
 		g_optGeomOut = geom;
 	}
+	if (!setups && !guest) return;
 	p.Fill(x + 20, listBottom, w - 40, 1, pal::hairline);
-	int helpW = w - 56;
-	if (host && !load && !RankedRoomLocked(st) && !g.optionsLocked) {
-		const int bh = 32, by = listBottom + (kHelpH - bh) / 2;
+	if (setups) {
+		const int bh = 32, by = listBottom + (kFootH - bh) / 2;
 		const int saveW = p.ButtonWidth("Save setup", 120, 1), loadW = p.ButtonWidth("Load setup", 120, 1);
 		const int saveX = x + w - 28 - saveW, loadX = saveX - 10 - loadW;
 		p.Button(loadX, by, loadW, bh, "Load setup", kSetupOpenLoad, 0, mx, my, canEdit && !st.setups.empty());
 		p.Button(saveX, by, saveW, bh, "Save setup", kSetupOpenSave, 0, mx, my);
-		helpW = loadX - 16 - (x + 28);
+		HoverTip(p, loadX, by, loadW, bh, mx, my, "Load setup", "Puts back options you saved before.");
+		HoverTip(p, saveX, by, saveW, bh, mx, my, "Save setup", "Keeps these options with a name, for other rooms.");
+		return;
 	}
 	p.Font(3);
-	const std::string help = grid.help ? std::string(grid.help) : !host && g.online ? std::string("Only the host can change the options.") : std::string();
-	p.Clip(x + 20, listBottom + 2, helpW + 8, kHelpH - 4);
-	p.TextWrapped(x + 28, listBottom + 8, helpW, kHelpH - 10, help, pal::textDim);
-	p.Unclip();
+	p.Text(x + 28, listBottom, w - 56, kFootH, "Only the host can change the options.", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 }
 

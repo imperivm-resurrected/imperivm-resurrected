@@ -1,5 +1,5 @@
 // Builds the archives of the official Imperivm I and II campaigns for GameBanana, from the content packs the converters wrote
-// (tools/imperivm1/convert.js, tools/imperivm2/convert.js). Each archive holds several content packs, one folder per mod.json id,
+// (tools/imperivm1/convert.js, tools/imperivm2/convert.js). Each archive holds one content pack, in the folder of its mod.json id,
 // which the mod installs with DlInstallBundle (src/mods/campaignpacks.cpp), and a NOTICE.txt: the campaigns are the old games'
 // content, distributed with the rights holder's permission, and not covered by the GPL.
 //
@@ -38,64 +38,35 @@ const NOTICE = [
 	''
 ].join('\r\n');
 
-const NEEDS = {
-	spanish: 'Necesita «%s», que viene en la misma descarga.',
-	english: 'It needs "%s", which comes in the same download.',
-	italian: 'Richiede «%s», incluso nello stesso download.'
-};
-
-// game, version and ids must match src/mods/campaignpacks.cpp.
+// game, version and id must match src/mods/campaignpacks.cpp. Each archive has one content pack: what the converters write apart (the
+// adventures, and the classes with their data) goes together, under the id of the classes, which is the one the saved games ask for.
 const PACKS = [
 	{
-		game: 1, key: 'imperivm1', version: '1.4', file: 'imperivm1-la-guerra-de-las-galias',
+		game: 1, key: 'imperivm1', id: 'imperivm1-campaign-data', version: '1.5', file: 'imperivm1-la-guerra-de-las-galias',
 		name: 'Imperivm I: La guerra de las Galias',
-		mods: {
-			'imperivm1-campaign': {
-				spanish: 'La campaña de Imperivm I, La guerra de las Galias, con sus mapas, misiones, conversaciones, voces y vídeos originales.',
-				english: 'The campaign of Imperivm I, The Gallic War, with its original maps, missions, conversations, voices and movies.',
-				italian: 'La campagna di Imperivm I, La guerra gallica, con le mappe, le missioni, i dialoghi, le voci e i video originali.',
-				needs: 'imperivm1-campaign-data'
-			},
-			'imperivm1-campaign-data': {
-				spanish: 'Las unidades, héroes y edificios de Imperivm I con su comportamiento original, solo para su campaña.',
-				english: 'The units, heroes and buildings of Imperivm I with their original behaviour, for its campaign only.',
-				italian: 'Le unità, gli eroi e gli edifici di Imperivm I con il loro comportamento originale, solo per la sua campagna.'
-			}
+		title: { spanish: 'Imperivm I: La guerra de las Galias', english: 'Imperivm I: The Gallic War', italian: 'Imperivm I: La guerra gallica' },
+		parts: ['imperivm1-campaign-data', 'imperivm1-campaign'],
+		description: {
+			spanish: 'La campaña de Imperivm I con sus mapas, misiones, voces y vídeos, y sus unidades, héroes y edificios. Se carga sola al jugarla.',
+			english: 'The campaign of Imperivm I with its maps, missions, voices and movies, and its units, heroes and buildings. It loads by itself when you play it.',
+			italian: 'La campagna di Imperivm I con le sue mappe, missioni, voci e video, e le sue unità, eroi ed edifici. Si carica da sola quando la giochi.'
 		}
 	},
 	{
-		game: 2, key: 'imperivm2', version: '0.5.1', file: 'imperivm2-las-campanas',
+		game: 2, key: 'imperivm2', id: 'imperivm2-data', version: '0.6', file: 'imperivm2-las-campanas',
 		name: 'Imperivm II: the campaigns',
-		mods: {
-			'imperivm2-data': {
-				spanish: 'Las unidades, héroes y edificios de Imperivm II con su comportamiento original, y sus vídeos, solo para sus campañas.',
-				english: 'The units, heroes and buildings of Imperivm II with their original behaviour, and its movies, for its campaigns only.',
-				italian: 'Le unità, gli eroi e gli edifici di Imperivm II con il loro comportamento originale, e i suoi video, solo per le sue campagne.'
-			},
-			'imperivm2-hannibals-campaigns': {
-				spanish: 'Las campañas de Aníbal, de Imperivm II, con sus mapas, misiones, conversaciones y voces originales.',
-				english: 'Hannibal\'s Campaigns, from Imperivm II, with their original maps, missions, conversations and voices.',
-				italian: 'Le campagne di Annibale, da Imperivm II, con le mappe, le missioni, i dialoghi e le voci originali.',
-				needs: 'imperivm2-data'
-			},
-			'imperivm2-the-punic-wars': {
-				spanish: 'Las guerras púnicas, de Imperivm II, con sus mapas, misiones, conversaciones y voces originales.',
-				english: 'The Punic Wars, from Imperivm II, with their original maps, missions, conversations and voices.',
-				italian: 'Le guerre puniche, da Imperivm II, con le mappe, le missioni, i dialoghi e le voci originali.',
-				needs: 'imperivm2-data'
-			},
-			'imperivm2-numantia': {
-				spanish: 'Numancia, de Imperivm II, con sus mapas, misiones y conversaciones originales.',
-				english: 'Numantia, from Imperivm II, with its original maps, missions and conversations.',
-				italian: 'Numanzia, da Imperivm II, con le mappe, le missioni e i dialoghi originali.',
-				needs: 'imperivm2-data'
-			}
+		title: { spanish: 'Imperivm II: las campañas', english: 'Imperivm II: the campaigns', italian: 'Imperivm II: le campagne' },
+		parts: ['imperivm2-data', 'imperivm2-hannibals-campaigns', 'imperivm2-the-punic-wars', 'imperivm2-numantia'],
+		description: {
+			spanish: 'Las campañas de Aníbal, Las guerras púnicas y Numancia, de Imperivm II, con sus mapas, misiones, voces y vídeos, y sus unidades, héroes y edificios. Se cargan solas al jugarlas.',
+			english: 'Hannibal\'s Campaigns, The Punic Wars and Numantia, from Imperivm II, with their maps, missions, voices and movies, and their units, heroes and buildings. They load by themselves when you play them.',
+			italian: 'Le campagne di Annibale, Le guerre puniche e Numanzia, da Imperivm II, con le loro mappe, missioni, voci e video, e le loro unità, eroi ed edifici. Si caricano da sole quando le giochi.'
 		}
 	}
 ];
 
 // What the converters leave next to a content pack for whoever ran them, and the mod's own cache (.fingerprint), not for players.
-const LEFT_OUT = new Set(['report.txt', 'audit.txt', 'unpacked', '.fingerprint']);
+const LEFT_OUT = new Set(['mod.json', 'report.txt', 'audit.txt', 'unpacked', '.fingerprint']);
 
 function fail(message) {
 	console.error(`build-campaign-packs: ${message}`);
@@ -135,12 +106,11 @@ function copyTree(from, to) {
 		if (LEFT_OUT.has(entry.name.toLowerCase())) continue;
 		const a = path.join(from, entry.name), b = path.join(to, entry.name);
 		if (entry.isDirectory()) copyTree(a, b);
-		else fs.copyFileSync(a, b);
+		else {
+			if (fs.existsSync(b)) fail(`two parts of a campaign have ${b}`);
+			fs.copyFileSync(a, b);
+		}
 	}
-}
-
-function displayName(manifest, language) {
-	return typeof manifest.name === 'string' ? manifest.name : manifest.name[language] || manifest.name.english || manifest.id;
 }
 
 function main() {
@@ -153,36 +123,25 @@ function main() {
 	const table = [];
 	for (const pack of PACKS) {
 		const stage = path.join(stageRoot, pack.key);
-		const ids = Object.keys(pack.mods);
-		const manifests = {};
-		for (const id of ids) {
+		const dir = path.join(stage, pack.id);
+		for (const id of pack.parts) {
 			const from = folders.get(id);
 			if (!from) fail(`${pack.key}: no content pack with the id ${id} in ${opts.mods}`);
-			copyTree(from, path.join(stage, id));
-			manifests[id] = readJson(path.join(stage, id, 'mod.json'));
+			copyTree(from, dir);
 		}
-		for (const id of ids) {
-			const m = manifests[id], texts = pack.mods[id];
-			m.version = pack.version;
-			m.authors = ['Imperivm Resurrected'];
-			m.redistributable = true;
-			m.license = 'NOTICE.txt';
-			m.description = {};
-			for (const language of ['spanish', 'english', 'italian']) {
-				const needs = texts.needs ? ' ' + NEEDS[language].replace('%s', displayName(manifests[texts.needs], language)) : '';
-				m.description[language] = texts[language] + needs;
-			}
-			fs.writeFileSync(path.join(stage, id, 'mod.json'), JSON.stringify(m, null, '\t') + '\n');
-			fs.writeFileSync(path.join(stage, id, 'NOTICE.txt'), NOTICE);
-		}
+		const card = {
+			id: pack.id, name: pack.title, version: pack.version, authors: ['Imperivm Resurrected'], redistributable: true, license: 'NOTICE.txt',
+			description: pack.description, category: 'Adventures', tags: ['Language: Spanish', 'Language: English', 'Language: Italian']
+		};
+		fs.writeFileSync(path.join(dir, 'mod.json'), JSON.stringify(card, null, '\t') + '\n');
+		fs.writeFileSync(path.join(dir, 'NOTICE.txt'), NOTICE);
 		fs.writeFileSync(path.join(stage, 'NOTICE.txt'), NOTICE);
 		const zip = path.join(opts.out, `${pack.file}-${pack.version}.zip`);
-		execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, 'NOTICE.txt', ...ids]);
+		execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, 'NOTICE.txt', pack.id]);
 		const data = fs.readFileSync(zip);
 		const md5 = crypto.createHash('md5').update(data).digest('hex');
 		console.log(`${path.basename(zip)}  ${(data.length / 1048576).toFixed(1)} MB  md5 ${md5}`);
-		const idList = ids.map(id => `"${id}"`).join(', ');
-		table.push(`{${pack.game}, "${pack.name}", "${pack.version}", <gbId>, <gbFileId>, "${md5}", ${data.length}, {${idList}}},`);
+		table.push(`{${pack.game}, "${pack.name}", "${pack.version}", <gbId>, <gbFileId>, "${md5}", ${data.length}, {<the same ids>}},`);
 	}
 	fs.rmSync(stageRoot, { recursive: true, force: true });
 	console.log('\nsrc/mods/campaignpacks.cpp, once the files are on GameBanana:');

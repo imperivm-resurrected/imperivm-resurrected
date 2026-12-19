@@ -181,10 +181,12 @@ void LoadConfig()
 	g_config.panelCompact = ini.Flag("Display", "PanelCompact", true);
 	g_config.perfGraphFrame = ini.Flag("Perf", "GraphFrameTime", true);
 	g_config.perfGraphCpu = ini.Flag("Perf", "GraphCpu", false);
+	g_config.perfGraphGpu = ini.Flag("Perf", "GraphGpu", false);
 	g_config.perfGraphMemory = ini.Flag("Perf", "GraphMemory", false);
 	g_config.perfGraphPing = ini.Flag("Perf", "GraphPing", true);
 	g_config.perfShowLows = ini.Flag("Perf", "ShowLows", true);
 	g_config.perfShowCpu = ini.Flag("Perf", "ShowCpu", true);
+	g_config.perfShowGpu = ini.Flag("Perf", "ShowGpu", true);
 	g_config.perfShowMemory = ini.Flag("Perf", "ShowMemory", true);
 	g_config.perfShowSim = ini.Flag("Perf", "ShowSimulation", true);
 	g_config.perfWindow = ini.Clamped("Perf", "Window", 30, 10, 60);
@@ -223,7 +225,6 @@ void LoadConfig()
 		g_config.autosaveSlots = 3;
 	}
 	g_config.crashFix = ini.Flag("Game", "CrashFix", true);
-	g_config.smoothScroll = ini.Flag("Game", "SmoothScroll", true);
 	g_config.healthBarOwners = ini.Clamped("Game", "HealthBarOwners", 0, 0, 3);
 	g_config.healthBarHeroesOnly = ini.Flag("Game", "HealthBarHeroesOnly", false);
 	g_config.allyColors = ini.Flag("Game", "AllyColors", false);
@@ -236,10 +237,8 @@ void LoadConfig()
 	g_config.pauseInBackground = ini.Flag("Game", "PauseInBackground", false);
 	g_config.respawnTimers = ini.Flag("Game", "RespawnTimers", true);
 	g_config.zoomExtras = ini.Flag("Map", "ZoomExtras", true);
-	g_config.zoomFog = ini.Flag("Map", "FogVisible", true);
-	g_config.zoomSharp = ini.Flag("Map", "SharpMap", true);
-	g_config.zoomHeroSprites = ini.Flag("Map", "HeroSprites", true);
-	g_config.zoomRefreshMs = ini.Clamped("Map", "RefreshMs", 16, 0, 1000);
+	g_config.zoomSpeed = ini.Clamped("Map", "ZoomSpeed", 100, 50, 200);
+	g_config.ownerOutlines = ini.Flag("Map", "OwnerOutlines", true);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
 	if (!ParseLogLevel(ini.Text("Debug", "LogLevel", "info", kShortText), g_config.logLevel)) g_config.logLevel = kLogInfo;
@@ -332,7 +331,6 @@ void SaveConfig()
 	ini.WriteNumber("Game", "AutosaveMinutes", g_config.autosaveMinutes);
 	ini.WriteNumber("Game", "AutosaveSlots", g_config.autosaveSlots);
 	ini.WriteFlag("Game", "AutosaveOnExit", g_config.autosaveOnExit);
-	ini.WriteFlag("Game", "SmoothScroll", g_config.smoothScroll);
 	ini.WriteNumber("Game", "HealthBarOwners", g_config.healthBarOwners);
 	ini.WriteFlag("Game", "HealthBarHeroesOnly", g_config.healthBarHeroesOnly);
 	ini.WriteFlag("Game", "AllyColors", g_config.allyColors);
@@ -342,6 +340,8 @@ void SaveConfig()
 	ini.WriteNumber("Game", "AllyEnemies", static_cast<int>(g_config.allyRgb[2]));
 	ini.WriteFlag("Game", "PauseInBackground", g_config.pauseInBackground);
 	ini.WriteFlag("Game", "RespawnTimers", g_config.respawnTimers);
+	ini.WriteNumber("Map", "ZoomSpeed", g_config.zoomSpeed);
+	ini.WriteFlag("Map", "OwnerOutlines", g_config.ownerOutlines);
 	ini.WriteFlag("Game", "CrashFix", g_config.crashFix);
 	ini.WriteFlag("Mods", "Override", g_config.modOverrides);
 	ini.WriteFlag("Display", "ShowPerformance", g_config.showPerf);
@@ -351,10 +351,12 @@ void SaveConfig()
 	ini.WriteFlag("Display", "PanelCompact", g_config.panelCompact);
 	ini.WriteFlag("Perf", "GraphFrameTime", g_config.perfGraphFrame);
 	ini.WriteFlag("Perf", "GraphCpu", g_config.perfGraphCpu);
+	ini.WriteFlag("Perf", "GraphGpu", g_config.perfGraphGpu);
 	ini.WriteFlag("Perf", "GraphMemory", g_config.perfGraphMemory);
 	ini.WriteFlag("Perf", "GraphPing", g_config.perfGraphPing);
 	ini.WriteFlag("Perf", "ShowLows", g_config.perfShowLows);
 	ini.WriteFlag("Perf", "ShowCpu", g_config.perfShowCpu);
+	ini.WriteFlag("Perf", "ShowGpu", g_config.perfShowGpu);
 	ini.WriteFlag("Perf", "ShowMemory", g_config.perfShowMemory);
 	ini.WriteFlag("Perf", "ShowSimulation", g_config.perfShowSim);
 	ini.WriteNumber("Perf", "Window", g_config.perfWindow);

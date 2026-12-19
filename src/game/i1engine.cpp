@@ -17,6 +17,7 @@
 #include "hooks/gamefiles.h"
 #include "hooks/gameload.h"
 #include "core/log.h"
+#include "game/campaignnames.h"
 #include "game/cmdcheck.h"
 #include "game/gamelayout.h"
 #include "game/i1engine.h"
@@ -161,7 +162,8 @@ struct Game {
 	Rules rules;
 };
 Game g_games[] = {{"", ""}, {"Imperivm I", "data/mod/imperivm1/stats.ini"}, {"Imperivm II", "data/mod/imperivm2/stats.ini"}};
-const int kGames = static_cast<int>(sizeof(g_games) / sizeof(g_games[0])), kImperivm1 = 1, kImperivm2 = 2;
+static_assert(sizeof(g_games) / sizeof(g_games[0]) == kCampaignGames, "one entry per campaign game");
+const int kGames = kCampaignGames, kImperivm1 = 1, kImperivm2 = 2;
 bool g_loaded = false;
 std::unordered_map<const void *, const Stats *> g_byClass;
 // CVXUnit: the handle of its hero (+0x170).
@@ -171,14 +173,35 @@ const unsigned kFlagHero = 0x1000000;
 // The game a class of a campaign comes from: "I1" or "I2" and a capital letter; 0 for the game's own classes.
 int GameOfId(const std::string &id)
 {
-	if (id.size() < 3 || id[0] != 'I' || id[2] < 'A' || id[2] > 'Z') return 0;
-	const int g = id[1] - '0';
-	return g > 0 && g < kGames ? g : 0;
+	return CampaignGameOfName(id.c_str());
+}
+
+// CVXScriptClass: the classes of a catapult's stone, its shadow, its fire and its explosion (std::string each), and the slope
+// (thousandths) and height it leaves with.
+const int kClassShot = 0x960, kClassShotShadow = 0x97c, kClassShotFire = 0x998, kClassShotExplosion = 0x9b4, kClassShotTan = 0xa08, kClassShotHeight = 0xa0c;
+
+// Imperivm I's engine has these in its code (Imperivm.exe 0059e340, 0059e710, 004dbc60) and Great Battles of Rome reads them
+// from the class: without them the first shot creates an object of no class and the game closes.
+void GiveCatapultShot(char *scriptClass)
+{
+	if (GameStringAt(scriptClass + kClassId) != "I1Catapult") return;
+	const std::pair<int, const char *> parts[] = {{kClassShot, "Gule"}, {kClassShotShadow, "Gule_shadow"}, {kClassShotFire, "Gule_fire"}, {kClassShotExplosion, "Gule_explosion"}};
+	for (const auto &[offset, name] : parts) {
+		layout::GameString &s = At<layout::GameString>(scriptClass, offset);
+		const size_t length = strlen(name);
+		if ((s.size && GameStringAt(reinterpret_cast<char *>(&s)) != "**Invalid**") || s.capacity != sizeof(s.buf) - 1 || length >= sizeof(s.buf)) return;
+		memcpy(s.buf, name, length + 1);
+		s.size = static_cast<uint32_t>(length);
+	}
+	At<int>(scriptClass, kClassShotTan) = 2000;
+	At<int>(scriptClass, kClassShotHeight) = 150;
+	LogI("game", "Imperivm I's catapult throws its own stone");
 }
 
 void *__fastcall HookResolveMethods(char *scriptClass)
 {
 	const bool fresh = scriptClass && At<int>(scriptClass, kClassResolved) == 0;
+	if (fresh) GiveCatapultShot(scriptClass);
 	const unsigned own = fresh ? At<unsigned>(scriptClass, kClassBehaviorCount) : 0;
 	void *result = g_origResolveMethods(scriptClass);
 	// A class appends the behaviours of its parent to its own (gbr.exe 005a5fd0), with no way to leave one out. An Imperivm I
@@ -1078,6 +1101,11 @@ void NoteKill(void *attacker, void *defender, int dd, const Rules &rules)
 int I1EngineGame()
 {
 	return g_tableGame;
+}
+
+int CampaignGameOf(const void *obj)
+{
+	return GameOf(obj);
 }
 
 void InstallI1Engine(bool knownExe)

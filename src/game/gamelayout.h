@@ -53,6 +53,14 @@ inline char *PlayerAt(char *game, int index)
 	return game + kGamePlayers + static_cast<size_t>(index) * kPlayerSize;
 }
 
+// The settlements and troops of nobody: players 14 and 15 are the independents, the neutral populations of the map, and a player
+// controlled by 3 is the map's neutral one.
+constexpr int kControlNeutral = 3, kFirstIndependent = 14;
+inline bool IsNobody(const char *player, int index)
+{
+	return index >= kFirstIndependent || Field<int>(player, kPlayerControl) == kControlNeutral;
+}
+
 inline char *LocalPlayer(const char *game)
 {
 	return Field<char *>(game, kGameLocalPlayer);

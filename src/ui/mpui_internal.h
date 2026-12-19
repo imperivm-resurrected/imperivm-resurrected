@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include "ui/emojipanel.h"
 #include "ui/fullscreen.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
@@ -68,6 +69,8 @@ enum Action {
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
 	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry, kGRequestReady,
+	// The panel of emojis and gestures over the room's chat: open or close it, and one of each.
+	kEmojiOpen, kEmojiClose, kEmojiTab, kEmojiPick, kEmojiForget,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -387,6 +390,7 @@ struct State {
 	DWORD pressTime = 0;
 	bool mouseDown = false;
 	bool dropOpen = false;
+	ui::EmojiPanel emojis;
 	std::string createProfile;
 	std::vector<std::string> profiles;
 	ProfileSummary createProfileInfo;
@@ -740,6 +744,8 @@ std::string RoomOptionText(const State &st, int id, const char *published);
 std::string RoomRandomMapType(const State &st);
 std::string RoomMapLabel(const State &st);
 void PaintGameTab(Painter &p, const State &st, int x, int y, int w, int h);
+// What an option of a match does, by its name in English; "" for one it does not know.
+const char *RoomOptionHelp(const char *label);
 void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool markers);
 std::string RoomNotice(const State &st, COLORREF &color);
 
@@ -771,6 +777,18 @@ extern RECT g_dropAnchor;
 void Combo(Painter &p, const State &st, int x, int y, int w, int h, const std::string &text, int kind, int index, bool enabled);
 void PaintDropList(Painter &p, const State &st);
 void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h);
+// The panel of emojis and gestures is open over a room that shows its chat.
+bool EmojiPanelShown(const State &st);
+// Where the chat's field and its buttons were painted in this frame, in design units.
+struct ChatRow {
+	int x = 0, y = 0, w = 0, h = 0, fieldW = 0, sendW = 0;
+};
+void EmojiPanelUnder(Painter &p, const ChatRow &row);
+void PaintRoomEmojiPanel(Painter &p, const State &st);
+// The longest line of the room's chat, in bytes.
+const size_t kRoomChatBytes = 200;
+// The player's colour in the room (0xRRGGBB).
+uint32_t OwnChatColor(const State &st);
 void PaintScreen(Painter &p, const State &st);
 std::string &FocusedText();
 int FieldOfAction(int action);

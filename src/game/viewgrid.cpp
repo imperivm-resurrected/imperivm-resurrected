@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "game/dirtygrid.h"
 #include "game/viewgrid.h"
+#include "game/worldzoom.h"
 #include "game/gamehook.h"
 
 // The engine marks what to redraw on a grid of 128 x 96 cells of 16 px (2048 x 1536) and copies the screen when the view
@@ -197,6 +198,8 @@ void RedrawWhole(bool whole, int w, int h)
 
 void __fastcall HookSetViewRect(void *self, void *edx, int *rect, void *surface)
 {
+	// A step of the game's scroll moves the continuous zoom's camera instead (game/worldzoom.h).
+	if (WorldZoomTakeViewRect(rect)) return;
 	if (rect) {
 		const int w = rect[2] - rect[0], h = rect[3] - rect[1];
 		const bool whole = g_cells ? w >= kWholeWidth || h >= kWholeHeight : w >= kGridWidth || h >= kGridHeight;

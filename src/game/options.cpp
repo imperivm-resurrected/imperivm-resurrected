@@ -316,7 +316,6 @@ void ApplyModOptions(void *dlg)
 	LogI("options", "mod options: window=%d vsync=%d brightness=%d trap=%d autosave=%d every %d min",
 		c.windowed, c.vsync, c.brightness, c.trapMouse, c.autosave, c.autosaveMinutes);
 	DisplayApplySettings(wasWindowed != c.windowed || wasMonitor != c.monitor);
-	TweaksApplySmoothScroll();
 	g_brightOriginal = c.brightness;
 	sel = GetComboIndex(dlg, kIdLanguage);
 	if (sel >= 0 && sel < static_cast<int>(g_langCodes.size()) && g_langCodes[sel] != LangNext()) {

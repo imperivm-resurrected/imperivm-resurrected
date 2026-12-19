@@ -8,6 +8,8 @@
 #include <cstdint>
 
 void BattlesUiGameTick();
+// The next time the screen opens, it goes straight to this tab instead of the overview. Only for the game thread.
+void BattlesUiOpenTab(int tab);
 bool BattlesUiNeedsDraw();
 void BattlesUiDraw(uint32_t *buf, int w, int h);
 bool BattlesUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
