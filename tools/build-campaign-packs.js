@@ -42,7 +42,7 @@ const NOTICE = [
 // adventures, and the classes with their data) goes together, under the id of the classes, which is the one the saved games ask for.
 const PACKS = [
 	{
-		game: 1, key: 'imperivm1', id: 'imperivm1-campaign-data', version: '1.5', file: 'imperivm1-la-guerra-de-las-galias',
+		game: 1, key: 'imperivm1', id: 'imperivm1-campaign-data', version: '1.6', file: 'imperivm1-la-guerra-de-las-galias',
 		name: 'Imperivm I: La guerra de las Galias',
 		title: { spanish: 'Imperivm I: La guerra de las Galias', english: 'Imperivm I: The Gallic War', italian: 'Imperivm I: La guerra gallica' },
 		parts: ['imperivm1-campaign-data', 'imperivm1-campaign'],
@@ -53,7 +53,7 @@ const PACKS = [
 		}
 	},
 	{
-		game: 2, key: 'imperivm2', id: 'imperivm2-data', version: '0.6', file: 'imperivm2-las-campanas',
+		game: 2, key: 'imperivm2', id: 'imperivm2-data', version: '0.7', file: 'imperivm2-las-campanas',
 		name: 'Imperivm II: the campaigns',
 		title: { spanish: 'Imperivm II: las campañas', english: 'Imperivm II: the campaigns', italian: 'Imperivm II: le campagne' },
 		parts: ['imperivm2-data', 'imperivm2-hannibals-campaigns', 'imperivm2-the-punic-wars', 'imperivm2-numantia'],
