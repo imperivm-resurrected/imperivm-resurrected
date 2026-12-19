@@ -541,12 +541,12 @@ void ReceiveShare()
 			}
 		}
 		else if (len && data[0] == kShCam) {
-			int player = 0, x = 0, y = 0;
+			int player = 0, x = 0, y = 0, zoom = 0;
 			unsigned clock = 0;
 			const std::string t(reinterpret_cast<const char *>(data + 1), len - 1);
-			const int read = sscanf_s(t.c_str(), "%d %d %d %u", &player, &x, &y, &clock);
+			const int read = sscanf_s(t.c_str(), "%d %d %d %u %d", &player, &x, &y, &clock, &zoom);
 			if (read >= 3) MpSaveSetPlayerCamera(player, x, y);
-			if (read == 4) SpectatorNoteCamera(player, x, y, clock);
+			if (read >= 4) SpectatorNoteCamera(player, x, y, read == 5 ? zoom : 0, clock);
 		}
 		else if (len && data[0] == kShPov) {
 			if (len <= 10 + spectatorpov::kFrameBytes && OwnLobby() && g_spectate.lobby && InLobby(g_lobby, peer)) {

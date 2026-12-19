@@ -16,8 +16,10 @@
 #include "game/unitroutes.h"
 #include "game/worldcam.h"
 #include "game/worldobjects.h"
+#include "game/worldwater.h"
 
-// The continuous zoom, for now only in a match without other humans. Through the whole match the mod draws the
+// The continuous zoom, in every match. It is of this computer alone: the match's shared state is only read, and what the local player may
+// not see is left out by the game's own rules. Through the whole match the mod draws the
 // world of the map view with one camera of its own (game/worldcam.h), from z_min (the whole map) to 4: the land as the game draws it
 // (game/worldterrain.h), every object and decor the local player may see as the game draws them now (game/worldobjects.h), their rings
 // and health bars, and the fog of war. The game no longer draws its own world (game/worldhooks.h); its picture, with its interface and
@@ -49,6 +51,7 @@ struct WorldFrame {
 	std::shared_ptr<const WorldScene> scene;
 	// The strips of land at 1:1, as instances of the presenter's array of them.
 	std::vector<WorldLandStrip> land;
+	WorldWaterNow water;
 	std::vector<SupplyRoute> routes;
 	std::vector<WorldTimer> timers;
 	// Where what is selected is going, at any z.
@@ -85,6 +88,9 @@ bool WorldZoomCameraOn();
 void WorldZoomMousePoint(int msg, int sx, int sy, short local[2]);
 // Game thread: what the camera shows of the map, in projected pixels (inclusive, within the map's bounds). False while it is off.
 bool WorldZoomFootprint(int rect[4]);
+// Game thread: the camera at once on the projected point (x, y), at `zoom` thousandths (0: as it is), for a spectator who follows a
+// player's view. False while it is off.
+bool WorldZoomFollowView(int x, int y, int zoom);
 // Game thread: the big map was asked for; true when the camera took it (it goes out to the whole map).
 bool WorldZoomTakeBigMap();
 // Game thread: a step of the game's scroll is running; SetViewRect asks whether to take its rectangle (true: the camera pans by it and

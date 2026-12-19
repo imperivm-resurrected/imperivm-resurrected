@@ -275,6 +275,8 @@ inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 // CDirTable::VectorToDir (__thiscall on kDirTable): a (short x, short y) vector to one of n directions. It builds its table for n
 // the first time; only called once that table exists.
 inline constexpr uintptr_t kVectorToDir = 0x005f8530;
+// CVXDecorObj::CreateVisual (slot 10): the objects whose visual is a CVXVisibleDecorObj.
+inline constexpr uintptr_t kDecorObjCreateVisual = 0x005fce30;
 // LoadEntityXmlFile (__cdecl: file, where the entity goes): what is wrong with it, or null. With its images.
 inline constexpr uintptr_t kLoadEntityFile = 0x006010b0;
 // CVXFog: draw, test a visible object, resample a rectangle, refresh objects, and update the view and its shading.

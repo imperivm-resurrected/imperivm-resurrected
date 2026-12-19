@@ -301,6 +301,29 @@ void WorldCamStop()
 	g_glide = Glide();
 }
 
+bool WorldCamView(int64_t now, int &x, int &y, int &zoom)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	const WorldCamSample s = SampleLocked(now);
+	if (!s.on) return false;
+	x = static_cast<int>(std::lround(s.cx));
+	y = static_cast<int>(std::lround(s.cy));
+	zoom = std::max(1, static_cast<int>(std::lround(g_glide.zTo * 1000)));
+	return true;
+}
+
+bool WorldCamShown(int64_t now, int rect[4])
+{
+	const WorldCamSample s = WorldCamAt(now);
+	if (!s.on || s.z <= 0) return false;
+	const float hw = 0.5f * s.mw / s.z, hh = 0.5f * s.mh / s.z;
+	rect[0] = static_cast<int>(std::lround(s.cx - hw));
+	rect[1] = static_cast<int>(std::lround(s.cy - hh));
+	rect[2] = std::max(rect[0], static_cast<int>(std::lround(s.cx + hw)) - 1);
+	rect[3] = std::max(rect[1], static_cast<int>(std::lround(s.cy + hh)) - 1);
+	return true;
+}
+
 void WorldCamToWorld(const WorldCamSample &s, float lx, float ly, float &wx, float &wy)
 {
 	const float z = s.z > 0 ? s.z : 1.0f;

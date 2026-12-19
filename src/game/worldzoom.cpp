@@ -33,7 +33,6 @@
 #include "game/worldhooks.h"
 #include "game/worldterrain.h"
 #include "hooks/displaymode.h"
-#include "hooks/tweaks.h"
 
 namespace {
 typedef void(__fastcall *CenterOn_t)(void *view, void *edx, int *pos, int *x);
@@ -183,24 +182,12 @@ bool ViewFollowsObject()
 	}
 }
 
-// A fault reading the match counts as other humans in it: the camera stays off.
-bool OthersInMatch()
-{
-	__try {
-		return TweaksOthersInMatch();
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER) {
-		return true;
-	}
-}
-
 bool Eligible(const char *&why)
 {
 	why = nullptr;
 	if (!WorldCamPresenterReady()) why = "no Direct3D presenter";
 	else if (!WorldHooksReady()) why = "the game's world cannot be silenced";
 	else if (!Game() || !GameMap()) why = "no match";
-	else if (OthersInMatch()) why = "other humans in the match";
 	else if (LoadCurtainUp()) why = "loading";
 	return !why;
 }
@@ -638,7 +625,7 @@ void PostPointerMove(int64_t now)
 // first.
 void StepBackground(double landMs)
 {
-	if (!WorldCamPresenterReady() || !Game() || !GameMap() || OthersInMatch()) return;
+	if (!WorldCamPresenterReady() || !Game() || !GameMap()) return;
 	const int64_t now = WorldCamNow();
 	if (g_steppedAt && MsSince(g_steppedAt, now) < kStepEveryMs) return;
 	g_steppedAt = now;
@@ -700,6 +687,7 @@ void Capture(bool now, float toZ)
 	frame->serial = ++g_frameSerial;
 	frame->map = g_cam.map;
 	frame->scene = g_lastScene;
+	frame->water = WorldTerrainWaterNow();
 	frame->fogShaded = WorldFogShaded();
 	if (std::min(s.z, target) < kWorldMarksFromZ) {
 		RefreshMarks();
@@ -949,6 +937,16 @@ bool WorldZoomFootprint(int rect[4])
 	rect[2] = std::min(static_cast<int>(std::ceil(s.cx + hw)) - 1, static_cast<int>(r.bounds.right) - 1);
 	rect[3] = std::min(static_cast<int>(std::ceil(s.cy + hh)) - 1, static_cast<int>(r.bounds.bottom) - 1);
 	return rect[0] <= rect[2] && rect[1] <= rect[3];
+}
+
+bool WorldZoomFollowView(int x, int y, int zoom)
+{
+	if (!g_cam.on || ViewLocked()) return false;
+	Ours ours;
+	WorldCamRestore(static_cast<float>(x), static_cast<float>(y), zoom > 0 ? zoom / 1000.0f : WorldCamTarget(), WorldCamNow());
+	g_cam.external = false;
+	Capture(true);
+	return true;
 }
 
 bool WorldZoomTakeBigMap()

@@ -51,6 +51,8 @@ inline constexpr uintptr_t kGhostMinHealthPercent = 0x009a7080;
 inline constexpr uintptr_t kCustomItemDefs = 0x009a7214;
 inline constexpr uintptr_t kMap = 0x009a721c;
 inline constexpr uintptr_t kDecorEntities = 0x009a7a78;
+// maybe_g_decorAnimPhases: int[256][64], the ms each kind of decor rests between two turns of its animation, by its place in its square.
+inline constexpr uintptr_t kDecorRests = 0x009a7e78;
 inline constexpr uintptr_t kMapNotes = 0x009bdaa0;
 inline constexpr uintptr_t kGameNotes = 0x009bdaa4;
 inline constexpr uintptr_t kNoteManager = 0x009bdaa8;
@@ -90,6 +92,8 @@ inline constexpr uintptr_t kTerrainOverlayCallbacks = 0x009c0d14;
 inline constexpr uintptr_t kPaletteShaderCache = 0x009dcce4;
 // g_pSelectionImages, the CSelectionImages with the rings of UI/selections.
 inline constexpr uintptr_t kSelectionImages = 0x009dcce8;
+// g_lightRedLut: ushort[32][32], the red of a pixel of the land (already in its place) under each level of light.
+inline constexpr uintptr_t kLightRedLut = 0x009ed508;
 inline constexpr uintptr_t kVisibleMgr = 0x009edd18;
 inline constexpr uintptr_t kHealthBarMode = 0x009edd20;
 // maybe_g_bFlaggedLayersTranslucent: the layers marked xray are drawn at 40 percent while it is set.

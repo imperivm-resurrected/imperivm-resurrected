@@ -42,9 +42,9 @@ void SpectatorBarPos(double &centerX, double &top, int mode);
 void SpectatorSeekFraction(double fraction);
 bool SpectatorHandleKey(unsigned msg, unsigned wp, long lp);
 
-// A player's camera (the centre of their view) at a time of the match's clock, from the player's computer: the host keeps them while
+// A player's camera (the centre of their view, and its zoom in thousandths or 0) at a time of the match's clock, from the player's computer: the host keeps them while
 // it broadcasts and sends them to the spectators, who can follow a player's view.
-void SpectatorNoteCamera(int player, int x, int y, uint32_t clock);
+void SpectatorNoteCamera(int player, int x, int y, int zoom, uint32_t clock);
 
 bool SpectatorPovBroadcastActive();
 void SpectatorPublishPov(int player, const PlayerPovFrame &frame);

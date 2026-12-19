@@ -37,6 +37,8 @@ typedef int(__fastcall *StartAnimation_t)(void *obj, void *edx, int anim, int fr
 typedef const char *(__fastcall *ImageForSize_t)(void *images, void *edx, int radius, unsigned second);
 
 // CVXGame: its CVXFog (+0xd4 set while units out of sight are hidden, +0xd8 while what is not explored is shaded).
+// +0x129c: the scheduler of the visuals, its first dword its ms.
+const ptrdiff_t kGameVisualClock = 0x129c;
 const ptrdiff_t kGameFog = 0x44d4, kFogVision = 0xd4, kFogExplored = 0xd8;
 // CVXMap: its grid of cells (+0x24, 128 cells a row, a row for each 256 units of the world's height), its exploration (+0xb0), the world's bounds
 // (+0xb4, inclusive) and its decor (+0x8c a 16-bit value for each square of 64 units, two to a dword, +0x9c dwords a row).
@@ -89,7 +91,7 @@ const ptrdiff_t kVisLayerZ = 0x1e0, kVisRingZ = 0x5e4, kZEntrySize = 0x20;
 // CVXCatapultShot: its height, a parabola (a float each: a, b, c and the time). CVXFeedback: the offset of all its layers.
 // CVXFireSmoke: how strong it is and what it burns on, whose main smoke (+0x2c) hides while weak. CVXFlyingUnit: flags (0x400000 in the
 // air) and the heights it goes between. CVXCatapult: the frame it is built up to. CVXShip: whether it is being built, its direction, frame.
-const int kSlotUpdateVisual = 23;
+const int kSlotUpdateVisual = 23, kSlotCreateVisual = 10;
 const ptrdiff_t kGateUp = 0x20c, kArrowDrawn = 0x84, kArrowAim = 0x8c, kShotCurve = 0x70, kShotTime = 0x80, kFeedbackShift = 0x74, kFeedbackFollows = 0x70;
 const ptrdiff_t kSmokeStrength = 0x70, kSmokeOf = 0x7c, kSmokeMain = 0x2c, kUnitState = 0x194, kFlyFrom = 0x1cc, kFlyTo = 0x1d0;
 const ptrdiff_t kCatapultFrame = 0x20c, kShipBuilt = 0x1d0, kShipDir = 0x1d4, kShipFrame = 0x230;
@@ -385,6 +387,8 @@ struct Context {
 	// g_defaultLayerTint.
 	WorldTint plain;
 	int plainAlpha = 100, plainClouds = 100;
+	// The clock of the visuals.
+	unsigned clock = 0;
 	// g_healthBarMode and the local player's allies (a bit for each player).
 	int barMode = 0;
 	unsigned allies = 0;
@@ -458,6 +462,8 @@ bool ReadContext(char *game, char *map, Context &c)
 		c.viewerMask = (Field<unsigned>(player, 0x18) | Field<unsigned>(player, 0xc)) & 0xffffu;
 		c.vision = Field<int>(fog, kFogVision) != 0;
 		c.explored = Field<int>(fog, kFogExplored) != 0 && c.exploration && c.viewer <= 7;
+		const unsigned *clock = Field<const unsigned *>(game, kGameVisualClock);
+		c.clock = clock ? *clock : 0;
 		c.xray = *reinterpret_cast<const int *>(addr::kFlaggedLayersTranslucent) != 0;
 		c.plain = *reinterpret_cast<const WorldTint *>(addr::kDefaultLayerTint);
 		c.plainClouds = *reinterpret_cast<const uint8_t *>(addr::kDefaultLayerTint + kTintClouds);
@@ -510,6 +516,9 @@ std::unordered_map<const char *, ClassKind> g_classKinds;
 // Whether objects of this vtable are CVXScriptObj (with an owner, health and sight) and whether they are shots, once a vtable.
 struct ObjectKind {
 	bool script = false, shot = false;
+	// Its visual plays the first animation of its entity over and over (CVXDecorObj: the smoke of the chimneys, the fires of the forges and
+	// the temples, the wrecks), and nothing of it is in the object.
+	bool ambient = false;
 	// Its UpdateVisual (slot 23), which tells the classes that move their layers.
 	uintptr_t update = 0;
 };
@@ -581,6 +590,7 @@ ObjectKind KindOf(char *obj)
 	k.script = script > 0;
 	k.shot = shot > 0;
 	k.update = VtableOf(reinterpret_cast<const char *>(vt) + kSlotUpdateVisual * sizeof(uintptr_t));
+	k.ambient = VtableOf(reinterpret_cast<const char *>(vt) + kSlotCreateVisual * sizeof(uintptr_t)) == addr::kDecorObjCreateVisual;
 	if (script >= 0 && shot >= 0) g_objectKinds.emplace(vt, k);
 	return k;
 }
@@ -619,7 +629,7 @@ struct Obj {
 	unsigned flags = 0;
 	int wx = 0, wy = 0;
 	int health = 0, maxHealth = 0, stamina = 0, sight = 0;
-	bool script = false, shot = false, held = false;
+	bool script = false, shot = false, held = false, ambient = false;
 	uintptr_t update = 0;
 	// Its owner shares its sight with the local player.
 	bool shared = false;
@@ -737,6 +747,36 @@ void OwnShift(char *map, char *obj, uintptr_t update, int wx, int wy, Frame &f)
 	}
 }
 
+// The segment an animation is at `local` ms into it, its number of segments once it is over, and when that one started
+// (CVXVisibleEntity::PlayAnimation 0062a0e0). Inside a __try of the caller.
+int SegmentAt(const char *anim, unsigned local, unsigned &start)
+{
+	const int segments = Field<int>(anim, kAnimSegments);
+	int seg = 0;
+	start = 0;
+	while (seg < kMaxSegments) {
+		const unsigned d = Field<unsigned>(anim, kAnimSegmentTimes + 4 * static_cast<ptrdiff_t>(seg));
+		if ((local < d + start && d != 0) || segments < seg) break;
+		start += d;
+		seg++;
+	}
+	return std::min(seg, segments);
+}
+
+// The frame of an ambient object (ObjectKind): its visual starts when the game's view comes to it and goes on without a rest
+// (CVXVisibleDecorObj::OnAmbientTimer 00628b60). Here it is by the clock, each at its own point of it. Inside a __try of the caller.
+void AmbientFrame(unsigned clock, int wx, int wy, Frame &f)
+{
+	const char *a = Field<const char *>(f.entity, kEntityAnims);
+	const unsigned time = a ? Field<unsigned>(a, kAnimTime) : 0;
+	if (!time) return;
+	unsigned start = 0;
+	const int seg = SegmentAt(a, (clock + (static_cast<unsigned>(wx) * 31 + static_cast<unsigned>(wy) * 17) % time) % time, start);
+	if (seg >= Field<int>(a, kAnimSegments)) return;
+	f.state = 0;
+	f.segment = seg;
+}
+
 // The frame of an object from its own fields, as its visual would show it (CVXMapObj::PlayVisualAnimation 0053f4c0 and
 // CVXVisibleEntity::PlayAnimation 0062a0e0 / AdvanceAnimation 00629580): the segment from the time into the animation, and the position
 // between the two ends projected with their own heights, in whole pixels as the visual divides; an animation that does not move by pixels
@@ -788,14 +828,8 @@ void OwnFrame(char *map, char *obj, uintptr_t update, const char *entity, int wx
 			if (!length) length = total;
 			const int segments = Field<int>(a, kAnimSegments);
 			const unsigned local = length ? static_cast<unsigned>(static_cast<uint64_t>(now - start) * total / length) : 0;
-			int seg = 0;
 			unsigned sum = 0;
-			while (seg < kMaxSegments) {
-				const unsigned d = Field<unsigned>(a, kAnimSegmentTimes + 4 * static_cast<ptrdiff_t>(seg));
-				if ((local < d + sum && d != 0) || segments < seg) break;
-				sum += d;
-				seg++;
-			}
+			const int seg = SegmentAt(a, local, sum);
 			if (seg >= segments) {
 				f.state = Field<int>(a, kAnimEnd) + kStill;
 			}
@@ -880,6 +914,7 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 		o.entity = o.cls && Field<int>(o.cls, kClassResolved) ? Field<const char *>(o.cls, kClassEntity) : nullptr;
 		o.script = kind.script;
 		o.shot = kind.shot;
+		o.ambient = kind.ambient;
 		o.update = kind.update;
 		int wx = Field<int>(obj, kObjPos), wy = Field<int>(obj, kObjPos + 4);
 		const char *vis = Field<const char *>(obj, kObjVisual);
@@ -980,6 +1015,7 @@ bool OwnLook(const Context &c, const ClassKind &kind, Obj &o)
 	++g_crashLogQuiet;
 	__try {
 		OwnFrame(c.map, o.ptr, o.update, o.entity, o.wx, o.wy, o.frame);
+		if (o.ambient) AmbientFrame(c.clock, o.wx, o.wy, o.frame);
 		if (o.update == addr::kFlyingUnitUpdateVisual) {
 			o.ringY = o.frame.shiftY;
 			if (o.frame.aloft) o.ringZ = kAloftRingZ;
@@ -1085,7 +1121,10 @@ struct DecorItem {
 	uint64_t key = 0;
 	int px = 0, py = 0;
 	uint8_t kind = 0, layer = 0;
+	// The ms it rests between two turns of its animation, and the point of them it is at from the start.
+	uint16_t rest = 0, seed = 0;
 };
+static_assert(sizeof(DecorItem) == 24, "a map has hundreds of thousands of them");
 
 struct DecorBuild {
 	void *map = nullptr;
@@ -1151,6 +1190,7 @@ int DecorRow(char *map, const uint32_t *data, int stride, int cols, int r, Decor
 			const int h = static_cast<int>(reinterpret_cast<Height_t>(addr::kGetHeightAt)(map, nullptr, pt));
 			const int px = static_cast<int>(pt[0]), py = ((static_cast<int>(pt[1]) * 0xb5) >> 8) - h;
 			const int layers = std::min(Field<int>(entity, kEntityLayers), kMaxLayers);
+			const int rest = reinterpret_cast<const int *>(addr::kDecorRests)[(v & 0xff) * 64 + (((sub >> 4) * 32 + (sub & 15) * 4) & 0x3f)];
 			for (int L = 0; L < layers && n < room; L++) {
 				const char *l = entity + kEntityLayer0 + static_cast<ptrdiff_t>(L) * kLayerSize;
 				DecorItem &d = out[n++];
@@ -1159,6 +1199,8 @@ int DecorRow(char *map, const uint32_t *data, int stride, int cols, int r, Decor
 				d.py = py;
 				d.kind = static_cast<uint8_t>(v & 0xff);
 				d.layer = static_cast<uint8_t>(L);
+				d.rest = static_cast<uint16_t>(std::clamp(rest, 0, 0xffff));
+				d.seed = static_cast<uint16_t>((pt[0] * 0x9e3779b1u ^ pt[1] * 0x85ebca6bu) >> 16);
 			}
 		}
 		return n;
@@ -1321,6 +1363,23 @@ struct DecorLook {
 DecorLook g_decorLooks[256][kMaxLayers];
 uint64_t g_decorLooked[256] = {};
 
+// The animation of a kind of decor: how long it takes, when each of its segments ends and the pictures of those asked for.
+struct DecorMove {
+	bool read = false;
+	unsigned time = 0;
+	std::vector<unsigned> ends;
+	struct Segment {
+		uint64_t looked = 0;
+		bool whole = false;
+		std::vector<DecorLook> looks;
+	};
+	std::vector<Segment> segments;
+};
+DecorMove g_decorMoves[256];
+// The game moves at most twelve decors of its view at once (CVXVisibleDecorObj::OnAmbientTimer 00628b60). Here each has its own turn by the
+// clock, wherever the camera is, and stands still this many times as long as it moves besides its own rest: some two in nine move.
+const unsigned kDecorStill = 3;
+
 // ---- The scene ----------------------------------------------------------------------------------------------------------------------
 
 struct Report {
@@ -1329,6 +1388,8 @@ struct Report {
 	int64_t ticks = 0, worst = 0, reading = 0, placing = 0;
 	size_t objects = 0, drawn = 0, sprites = 0, decor = 0, kept = 0, missing = 0, decorMissing = 0;
 	int checked = 0, stateOff = 0, segmentOff = 0, dirOff = 0, posOff = 0, shiftOff = 0, zOff = 0, effectsStarted = 0;
+	// Of the units with a visual, what the game's fog says against what Visible says: hidden by the game and shown here, and the reverse.
+	int fogChecked = 0, fogShown = 0, fogHidden = 0;
 	DWORD since = 0;
 };
 Report g_report;
@@ -1385,6 +1446,79 @@ bool Touches(const WorldSprite &s, const float view[4])
 	return s.w > 0 && s.x < view[2] && s.x + s.w > view[0] && s.y < view[3] && s.y + s.h > view[1];
 }
 
+// The pictures of the layers of a kind of decor in a frame, into `looks` (kMaxLayers of them): false while one is not on the card yet.
+bool LookDecorFrame(const Context &c, const Frame &f, DecorLook *looks)
+{
+	Layer layers[kMaxLayers];
+	const int n = ResolveLayers(f, c, layers);
+	bool whole = true;
+	for (int i = 0; i < n; i++) {
+		DecorLook &look = looks[layers[i].index];
+		look.sprite = WorldSprite();
+		const int r = PlaceLayer(layers[i], layers[i].x, layers[i].y, true, look.sprite);
+		look.there = r > 0;
+		if (r == 0) whole = false;
+	}
+	return whole;
+}
+
+void KeepDecorMove(DecorMove &m, const unsigned *ends, int n, unsigned time)
+{
+	m.read = true;
+	m.time = n > 0 ? time : 0;
+	m.ends.assign(ends, ends + n);
+	m.segments.assign(static_cast<size_t>(n), DecorMove::Segment());
+}
+
+// The animation of a kind of decor, read once a match; without one its time is 0.
+void ReadDecorMove(const char *entity, DecorMove &m)
+{
+	unsigned ends[kMaxSegments] = {};
+	unsigned time = 0;
+	int n = 0;
+	++g_crashLogQuiet;
+	__try {
+		const char *a = Field<const char *>(entity, kEntityAnims);
+		if (a) {
+			time = Field<unsigned>(a, kAnimTime);
+			n = std::clamp(Field<int>(a, kAnimSegments), 0, kMaxSegments);
+			for (int i = 0; i < n; i++) ends[i] = (i ? ends[i - 1] : 0) + Field<unsigned>(a, kAnimSegmentTimes + 4 * static_cast<ptrdiff_t>(i));
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		time = 0;
+	}
+	--g_crashLogQuiet;
+	KeepDecorMove(m, ends, n, time);
+}
+
+// What a decor shows now: its layers in the segment its animation is at, or still.
+const DecorLook *DecorNow(const Context &c, const DecorItem &d, uint64_t serial)
+{
+	const DecorLook *still = g_decorLooks[d.kind];
+	DecorMove &m = g_decorMoves[d.kind];
+	const char *entity = static_cast<const char *>(reinterpret_cast<void *const *>(addr::kDecorEntities)[d.kind]);
+	if (!entity) return still;
+	if (!m.read) ReadDecorMove(entity, m);
+	if (!m.time) return still;
+	const unsigned turn = m.time * (1 + kDecorStill) + d.rest;
+	const unsigned at = (c.clock % turn + static_cast<unsigned>(static_cast<uint64_t>(d.seed) * turn >> 16)) % turn;
+	if (at >= m.time) return still;
+	const size_t seg = static_cast<size_t>(std::upper_bound(m.ends.begin(), m.ends.end(), at) - m.ends.begin());
+	if (seg >= m.segments.size()) return still;
+	DecorMove::Segment &s = m.segments[seg];
+	if (s.looked != serial) {
+		s.looked = serial;
+		s.looks.assign(kMaxLayers, DecorLook());
+		Frame f;
+		f.entity = entity;
+		f.state = 0;
+		f.segment = static_cast<int>(seg);
+		s.whole = LookDecorFrame(c, f, s.looks.data());
+	}
+	return s.whole ? s.looks.data() : still;
+}
+
 void LookDecor(const Context &c, int kind, uint64_t serial)
 {
 	if (g_decorLooked[kind] == serial) return;
@@ -1394,18 +1528,8 @@ void LookDecor(const Context &c, int kind, uint64_t serial)
 	if (!entity) return;
 	Frame f;
 	f.entity = entity;
-	Layer layers[kMaxLayers];
-	const int n = ResolveLayers(f, c, layers);
-	bool whole = true;
-	for (int i = 0; i < n; i++) {
-		DecorLook &look = g_decorLooks[kind][layers[i].index];
-		look.sprite = WorldSprite();
-		const int r = PlaceLayer(layers[i], layers[i].x, layers[i].y, true, look.sprite);
-		look.there = r > 0;
-		if (r == 0) whole = false;
-	}
 	// A decor is drawn whole or not at all.
-	if (!whole) {
+	if (!LookDecorFrame(c, f, g_decorLooks[kind])) {
 		g_report.decorMissing++;
 		for (DecorLook &l : g_decorLooks[kind]) l.there = false;
 	}
@@ -1483,6 +1607,10 @@ void Note(int64_t ticks, const WorldScene &scene)
 			if (m.second.counted) LogD("game", "far view: %d of them with UpdateVisual %08x", m.second.counted, static_cast<unsigned>(m.first));
 			m.second.counted = 0;
 		}
+	}
+	if (r.fogChecked) {
+		LogD("game", "far view: %d units with a visual seen through the fog both ways: hidden by the game and not here %d, the reverse %d", r.fogChecked,
+			r.fogShown, r.fogHidden);
 	}
 	if (r.effectsStarted) LogD("game", "far view: %d effects started far from the game's view", r.effectsStarted);
 	r = Report();
@@ -2009,6 +2137,15 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		if ((o->flags & c.viewerMask) && !(o->flags & kFlagScripted) && o->health > 0 && o->sight > 0 && !o->held) g_viewers.push_back(o);
 	}
 	g_eyes.Build(g_viewers, c.world);
+	if (check && c.vision) {
+		for (const Obj *o : g_objs) {
+			if (!o->visual || o->held || !(o->flags & kFlagUnit) || (o->flags & kFlagScripted)) continue;
+			const bool here = Visible(c, ClassOf(o->cls), *o);
+			g_report.fogChecked++;
+			if (o->visualHidden && here) g_report.fogShown++;
+			else if (!o->visualHidden && !here) g_report.fogHidden++;
+		}
+	}
 
 	std::shared_ptr<WorldScene> scene = std::make_shared<WorldScene>();
 	scene->serial = serial;
@@ -2211,7 +2348,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		if (j >= g_decorRanges[r].second && ++r < g_decorRanges.size()) j = g_decorRanges[r].first;
 		if (d.px < view[0] - decorMargin || d.px > view[2] + decorMargin || d.py < view[1] - decorMargin || d.py > view[3] + decorMargin) continue;
 		LookDecor(c, d.kind, serial);
-		const DecorLook &look = g_decorLooks[d.kind][d.layer];
+		const DecorLook &look = DecorNow(c, d, serial)[d.layer];
 		if (!look.there) continue;
 		WorldSprite s = look.sprite;
 		s.x += d.px;
@@ -2238,6 +2375,7 @@ void WorldObjectsForget()
 	std::fill(std::begin(g_knownKinds), std::end(g_knownKinds), KnownKind());
 	g_classKinds.clear();
 	memset(g_decorLooked, 0, sizeof(g_decorLooked));
+	for (DecorMove &m : g_decorMoves) m = DecorMove();
 	g_parts.clear();
 	g_objs.clear();
 	g_looked.clear();

@@ -910,13 +910,14 @@ void SteamReportDownloadProgress(uint64_t got, uint64_t total)
 	});
 }
 
-void SteamBroadcastCamera(int player, int x, int y, uint32_t clock)
+void SteamBroadcastCamera(int player, int x, int y, int zoom, uint32_t clock)
 {
 	if (!SteamOnlineReady()) return;
-	Post([player, x, y, clock] {
+	Post([player, x, y, zoom, clock] {
 		if (!g_lobby) return;
-		// An older version reads the first three numbers and leaves the clock.
-		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(clock);
+		// An older version reads the first three or four numbers and leaves the rest.
+		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(clock) + " " +
+			std::to_string(zoom);
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);

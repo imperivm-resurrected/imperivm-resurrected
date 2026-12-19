@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 
 #include "addr/state.h"
@@ -16,13 +17,15 @@
 #include "game/gamelayout.h"
 #include "game/playerpov_capture.h"
 #include "game/playerpov_sample.h"
+#include "game/worldcam.h"
 #include "hooks/displaymode.h"
 #include "hooks/selectionguard.h"
 
 namespace {
 using povcapture::Rect;
 
-// The native view manager and CWindow both use inclusive rectangles.
+// The native view manager and CWindow both use inclusive rectangles. What the map view shows is the camera's while the continuous zoom draws
+// it, and the game's view otherwise.
 bool MapRects(Rect &pixels, Rect &map)
 {
 	__try {
@@ -31,8 +34,9 @@ bool MapRects(Rect &pixels, Rect &map)
 		if (!window || !visible || !(Field<unsigned>(window, 0x28) & 2)) return false;
 		const short *r = reinterpret_cast<const short *>(window + 0x10);
 		pixels = {r[0], r[1], r[2], r[3]};
-		const int *v = reinterpret_cast<const int *>(visible + 0x618);
-		map = {v[0], v[1], v[2], v[3]};
+		int shown[4];
+		if (!WorldCamShown(WorldCamNow(), shown)) memcpy(shown, visible + 0x618, sizeof(shown));
+		map = {shown[0], shown[1], shown[2], shown[3]};
 		return true;
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {

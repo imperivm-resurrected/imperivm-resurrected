@@ -329,6 +329,17 @@ function check(cond, what) {
 	check(pc.text.includes('groupdispatch="data/mod/imperivm1/group_hide.vs"') && pc.scripts.join() === 'data/subai/group_hide.vs', "the command's scripts ported");
 	check(pc.text.includes('button="actions/train GDruid.bmp"') && pc.text.includes('button="actions/invisibility.bmp"'), "a button picture the game lacks becomes its own command's");
 
+	// The ship and what is clicked on: the nearest name decides who a command is for, a ship stays a ship for the game, and the
+	// right-click rules name the campaign's own class too.
+	check(IC.givenTo(['shipl', 'ranged', 'unit'], new Set(['shipl']), new Set(['unit'])) && !IC.givenTo(['gswordsman', 'unit'], new Set(['shipl']), new Set(['unit'])) && !IC.givenTo(['x'], new Set(['shipl']), new Set()), 'a command given to a class and taken from its ancestor is given');
+	const gTree = new Map([{ id: 'Unit' }, { id: 'Ranged', parent: 'Unit' }, { id: 'ShipBattle', parent: 'Ranged' }, { id: 'ShipL', parent: 'ShipBattle' }, { id: 'GArcher', parent: 'Ranged' }].map((c) => [c.id.toLowerCase(), c]));
+	check(IC.copyParent(gTree, gTree.get('shipl'), gTree.get('ranged')).id === 'ShipL' && IC.copyParent(gTree, gTree.get('garcher'), gTree.get('unit')).id === 'Unit', "a ship's copy derives from Great Battles of Rome's ship, the rest from the ancestor of the older game");
+	const ships = new Map([['shipl', [{ id: 'I1ShipL', i1Names: ['shipl', 'ranged', 'unit'] }]], ['unit', [{ id: 'I1GX', i1Names: ['gx', 'unit'] }]]]);
+	const bc = IC.portCommands('<cmd name="boardunit" method="x">\r\n\t<src obj="ShipL"/>\r\n\t<nsrc obj="Unit"/>\r\n</cmd>\r\n', ships, fakeGbr, {});
+	check(bc.count === 1 && bc.text.includes('<src obj="I1ShipL"/>') && !bc.text.includes('I1GX'), 'the ship takes units on board');
+	const rc = IC.copyTargets('<class>\n\t<defaultcmd target="Inn">\n\t\t<cmd name="enter"/>\n\t</defaultcmd>\n\t<defaultcmd target="ShipL"><cmd name="boardship"/></defaultcmd>\n\t<cmdtext target="Inn" text="t"/>\n</class>', { Inn: 'I1Inn', ShipL: 'I1ShipL' }, (copy) => copy === 'I1ShipL');
+	check(rc.added.join() === 'I1Inn,I1Inn' && rc.text.split('<defaultcmd target="I1Inn">').length === 2 && rc.text.includes('<cmdtext target="I1Inn" text="t"/>') && !rc.text.includes('target="I1ShipL"') && rc.text.split('</defaultcmd>').length === 4, "a right-click rule is also for the campaign's class, unless it derives from the one named");
+
 	// A full copy: Great Battles of Rome's file for what the player sees, Imperivm I's ancestry for the rest.
 	const gx = '<class id="GX" altid="X" cpp_class="CVXUnit" parent="Melee" entity="u.ent.xml">\n\t<properties maxhealth="200" damage="12" unit_specials="Penetration"/>\n\t<properties icon="g.bmp"/>\n\t<behavior script="data/subai/sneak_behavior.vs"/>\n\t<method sig="glearn" vs="data/subai/druid_learn.vs"/>\n</class>\n';
 	const ix = ['<class id="GX" parent="Melee"><properties maxhealth="250" minattack="6" maxattack="16" defense_slash="2" icon="i.bmp"/></class>', '<class id="Melee"><properties range="17" maxhealth="100"/><defaultcmd target="Unit"><cmd name="attack"/></defaultcmd></class>'];

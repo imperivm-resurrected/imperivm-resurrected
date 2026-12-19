@@ -4,7 +4,10 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+#include "game/worldwater.h"
 
 // The land of the far view of the continuous zoom (game/worldzoom.h): the whole map as the game draws it, with its relief and its light, in
 // the game's projected pixels, kept by the presenter as one texture with mipmaps (app/worldgpu.h).
@@ -20,6 +23,8 @@ struct WorldTerrainLayout {
 	int w = 0, h = 0, scale = 1;
 	float x0 = 0, y0 = 0;
 	int tiles = 0;
+	// What moves over it (null: the water stays as the land has it).
+	std::shared_ptr<const WorldWater> water;
 };
 
 // A strip of the texture at (x, y), w x h texels, as A1R5G5B5 (DXGI's B5G5R5A1): the top bit is set where there is land.
@@ -27,6 +32,9 @@ struct WorldTerrainTile {
 	uint64_t layout = 0;
 	int x = 0, y = 0, w = 0, h = 0;
 	std::vector<uint16_t> texels;
+	// How much water it shows, for the texture of it (game/worldwater.h); empty: none.
+	int waterX = 0, waterY = 0, waterW = 0, waterH = 0;
+	std::vector<uint8_t> water;
 };
 
 // The land near the camera at 1:1, from z = kWorldNearFromZ on (below it the far land is as sharp when it is kept at 1:2 or better): the
@@ -37,6 +45,8 @@ struct WorldNearPiece {
 	uint64_t serial = 0, build = 0;
 	int slot = 0;
 	std::vector<uint16_t> texels;
+	// At 1:kWaterNearScale; empty: none.
+	std::vector<uint8_t> water;
 };
 // A strip to draw: its slot and its top left corner in the projected space.
 struct WorldNearRef {
@@ -52,6 +62,8 @@ void WorldTerrainSetPresenter(int maxSide, int bytesPerTexel, size_t budget);
 void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs);
 // Game thread: the match is over; the land is dropped.
 void WorldTerrainForget();
+// Game thread: the frames of the water the game is at.
+WorldWaterNow WorldTerrainWaterNow();
 // Game thread: every strip of the land is drawn and the presenter has taken them all.
 bool WorldTerrainWhole();
 // Game thread, with each scene while the camera may show the land at 1:1: the strips over `view` (projected left, top, right, bottom)

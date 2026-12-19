@@ -56,5 +56,10 @@ WorldCamSample WorldCamAt(int64_t now);
 float WorldCamTarget();
 bool WorldCamSettled(int64_t now);
 void WorldCamStop();
+// The centre, in projected pixels, and the z the camera goes to, in thousandths; false while it is off. This, and not the game's view
+// (which follows the cursor when the camera is far), is where the player looks.
+bool WorldCamView(int64_t now, int &x, int &y, int &zoom);
+// What the map view shows, inclusive and not kept in the map's bounds (from far it shows past them); false while the camera is off.
+bool WorldCamShown(int64_t now, int rect[4]);
 // The projected point drawn at (lx, ly) of the screen.
 void WorldCamToWorld(const WorldCamSample &s, float lx, float ly, float &wx, float &wy);

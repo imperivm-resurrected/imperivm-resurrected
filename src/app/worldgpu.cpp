@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,17 +23,24 @@
 #include "game/worldobjects.h"
 #include "game/worldsprites.h"
 #include "game/worldterrain.h"
+#include "game/worldwater.h"
 #include "game/worldzoom.h"
 
 namespace {
 // A quad from `src` of its texture to `dst` of the screen (NDC left, top, right, bottom). opts.x 1: the far land of
 // game/worldterrain.h, premultiplied (where it is not drawn yet it is transparent), with the brightness info.w. opts.x 2: what is round the
 // map, over `fill`: the land mirrored at its edges, more and more blurred and dark up to info.z projected pixels from it (src in widths
-// of the land, info.xy its size in projected pixels, opts.y projected pixels a texel). Else the colour `fill`.
+// of the land, info.xy its size in projected pixels, opts.y projected pixels a texel). Else the colour `fill`. water: the frames of the
+// shallow and the deep water, and 1 when they move; map: the land's projected top left and size; flow: 1 / the projected size of the texture
+// of how much water shows.
 const char kQuadHlsl[] = R"(
 Texture2D tex : register(t0);
+Texture2D<float2> shown : register(t1);
+Texture2DArray shallow : register(t2);
+Texture2DArray deep : register(t3);
 SamplerState smp : register(s0);
-cbuffer Quad : register(b0) { float4 dst; float4 src; float4 info; float4 opts; float4 fill; };
+SamplerState tiled : register(s1);
+cbuffer Quad : register(b0) { float4 dst; float4 src; float4 info; float4 opts; float4 fill; float4 water; float4 map; float4 flow; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VS(uint id : SV_VertexID) {
 	float2 k = float2(id & 1, id >> 1);
@@ -57,23 +65,42 @@ float4 Around(float2 uv, float2 grad) {
 	float3 c = (sum.rgb + fill.rgb * (1 - sum.a)) * info.w * lerp(0.5, 0.1, smoothstep(0, 1, d));
 	return float4(saturate(c), 1);
 }
+// What the water adds at the projected point p: as much of each (game/worldwater.h) as shows there of what its frame differs from its first.
+float3 Moved(float2 p, float2 shows) {
+	float3 size;
+	shallow.GetDimensions(size.x, size.y, size.z);
+	float2 at = p / size.xy;
+	float3 by = (shallow.Sample(tiled, float3(at, water.x)).rgb - shallow.Sample(tiled, float3(at, 0)).rgb) * shows.x;
+	deep.GetDimensions(size.x, size.y, size.z);
+	at = p / size.xy;
+	return by + (deep.Sample(tiled, float3(at, water.y)).rgb - deep.Sample(tiled, float3(at, 0)).rgb) * shows.y;
+}
 float4 PS(VSOut i) : SV_Target {
 	float2 grad = fwidth(i.uv);
+	float2 p = i.uv * map.zw;
+	float3 by = Moved(p + map.xy, shown.Sample(smp, p * flow.xy));
 	if (opts.x < 0.5) return fill;
 	if (opts.x > 1.5) return Around(i.uv, grad);
 	float4 land = tex.SampleBias(smp, i.uv, -0.5);
+	if (water.z > 0) land.rgb = saturate(land.rgb + by * land.a);
 	return float4(saturate(land.rgb * info.w), land.a);
 }
 )";
 
 // The land's strips at 1:1 (WorldLandStrip), from their array. cam: back-buffer pixels a projected pixel and the back-buffer point of the
 // projected origin; ndc: back-buffer pixels to NDC; look.x the brightness, look.y 1 to put the corners on whole back-buffer pixels.
+// water: as for the land.
 const char kStripHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; };
+cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; float4 water; };
 Texture2DArray strips : register(t0);
+Texture2DArray<float2> shown : register(t1);
+Texture2DArray shallow : register(t2);
+Texture2DArray deep : register(t3);
 SamplerState smp : register(s0);
+SamplerState tiled : register(s1);
+SamplerState soft : register(s2);
 struct VIn { float4 rect : RECT; float slot : SLOT; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float3 uv : TEXCOORD0; };
+struct VOut { float4 pos : SV_Position; float3 uv : TEXCOORD0; float2 p : TEXCOORD1; };
 VOut VS(VIn i) {
 	float2 k = float2(i.vid & 1, i.vid >> 1);
 	float2 b = (i.rect.xy + k * i.rect.zw) * cam.x + cam.yz;
@@ -81,11 +108,56 @@ VOut VS(VIn i) {
 	VOut o;
 	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);
 	o.uv = float3(k, i.slot);
+	o.p = i.rect.xy + k * i.rect.zw;
 	return o;
+}
+// What the water adds at the projected point p: as much of each (game/worldwater.h) as shows there of what its frame differs from its first.
+float3 Moved(float2 p, float2 shows) {
+	float3 size;
+	shallow.GetDimensions(size.x, size.y, size.z);
+	float2 at = p / size.xy;
+	float3 by = (shallow.Sample(tiled, float3(at, water.x)).rgb - shallow.Sample(tiled, float3(at, 0)).rgb) * shows.x;
+	deep.GetDimensions(size.x, size.y, size.z);
+	at = p / size.xy;
+	return by + (deep.Sample(tiled, float3(at, water.y)).rgb - deep.Sample(tiled, float3(at, 0)).rgb) * shows.y;
 }
 float4 PS(VOut i) : SV_Target {
 	float4 c = strips.Sample(smp, i.uv);
+	float3 by = Moved(i.p, shown.Sample(soft, i.uv));
+	if (water.z > 0) c.rgb = saturate(c.rgb + by * c.a);
 	return float4(c.rgb * look.x, c.a);
+}
+)";
+
+// The foam of the shores (WorldFoam), over the land and its water. foam: the first mask of its frame, and the frame of its picture.
+const char kFoamHlsl[] = R"(
+cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; float4 foam; };
+Texture2DArray<float> masks : register(t0);
+Texture2DArray picture : register(t1);
+SamplerState smp : register(s0);
+SamplerState tiled : register(s1);
+struct VIn { float2 at : AT; uint4 of : OF; uint vid : SV_VertexID; };
+struct VOut { float4 pos : SV_Position; float2 in64 : TEXCOORD0; float2 p : TEXCOORD1; nointerpolation uint4 of : TEXCOORD2; };
+VOut VS(VIn i) {
+	float2 k = float2(i.vid & 1, i.vid >> 1), size = float2(64, i.of.w);
+	float2 p = i.at + k * size;
+	float2 b = p * cam.x + cam.yz;
+	if (look.y > 0) b = floor(b + 0.5);
+	VOut o;
+	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);
+	o.in64 = k * size / float2(64, 46);
+	o.p = p;
+	o.of = i.of;
+	return o;
+}
+float4 PS(VOut i) : SV_Target {
+	float3 size;
+	picture.GetDimensions(size.x, size.y, size.z);
+	float a = masks.Sample(smp, float3(i.in64, foam.x + i.of.x));
+	float under = masks.Sample(smp, float3(i.in64, i.of.y == 255 ? 0 : i.of.y));
+	if (i.of.y != 255) a *= 1 - under;
+	float3 c = saturate(picture.Sample(tiled, float3(i.p / size.xy, foam.y)).rgb * (i.of.z / 100.0));
+	return float4(c * look.x, 1) * a;
 }
 )";
 
@@ -441,7 +513,7 @@ struct RouteInstance {
 	uint32_t rgba;
 };
 struct QuadConstants {
-	float dst[4], src[4], info[4], opts[4], fill[4];
+	float dst[4], src[4], info[4], opts[4], fill[4], water[4], map[4], flow[4];
 };
 struct SpriteConstants {
 	float cam[4], ndc[4], look[4], army[4];
@@ -467,13 +539,13 @@ template <class T> void SafeRelease(T *&p)
 struct Resources {
 	bool tried = false, ok = false;
 	ID3D11Device *dev = nullptr;
-	ID3D11VertexShader *quadVs = nullptr, *stripVs = nullptr, *spriteVs = nullptr, *seenVs = nullptr, *fogVs = nullptr, *routeVs = nullptr, *dotVs = nullptr, *zoneVs = nullptr, *armyVs = nullptr;
-	ID3D11PixelShader *quadPs = nullptr, *stripPs = nullptr, *spritePs = nullptr, *seenPs = nullptr, *fogPs = nullptr, *routePs = nullptr, *dotPs = nullptr, *zonePs = nullptr, *armyPs = nullptr;
-	ID3D11InputLayout *stripLayout = nullptr, *spriteLayout = nullptr, *seenLayout = nullptr, *routeLayout = nullptr, *zoneLayout = nullptr;
+	ID3D11VertexShader *quadVs = nullptr, *stripVs = nullptr, *spriteVs = nullptr, *seenVs = nullptr, *fogVs = nullptr, *routeVs = nullptr, *dotVs = nullptr, *zoneVs = nullptr, *armyVs = nullptr, *foamVs = nullptr;
+	ID3D11PixelShader *quadPs = nullptr, *stripPs = nullptr, *spritePs = nullptr, *seenPs = nullptr, *fogPs = nullptr, *routePs = nullptr, *dotPs = nullptr, *zonePs = nullptr, *armyPs = nullptr, *foamPs = nullptr;
+	ID3D11InputLayout *stripLayout = nullptr, *spriteLayout = nullptr, *seenLayout = nullptr, *routeLayout = nullptr, *zoneLayout = nullptr, *foamLayout = nullptr;
 	ID3D11Buffer *quadCb = nullptr, *spriteCb = nullptr, *seenCb = nullptr, *fogCb = nullptr, *ownedCb = nullptr;
 	ID3D11RasterizerState *scissor = nullptr;
 	ID3D11BlendState *premultiplied = nullptr, *brightest = nullptr, *multiply = nullptr;
-	ID3D11SamplerState *linear = nullptr, *point = nullptr;
+	ID3D11SamplerState *linear = nullptr, *point = nullptr, *tiled = nullptr, *tiledPoint = nullptr;
 	// The far land (game/worldterrain.h): one texture with every mip level, made again from its strips with GenerateMips.
 	DXGI_FORMAT landFormat = DXGI_FORMAT_UNKNOWN;
 	int landMaxSide = 0, landTexelBytes = 0;
@@ -484,6 +556,14 @@ struct Resources {
 	int landStrips = 0;
 	bool landDirty = false, landWhole = false;
 	int64_t landMipsAt = 0;
+	// What moves of it (game/worldwater.h), null while the water is still: the pictures of the waters and the foam, the game's masks, how much
+	// water the far land and the strips near the camera show, and the squares with foam.
+	std::shared_ptr<const WorldWater> water;
+	bool waterTried = false, waterDirty = false;
+	ID3D11ShaderResourceView *shallowSrv = nullptr, *deepSrv = nullptr, *foamSrv = nullptr, *maskSrv = nullptr, *farWaterSrv = nullptr, *nearWaterSrv = nullptr;
+	ID3D11Texture2D *farWater = nullptr, *nearWater = nullptr;
+	ID3D11Buffer *shores = nullptr;
+	UINT shoreCount = 0;
 	std::vector<WorldTerrainTile> landTaken;
 	std::vector<uint32_t> landBgra;
 	// The land near the camera: an array of its strips at 1:1.
@@ -555,8 +635,25 @@ struct Timing {
 };
 Timing g_timing;
 
+void ReleaseWater()
+{
+	SafeRelease(g.shores);
+	SafeRelease(g.nearWaterSrv);
+	SafeRelease(g.nearWater);
+	SafeRelease(g.farWaterSrv);
+	SafeRelease(g.farWater);
+	SafeRelease(g.maskSrv);
+	SafeRelease(g.foamSrv);
+	SafeRelease(g.deepSrv);
+	SafeRelease(g.shallowSrv);
+	g.water.reset();
+	g.waterDirty = false;
+	g.shoreCount = 0;
+}
+
 void ReleaseLand()
 {
+	ReleaseWater();
 	SafeRelease(g.landSrv);
 	SafeRelease(g.land);
 	g.landLayout = WorldTerrainLayout();
@@ -626,6 +723,8 @@ void ReleaseAll()
 	ReleaseMatch();
 	ReleaseAtlas();
 	ReleaseLand();
+	SafeRelease(g.tiledPoint);
+	SafeRelease(g.tiled);
 	SafeRelease(g.point);
 	SafeRelease(g.linear);
 	SafeRelease(g.multiply);
@@ -637,11 +736,13 @@ void ReleaseAll()
 	SafeRelease(g.seenCb);
 	SafeRelease(g.spriteCb);
 	SafeRelease(g.quadCb);
+	SafeRelease(g.foamLayout);
 	SafeRelease(g.zoneLayout);
 	SafeRelease(g.routeLayout);
 	SafeRelease(g.seenLayout);
 	SafeRelease(g.spriteLayout);
 	SafeRelease(g.stripLayout);
+	SafeRelease(g.foamPs);
 	SafeRelease(g.armyPs);
 	SafeRelease(g.zonePs);
 	SafeRelease(g.dotPs);
@@ -651,6 +752,7 @@ void ReleaseAll()
 	SafeRelease(g.spritePs);
 	SafeRelease(g.stripPs);
 	SafeRelease(g.quadPs);
+	SafeRelease(g.foamVs);
 	SafeRelease(g.armyVs);
 	SafeRelease(g.zoneVs);
 	SafeRelease(g.dotVs);
@@ -694,7 +796,8 @@ bool Create(ID3D11Device *dev)
 	ID3DBlob *dotVs = Compile(kDotHlsl, "VS", "vs_4_0"), *dotPs = Compile(kDotHlsl, "PS", "ps_4_0");
 	ID3DBlob *zoneVs = Compile(kZoneHlsl, "VS", "vs_4_0"), *zonePs = Compile(kZoneHlsl, "PS", "ps_4_0");
 	ID3DBlob *armyVs = Compile(kArmyHlsl, "VS", "vs_4_0"), *armyPs = Compile(kArmyHlsl, "PS", "ps_4_0");
-	bool ok = quadVs && quadPs && stripVs && stripPs && spriteVs && spritePs && seenVs && seenPs && fogVs && fogPs && routeVs && routePs && dotVs && dotPs && zoneVs && zonePs && armyVs && armyPs;
+	ID3DBlob *foamVs = Compile(kFoamHlsl, "VS", "vs_4_0"), *foamPs = Compile(kFoamHlsl, "PS", "ps_4_0");
+	bool ok = foamVs && foamPs && quadVs && quadPs && stripVs && stripPs && spriteVs && spritePs && seenVs && seenPs && fogVs && fogPs && routeVs && routePs && dotVs && dotPs && zoneVs && zonePs && armyVs && armyPs;
 	ok = ok && SUCCEEDED(dev->CreateVertexShader(quadVs->GetBufferPointer(), quadVs->GetBufferSize(), nullptr, &g.quadVs));
 	ok = ok && SUCCEEDED(dev->CreatePixelShader(quadPs->GetBufferPointer(), quadPs->GetBufferSize(), nullptr, &g.quadPs));
 	ok = ok && SUCCEEDED(dev->CreateVertexShader(stripVs->GetBufferPointer(), stripVs->GetBufferSize(), nullptr, &g.stripVs));
@@ -713,6 +816,8 @@ bool Create(ID3D11Device *dev)
 	ok = ok && SUCCEEDED(dev->CreatePixelShader(zonePs->GetBufferPointer(), zonePs->GetBufferSize(), nullptr, &g.zonePs));
 	ok = ok && SUCCEEDED(dev->CreateVertexShader(armyVs->GetBufferPointer(), armyVs->GetBufferSize(), nullptr, &g.armyVs));
 	ok = ok && SUCCEEDED(dev->CreatePixelShader(armyPs->GetBufferPointer(), armyPs->GetBufferSize(), nullptr, &g.armyPs));
+	ok = ok && SUCCEEDED(dev->CreateVertexShader(foamVs->GetBufferPointer(), foamVs->GetBufferSize(), nullptr, &g.foamVs));
+	ok = ok && SUCCEEDED(dev->CreatePixelShader(foamPs->GetBufferPointer(), foamPs->GetBufferSize(), nullptr, &g.foamPs));
 	// One instance a picture: WorldSprite, WorldLandStrip and WorldViewer of game/worldobjects.h.
 	const D3D11_INPUT_ELEMENT_DESC sprite[] = {
 		{"RECT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
@@ -726,6 +831,11 @@ bool Create(ID3D11Device *dev)
 		{"RECT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
 		{"SLOT", 0, DXGI_FORMAT_R32_FLOAT, 0, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
 	};
+	const D3D11_INPUT_ELEMENT_DESC foam[] = {
+		{"AT", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+		{"OF", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 8, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+	};
+	ok = ok && SUCCEEDED(dev->CreateInputLayout(foam, 2, foamVs->GetBufferPointer(), foamVs->GetBufferSize(), &g.foamLayout));
 	const D3D11_INPUT_ELEMENT_DESC viewer[] = {{"VIEWER", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1}};
 	const D3D11_INPUT_ELEMENT_DESC route[] = {
 		{"ENDS", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
@@ -743,7 +853,7 @@ bool Create(ID3D11Device *dev)
 	ok = ok && SUCCEEDED(dev->CreateInputLayout(sprite, 6, spriteVs->GetBufferPointer(), spriteVs->GetBufferSize(), &g.spriteLayout));
 	ok = ok && SUCCEEDED(dev->CreateInputLayout(strip, 2, stripVs->GetBufferPointer(), stripVs->GetBufferSize(), &g.stripLayout));
 	ok = ok && SUCCEEDED(dev->CreateInputLayout(viewer, 1, seenVs->GetBufferPointer(), seenVs->GetBufferSize(), &g.seenLayout));
-	for (ID3DBlob *b : {quadVs, quadPs, stripVs, stripPs, spriteVs, spritePs, seenVs, seenPs, fogVs, fogPs, routeVs, routePs, dotVs, dotPs, zoneVs, zonePs, armyVs, armyPs}) {
+	for (ID3DBlob *b : {quadVs, quadPs, stripVs, stripPs, spriteVs, spritePs, seenVs, seenPs, fogVs, fogPs, routeVs, routePs, dotVs, dotPs, zoneVs, zonePs, armyVs, armyPs, foamVs, foamPs}) {
 		if (b) b->Release();
 	}
 	ok = ok && MakeConstants(dev, sizeof(QuadConstants), g.quadCb) && MakeConstants(dev, sizeof(SpriteConstants), g.spriteCb) &&
@@ -786,6 +896,10 @@ bool Create(ID3D11Device *dev)
 	// Past one back-buffer pixel a texel, each texel a block: the minification still takes the mip levels.
 	smp.Filter = D3D11_FILTER_MIN_LINEAR_MAG_MIP_POINT;
 	ok = ok && SUCCEEDED(dev->CreateSamplerState(&smp, &g.point));
+	smp.AddressU = smp.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+	ok = ok && SUCCEEDED(dev->CreateSamplerState(&smp, &g.tiledPoint));
+	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	ok = ok && SUCCEEDED(dev->CreateSamplerState(&smp, &g.tiled));
 	if (!ok) ReleaseAll();
 	return ok;
 }
@@ -913,6 +1027,96 @@ bool MakeLand(ID3D11DeviceContext *ctx, const WorldTerrainLayout &layout)
 	return true;
 }
 
+// An array of pictures one under another, each with its mip levels.
+bool MakePictures(ID3D11DeviceContext *ctx, int w, int h, int count, DXGI_FORMAT format, const void *texels, UINT pitch, ID3D11ShaderResourceView *&srv)
+{
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = static_cast<UINT>(w);
+	td.Height = static_cast<UINT>(h);
+	td.ArraySize = static_cast<UINT>(count);
+	td.Format = format;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	ID3D11Texture2D *texture = nullptr;
+	if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &texture))) return false;
+	texture->GetDesc(&td);
+	D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+	sd.Format = format;
+	sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+	sd.Texture2DArray.MipLevels = td.MipLevels;
+	sd.Texture2DArray.ArraySize = td.ArraySize;
+	const bool ok = SUCCEEDED(g.dev->CreateShaderResourceView(texture, &sd, &srv));
+	for (int i = 0; ok && i < count; i++) {
+		ctx->UpdateSubresource(texture, D3D11CalcSubresource(0, static_cast<UINT>(i), td.MipLevels), nullptr,
+			static_cast<const uint8_t *>(texels) + static_cast<size_t>(pitch) * h * i, pitch, 0);
+	}
+	if (ok) ctx->GenerateMips(srv);
+	SafeRelease(texture);
+	return ok;
+}
+
+const void *LandTexels(const std::vector<uint16_t> &texels, UINT &pitchBytes, int w);
+
+bool MakePattern(ID3D11DeviceContext *ctx, const WorldWaterPattern &p, ID3D11ShaderResourceView *&srv)
+{
+	UINT pitch = 0;
+	const void *texels = LandTexels(p.texels, pitch, p.w);
+	return MakePictures(ctx, p.w, p.h, p.frames, g.landFormat, texels, pitch, srv);
+}
+
+// What moves of the land, on the card. Without it the water stays still.
+void MakeWater(ID3D11DeviceContext *ctx, const std::shared_ptr<const WorldWater> &water)
+{
+	ReleaseWater();
+	if (!water) return;
+	const WorldWater &w = *water;
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = static_cast<UINT>(w.w);
+	td.Height = static_cast<UINT>(w.h);
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R8G8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	ID3D11RenderTargetView *rtv = nullptr;
+	bool ok = MakePattern(ctx, w.shallow, g.shallowSrv) && MakePattern(ctx, w.deep, g.deepSrv) &&
+		SUCCEEDED(g.dev->CreateTexture2D(&td, nullptr, &g.farWater)) && SUCCEEDED(g.dev->CreateShaderResourceView(g.farWater, nullptr, &g.farWaterSrv)) &&
+		SUCCEEDED(g.dev->CreateRenderTargetView(g.farWater, nullptr, &rtv));
+	if (ok) {
+		const float clear[4] = {0, 0, 0, 0};
+		ctx->ClearRenderTargetView(rtv, clear);
+		ctx->GenerateMips(g.farWaterSrv);
+	}
+	SafeRelease(rtv);
+	td.Width = kWorldNearW / kWaterNearScale;
+	td.Height = kWorldNearH / kWaterNearScale;
+	td.MipLevels = 1;
+	td.ArraySize = kWorldNearSlots;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	td.MiscFlags = 0;
+	ok = ok && SUCCEEDED(g.dev->CreateTexture2D(&td, nullptr, &g.nearWater)) && SUCCEEDED(g.dev->CreateShaderResourceView(g.nearWater, nullptr, &g.nearWaterSrv));
+	if (ok && !w.shores.empty()) {
+		D3D11_BUFFER_DESC bd = {};
+		bd.Usage = D3D11_USAGE_IMMUTABLE;
+		bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		bd.ByteWidth = static_cast<UINT>(w.shores.size() * sizeof(WorldFoam));
+		const D3D11_SUBRESOURCE_DATA data = {w.shores.data(), 0, 0};
+		ok = MakePattern(ctx, w.foam, g.foamSrv) && MakePictures(ctx, kWaterMaskW, kWaterMaskH, kWaterMasks, DXGI_FORMAT_R8_UNORM, w.masks.data(), kWaterMaskW, g.maskSrv) &&
+			SUCCEEDED(g.dev->CreateBuffer(&bd, &data, &g.shores));
+		if (ok) g.shoreCount = static_cast<UINT>(w.shores.size());
+	}
+	if (!ok) {
+		ReleaseWater();
+		LogE("render", "world: the textures of the water could not be made; it stays still");
+		return;
+	}
+	g.water = water;
+	LogD("render", "world: the water is on the card: how much shows of it in %d x %d texels, %u squares with foam", w.w, w.h, g.shoreCount);
+}
+
 // The card has no memory for that texture: the land is drawn again for one of half its budget, while that leaves a texture to speak of.
 void NoLand(const WorldTerrainLayout &layout)
 {
@@ -948,6 +1152,11 @@ void UploadStrip(ID3D11DeviceContext *ctx, const WorldTerrainTile &t)
 	UINT pitch = 0;
 	const void *texels = LandTexels(t.texels, pitch, t.w);
 	ctx->UpdateSubresource(g.land, 0, &box, texels, pitch, 0);
+	if (!g.water || t.water.empty() || t.water.size() != static_cast<size_t>(t.waterW) * t.waterH * 2 || t.waterX >= g.water->w || t.waterY >= g.water->h) return;
+	const D3D11_BOX shown = {static_cast<UINT>(t.waterX), static_cast<UINT>(t.waterY), 0, static_cast<UINT>(std::min(t.waterX + t.waterW, g.water->w)),
+		static_cast<UINT>(std::min(t.waterY + t.waterH, g.water->h)), 1};
+	ctx->UpdateSubresource(g.farWater, 0, &shown, t.water.data(), static_cast<UINT>(t.waterW * 2), 0);
+	g.waterDirty = true;
 }
 
 // The array of the land's strips near the camera, made the first time it is needed.
@@ -1183,6 +1392,10 @@ void PrepareFrame(ID3D11DeviceContext *ctx, const WorldFrame &frame, const World
 			const void *texels = LandTexels(p.texels, pitch, kWorldNearW);
 			ctx->UpdateSubresource(g.nearLand, D3D11CalcSubresource(0, p.slot, 1), nullptr, texels, pitch, 0);
 			g_timing.strips++;
+			if (!g.nearWater) continue;
+			static const std::vector<uint8_t> none(static_cast<size_t>(kWorldNearW / kWaterNearScale) * (kWorldNearH / kWaterNearScale) * 2);
+			ctx->UpdateSubresource(g.nearWater, D3D11CalcSubresource(0, p.slot, 1), nullptr, p.water.size() == none.size() ? p.water.data() : none.data(),
+				kWorldNearW / kWaterNearScale * 2, 0);
 		}
 	}
 	g.nearTaken.clear();
@@ -1256,10 +1469,18 @@ void CameraConstant(float *out, const WorldGpuTarget &t, const WorldCamSample &c
 // How much of what begins to show at `from` is shown at z, all of it at `whole`.
 float ShownAt(float z, float from, float whole) { return std::clamp((from - z) / (from - whole), 0.0f, 1.0f); }
 
+// The frames of the water, and whether it moves, for the land's shaders.
+void WaterConstant(float out[4], const WorldWaterNow &now)
+{
+	out[0] = static_cast<float>(now.shallow);
+	out[1] = static_cast<float>(now.deep);
+	out[2] = g.water ? 1.0f : 0.0f;
+}
+
 // The instances of `vb`: strips of land or (`sprites`) what WorldSprite says, `back` of the way to where each was before; with `army`
 // above 0, their shapes alone, as strong as that.
 void DrawInstances(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, ID3D11Buffer *vb, UINT count, bool sprites,
-	float back = 0, float army = 0)
+	float back = 0, float army = 0, const WorldWaterNow *water = nullptr)
 {
 	if (!vb || !count || (!sprites && !g.nearSrv)) return;
 	SpriteConstants c = {};
@@ -1273,6 +1494,7 @@ void DrawInstances(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Worl
 	c.look[2] = back;
 	c.army[0] = army > 0 ? 1.0f : 0.0f;
 	c.army[1] = army;
+	if (water) WaterConstant(c.army, *water);
 	if (!SetConstants(ctx, g.spriteCb, &c, sizeof(c))) return;
 	const UINT stride = sprites ? sizeof(WorldSprite) : sizeof(WorldLandStrip), offset = 0;
 	ctx->IASetInputLayout(sprites ? g.spriteLayout : g.stripLayout);
@@ -1283,11 +1505,53 @@ void DrawInstances(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Worl
 	ctx->VSSetConstantBuffers(0, 1, &g.spriteCb);
 	ctx->PSSetConstantBuffers(0, 1, &g.spriteCb);
 	ID3D11ShaderResourceView *srvs[1 + kWorldAtlasArrays] = {sprites ? g.palettesSrv : g.nearSrv};
-	if (sprites) std::copy(g.atlasSrv, g.atlasSrv + kWorldAtlasArrays, srvs + 1);
+	if (sprites) {
+		std::copy(g.atlasSrv, g.atlasSrv + kWorldAtlasArrays, srvs + 1);
+	}
+	else {
+		srvs[1] = g.nearWaterSrv;
+		srvs[2] = g.shallowSrv;
+		srvs[3] = g.deepSrv;
+	}
 	ctx->PSSetShaderResources(0, 1 + kWorldAtlasArrays, srvs);
-	ctx->PSSetSamplers(0, 1, crisp ? &g.point : &g.linear);
+	ID3D11SamplerState *samplers[3] = {crisp ? g.point : g.linear, crisp ? g.tiledPoint : g.tiled, g.linear};
+	ctx->PSSetSamplers(0, 3, samplers);
 	ctx->OMSetBlendState(g.premultiplied, nullptr, 0xffffffffu);
 	ctx->DrawInstanced(4, count, 0, 0);
+	ID3D11Buffer *nothing = nullptr;
+	const UINT zero = 0;
+	ctx->IASetVertexBuffers(0, 1, &nothing, &zero, &zero);
+	ctx->IASetInputLayout(nullptr);
+}
+
+// The foam of the shores, at the frame of now.
+void DrawFoam(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const WorldWaterNow &now)
+{
+	if (!g.water || !g.shoreCount) return;
+	SpriteConstants c = {};
+	CameraConstant(c.cam, t, cam, crisp);
+	c.ndc[0] = 2.0f / t.bbW;
+	c.ndc[1] = -2.0f / t.bbH;
+	c.ndc[2] = -1.0f;
+	c.ndc[3] = 1.0f;
+	c.look[0] = t.brightness;
+	c.look[1] = crisp ? 1.0f : 0.0f;
+	c.army[0] = static_cast<float>((kFoamFirstGroup + 2 * now.foam) * 16);
+	if (!SetConstants(ctx, g.spriteCb, &c, sizeof(c))) return;
+	const UINT stride = sizeof(WorldFoam), offset = 0;
+	ctx->IASetInputLayout(g.foamLayout);
+	ctx->IASetVertexBuffers(0, 1, &g.shores, &stride, &offset);
+	ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	ctx->VSSetShader(g.foamVs, nullptr, 0);
+	ctx->PSSetShader(g.foamPs, nullptr, 0);
+	ctx->VSSetConstantBuffers(0, 1, &g.spriteCb);
+	ctx->PSSetConstantBuffers(0, 1, &g.spriteCb);
+	ID3D11ShaderResourceView *srvs[2] = {g.maskSrv, g.foamSrv};
+	ctx->PSSetShaderResources(0, 2, srvs);
+	ID3D11SamplerState *samplers[2] = {g.linear, crisp ? g.tiledPoint : g.tiled};
+	ctx->PSSetSamplers(0, 2, samplers);
+	ctx->OMSetBlendState(g.premultiplied, nullptr, 0xffffffffu);
+	ctx->DrawInstanced(4, g.shoreCount, 0, 0);
 	ID3D11Buffer *nothing = nullptr;
 	const UINT zero = 0;
 	ctx->IASetVertexBuffers(0, 1, &nothing, &zero, &zero);
@@ -1685,11 +1949,20 @@ void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 		ReleaseLand();
 		if (layout.id && layout.w > 0 && layout.h > 0) {
 			g.landLayout = layout;
+			g.waterTried = false;
 			if (!MakeLand(ctx, layout)) NoLand(layout);
 			else LogD("render", "world: land texture %d x %d at 1:%d", layout.w, layout.h, layout.scale);
 		}
 	}
 	if (!g.land) return;
+	if (layout.water != g.landLayout.water) {
+		g.landLayout.water = layout.water;
+		g.waterTried = false;
+	}
+	if (!g.waterTried) {
+		g.waterTried = true;
+		MakeWater(ctx, g.landLayout.water);
+	}
 	for (const WorldTerrainTile &t : g.landTaken) {
 		if (t.layout != g.landLayout.id) continue;
 		UploadStrip(ctx, t);
@@ -1703,6 +1976,8 @@ void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	const bool all = g.landStrips >= g.landLayout.tiles;
 	if (!all && static_cast<double>(now.QuadPart - g.landMipsAt) < kLandMipsEverySeconds * static_cast<double>(g_timing.freq)) return;
 	ctx->GenerateMips(g.landSrv);
+	if (g.waterDirty) ctx->GenerateMips(g.farWaterSrv);
+	g.waterDirty = false;
 	g.landMipsAt = now.QuadPart;
 	g.landDirty = false;
 	if (all && !g.landWhole) {
@@ -1751,10 +2026,19 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 	{
 		const auto ndcX = [&](float p) { return (p * cc[0] + cc[1]) * 2.0f / t.bbW - 1.0f; };
 		const auto ndcY = [&](float p) { return 1.0f - (p * cc[0] + cc[2]) * 2.0f / t.bbH; };
-		const QuadConstants c = {{ndcX(l.x0), ndcY(l.y0), ndcX(l.x0 + w), ndcY(l.y0 + h)}, {0, 0, 1, 1},
-			{static_cast<float>(l.w), static_cast<float>(l.h), 0, t.brightness}, {1, 0, 0, 0}, {}};
+		QuadConstants c = {{ndcX(l.x0), ndcY(l.y0), ndcX(l.x0 + w), ndcY(l.y0 + h)}, {0, 0, 1, 1},
+			{static_cast<float>(l.w), static_cast<float>(l.h), 0, t.brightness}, {1, 0, 0, 0}, {}, {}, {l.x0, l.y0, w, h}, {}};
+		WaterConstant(c.water, frame.water);
+		if (g.water) {
+			c.flow[0] = 1.0f / (static_cast<float>(g.water->w) * g.water->scale);
+			c.flow[1] = 1.0f / (static_cast<float>(g.water->h) * g.water->scale);
+		}
+		ID3D11ShaderResourceView *water[3] = {g.farWaterSrv, g.shallowSrv, g.deepSrv};
+		ctx->PSSetShaderResources(1, 3, water);
+		ctx->PSSetSamplers(1, 1, crisp ? &g.tiledPoint : &g.tiled);
 		DrawQuad(ctx, c, g.landSrv, g.premultiplied);
-		if (cam.z >= kWorldNearFromZ) DrawInstances(ctx, t, cam, crisp, g.landInstances, g.landCount, false);
+		if (cam.z >= kWorldNearFromZ) DrawInstances(ctx, t, cam, crisp, g.landInstances, g.landCount, false, 0, 0, &frame.water);
+		DrawFoam(ctx, t, cam, crisp, frame.water);
 		// Its fog comes over it as over the land.
 		if (scene && scene->epoch == g.epoch) DrawZones(ctx, t, cam, crisp, false, false);
 		// A scene of a match gone points at pictures that are no more.

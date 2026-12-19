@@ -266,8 +266,9 @@ bool SteamTakeKicked();
 bool SteamTakeJoinRefused();
 bool SteamTakeWrongPassword();
 bool SteamTakeCreateFailed();
-// The local player's camera to the room's other members, with the match's clock: for the saved games and for the spectators.
-void SteamBroadcastCamera(int player, int x, int y, uint32_t clock);
+// The local player's camera to the room's other members, with its zoom in thousandths (0: the game's own view) and the match's clock: for
+// the saved games and for the spectators.
+void SteamBroadcastCamera(int player, int x, int y, int zoom, uint32_t clock);
 uint64_t SteamPovRoom(uint64_t &host);
 void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire);
 void SteamPublishOptions(const std::string &text);

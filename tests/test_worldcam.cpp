@@ -128,6 +128,27 @@ void WheelSpeed()
 	}
 	CHECK(WorldCamWheelTarget(0.5f, 1, 200) > WorldCamWheelTarget(0.5f, 1, 100) && WorldCamWheelTarget(0.5f, 1, 100) > WorldCamWheelTarget(0.5f, 1, 50));
 }
+
+// What a spectator gets of it: the centre, the z it goes to, and the rectangle the points of the screen are taken from.
+void Watched()
+{
+	const int64_t now = WorldCamNow();
+	WorldCamStop();
+	int x = 0, y = 0, zoom = 0, shown[4] = {};
+	CHECK(!WorldCamView(now, x, y, zoom) && !WorldCamShown(now, shown));
+	Start(8000, 4000, now);
+	CHECK(WorldCamView(now, x, y, zoom) && x == 8000 && y == 4000 && zoom == 1000);
+	CHECK(WorldCamShown(now, shown) && shown[0] == 7200 && shown[1] == 3550 && shown[2] == 8799 && shown[3] == 4449);
+	WorldCamRestore(8000, 4000, 0.5f, now);
+	CHECK(WorldCamView(now, x, y, zoom) && x == 8000 && y == 4000 && zoom == 500);
+	CHECK(WorldCamShown(now, shown) && shown[0] == 6400 && shown[1] == 3100 && shown[2] == 9599 && shown[3] == 4899);
+	// By the edge the centre is the one kept in the map; from the whole map what shows goes past its bounds.
+	WorldCamRestore(0, 0, 1, now);
+	CHECK(WorldCamView(now, x, y, zoom) && x == 800 && y == 450);
+	WorldCamRestore(0, 0, 0.001f, now);
+	CHECK(WorldCamView(now, x, y, zoom) && zoom == 100);
+	CHECK(WorldCamShown(now, shown) && shown[1] < 0 && shown[3] == 7999);
+}
 }
 
 int main()
@@ -137,5 +158,6 @@ int main()
 	Anchor();
 	NewTurn();
 	AtOnce();
+	Watched();
 	return test::Summary("worldcam");
 }
