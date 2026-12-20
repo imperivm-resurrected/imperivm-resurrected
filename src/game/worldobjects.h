@@ -64,13 +64,13 @@ struct WorldIcon {
 	uint32_t priority = 0;
 };
 
-// A settlement that is somebody's, or selected: the corners of one shape (projected, in order) and its owner's colour, or white. That shape grown by
-// `grow`, as a circle on the ground looks (kZoneFlat as tall as it is wide), holds the pictures of all its buildings.
+// A settlement: the corners of one shape (projected, in order) and its owner's colour, grey for nobody's, or white while it is selected.
+// That shape grown by `grow`, as a circle on the ground looks (kZoneFlat as tall as it is wide), holds the pictures of all its buildings.
 constexpr int kZoneCorners = 16;
 constexpr float kZoneFlat = 181.0f / 256.0f;
 struct WorldZone {
 	float corners[kZoneCorners][2] = {};
-	// R, G, B, A bytes.
+	// R, G, B, A bytes; A is how strong it is drawn.
 	uint32_t color = 0;
 	uint32_t count = 0;
 	float grow = 0;
@@ -88,7 +88,7 @@ struct WorldScene {
 	int missing = 0;
 	// In the order they are drawn.
 	std::vector<WorldSprite> sprites;
-	// Only when asked for: the settlements that are somebody's or selected, and the pictures of the soldiers and priests that are, again, with `color`
+	// Only when asked for: the settlements, and the pictures of the soldiers and priests that are, again, with `color`
 	// their owner's, or white while they are selected (the presenter draws a line of it round their shapes).
 	std::vector<WorldZone> zones;
 	std::vector<WorldSprite> armies;

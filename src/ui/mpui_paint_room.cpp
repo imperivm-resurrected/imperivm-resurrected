@@ -28,6 +28,7 @@
 #include "ui/leagueui.h"
 #include "ui/leaguerewards.h"
 #include "ui/mpui_internal.h"
+#include "ui/mpui_ranked_kit.h"
 #include "ui/mpui_tourney.h"
 #include "ui/patronui.h"
 #include "game/gamemodes.h"
@@ -1086,6 +1087,95 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 	p.AddHit(cardX, cardY, cardW, cardH, kGTab, 1);
 }
 
+// The players as they will meet, filling the room it has: two sides face to face with VS between them (two teams, or two players without
+// one), else everyone in one or two columns. Online a mark says who is ready.
+void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
+{
+	const GameRoomSnapshot &g = st.game;
+	struct Seat {
+		int slot, side;
+	};
+	std::vector<Seat> seats;
+	for (int i = 0; i < 8; i++) {
+		const GameRoomSlot &s = g.slots[i];
+		if (!s.used || !(s.local || s.type == 1 || s.type == 3)) continue;
+		// A player without a team is a side of its own.
+		const int team = s.team > 0 && s.team <= kRoomTeams ? s.team : 0;
+		seats.push_back({i, team ? team : kRoomTeams + 1 + i});
+	}
+	if (seats.empty() || h < 24) return;
+	std::vector<int> sides;
+	for (const Seat &s : seats) {
+		if (std::find(sides.begin(), sides.end(), s.side) == sides.end()) sides.push_back(s.side);
+	}
+	std::sort(sides.begin(), sides.end());
+	std::stable_sort(seats.begin(), seats.end(), [](const Seat &a, const Seat &b) { return a.side < b.side; });
+	const bool versus = sides.size() == 2;
+	const int n = static_cast<int>(seats.size());
+	const int columns = versus || n > 4 ? 2 : 1, vsW = versus ? 48 : 0, gap = versus ? 0 : 20;
+	const int colW = (w - vsW - (columns - 1) * gap) / columns;
+	int rows = (n + columns - 1) / columns;
+	if (versus) {
+		rows = 0;
+		for (int side : sides) rows = std::max(rows, static_cast<int>(std::count_if(seats.begin(), seats.end(), [&](const Seat &s) { return s.side == side; })));
+	}
+	const int rowH = std::max(22, std::min(58, h / rows));
+	const int top = y + std::max(0, (h - rows * rowH) / 2);
+	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+
+	auto paintSeat = [&](int slot, int sx, int sy) {
+		const GameRoomSlot &s = g.slots[slot];
+		const float cy = static_cast<float>(sy + rowH / 2), dot = rowH >= 40 ? 7.0f : 6.0f;
+		const COLORREF color = SlotColor(st, g, slot);
+		PaintDisc(p, static_cast<float>(sx) + dot + 1, cy, dot, color, color);
+		int right = sx + colW;
+		if (g.online) {
+			const float mx = static_cast<float>(right) - 11;
+			if (s.type == 1 || s.ready) {
+				PaintDisc(p, mx, cy, 10, RGB(0x3d, 0x6b, 0x2e), RGB(0x3d, 0x6b, 0x2e));
+				PaintCheckMark(p, mx, cy, 11, 2.2f, pal::text);
+			}
+			else PaintRing(p, mx, cy, 9, 1.5f, pal::edge);
+			right -= 30;
+		}
+		const bool hidden = (g.rules & kRuleBlindPick) && !f.load && !s.local && !(g.host && s.type == 1);
+		std::string civ = hidden ? Tr("Hidden") : "";
+		if (!hidden && s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) && !(RaceSeparator(s.raceNames) && s.race == 9)) civ = s.raceNames[s.race];
+		const int tx = sx + static_cast<int>(dot * 2) + 12, tw = std::max(0, right - tx);
+		p.raw = true;
+		if (rowH >= 40) {
+			p.Font(0);
+			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, SlotLabel(s), pal::text, line);
+			p.Font(3);
+			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, civ, pal::textDim, line);
+		}
+		else {
+			p.Font(0);
+			const std::string name = SlotLabel(s);
+			const int nameW = std::min(p.TextWidth(name), civ.empty() ? tw : tw * 3 / 5);
+			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
+			p.Font(3);
+			if (!civ.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, civ, pal::textDim, line);
+		}
+		p.raw = false;
+	};
+	if (versus) {
+		for (int c = 0; c < 2; c++) {
+			int r = 0;
+			for (const Seat &s : seats) {
+				if (s.side == sides[c]) paintSeat(s.slot, x + c * (colW + vsW), top + rowH * r++);
+			}
+		}
+		Display(p, rows > 1 ? 28 : 24);
+		p.raw = true;
+		p.TextCaps(x + colW, top, vsW, rows * rowH, "VS", pal::redText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		p.raw = false;
+	}
+	else {
+		for (int i = 0; i < n; i++) paintSeat(seats[i].slot, x + (i / rows) * (colW + gap), top + rowH * (i % rows));
+	}
+}
+
 // What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, a mark for each player and a
 // wide button that says what a click does (be ready, stop being ready, start, stop the countdown).
 void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
@@ -1118,45 +1208,21 @@ void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int
 
 	p.Font(4);
 	p.TextCaps(ix, y + 20, iw, 20, g.online ? "Players ready" : "Game", pal::caption, left, 2);
-	int ty = y + 48;
-	std::string count;
-	if (g.online) count = f.ReadyText();
-	else {
-		int used = 0, places = 0;
-		for (const GameRoomSlot &s : g.slots) {
-			used += s.used ? 1 : 0;
-			places += s.exists || s.used ? 1 : 0;
-		}
-		count = TrFmt("%s of %s players", {std::to_string(used), std::to_string(places)});
-	}
-	p.Font(2);
-	p.raw = true;
-	p.Text(ix, ty, iw, 36, count, pal::text, left);
-	p.raw = false;
-	ty += 44;
-	// A bar cut in one piece per player: online the ready ones (an AI always is) fill green, offline the taken places fill red.
-	int pieces = 0, full = 0;
-	for (const GameRoomSlot &s : g.slots) {
-		if (g.online) {
-			if (!s.used || (s.type != 1 && s.type != 3)) continue;
-			pieces++;
-			full += s.type == 1 || s.ready ? 1 : 0;
-		}
-		else if (s.exists || s.used) {
-			pieces++;
-			full += s.used ? 1 : 0;
-		}
-	}
-	if (pieces > 0) {
-		const int gapW = 6, barH = 6, pieceW = (iw - (pieces - 1) * gapW) / pieces;
-		for (int i = 0; i < pieces; i++) p.RoundRect(ix + i * (pieceW + gapW), ty, pieceW, barH, barH, i < full ? (g.online ? pal::ok : pal::red) : pal::edge);
-		ty += barH + 14;
-	}
-	// The host reads why the game cannot start yet.
-	if (g.host && look == kIsReady && !f.block.label.empty() && btnY - 12 - ty > 16) {
+	if (g.online) {
 		p.Font(3);
-		p.TextWrapped(ix, ty, iw, btnY - 12 - ty, f.block.label, pal::caption);
+		p.raw = true;
+		p.Text(ix, y + 20, iw, 20, f.ReadyText(), f.allReady ? pal::ok : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.raw = false;
 	}
+	// The host reads why the game cannot start yet, over the button.
+	int listBottom = btnY - 14;
+	if (g.host && look == kIsReady && !f.block.label.empty()) {
+		p.Font(3);
+		const int noteH = std::min(60, p.Measure(iw, f.block.label));
+		listBottom -= noteH + 8;
+		p.TextWrapped(ix, listBottom + 4, iw, noteH, f.block.label, pal::caption);
+	}
+	PaintLineup(p, st, f, ix, y + 52, iw, listBottom - (y + 52));
 
 	const bool enabled = look != kWait;
 	const bool hot = enabled && p.Hover(ix, btnY, iw, btnH, mx, my);

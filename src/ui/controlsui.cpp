@@ -87,7 +87,7 @@ Layout LayoutFor(bool full, int w, int h)
 enum Action {
 	kNone = 0, kClose, kNav, kCell, kRowReset, kSearchField, kClearSearch, kSwap, kAssignAnyway,
 	kCancelPending, kModeLetter, kModePosition, kUndo, kViewList, kViewKeys, kKbKey, kKbLayer, kKbGo,
-	kBarLetters, kCopyConfig, kPasteConfig, kPingMode, kResetAll, kResetAllYes, kOptionsTab,
+	kBarLetters, kCopyConfig, kPasteConfig, kPingMode, kWheelMode, kResetAll, kResetAllYes, kOptionsTab,
 };
 // What the options do once the screen closed as their tab: nothing, Back, or the tab of that page.
 const int kNoAfter = -1, kAfterBack = -2;
@@ -104,6 +104,7 @@ struct State {
 	bool grid = false;
 	bool barLetters = true;
 	int pingMode = 0;
+	bool wheelZoom = false;
 	int page = kPageCamera;
 	ListState list;
 	ListGeom listGeom;
@@ -197,6 +198,7 @@ void Refresh(State &st)
 	st.grid = ControlsGridMode();
 	st.barLetters = ControlsBarLetters();
 	st.pingMode = ControlsPingClickMode();
+	st.wheelZoom = ControlsWheelZoom();
 	st.clash.assign(st.rows.size() * 2, Ref());
 	for (size_t i = 0; i < st.rows.size(); i++) {
 		for (int s = 0; s < 2; s++) {
@@ -1165,6 +1167,8 @@ struct Banner {
 };
 
 const char *const kPingText = "Hold the key and click the map to mark that point for your allies.";
+const char *const kWheelClassicText = "As in the original game: the wheel goes through your heroes and Space opens the whole map. With Ctrl, the wheel zooms.";
+const char *const kWheelZoomText = "The wheel zooms in and out, and Space goes to the next hero. With Shift, the wheel goes through your heroes.";
 const char *const kLetterText = "Each command has its own letter (M move, A attack…): the game's or the one you set here. They change depending on the unit or building.";
 const char *const kPositionText = "The key follows the button's position: Q for the first, W for the second… The same for any unit or building.";
 // The example keys at the right of the command banner, and the room its text leaves them.
@@ -1173,7 +1177,8 @@ constexpr int kExampleKeyW = 36, kExampleKeyGap = 8, kExampleW = 5 * kExampleKey
 int OrdersTextW(int bw) { return bw - 18 - kExampleW - 20 - 14; }
 
 // The banners grow with their text, which is longer in some languages and wraps more on a narrow screen.
-Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, bool ping)
+// `choice`: the text of a banner with a choice (PaintChoiceBanner), null for that of the commands.
+Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, const char *choice)
 {
 	Banner b;
 	b.x = l.full ? l.listX - l.pad : l.listX + 8;
@@ -1183,29 +1188,42 @@ Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st,
 	b.segY = 46;
 	b.textY = b.segY + m.controlH + 8;
 	p.Font(3);
-	if (ping) b.h = std::max(b.h, b.textY + p.Measure(b.w - 28, kPingText) + 8);
+	if (choice) b.h = std::max(b.h, b.textY + p.Measure(b.w - 28, choice) + 8);
 	else b.h = std::max(b.h, kOrdersTextY + p.Measure(OrdersTextW(b.w), st.grid ? kPositionText : kLetterText) + 6 + kOrdersToggleH);
 	b.textH = b.h - b.textY - 6;
 	b.stride = b.h + (l.full ? b.gap : 10);
 	return b;
 }
 
-void PaintPingBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
+// Two ways of something, one of them `chosen`: `action` with its number picks it.
+void PaintChoiceBanner(Painter &p, const Layout &l, const Banner &b, const char *title, const char *const (&labels)[2], int action, int chosen,
+	const char *text, int mx, int my)
 {
 	const Metrics &m = MetricsFor(l.full);
 	const int bx = b.x, bw = b.w, by = l.top, bh = b.h;
 	PaintGlassCard(p, bx, by, bw, bh);
 	p.Font(1);
-	p.Text(bx + 14, by + 8, bw - 28, 28, "Mark position with the mouse", pal::text);
-	static const char *const kPingLabels[kPingClickModes] = {"Alt + click", "Off"};
+	p.Text(bx + 14, by + 8, bw - 28, 28, title, pal::text);
 	int segW = l.full ? 150 : 120;
-	for (int i = 0; i < kPingClickModes; i++) segW = p.ButtonWidth(kPingLabels[i], segW);
-	segW = std::min(segW, (bw - 28) / static_cast<int>(kPingClickModes));
-	for (int i = 0; i < kPingClickModes; i++) {
-		p.Button(bx + 14 + i * segW, by + b.segY, segW, m.controlH, kPingLabels[i], kPingMode, i, mx, my, true, st.pingMode == i, 4);
-	}
+	for (const char *label : labels) segW = p.ButtonWidth(label, segW);
+	segW = std::min(segW, (bw - 28) / 2);
+	for (int i = 0; i < 2; i++) p.Button(bx + 14 + i * segW, by + b.segY, segW, m.controlH, labels[i], action, i, mx, my, true, chosen == i, 4);
 	p.Font(3);
-	p.TextWrapped(bx + 14, by + b.textY, bw - 28, b.textH, kPingText, pal::textDim);
+	p.TextWrapped(bx + 14, by + b.textY, bw - 28, b.textH, text, pal::textDim);
+}
+
+void PaintPingBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
+{
+	static const char *const kLabels[kPingClickModes] = {"Alt + click", "Off"};
+	PaintChoiceBanner(p, l, b, "Mark position with the mouse", kLabels, kPingMode, st.pingMode, kPingText, mx, my);
+}
+
+const char *WheelText(const State &st) { return st.wheelZoom ? kWheelZoomText : kWheelClassicText; }
+
+void PaintWheelBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
+{
+	static const char *const kLabels[2] = {"Classic", "Zoom on the wheel"};
+	PaintChoiceBanner(p, l, b, "Wheel and Space", kLabels, kWheelMode, st.wheelZoom, WheelText(st), mx, my);
 }
 
 void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
@@ -1296,8 +1314,10 @@ ListOut PaintListView(Painter &p, const State &st, const Layout &l, int mx, int 
 
 	const bool ordersBanner = st.search.empty() && ControlsPageIsOrders(st.page);
 	const bool pingBanner = st.search.empty() && st.page == kPageMod;
-	const bool banner = ordersBanner || pingBanner;
-	const Banner b = BannerFor(p, l, m, st, pingBanner);
+	const bool wheelBanner = st.search.empty() && st.page == kPageCamera;
+	const bool banner = ordersBanner || pingBanner || wheelBanner;
+	const Banner b = BannerFor(p, l, m, st, pingBanner ? kPingText : wheelBanner ? WheelText(st) : nullptr);
+	if (wheelBanner) PaintWheelBanner(p, st, l, b, mx, my);
 	if (pingBanner) PaintPingBanner(p, st, l, b, mx, my);
 	if (ordersBanner) PaintOrdersBanner(p, st, l, b, mx, my);
 
@@ -1745,6 +1765,14 @@ void Activate(State &st, int action, int arg, POINT pt)
 		ControlsSetPingClickMode(arg);
 		Refresh(st);
 		SetStatus(st, st.pingMode == kPingClickOff ? "Marking with the mouse is off." : "Marking with the mouse changed.", false);
+		break;
+	case kWheelMode:
+		if ((arg != 0) == st.wheelZoom) break;
+		BeginChange(st);
+		ControlsSetWheelZoom(arg != 0);
+		st.capture = Ref();
+		Refresh(st);
+		SetStatus(st, st.wheelZoom ? "The wheel zooms and Space goes to the next hero." : "The wheel goes through your heroes and Space opens the whole map.", false);
 		break;
 	case kBarLetters:
 		ControlsSetBarLetters(!st.barLetters);

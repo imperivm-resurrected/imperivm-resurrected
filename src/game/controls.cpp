@@ -156,8 +156,33 @@ const Gesture kGestures[] = {
 	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
 };
 
+// What the wheel and Space do: as in the original game (the wheel goes through the heroes, Space opens the whole map, and the wheel zooms
+// with Ctrl), or the zoom on the wheel and the heroes on Space.
+bool g_wheelZoom = false;
+// The keys that change with it: those of the original game's way. The table has the other's.
+struct ClassicKeys {
+	const char *id;
+	KeySpec key, key2;
+	const char *hint;
+};
+const ClassicKeys kClassicKeys[] = {
+	{"next_hero", {VK_OEM_COMMA, 0}, {}, "with Shift, the previous one; also the wheel"},
+	{"minimap", {VK_SPACE, 0}, {VK_MBUTTON, 0}, nullptr},
+	{"zoom_in", {VK_ADD, 0}, {kVkWheelUp, kCtrl}, nullptr},
+	{"zoom_out", {VK_SUBTRACT, 0}, {kVkWheelDown, kCtrl}, nullptr},
+};
+
+const ClassicKeys *ClassicOf(const Action &a)
+{
+	for (const ClassicKeys &c : kClassicKeys) {
+		if (!g_wheelZoom && strcmp(c.id, a.id) == 0) return &c;
+	}
+	return nullptr;
+}
+
 KeySpec DefaultOf(const Action &a, int slot)
 {
+	if (const ClassicKeys *c = ClassicOf(a)) return slot ? c->key2 : c->key;
 	KeySpec k;
 	if (slot) k.vk = a.ourVk2;
 	else {
@@ -549,6 +574,12 @@ void LoadControls()
 {
 	const std::string path = ControlsPath();
 	g_fileSeen = FileTime(g_fileTime);
+	{
+		// Before the keys: their defaults go by it.
+		char wheel[16];
+		GetPrivateProfileStringA("General", "Wheel", "", wheel, sizeof(wheel), path.c_str());
+		g_wheelZoom = _stricmp(wheel, "zoom") == 0;
+	}
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
@@ -1136,6 +1167,10 @@ void SaveControls()
 		WritePrivateProfileStringA("General", "Layout", "grid", path.c_str());
 		count++;
 	}
+	if (g_wheelZoom) {
+		WritePrivateProfileStringA("General", "Wheel", "zoom", path.c_str());
+		count++;
+	}
 	if (!g_barLetters) {
 		WritePrivateProfileStringA("General", "LettersOnBar", "0", path.c_str());
 		count++;
@@ -1180,7 +1215,8 @@ std::vector<ControlInfo> ControlsList()
 		ControlInfo c;
 		c.id = a.id;
 		c.name = a.name;
-		c.hint = a.hint;
+		const ClassicKeys *classic = ClassicOf(a);
+		c.hint = classic && classic->hint ? classic->hint : a.hint;
 		c.page = a.page;
 		c.rule = a.rule;
 		c.context = a.kind == kMod ? -1 : 0;
@@ -1345,6 +1381,7 @@ void ControlsResetRow(const std::string &id, bool order)
 
 void ControlsResetAll()
 {
+	g_wheelZoom = false;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
@@ -1446,6 +1483,27 @@ bool ControlsKeyAllowed(KeyRule rule, ControlKey k, std::string &why)
 		break;
 	}
 	return true;
+}
+
+bool ControlsWheelZoom()
+{
+	return g_wheelZoom;
+}
+
+void ControlsSetWheelZoom(bool on)
+{
+	if (on == g_wheelZoom) return;
+	// A row the player changed stays as it is.
+	bool own[kActionCount];
+	for (int i = 0; i < kActionCount; i++) own[i] = g_bind[i] != DefaultOf(kActions[i], 0) || g_bind2[i] != DefaultOf(kActions[i], 1);
+	g_wheelZoom = on;
+	for (int i = 0; i < kActionCount; i++) {
+		if (own[i]) continue;
+		g_bind[i] = DefaultOf(kActions[i], 0);
+		g_bind2[i] = DefaultOf(kActions[i], 1);
+	}
+	SaveControls();
+	LogI("controls", "the wheel %s", on ? "zooms" : "goes through the heroes");
 }
 
 bool ControlsGridMode()

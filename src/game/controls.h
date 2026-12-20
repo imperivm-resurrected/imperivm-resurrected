@@ -106,6 +106,10 @@ std::vector<ControlInfo> ControlsList();
 void ControlsSetKey(const std::string &id, bool order, int slot, ControlKey key);
 void ControlsResetRow(const std::string &id, bool order);
 void ControlsResetAll();
+// What the wheel and Space do: true, the wheel zooms and Space goes through the heroes; false, as in the original game (the wheel goes
+// through the heroes, Space opens the whole map) and the wheel zooms with Ctrl.
+bool ControlsWheelZoom();
+void ControlsSetWheelZoom(bool on);
 bool ControlsGridMode();
 std::string ControlsSetGridMode(bool on);
 std::string ControlsGridKeys();

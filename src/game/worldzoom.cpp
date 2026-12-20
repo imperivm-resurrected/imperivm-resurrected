@@ -834,8 +834,12 @@ bool Wheel(HWND hwnd, WPARAM wp)
 	if (!g_cam.on || !DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) return false;
 	const unsigned short vk = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? kVkWheelUp : kVkWheelDown;
 	const MouseUse use = ControlsMouseUse(vk);
-	// With Shift and no action of its own it is the game's: it goes through the heroes (game/worldhooks.cpp).
-	if (use == kMouseFree) return !(GET_KEYSTATE_WPARAM(wp) & MK_SHIFT);
+	// With no action of its own it is the game's, always or only with Shift: it goes through the heroes (game/worldhooks.cpp).
+	if (use == kMouseFree) {
+		if (ControlsWheelZoom() && !(GET_KEYSTATE_WPARAM(wp) & MK_SHIFT)) return true;
+		g_cam.wheelAt = WorldCamNow();
+		return false;
+	}
 	const int steps = std::abs(WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp)));
 	if (!steps) return true;
 	if (use == kMouseCamera) CameraSteps(vk, steps);

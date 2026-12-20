@@ -23,21 +23,45 @@ typedef unsigned(__fastcall *Height_t)(void *map, void *edx, unsigned *position)
 // the world's bounds (inclusive).
 const ptrdiff_t kGameFog = 0x44d4, kFogExplored = 0xd8;
 const ptrdiff_t kMapExploration = 0xb0, kMapBounds = 0xb4;
+// CVXExploration, as IsExplored reads it: blocks of 1024 world units with two bits a player (0 nothing explored, 3 all of it; 16 bits a
+// block, two blocks a dword) and, for the blocks explored in part, a std::map a player from the block's corner to its CVXGridFine4.
+const ptrdiff_t kExplBlocks = 0x28, kExplStride = 0x38, kExplFine = 0x50, kExplFineSize = 0xc;
+const int kBlockShift = 10, kBlockAll = 3;
+// A node of that map (left, parent, right), its key (two shorts), its grid and whether it is the head.
+const ptrdiff_t kNodeParent = 4, kNodeRight = 8, kNodeX = 0xc, kNodeY = 0xe, kNodeGrid = 0x10, kNodeIsHead = 0x15;
+// CVXGridFine4: cells of 32 units, 4 bits each, 0 while not explored (GetCellRef 00514a60).
+const ptrdiff_t kFineCells = 8, kFineStride = 0x18;
+const int kMostBlocks = 1 << 16;
 // Cells of at least this many projected pixels, and at most this many on a side.
 const int kMinCell = 32, kMaxCols = 512;
 const double kBudgetMs = 0.4;
 // While the first pass is under way the rows read so far are handed over this often (the rest is black).
 const DWORD kFirstPassEveryMs = 250;
+// After it, what changed is handed over at most this often: the presenter softens the whole grid each time.
+const DWORD kHandEveryMs = 150;
 // While the far view is off a pass starts this long after the last one ended (what is explored only grows: a grid that is late shows less).
 const DWORD kIdlePassEveryMs = 5000;
 // After a fault reading the grid it is not read for this long; the grid read last stays.
 const DWORD kFaultPauseMs = 1000;
+
+struct Ground {
+	int x = 0, y = 0;
+};
 
 struct State {
 	void *game = nullptr, *map = nullptr;
 	int bounds[4] = {};
 	int cols = 0, rows = 0, cell = 1, next = 0;
 	std::vector<uint8_t> grid;
+	// The ground under the centre of each cell, of the first `placed` rows.
+	std::vector<Ground> ground;
+	int placed = 0;
+	// The local player's grids of the blocks explored in part, again with each step.
+	std::vector<const char *> fine;
+	int blockCols = 0, blockRows = 0;
+	// One cell a row is also asked to the game: once they differ, all of them are.
+	bool ask = false;
+	unsigned passes = 0;
 	bool whole = false, changed = false, off = false;
 	DWORD handedAt = 0, passStartedAt = 0, passEndedAt = 0, faultAt = 0;
 	bool faulted = false;
@@ -90,10 +114,75 @@ bool ReadViewer(void *game, void *map, Viewer &v)
 	}
 }
 
-// The cells of row `r`: the ground under each cell's centre found by walking up the relief twice from the flat projection.
-bool ReadRow(void *map, const Viewer &v, int r, uint8_t *out)
+// The grids of the blocks the player has explored in part, by block.
+bool ReadFine(const Viewer &v)
 {
 	__try {
+		const char *head = Field<const char *>(v.exploration, kExplFine + v.index * kExplFineSize);
+		const char *node = Field<const char *>(head, 0);
+		for (int n = 0; node != head && n < kMostBlocks; n++) {
+			const int col = Field<short>(node, kNodeX) >> kBlockShift, row = Field<short>(node, kNodeY) >> kBlockShift;
+			if (col >= 0 && row >= 0 && col < g.blockCols && row < g.blockRows) g.fine[static_cast<size_t>(row) * g.blockCols + col] = Field<const char *>(node, kNodeGrid);
+			const char *next = Field<const char *>(node, kNodeRight);
+			if (!Field<char>(next, kNodeIsHead)) {
+				while (!Field<char>(Field<const char *>(next, 0), kNodeIsHead)) next = Field<const char *>(next, 0);
+			}
+			else {
+				for (next = Field<const char *>(node, kNodeParent); !Field<char>(next, kNodeIsHead) && node == Field<const char *>(next, kNodeRight); next = Field<const char *>(next, kNodeParent)) node = next;
+			}
+			node = next;
+		}
+		return true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+bool AskExplored(const Viewer &v, const Ground &at)
+{
+	unsigned pt[2] = {static_cast<unsigned>(at.x), static_cast<unsigned>(at.y)};
+	return reinterpret_cast<IsExplored_t>(addr::kIsExplored)(v.exploration, nullptr, pt, v.index) != 0;
+}
+
+// The cells of row `r`. The game's own IsExplored looks for the block among all of the player's with each call: a pass of the grid took
+// seconds with it, and the units walked in the black meanwhile.
+bool ReadRow(const Viewer &v, int r, uint8_t *out)
+{
+	__try {
+		const Ground *ground = &g.ground[static_cast<size_t>(r) * g.cols];
+		if (!g.ask) {
+			const unsigned *blocks = Field<const unsigned *>(v.exploration, kExplBlocks);
+			const int stride = Field<int>(v.exploration, kExplStride);
+			for (int c = 0; c < g.cols; c++) {
+				const int x = ground[c].x, y = ground[c].y, col = x >> kBlockShift, row = y >> kBlockShift;
+				const unsigned state = blocks[row * stride + (col >> 1)] >> ((col & 1) * 16 + v.index * 2) & 3;
+				bool explored = state == kBlockAll;
+				const char *fine = state && !explored ? g.fine[static_cast<size_t>(row) * g.blockCols + col] : nullptr;
+				if (fine) {
+					const int cx = (x & ((1 << kBlockShift) - 1)) >> 5, cy = (y & ((1 << kBlockShift) - 1)) >> 5;
+					explored = (Field<const unsigned *>(fine, kFineCells)[cy * Field<int>(fine, kFineStride) + (cx >> 3)] >> ((cx & 7) * 4) & 0xf) != 0;
+				}
+				out[c] = explored ? 0xff : 0;
+			}
+			const int some = static_cast<int>((g.passes * 37u + r * 101u) % static_cast<unsigned>(g.cols));
+			if (AskExplored(v, ground[some]) == (out[some] != 0)) return true;
+			g.ask = true;
+			LogW("game", "far view: the explored ground read is not what the game says (row %d, column %d); it is asked for each cell, slower", r, some);
+		}
+		for (int c = 0; c < g.cols; c++) out[c] = AskExplored(v, ground[c]) ? 0xff : 0;
+		return true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+// The ground under each cell's centre of row `r`, found by walking up the relief twice from the flat projection.
+bool PlaceRow(void *map, const Viewer &v, int r)
+{
+	__try {
+		Ground *out = &g.ground[static_cast<size_t>(r) * g.cols];
 		const float py = g.bounds[1] + (r + 0.5f) * g.cell;
 		for (int c = 0; c < g.cols; c++) {
 			const float px = g.bounds[0] + (c + 0.5f) * g.cell;
@@ -105,8 +194,8 @@ bool ReadRow(void *map, const Viewer &v, int r, uint8_t *out)
 				const int h = static_cast<int>(reinterpret_cast<Height_t>(addr::kGetHeightAt)(map, nullptr, pt));
 				y = static_cast<int>((py + h) * 256.0f / 181.0f);
 			}
-			pt[1] = static_cast<unsigned>(std::clamp(y, v.world[1], v.world[3]));
-			out[c] = reinterpret_cast<IsExplored_t>(addr::kIsExplored)(v.exploration, nullptr, pt, v.index) ? 0xff : 0;
+			out[c].x = static_cast<int>(pt[0]);
+			out[c].y = std::clamp(y, v.world[1], v.world[3]);
 		}
 		return true;
 	}
@@ -141,6 +230,7 @@ void Start(void *game, void *map, const int bounds[4])
 	g.cols = std::max(1, (w + g.cell - 1) / g.cell);
 	g.rows = std::max(1, (h + g.cell - 1) / g.cell);
 	g.grid.assign(static_cast<size_t>(g.cols) * g.rows, 0);
+	g.ground.assign(g.grid.size(), Ground());
 	g.passStartedAt = GetTickCount();
 	g_grid.reset();
 }
@@ -182,8 +272,17 @@ void WorldFogStep(const int bounds[4], bool farView)
 	if (g.whole && g.next == 0 && !farView && now - g.passEndedAt < kIdlePassEveryMs) return;
 	const int64_t t0 = Now();
 	std::vector<uint8_t> row(static_cast<size_t>(g.cols));
+	// The game frees these grids as they fill up: they are only good for this step.
+	g.blockCols = std::max(0, v.world[2] >> kBlockShift) + 1;
+	g.blockRows = std::max(0, v.world[3] >> kBlockShift) + 1;
+	g.fine.assign(static_cast<size_t>(g.blockCols) * g.blockRows, nullptr);
+	bool read = g.ask || ReadFine(v);
 	do {
-		if (!ReadRow(map, v, g.next, row.data())) {
+		if (read && g.next >= g.placed) {
+			read = PlaceRow(map, v, g.next);
+			if (read) g.placed = g.next + 1;
+		}
+		if (!read || !ReadRow(v, g.next, row.data())) {
 			static int logged = 0;
 			if (logged++ < 4) LogW("game", "far view: the explored ground could not be read (row %d of %d)", g.next, g.rows);
 			g.faulted = true;
@@ -197,6 +296,7 @@ void WorldFogStep(const int bounds[4], bool farView)
 		}
 		if (++g.next >= g.rows) {
 			g.next = 0;
+			g.passes++;
 			g.ticks += Now() - t0;
 			g.passEndedAt = GetTickCount();
 			if (!g.whole) {
@@ -204,7 +304,7 @@ void WorldFogStep(const int bounds[4], bool farView)
 				LogD("game", "far view: explored ground read whole (%d x %d cells of %d px) in %.1f s, %.1f ms of work", g.cols, g.rows, g.cell,
 					(GetTickCount() - g.passStartedAt) / 1000.0, Ms(g.ticks));
 			}
-			if (g.changed || !g_grid) Hand();
+			if (!g_grid || (g.changed && GetTickCount() - g.handedAt >= kHandEveryMs)) Hand();
 			return;
 		}
 	} while (Ms(Now() - t0) < kBudgetMs);

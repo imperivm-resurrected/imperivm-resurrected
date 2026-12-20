@@ -69,6 +69,8 @@ const unsigned kFlagInvisible = 0x200000, kFlagUnit = 0x400000, kFlagBuilding = 
 // wide as +0x2dc each side, 3 a wide one, else a narrow one).
 const ptrdiff_t kClassResolved = 0x224, kClassEntity = 0x228, kClassRingRadius = 0x2e0, kClassBarHalf = 0x2dc, kClassHides = 0x674;
 const ptrdiff_t kClassBarY = 0x6c4, kClassBarKind = 0x6c8;
+// Its always_visible_on_minimap: the strategic map showed its units wherever the player had explored, also out of sight (00616180).
+const ptrdiff_t kClassOnMap = 0x318;
 // CVXVisibleObj (the visual): hidden (+0x2c), its projected position (+0x34), entity (+0x7c), opacity in
 // percent (+0x88), state (+0x98, as the object's), segment of the animation (+0x9c), direction shown (+0xa0) and the one it turns to
 // (+0xa4), each layer's offset (+0xc4, 8 bytes a layer) and the layers that take the object's tint (+0x5c4, a bit each).
@@ -96,6 +98,8 @@ const ptrdiff_t kGateUp = 0x20c, kArrowDrawn = 0x84, kArrowAim = 0x8c, kShotCurv
 const ptrdiff_t kSmokeStrength = 0x70, kSmokeOf = 0x7c, kSmokeMain = 0x2c, kUnitState = 0x194, kFlyFrom = 0x1cc, kFlyTo = 0x1d0;
 const ptrdiff_t kCatapultFrame = 0x20c, kShipBuilt = 0x1d0, kShipDir = 0x1d4, kShipFrame = 0x230;
 const unsigned kFlagFrozen = 0x2000000, kStateInAir = 0x400000;
+// A unit the strategic map left out.
+const unsigned kStateOffMap = 0x4000000;
 const int kGateLeaf = 2, kArrowHighZ = 800, kBirdZ = 1000, kShipAnim = 16;
 // The z of a bird's first two layers and of its ring from 11 pixels over the ground on (CVXFlyingUnit::UpdateVisual 0051b300).
 const int kAloftZ[2] = {0x41a, 0x3f2}, kAloftRingZ = 0x401, kAloftFrom = 11;
@@ -160,8 +164,10 @@ const int kMaxObjectsInCell = 4096;
 const size_t kMostObjects = 100000;
 // From afar, the soldiers that are selected and the settlement a selected building is of: white, whoever they are of.
 const uint32_t kSelectedColor = 0xffffffffu;
-// The line round nobody's troops, far from the white of what is selected.
-const uint32_t kNobodyColor = 0xff8c8c8cu;
+// The line round nobody's troops and the wild beasts: the grey of nobody's (CONST.INI), lighter as the players' colours are (Lighter).
+const uint32_t kNobodyColor = 0xffabababu;
+// The line round nobody's settlements (forts, altars, ruins, caves): the light grey they had on the strategic map, fainter than a player's.
+const uint32_t kNobodyZoneColor = 0xb4b8c8d0u;
 // The most the relief lifts an object, in projected pixels (what GetHeightAt takes off its flat y), for the test of whether it is near the
 // scene before its frame is found.
 const int kMaxRelief = 2048;
@@ -522,8 +528,8 @@ struct ClassKind {
 	// Whose it is shows from afar: what fights, the priests (BaseMage, which the game has among the peaceful) and the beasts a player
 	// summons. Not the sentries on the walls: they are the settlement's, which has its own line.
 	bool army = false;
-	// Of those, the beasts: nobody's are the wild ones, which have no line.
-	bool beast = false;
+	// Of those, the beasts: nobody's are the wild ones, which only have a line when they are `onMap` (kClassOnMap: not the hens nor the fish).
+	bool beast = false, onMap = false;
 };
 std::unordered_map<const char *, ClassKind> g_classKinds;
 
@@ -619,6 +625,7 @@ bool AskClass(const char *cls, ClassKind &k)
 		k.military = is(const_cast<char *>(cls), nullptr, "Military") != 0;
 		const auto isA = [&](const char *name) { return is(const_cast<char *>(cls), nullptr, name) != 0; };
 		k.beast = isA("BaseAnimal");
+		k.onMap = Field<int>(cls, kClassOnMap) != 0;
 		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || k.beast;
 		k.waterSteps = is(const_cast<char *>(cls), nullptr, "Watersteps") != 0;
 	}
@@ -645,6 +652,8 @@ struct Obj {
 	int wx = 0, wy = 0;
 	int health = 0, maxHealth = 0, stamina = 0, sight = 0;
 	bool script = false, shot = false, held = false, ambient = false;
+	// A unit the strategic map left out; and one out of sight, of which only the line is drawn.
+	bool offMap = false, onlyLine = false;
 	uintptr_t update = 0;
 	// Its owner shares its sight with the local player.
 	bool shared = false;
@@ -965,6 +974,7 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 					if (!o.ownerColor) o.ownerColor = kNobodyColor;
 				}
 				o.held = (o.flags & kFlagUnit) && Field<uint16_t>(obj, kUnitHolder) != 0xffff;
+				o.offMap = (o.flags & kFlagUnit) && (Field<unsigned>(obj, kUnitState) & kStateOffMap) != 0;
 				o.shared = (o.flags & c.viewerMask) != 0 || (owner && (Field<unsigned>(owner, kPlayerDiplomacy + 4 * static_cast<ptrdiff_t>(c.viewer)) & kSharesSight));
 			}
 			const int flatY = (wy * 0xb5) >> 8;
@@ -1580,6 +1590,19 @@ bool Visible(const Context &c, const ClassKind &kind, const Obj &o)
 	return true;
 }
 
+// Whether the line of a unit shows from afar where it is in sight: not that of the wild beasts the strategic map left out.
+bool HasLine(const ClassKind &kind, const Obj &o)
+{
+	return o.ownerColor && kind.army && (o.ownerColor != kNobodyColor || !kind.beast || (kind.onMap && !o.offMap));
+}
+
+// The wild beasts show from afar wherever the local player has explored, as they did on the strategic map: they are what is hunted.
+bool LineOutOfSight(const Context &c, const ClassKind &kind, const Obj &o)
+{
+	if (o.ownerColor != kNobodyColor || !kind.beast || !HasLine(kind, o) || (o.flags & (kFlagScripted | kFlagInvisible))) return false;
+	return Quietly([&] { return Explored(c, o.wx, o.wy); }) > 0;
+}
+
 void Check(const Obj &o)
 {
 	g_report.checked++;
@@ -1987,7 +2010,7 @@ struct Footprint {
 	std::vector<HullPoint> points;
 };
 std::unordered_map<const char *, Footprint> g_footprints;
-// The zone of every settlement, also of nobody's (no colour), with what is in it.
+// The zone of every settlement, with what is in it. A siege engine of nobody's has no colour: it only shows while it is selected.
 struct Zone {
 	WorldZone shape;
 	std::vector<const char *> buildings;
@@ -2065,6 +2088,8 @@ const Footprint *FootprintOf(const Context &c, char *building)
 	return f.points.empty() ? nullptr : &f;
 }
 
+bool IsEngine(char *building) { return KindOf(building).update == addr::kCatapultUpdateVisual; }
+
 // A siege engine is a settlement of its own. In the fog the game still shows its picture, as any building's, but a line in its owner's
 // colour would give it away from afar.
 bool EngineOutOfSight(const Context &c, const Settlement &s)
@@ -2109,7 +2134,7 @@ void RefreshZones(const Context &c)
 		with.buildings.assign(s.buildings, s.buildings + s.count);
 		if (s.centre) with.buildings.push_back(s.centre);
 		WorldZone &zone = with.shape;
-		zone.color = s.color;
+		zone.color = s.color || std::any_of(s.buildings, s.buildings + s.count, IsEngine) ? s.color : kNobodyZoneColor;
 		zone.grow = kZoneRound + RoundHull(hull);
 		zone.count = static_cast<uint32_t>(hull.size());
 		for (size_t k = 0; k < hull.size(); k++) {
@@ -2260,13 +2285,16 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 	// `alone`: in the game's thread, which may look for the object an effect follows.
 	const auto look = [&](Obj &o, const ClassKind *kind, Layer *room, std::vector<Layer> &out, Looked &l, bool alone) {
 		l.look = Look::kNothing;
-		if (o.held || !o.nearby || o.visualHidden) return;
+		if (o.held || !o.nearby) return;
+		// The game hides the visual of a unit out of sight.
+		if (o.visualHidden && !(owned && o.script && (o.flags & kFlagUnit))) return;
 		if (!kind || (o.follows && !alone)) {
 			l.look = Look::kLater;
 			return;
 		}
 		// Also with a visual: the game says what the fog hides of its own view only every few ticks, and what came into it since is shown.
-		if (!Visible(c, *kind, o)) return;
+		o.onlyLine = o.visualHidden || !Visible(c, *kind, o);
+		if (o.onlyLine && !(owned && LineOutOfSight(c, *kind, o))) return;
 		if (!o.visual && !OwnLook(c, *kind, o)) {
 			l.look = Look::kFault;
 			return;
@@ -2356,11 +2384,11 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		}
 		const size_t shapes = g_items.size();
 		// Its selection ring among the rest as the game sorts it, its health bar over everything.
-		if (o.ringColor != -1) {
+		if (o.ringColor != -1 && !o.onlyLine) {
 			WorldSprite ring;
 			if (PlaceRing(o, ring)) push(SortKey(o.ringZ, f.px, f.py), ring);
 		}
-		if (o.bar) {
+		if (o.bar && !o.onlyLine) {
 			uint64_t key = SortKey(32767, f.px, f.py);
 			DrawBar(o, [&](const WorldSprite &s) { push(key, s); });
 		}
@@ -2380,13 +2408,18 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 				g_items[i].backY = static_cast<int16_t>(backY);
 			}
 		}
-		if (owned && o.ownerColor && ClassOf(o.cls).army && (o.ownerColor != kNobodyColor || !ClassOf(o.cls).beast)) {
+		if (owned && HasLine(ClassOf(o.cls), o)) {
 			for (size_t i = first; i < shapes; i++) {
 				if (g_items[i].kind != kSpriteIndexed) continue;
 				WorldSprite s = g_items[i];
 				s.color = o.ringColor != -1 ? kSelectedColor : o.ownerColor;
 				scene->armies.push_back(s);
 			}
+		}
+		if (o.onlyLine) {
+			g_order.resize(g_order.size() - (g_items.size() - first));
+			g_items.resize(first);
+			continue;
 		}
 		drawn++;
 	}

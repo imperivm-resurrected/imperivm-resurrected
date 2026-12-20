@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "game/controls.h"
 #include "game/worldhooks.h"
 
 #define NOMINMAX
@@ -384,10 +385,17 @@ void __cdecl HookRolloverText(int left, int top, int right, int bottom, int x, i
 
 typedef void(__fastcall *CycleHero_t)(void *manager, void *edx, int steps);
 
-// The wheel is the zoom's: wherever the cursor is, it only goes through the heroes with Shift.
+// Wherever the cursor is, the wheel goes through the heroes with Shift, and without it when it is not the zoom's (ControlsWheelZoom); with
+// Ctrl it is always the zoom's.
+bool WheelPicksHero()
+{
+	if (GetKeyState(VK_SHIFT) & 0x8000) return true;
+	return !ControlsWheelZoom() && !(GetKeyState(VK_CONTROL) & 0x8000);
+}
+
 void __fastcall HookWheelHero(void *manager, void *edx, int steps)
 {
-	if (WorldZoomCameraOn() && (!steps || !(GetKeyState(VK_SHIFT) & 0x8000))) return;
+	if (WorldZoomCameraOn() && (!steps || !WheelPicksHero())) return;
 	reinterpret_cast<CycleHero_t>(addr::kCycleHero)(manager, edx, steps);
 }
 

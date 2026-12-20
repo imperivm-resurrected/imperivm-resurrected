@@ -169,10 +169,20 @@ bool Named(const char *order, const char *name)
 // The way to look at the end of a move comes in the queue as one more order, with a direction for point.
 bool Turns(const char *order) { return Field<uintptr_t>(order, 0) == addr::kCmdPointVtable && Named(order, kTurnOrder); }
 
+// Orders done where the unit is. The player gives them no point, but the game moves the one they come with as far as the unit is from the
+// middle of its group and puts it inside the map (004e81f0): a place by its top left corner.
+bool Stays(const char *order)
+{
+	for (const char *name : {"stand_position", "stand_ground", "transport_request"}) {
+		if (Named(order, name)) return true;
+	}
+	return false;
+}
+
 // The point an order goes to.
 bool PointOf(const char *order, Spot &to)
 {
-	if (Field<uintptr_t>(order, 0) != addr::kCmdPointVtable || Named(order, kTurnOrder)) return false;
+	if (Field<uintptr_t>(order, 0) != addr::kCmdPointVtable || Named(order, kTurnOrder) || Stays(order)) return false;
 	to = Field<Spot>(order, kOrderTarget);
 	return InWorld(to);
 }
@@ -367,7 +377,12 @@ void NoteGiven(const char *list, const int *point, uint16_t object)
 		const uint16_t *block = blocks[((first + i) >> 3) % room];
 		const uint16_t handle = block ? block[(first + i) & 7] : 0xffff;
 		const char *unit = ObjectOf(handle);
-		if (unit && (Field<unsigned>(unit, kObjFlags) & kFlagUnit) && LastAim(unit, given.own)) g_given[handle] = given;
+		if (!unit || !(Field<unsigned>(unit, kObjFlags) & kFlagUnit)) continue;
+		// To stay at the end of its way changes nothing of who it goes with.
+		const unsigned orders = Field<unsigned>(unit, kOrderCount);
+		const char *last = orders ? OrderOf(unit, orders - 1) : nullptr;
+		if (last && Stays(last)) continue;
+		if (LastAim(unit, given.own)) g_given[handle] = given;
 	}
 }
 
