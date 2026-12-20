@@ -14,6 +14,9 @@ struct SupplyRoute {
 
 // The routes the local player may see. Game thread; a fault in the game's memory is the caller's to catch.
 void ReadSupplyRoutes(std::vector<SupplyRoute> &routes);
+// The caves the local player knows the way of (it has gone through either of the two) that are under the projected point (px, py), when there
+// is one, or selected: each as a route to the other, `reach` projected units around it at least. Game thread; a fault is the caller's to catch.
+void ReadCaveLinks(std::vector<SupplyRoute> &links, bool pointed, float px, float py, float reach);
 // A map object's position in the world. False when the object is not one of the game's own classes.
 bool MapObjectPosition(char *object, int &x, int &y);
 // A world point in the projected space: y squashed to 0xb5/256, minus the land's height there.

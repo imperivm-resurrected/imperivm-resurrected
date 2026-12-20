@@ -48,12 +48,18 @@ struct WorldTimer {
 struct WorldFrame {
 	uint64_t serial = 0;
 	RECT map = {};
+	// The whole map, in projected pixels, exclusive: a line goes round it, as the unexplored land is as black as what is past its end.
+	RECT bounds = {};
 	std::shared_ptr<const WorldScene> scene;
 	// The strips of land at 1:1, as instances of the presenter's array of them.
 	std::vector<WorldLandStrip> land;
 	WorldWaterNow water;
 	std::vector<SupplyRoute> routes;
 	std::vector<WorldTimer> timers;
+	// From the cave under the cursor, or selected, to the other one, at any z.
+	std::vector<SupplyRoute> caves;
+	// The cursor is over the map: what is about to be placed goes under it.
+	bool placingFollows = false;
 	// Where what is selected is going, at any z.
 	std::shared_ptr<const std::vector<UnitRoute>> unitRoutes;
 	// The match shades what the local player has not explored (game/worldfog.h): without an explored grid nothing of the world shows.
@@ -62,6 +68,10 @@ struct WorldFrame {
 
 // On the window's thread, before the game: true when the message was taken (the wheel and the middle button over the map view).
 bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+// A key zooms as `steps` of the wheel, in when positive: on the point under the cursor, or on the middle of the map view when it is elsewhere.
+void WorldZoomStep(int steps);
+// The cursor is over the map of a match, with nothing of the interface under it.
+bool WorldZoomOverMap();
 // The window lost the mouse: a drag of the middle button ends.
 void WorldZoomButtonsLost();
 // On the game thread with each update of the match: starts and ends the camera, keeps the game's view behind it, silences the game's
@@ -86,6 +96,13 @@ bool WorldZoomCameraOn();
 // world point under the cursor; past z = 1 it lies in the game's view anyway. After the camera moves under a still cursor the game is
 // given a move of the mouse where it is (through the window), so its hover, box, cursor and building's ghost follow.
 void WorldZoomMousePoint(int msg, int sx, int sy, short local[2]);
+// Game thread: the point of the map (projected) the game was last given the mouse at, whether its view has come there or not. False while the
+// camera is off or without one.
+bool WorldZoomPointer(int point[2]);
+// Game thread: a projected point where the camera shows it, in the game's logical pixels. False while the camera is off.
+bool WorldZoomToScreen(float px, float py, float &sx, float &sy);
+// Game thread: what is about to be placed changed, or the mouse moved over the map: the scene is read again if what it marks is another.
+void WorldZoomMarksMoved(bool placing);
 // Game thread: what the camera shows of the map, in projected pixels (inclusive, within the map's bounds). False while it is off.
 bool WorldZoomFootprint(int rect[4]);
 // Game thread: the camera at once on the projected point (x, y), at `zoom` thousandths (0: as it is), for a spectator who follows a

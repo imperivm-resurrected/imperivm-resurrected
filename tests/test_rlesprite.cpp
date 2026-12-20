@@ -87,7 +87,23 @@ int main()
 	CHECK_EQ(SpriteColor(sheet, 200, 0xc4161c), 0u);
 
 	for (size_t cut = 0; cut < file.size(); cut++) CHECK(!Parse(file.substr(0, cut), sheet));
+	// A shadow: the same runs without the pixels, and no palette.
 	Head(file, 4, 1, 1);
+	Cell(file, 7);
+	file += "pamm";
+	U32(file, 77);
+	U32(file, 0);
+	CHECK(Parse(file, sheet));
+	SpriteCell shape = sheet.cells[0];
+	CHECK(shape.mask);
+	const uint8_t runs[] = {4, 0, 6, 0, 1, 2, 0, 1, 2, 0};
+	CHECK(DecodeSprite(shape, runs, sizeof(runs), px));
+	CHECK(px.index == std::vector<int16_t>({-1, 0, 0, 0, -1, -1}));
+	for (size_t cut = 0; cut < sizeof(runs); cut++) CHECK(!DecodeSprite(shape, runs, cut, px));
+	Head(file, 3, 1, 1);
+	Cell(file);
+	file += kPixels;
+	U32(file, 0);
 	CHECK(!Parse(file, sheet));
 	Head(file, 1, 1, 1);
 	Cell(file, 3);

@@ -33,7 +33,7 @@ const ptrdiff_t kSelection = 0xf0, kListHead = 0x18, kListSize = 0x1c, kNodeHand
 // CVXMapObj and CVXUnit: position, flags, owner, sight, queue of orders (a deque of blocks of 4), path, holder it is in and hero.
 const ptrdiff_t kObjPos = 0x24, kObjFlags = 0x2c, kObjOwner = 0x70, kObjSight = 0xd0, kUnitPath = 0x148, kUnitHolder = 0x154, kUnitHero = 0x170;
 const ptrdiff_t kOrderBlocks = 0x8c, kOrderBlockCount = 0x90, kOrderFirst = 0x94, kOrderCount = 0x98;
-const unsigned kFlagUnit = 0x400000, kFlagBuilding = 0x800000;
+const unsigned kFlagUnit = 0x400000, kFlagBuilding = 0x800000, kFlagHero = 0x1000000;
 // An order's point, or the handle of its object, and its name, a std::string.
 const ptrdiff_t kOrderTarget = 0x4c, kOrderName = 0x34, kOrderNameLength = 0x44, kOrderNameRoom = 0x48;
 const char kTurnOrder[] = "hero_set_final_party_orientation";
@@ -44,6 +44,10 @@ const int kToObject = 1, kInFormation = 2;
 const ptrdiff_t kPathNext = 0xc, kPathBegin = 0x28, kPathEnd = 0x2c;
 // CVXFormObj: its hero, its path and whether that one is good. Its units only have the way to their place in its next step.
 const ptrdiff_t kFormHero = 8, kFormPath = 0x84, kFormPathGood = 0x88, kHeroForm = 0x2b0;
+// Where it is to look at the end of its next move, and of the one it is on (which takes the former, 005f2cc0): (0, 0) when nobody said.
+const ptrdiff_t kFormNextLook = 0x54, kFormLook = 0x5c;
+// The point of an order to turn is the direction from here.
+const int kTurnOrigin = 1024;
 
 const int kWorldLimit = 4000000;
 const unsigned kMostSelected = 8192, kMostOrders = 32;
@@ -58,6 +62,12 @@ const int kSampleEvery = 96;
 
 struct Spot {
 	int x = 0, y = 0;
+};
+
+// The end of an order: its place in the way and where the army looks there.
+struct Stop {
+	size_t at = 0;
+	Spot look;
 };
 
 struct Mover {
@@ -156,7 +166,10 @@ bool Named(const char *order, const char *name)
 	return own && !std::memcmp(own, name, length);
 }
 
-// The point an order goes to. The way to turn at the end comes in the queue as one more order, with a direction round (1024, 1024) for point.
+// The way to look at the end of a move comes in the queue as one more order, with a direction for point.
+bool Turns(const char *order) { return Field<uintptr_t>(order, 0) == addr::kCmdPointVtable && Named(order, kTurnOrder); }
+
+// The point an order goes to.
 bool PointOf(const char *order, Spot &to)
 {
 	if (Field<uintptr_t>(order, 0) != addr::kCmdPointVtable || Named(order, kTurnOrder)) return false;
@@ -202,9 +215,17 @@ bool FollowsHero(const char *unit)
 }
 
 // From the unit, along its path, and then straight to what it was ordered to do after. The stops are the ends of the orders. Between an
-// order and the next the unit has no path (`points` is null): it has arrived, or has not set out yet if the point is far.
-void Follow(const char *unit, const char *points, int viewer, std::vector<Spot> &way, std::vector<size_t> &stops)
+// order and the next the unit has no path (`points` is null): it has arrived, or has not set out yet if the point is far. An order to turn comes
+// before the move it is for. `form` is the formation whose path `points` is, or null.
+void Follow(const char *unit, const char *form, const char *points, int viewer, std::vector<Spot> &way, std::vector<Stop> &stops)
 {
+	Spot look;
+	const auto stop = [&] {
+		Stop s;
+		s.at = way.size() - 1;
+		s.look = look;
+		stops.push_back(s);
+	};
 	way.push_back(Field<Spot>(unit, kObjPos));
 	if (points) {
 		const char *begin = Field<const char *>(points, kPathBegin);
@@ -213,12 +234,25 @@ void Follow(const char *unit, const char *points, int viewer, std::vector<Spot> 
 			const Spot s = Field<Spot>(begin, i * 8);
 			if (InWorld(s)) way.push_back(s);
 		}
-		stops.push_back(way.size() - 1);
+		if (form) look = Field<Spot>(form, kFormLook);
+		stop();
 	}
+	const char *led = Field<unsigned>(unit, kObjFlags) & kFlagHero ? Field<const char *>(unit, kHeroForm) : nullptr;
+	look = led ? Field<Spot>(led, kFormNextLook) : Spot();
 	const unsigned orders = std::min(Field<unsigned>(unit, kOrderCount), kMostOrders);
 	for (unsigned i = points ? 1 : 0; i < orders; i++) {
 		const char *order = OrderOf(unit, i);
 		if (!order) continue;
+		if (Turns(order)) {
+			look = Field<Spot>(order, kOrderTarget);
+			look.x -= kTurnOrigin;
+			look.y -= kTurnOrigin;
+			continue;
+		}
+		const struct Spend {
+			Spot &look;
+			~Spend() { look = Spot(); }
+		} spend = {look};
 		Spot to;
 		if (PointOf(order, to)) {
 			if (!i && (!Walks(order) || Within(to, way.back(), kSameEnd))) continue;
@@ -231,7 +265,7 @@ void Follow(const char *unit, const char *points, int viewer, std::vector<Spot> 
 		else continue;
 		if (!InWorld(to) || Apart(to, way.back()) < kShortest) continue;
 		way.push_back(to);
-		stops.push_back(way.size() - 1);
+		stop();
 	}
 }
 
@@ -242,47 +276,54 @@ bool Explored(const WorldFogGrid *grid, int x, int y)
 	return col >= 0 && row >= 0 && col < grid->cols && row < grid->rows && grid->explored[static_cast<size_t>(row) * grid->cols + col] != 0;
 }
 
-void AddRoute(char *map, const char *unit, const char *points, int viewer, const WorldFogGrid *grid, std::vector<UnitRoute> &routes)
+void AddRoute(char *map, const char *unit, const char *form, const char *points, int viewer, const WorldFogGrid *grid, std::vector<UnitRoute> &routes)
 {
 	std::vector<Spot> way;
-	std::vector<size_t> stops;
-	Follow(unit, points, viewer, way, stops);
+	std::vector<Stop> stops;
+	Follow(unit, form, points, viewer, way, stops);
 	// In land not explored the path ends where a unit can stand, which would tell what is there: the point that was clicked instead.
 	const char *now = OrderOf(unit, 0);
 	Spot clicked;
 	if (points && now && PointOf(now, clicked)) {
-		Spot &end = way[stops[0]];
+		Spot &end = way[stops[0].at];
 		int x = 0, y = 0;
 		MapProject(map, end.x, end.y, x, y);
-		if (stops[0] > 0 && !Explored(grid, x, y)) end = clicked;
+		if (stops[0].at > 0 && !Explored(grid, x, y)) end = clicked;
 	}
 	double length = 0;
 	for (size_t i = 1; i < way.size(); i++) length += Apart(way[i - 1], way[i]);
 	if (length < kShortest) return;
 	const double every = std::max<double>(kSampleEvery, length / kMostSamples);
 	UnitRoute route;
-	const auto add = [&](const Spot &s, bool stop, bool always) {
+	const auto add = [&](const Spot &s, const Stop *stop, bool always) {
 		UnitRoutePoint p;
 		int x = 0, y = 0;
 		MapProject(map, s.x, s.y, x, y);
 		if (!always && !Explored(grid, x, y)) return;
 		p.x = static_cast<float>(x);
 		p.y = static_cast<float>(y);
-		p.stop = stop;
+		p.stop = stop != nullptr;
+		if (stop && (stop->look.x || stop->look.y)) {
+			// As the map is seen: its depth shortened.
+			const float lx = static_cast<float>(stop->look.x), ly = stop->look.y * 181 / 256.0f, length = std::hypot(lx, ly);
+			p.lookX = lx / length;
+			p.lookY = ly / length;
+		}
 		route.push_back(p);
 	};
-	add(way[0], false, true);
+	add(way[0], nullptr, true);
 	for (size_t i = 1; i < way.size(); i++) {
-		const bool stop = std::find(stops.begin(), stops.end(), i) != stops.end();
+		const auto found = std::find_if(stops.begin(), stops.end(), [i](const Stop &s) { return s.at == i; });
+		const Stop *stop = found != stops.end() ? &*found : nullptr;
 		const int steps = static_cast<int>(std::ceil(Apart(way[i - 1], way[i]) / every));
 		for (int k = 1; k < steps; k++) {
 			const double t = static_cast<double>(k) / steps;
 			Spot s;
 			s.x = static_cast<int>(way[i - 1].x + (way[i].x - way[i - 1].x) * t);
 			s.y = static_cast<int>(way[i - 1].y + (way[i].y - way[i - 1].y) * t);
-			add(s, false, false);
+			add(s, nullptr, false);
 		}
-		add(way[i], stop, stop);
+		add(way[i], stop, stop != nullptr);
 	}
 	routes.push_back(std::move(route));
 }
@@ -481,7 +522,7 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 			// Its path is no longer good once its last step is given.
 			const char *first = Field<const char *>(form, kFormHero), *way = Field<const char *>(form, kFormPath);
 			const char *points = Field<int>(form, kFormPathGood) ? PointsOf(way) : nullptr;
-			if (first && routes.size() < kMostRoutes && !GivesAway(first, way, viewer)) AddRoute(map, first, points, viewer, grid.get(), routes);
+			if (first && routes.size() < kMostRoutes && !GivesAway(first, way, viewer)) AddRoute(map, first, form, points, viewer, grid.get(), routes);
 			continue;
 		}
 		const char *points = PointsOf(path);
@@ -494,10 +535,10 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 		if (points) m.end = EndOf(points);
 		else {
 			std::vector<Spot> way;
-			std::vector<size_t> stops;
-			Follow(unit, nullptr, viewer, way, stops);
+			std::vector<Stop> stops;
+			Follow(unit, nullptr, nullptr, viewer, way, stops);
 			if (stops.empty()) continue;
-			m.end = way[stops[0]];
+			m.end = way[stops[0].at];
 		}
 		if (InWorld(m.at) && InWorld(m.end)) movers.push_back(m);
 	}
@@ -505,6 +546,6 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 	g_leaders.clear();
 	for (const Mover *m : leaders) {
 		g_leaders.push_back(m->handle);
-		if (routes.size() < kMostRoutes) AddRoute(map, m->unit, PointsOf(m->path), viewer, grid.get(), routes);
+		if (routes.size() < kMostRoutes) AddRoute(map, m->unit, nullptr, PointsOf(m->path), viewer, grid.get(), routes);
 	}
 }

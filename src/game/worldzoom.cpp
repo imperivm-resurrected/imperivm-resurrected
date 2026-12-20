@@ -59,6 +59,9 @@ const int kDragFrom = 6;
 const double kDragAfterWheelMs = 250;
 // The middle button let go sooner than this, where it was pressed, is a click.
 const double kClickMs = 500;
+// A step of the wheel that moves the camera: the share of the map view's height, and how long after one the next adds to it.
+const float kCameraStep = 0.22f;
+const double kCameraStepsMs = 600;
 // The game's world stays silenced while the presenter drew the world this recently.
 const double kSilenceAfterMs = 1000;
 // A scene at z = 1 waits this long at most for the pictures of all its objects before the game's world is silenced.
@@ -71,6 +74,8 @@ const double kPicturesWaitMs = 3000;
 const double kFollowFarEveryMs = 150;
 const float kPointerOff = 0.25f;
 const double kPointerStillMs = 150;
+// A cave is under the cursor this near it at least, in logical pixels.
+const float kCaveReach = 14;
 // After the camera moves under a still cursor, the game is given a move of the mouse where it is (its hover, its box, its cursor and its
 // building's ghost follow the world point under the cursor), at most this often.
 const double kPointerPostEveryMs = 30;
@@ -257,6 +262,9 @@ std::vector<SupplyRoute> g_routes;
 std::vector<WorldTimer> g_timers;
 DWORD g_marksAt = 0;
 bool g_marksFailed = false;
+// The caves linked now (under the cursor, or selected).
+std::vector<SupplyRoute> g_caves;
+bool g_cavesFailed = false;
 // Where what is selected is going, as read last.
 std::shared_ptr<const std::vector<UnitRoute>> g_unitRoutes;
 DWORD g_unitRoutesAt = 0;
@@ -493,6 +501,7 @@ void ForgetMatch(const char *why)
 	g_marksAt = 0;
 	g_unitRoutes.reset();
 	g_unitRoutesAt = 0;
+	g_caves.clear();
 	WorldObjectsForget();
 	g_lastScene.reset();
 	if (g_matchSeen) {
@@ -650,6 +659,39 @@ void StepBackground(double landMs)
 // without an update of the match, but never more often than kSceneEveryMs.
 //
 // With `toZ` the camera is about to be put at that z: the scene is read for it at once.
+bool ReadCavesSafely(std::vector<SupplyRoute> *links, bool pointed, float px, float py, float reach)
+{
+	__try {
+		WithPovFog([=] { ReadCaveLinks(*links, pointed, px, py, reach); });
+		return true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+// The caves linked, again: true when they are others than before.
+bool RefreshCaves()
+{
+	if (g_cavesFailed) return false;
+	const WorldCamSample s = WorldCamAt(WorldCamNow());
+	int x = 0, y = 0;
+	float px = 0, py = 0;
+	const bool over = CursorOverMap(x, y);
+	if (over) WorldCamToWorld(s, static_cast<float>(x), static_cast<float>(y), px, py);
+	std::vector<SupplyRoute> links;
+	if (!ReadCavesSafely(&links, over, px, py, kCaveReach / std::max(s.z, 0.01f))) {
+		g_cavesFailed = true;
+		g_caves.clear();
+		LogE("game", "zoom: ERROR reading the caves; the way between them is not drawn any more");
+		return true;
+	}
+	const bool same = std::equal(links.begin(), links.end(), g_caves.begin(), g_caves.end(),
+		[](const SupplyRoute &a, const SupplyRoute &b) { return a.ax == b.ax && a.ay == b.ay && a.bx == b.bx && a.by == b.by; });
+	g_caves = std::move(links);
+	return !same;
+}
+
 void Capture(bool now, float toZ)
 {
 	if (!g_cam.on) return;
@@ -686,6 +728,7 @@ void Capture(bool now, float toZ)
 	}
 	frame->serial = ++g_frameSerial;
 	frame->map = g_cam.map;
+	frame->bounds = g_cam.bounds;
 	frame->scene = g_lastScene;
 	frame->water = WorldTerrainWaterNow();
 	frame->fogShaded = WorldFogShaded();
@@ -694,6 +737,10 @@ void Capture(bool now, float toZ)
 		frame->routes = g_routes;
 		frame->timers = g_timers;
 	}
+	RefreshCaves();
+	frame->caves = g_caves;
+	int cursorX = 0, cursorY = 0;
+	frame->placingFollows = CursorOverMap(cursorX, cursorY);
 	RefreshUnitRoutes();
 	frame->unitRoutes = g_unitRoutes;
 	bool ready = true;
@@ -738,29 +785,89 @@ bool CursorOverMap(int &x, int &y)
 	return DisplayGameCursor(x, y) && InsideMap(x, y) && GameMapWindowAt(x, y) && !GameDialogOpen();
 }
 
-bool Wheel(WPARAM wp)
+bool ZoomSteps(int x, int y, int steps)
 {
-	int x = 0, y = 0;
-	// With Shift it is the game's: it goes through the heroes (game/worldhooks.cpp).
-	if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) return false;
-	if (!g_cam.on || !DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) return false;
-	const int steps = WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp));
 	// Until the world is drawn in place of the game's, the game's own stays at z = 1.
-	if (!steps || ViewLocked() || !WorldSilenceOn()) return true;
-	const int64_t now = WorldCamNow();
-	g_cam.wheelAt = now;
+	if (ViewLocked() || !WorldSilenceOn()) return false;
 	const float target = WorldCamWheelTarget(WorldCamTarget(), steps, GetConfig().zoomSpeed);
-	WorldCamZoomAt(static_cast<float>(x), static_cast<float>(y), target, now);
+	WorldCamZoomAt(static_cast<float>(x), static_cast<float>(y), target, WorldCamNow());
 	Capture(true);
 	return true;
 }
+
+// `times` presses of a key of the mouse, the whole way of a key of the keyboard.
+void PressMouseKey(HWND hwnd, unsigned short vk, int times)
+{
+	--t_ours;
+	for (int i = 0; i < times; i++) {
+		SendMessageW(hwnd, WM_KEYDOWN, vk, 1);
+		SendMessageW(hwnd, WM_KEYUP, vk, static_cast<LPARAM>(0xC0000001));
+	}
+	++t_ours;
+}
+
+// The camera glides a share of the map view for each step; the next one goes on from where the last was going.
+void CameraSteps(unsigned short vk, int steps)
+{
+	static int64_t last = 0;
+	static float toX = 0, toY = 0;
+	int dx = 0, dy = 0;
+	ControlsMouseCamera(vk, dx, dy);
+	if (ViewLocked() || (!dx && !dy)) return;
+	const int64_t now = WorldCamNow();
+	const WorldCamSample s = WorldCamAt(now);
+	if (!last || MsSince(last, now) > kCameraStepsMs || WorldCamSettled(now)) {
+		toX = s.cx;
+		toY = s.cy;
+	}
+	last = now;
+	const float z = s.z > 0 ? s.z : 1.0f, step = kCameraStep * s.mh / z * static_cast<float>(steps);
+	toX = std::clamp(toX + static_cast<float>(dx) * step, static_cast<float>(g_cam.bounds.left), static_cast<float>(g_cam.bounds.right));
+	toY = std::clamp(toY + static_cast<float>(dy) * step, static_cast<float>(g_cam.bounds.top), static_cast<float>(g_cam.bounds.bottom));
+	WorldCamGlideTo(toX, toY, now);
+	Capture(true);
+}
+
+bool Wheel(HWND hwnd, WPARAM wp)
+{
+	int x = 0, y = 0;
+	if (!g_cam.on || !DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) return false;
+	const unsigned short vk = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? kVkWheelUp : kVkWheelDown;
+	const MouseUse use = ControlsMouseUse(vk);
+	// With Shift and no action of its own it is the game's: it goes through the heroes (game/worldhooks.cpp).
+	if (use == kMouseFree) return !(GET_KEYSTATE_WPARAM(wp) & MK_SHIFT);
+	const int steps = std::abs(WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp)));
+	if (!steps) return true;
+	if (use == kMouseCamera) CameraSteps(vk, steps);
+	else if (use != kMouseZoomIn && use != kMouseZoomOut) PressMouseKey(hwnd, vk, steps);
+	else if (ZoomSteps(x, y, use == kMouseZoomIn ? steps : -steps)) g_cam.wheelAt = WorldCamNow();
+	return true;
+}
+}
+
+bool WorldZoomOverMap()
+{
+	int x = 0, y = 0;
+	return g_cam.on && CursorOverMap(x, y);
+}
+
+void WorldZoomStep(int steps)
+{
+	Ours ours;
+	if (!g_cam.on) return;
+	int x = 0, y = 0;
+	if (!DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) {
+		x = (g_cam.map.left + g_cam.map.right) / 2;
+		y = (g_cam.map.top + g_cam.map.bottom) / 2;
+	}
+	ZoomSteps(x, y, steps);
 }
 
 bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	Ours ours;
 	NoteThread("the window's mouse messages");
-	if (msg == WM_MOUSEWHEEL) return Wheel(wp);
+	if (msg == WM_MOUSEWHEEL) return Wheel(hwnd, wp);
 	const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
 	switch (msg) {
 	case WM_MBUTTONDOWN:
@@ -782,13 +889,10 @@ bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		const int64_t now = WorldCamNow();
 		// Pressed by accident while it turned, or held and thought better of.
 		if (!click || ViewLocked() || MsSince(g_cam.pressedAt, now) > kClickMs || (g_cam.wheelAt && MsSince(g_cam.wheelAt, g_cam.pressedAt) < kDragAfterWheelMs)) return true;
-		if (ControlsMouseBound(VK_MBUTTON)) {
-			--t_ours;
-			DisplayForwardMessage(hwnd, WM_KEYDOWN, VK_MBUTTON, 1);
-			DisplayForwardMessage(hwnd, WM_KEYUP, VK_MBUTTON, static_cast<LPARAM>(0xC0000001));
-			++t_ours;
-		}
-		else WorldZoomTakeBigMap();
+		const MouseUse use = ControlsMouseUse(VK_MBUTTON);
+		if (use == kMouseWholeMap) WorldZoomTakeBigMap();
+		else if (use == kMouseCamera) CameraSteps(VK_MBUTTON, 1);
+		else if (use != kMouseFree) PressMouseKey(hwnd, VK_MBUTTON, 1);
 		return true;
 	}
 	case WM_MOUSEMOVE:
@@ -922,6 +1026,30 @@ void WorldZoomMousePoint(int msg, int sx, int sy, short local[2])
 	const int px = static_cast<int>(std::floor(wx)), py = static_cast<int>(std::floor(wy));
 	local[0] = static_cast<short>(std::clamp(px, static_cast<int>(r.view.left), static_cast<int>(r.view.right) - 1) - r.view.left);
 	local[1] = static_cast<short>(std::clamp(py, static_cast<int>(r.view.top), static_cast<int>(r.view.bottom) - 1) - r.view.top);
+}
+
+bool WorldZoomPointer(int point[2])
+{
+	if (!g_cam.on || !g_cam.seen) return false;
+	point[0] = std::clamp(static_cast<int>(std::floor(g_cam.seenX)), static_cast<int>(g_cam.bounds.left), static_cast<int>(g_cam.bounds.right) - 1);
+	point[1] = std::clamp(static_cast<int>(std::floor(g_cam.seenY)), static_cast<int>(g_cam.bounds.top), static_cast<int>(g_cam.bounds.bottom) - 1);
+	return true;
+}
+
+bool WorldZoomToScreen(float px, float py, float &sx, float &sy)
+{
+	if (!g_cam.on) return false;
+	const WorldCamSample s = WorldCamAt(WorldCamNow());
+	sx = s.mcx + (px - s.cx) * s.z;
+	sy = s.mcy + (py - s.cy) * s.z;
+	return true;
+}
+
+void WorldZoomMarksMoved(bool placing)
+{
+	if (!g_cam.on) return;
+	Ours ours;
+	if (RefreshCaves() || placing) Capture(true);
 }
 
 bool WorldZoomFootprint(int rect[4])

@@ -6,8 +6,9 @@
 #include <cstring>
 
 namespace {
-const uint32_t kModePalette = 1, kModePlayer = 2;
-const uint16_t kOneByte = 1;
+const uint32_t kModePalette = 1, kModePlayer = 2, kModeShadow = 4;
+// How a picture keeps its pixels: a byte each, or none, as only its shape matters.
+const uint16_t kOneByte = 1, kMask = 7;
 const int kMaxSide = 4096;
 const size_t kCellHead = 30;
 
@@ -43,7 +44,7 @@ bool ParseSpriteSheet(const uint8_t *data, size_t size, SpriteSheet &out)
 	const uint32_t mode = in.Get<uint32_t>();
 	in.Skip(8);
 	const uint32_t cols = in.Get<uint32_t>(), rows = in.Get<uint32_t>();
-	if (!in.ok || (mode != kModePalette && mode != kModePlayer) || !cols || !rows || cols > 64 || rows > 1024) return false;
+	if (!in.ok || (mode != kModePalette && mode != kModePlayer && mode != kModeShadow) || !cols || !rows || cols > 64 || rows > 1024) return false;
 	out.cols = static_cast<int>(cols);
 	out.rows = static_cast<int>(rows);
 	out.playerColor = mode == kModePlayer;
@@ -64,7 +65,8 @@ bool ParseSpriteSheet(const uint8_t *data, size_t size, SpriteSheet &out)
 		in.Skip(4);
 		c.wideRows = in.Get<uint32_t>() != 0;
 		in.Skip(4);
-		if (format != kOneByte || c.w <= 0 || c.h <= 0 || c.w > kMaxSide || c.h > kMaxSide) return false;
+		c.mask = format == kMask;
+		if ((format != kOneByte && format != kMask) || c.w <= 0 || c.h <= 0 || c.w > kMaxSide || c.h > kMaxSide) return false;
 		if (size - in.at >= 8 && memcmp(data + in.at, "pamm", 4) == 0) {
 			in.Skip(4);
 			c.offset = in.Get<uint32_t>();
@@ -97,11 +99,12 @@ bool DecodeSprite(const SpriteCell &cell, const uint8_t *data, size_t size, Spri
 			const int skip = data[at], count = data[at + 1];
 			at += 2;
 			x += skip;
-			if (at + count > size || (!skip && !count)) return false;
+			const int kept = cell.mask ? 0 : count;
+			if (at + kept > size || (!skip && !count)) return false;
 			for (int k = 0; k < count; k++, x++) {
-				if (x < cell.w) out.index[static_cast<size_t>(y) * cell.w + x] = data[at + k];
+				if (x < cell.w) out.index[static_cast<size_t>(y) * cell.w + x] = cell.mask ? 0 : data[at + k];
 			}
-			at += count;
+			at += kept;
 		}
 	}
 	return true;

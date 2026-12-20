@@ -17,6 +17,8 @@ inline constexpr uintptr_t kRegisterCommands = 0x004ee870;
 inline constexpr uintptr_t kNotifGetGroup = 0x0055d8c0;
 inline constexpr uintptr_t kPostNotificationAtPos = 0x0055da00;
 inline constexpr uintptr_t kSelectionClear = 0x005b8960;
+// CSelection: whether the local player may give it orders (__fastcall selection).
+inline constexpr uintptr_t kSelectionControllable = 0x005b8ae0;
 // list<ushort>::push_back (__thiscall list, value; ret 4).
 inline constexpr uintptr_t kHandleListPushBack = 0x005b8c70;
 // CSelection::Add (__thiscall selection, handle) and AddAll (another selection); ret 4.
@@ -70,6 +72,9 @@ inline constexpr uintptr_t kCmdBarRebuild = 0x006b3d60;
 inline constexpr uintptr_t kShowEndMultiplayerDlg = 0x006b46d0;
 inline constexpr uintptr_t kNotificationOnKey = 0x006b6f10;
 inline constexpr uintptr_t kHelpDlgOnKey = 0x006b90a0;
+inline constexpr uintptr_t kInfoBarFilterActive = 0x006c0d40;
+// SwitchInfoBarTab (__cdecl: tab, milliseconds until it goes back, or -1).
+inline constexpr uintptr_t kSwitchInfoBarTab = 0x006c15e0;
 inline constexpr uintptr_t kConfirmSetup = 0x006c8ba0;
 inline constexpr uintptr_t kShowConquestGameDialog = 0x006c9080;
 inline constexpr uintptr_t kConquestMapOnMouse = 0x006ca6b0;
@@ -81,6 +86,13 @@ inline constexpr uintptr_t kGameMenuOnShow = 0x006cef30;
 inline constexpr uintptr_t kGameMenuOnMessage = 0x006cf150;
 // CVXUIHolder::ApplyGroupSelection (__fastcall holder): the units of the groups clicked on a building's bar.
 inline constexpr uintptr_t kApplyGroupSelection = 0x006d3250;
+// CVXUIInventory, a hero's bag. BeginDrag belongs to its CDDTarget, 168 bytes into it.
+inline constexpr uintptr_t kInventoryBeginDrag = 0x006d3cd0;
+// CVXWorldDropTarget (an item dragged over the map): OnDrop and OnDragOver, __thiscall target, CDDObject; ret 4.
+inline constexpr uintptr_t kWorldDropTargetOnDrop = 0x006d3f10;
+inline constexpr uintptr_t kInventoryOnMouse = 0x006d4610;
+inline constexpr uintptr_t kInventoryItemClick = 0x006d48d0;
+inline constexpr uintptr_t kWorldDropTargetOnDragOver = 0x006d4ca0;
 inline constexpr uintptr_t kMainMenuDtor = 0x006d7e90;
 inline constexpr uintptr_t kMainMenuCtor = 0x006d7fc0;
 inline constexpr uintptr_t kMainMenuOnShow = 0x006d82c0;
@@ -129,6 +141,11 @@ inline constexpr uintptr_t kProfileOnShow = 0x006ebb90;
 inline constexpr uintptr_t kProfileDtor = 0x006ebce0;
 inline constexpr uintptr_t kProfileSelectionChanged = 0x006ed410;
 inline constexpr uintptr_t kProfileApplyRename = 0x006ed630;
+// CVXUIQueueVisualization::GetItemRect (__thiscall bag: four shorts, index).
+inline constexpr uintptr_t kQueueItemRect = 0x006edff0;
+inline constexpr uintptr_t kCloseRolloverText = 0x006eea40;
+// ShowRolloverText (__cdecl left, top, right, bottom, x, y, text): the tooltip round a rectangle of the screen.
+inline constexpr uintptr_t kShowRolloverText = 0x006ef610;
 inline constexpr uintptr_t kFillFileList = 0x006f3640;
 inline constexpr uintptr_t kShowSaveDialog = 0x006f4510;
 inline constexpr uintptr_t kShowLoadDialog = 0x006f45c0;
@@ -138,6 +155,7 @@ inline constexpr uintptr_t kOnApplyOptions = 0x006f6320;
 inline constexpr uintptr_t kPickerDtor = 0x006f9480;
 inline constexpr uintptr_t kPickerFillList = 0x006f9b30;
 inline constexpr uintptr_t kPickerOnShow = 0x006f9de0;
+inline constexpr uintptr_t kInventoryVtable = 0x007e1de0;
 inline constexpr uintptr_t kClassNameCWindow = 0x00826c1c;
 inline constexpr uintptr_t kClassNameCUIButton = 0x00829df4;
 inline constexpr uintptr_t kClassNameCUIComboBox = 0x00829df8;
@@ -155,6 +173,8 @@ inline constexpr uintptr_t kClassNameCVXUIMultiplayerLobby = 0x0082ef50;
 inline constexpr uintptr_t kClassNameCVXUIOptions = 0x0082ef54;
 inline constexpr uintptr_t kClassNameCVXUIOBLobby = 0x0082f7b8;
 inline constexpr uintptr_t kPlayerColorTable = 0x009d152c;
+inline constexpr uintptr_t kInfoBarTab = 0x00a7ac68;
+inline constexpr uintptr_t kHeroSkillsPanel = 0x00a83154;
 inline constexpr uintptr_t kOptionsDialog = 0x00a83530;
 inline constexpr uintptr_t kSaveDlg = 0x00a83714;
 inline constexpr uintptr_t kLoadDlg = 0x00a83718;

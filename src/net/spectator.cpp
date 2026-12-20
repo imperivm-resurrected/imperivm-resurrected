@@ -1971,6 +1971,7 @@ bool SpectatorHandleKey(unsigned msg, unsigned wp, long)
 	if (g_ctl.broadcast && ControlsModKeyPressed(kModKeySpecLive, wp)) { SpectatorControl(4); return true; }
 	if (ControlsModKeyPressed(kModKeySpecUi, wp)) { SpectatorControl(5); return true; }
 	if (ControlsModKeyPressed(kModKeySpecBar, wp)) { SpectatorControl(6); return true; }
+	if (g_ctl.broadcast && ControlsModKeyPressed(kModKeySpecFollow, wp)) { SpectatorControl(7); return true; }
 	return false;
 }
 

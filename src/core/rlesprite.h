@@ -7,7 +7,7 @@
 #include <vector>
 
 // The game's sprite sheets (.rle and .rle.mmp files): a grid of pictures, the directions across and the frames down. Only the kinds the
-// units use, with one byte per pixel. A .rle.mmp file keeps in rle.mmp, the file of all the pixels, what a .rle has inside.
+// units use, with one byte per pixel, and the shadows, which are only a shape. A .rle.mmp file keeps in rle.mmp, the file of all the pixels, what a .rle has inside.
 struct SpriteCell {
 	int x = 0, y = 0, w = 0, h = 0;
 	uint32_t size = 0;
@@ -15,6 +15,8 @@ struct SpriteCell {
 	bool wideRows = false;
 	// The pixels are at `offset` of rle.mmp, not of the sheet's own file.
 	bool outside = false;
+	// Only a shape, without pixels: its index is 0 where there is something.
+	bool mask = false;
 	bool Empty() const { return w <= 0 || h <= 0; }
 };
 

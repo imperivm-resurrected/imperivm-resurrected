@@ -39,7 +39,7 @@ struct Metrics {
 	int nameY, nameH, hintY, hintH;
 };
 constexpr Metrics kWindowMetrics = {34, 46, 30, 30, 30, 24, 132, 30, 8, 26, 132, 28, 36, 26, 5, 20, 25, 16};
-constexpr Metrics kScreenMetrics = {46, 62, 40, 40, 38, 32, 190, 36, 10, 32, 150, 34, 56, 32, 8, 24, 34, 20};
+constexpr Metrics kScreenMetrics = {46, 62, 40, 40, 38, 32, 190, 36, 10, 32, 150, 34, 74, 32, 8, 24, 34, 20};
 
 const Metrics &MetricsFor(bool full)
 {
@@ -64,7 +64,7 @@ Layout LayoutFor(bool full, int w, int h)
 	Layout l;
 	if (!full) return l;
 	const ScreenLayout s = ScreenLayoutFor(w, h);
-	const int m = s.margin, contentW = std::min(1560, w - 2 * m), navCardW = s.roomy ? 300 : 260, gap = 24;
+	const int m = s.margin, contentW = w - 2 * m, navCardW = s.roomy ? 300 : 260, gap = 24;
 	l.full = true;
 	l.w = w;
 	l.h = h;
@@ -224,12 +224,15 @@ void SetStatus(State &st, const std::string &text, bool bad)
 
 std::string KeyText(ControlKey k)
 {
-	return k.vk ? ControlsKeyLabel(k) : "no key";
+	return Tr(k.vk ? ControlsKeyLabel(k) : "no key");
 }
+
+// The names come in English, or as the game's own files have them.
+std::string Shown(const std::string &text) { return text.empty() ? text : Tr(text); }
 
 std::string Where(const ControlInfo &r)
 {
-	return r.section.empty() ? ControlsPageName(r.page) : r.section;
+	return Shown(r.section.empty() ? ControlsPageName(r.page) : r.section);
 }
 
 void SetRowKey(const ControlInfo &r, int slot, ControlKey k)
@@ -271,7 +274,7 @@ void ResetToGame(State &st, const ControlInfo r)
 	BeginChange(st);
 	ResetRow(r);
 	Refresh(st);
-	SetStatus(st, r.name + ": " + KeyText(r.def) + Tr(", as in the game."), false);
+	SetStatus(st, Shown(r.name) + ": " + KeyText(r.def) + Tr(", as in the game."), false);
 }
 
 void ClearSearch(State &st)
@@ -287,7 +290,7 @@ void Commit(State &st, Ref at, ControlKey k)
 	BeginChange(st);
 	AssignKey(r, at.slot, k);
 	Refresh(st);
-	SetStatus(st, r.name + (at.slot ? Tr(" (alternative): ") : ": ") + KeyText(k), false);
+	SetStatus(st, Shown(r.name) + (at.slot ? Tr(" (alternative): ") : ": ") + KeyText(k), false);
 }
 
 void TryAssign(State &st, Ref at, ControlKey k)
@@ -297,15 +300,15 @@ void TryAssign(State &st, Ref at, ControlKey k)
 	const ControlInfo &r = st.rows[at.row];
 	std::string why;
 	if (k.vk && !ControlsKeyAllowed(r.rule, k, why)) {
-		SetStatus(st, Tr("You can't use ") + ControlsKeyLabel(k) + ": " + why + ".", true);
+		SetStatus(st, Tr("You can't use ") + KeyText(k) + ": " + Tr(why) + ".", true);
 		return;
 	}
 	if (k.vk && k == KeyOf(r, 1 - at.slot)) {
-		SetStatus(st, ControlsKeyLabel(k) + Tr(" is already the other key for this action."), true);
+		SetStatus(st, KeyText(k) + Tr(" is already the other key for this action."), true);
 		return;
 	}
 	if (r.order && at.slot == 1 && k.vk && r.key.vk && k.mods != r.key.mods) {
-		SetStatus(st, Tr("A command's alternative key uses Ctrl just like the main one (") + ControlsKeyLabel(r.key) + ").", true);
+		SetStatus(st, Tr("A command's alternative key uses Ctrl just like the main one (") + KeyText(r.key) + ").", true);
 		return;
 	}
 	if (k == KeyOf(r, at.slot)) return;
@@ -316,14 +319,14 @@ void TryAssign(State &st, Ref at, ControlKey k)
 		st.pendWith = with;
 		return;
 	}
-	const std::string name = r.name;
+	const std::string name = Shown(r.name);
 	const bool general = !r.order;
 	Commit(st, at, k);
 	if (st.grid && general && k.vk && !k.mods) {
 		const std::string grid = ControlsGridKeys();
 		const size_t pos = grid.find(static_cast<char>(k.vk));
 		if (k.vk < 128 && pos != std::string::npos) {
-			SetStatus(st, Tr("Heads up: with commands by position, ") + ControlsKeyLabel(k) + Tr(" was button ") + std::to_string(pos + 1) +
+			SetStatus(st, Tr("Heads up: with commands by position, ") + KeyText(k) + Tr(" was button ") + std::to_string(pos + 1) +
 				Tr(" on the bar; now it does «") + name + "».", true);
 		}
 	}
@@ -402,10 +405,10 @@ std::vector<Item> BuildView(const State &st)
 		const std::wstring q = Fold(st.search);
 		for (int i = 0; i < static_cast<int>(st.rows.size()); i++) {
 			const ControlInfo &r = st.rows[i];
-			const std::wstring haystack = Fold(r.name + " | " + r.hint + " | " + r.section + " | " + ControlsPageName(r.page) + " | " +
-				ControlsKeyLabel(r.key) + " | " + ControlsKeyLabel(r.key2));
+			const std::wstring haystack = Fold(Shown(r.name) + " | " + Shown(r.hint) + " | " + Shown(r.section) + " | " +
+				Shown(ControlsPageName(r.page)) + " | " + ControlsKeyLabel(r.key) + " | " + ControlsKeyLabel(r.key2) + " | " + Shown(r.gesture));
 			if (haystack.find(q) == std::wstring::npos) continue;
-			header(r.section.empty() ? ControlsPageName(r.page) : std::string(ControlsPageName(r.page)) + " · " + r.section);
+			header(r.section.empty() ? Where(r) : Shown(ControlsPageName(r.page)) + " · " + Where(r));
 			view.push_back({false, i, ""});
 		}
 		return view;
@@ -453,36 +456,18 @@ int ChangedOnPage(const State &st, int page)
 	return n;
 }
 
+// An arrow that turns back, in a box of 1 x 1: three quarters of a ring and, at its top, the head that points to the left.
+bool InTurnBack(double x, double y)
+{
+	const double dx = x - 0.5, dy = y - 0.57, from = std::sqrt(dx * dx + dy * dy);
+	if (std::fabs(from - 0.335) <= 0.06 && !(dx < 0 && dy < 0)) return true;
+	const double along = (x - 0.22) / 0.32;
+	return along >= 0 && along <= 1 && std::fabs(y - 0.235) <= 0.205 * along;
+}
+
 void ResetGlyph(Painter &p, int cx, int cy, COLORREF c)
 {
-	const double kPi = 3.14159265358979;
-	const float r = 6.5f * p.s, x = cx * p.s, y = cy * p.s;
-	const double a0 = 100 * kPi / 180, a1 = 20 * kPi / 180;
-	HPEN pen = CreatePen(PS_SOLID, std::max(1, p.S(2)), c);
-	HGDIOBJ op = SelectObject(p.dc, pen), ob = SelectObject(p.dc, GetStockObject(NULL_BRUSH));
-	SetArcDirection(p.dc, AD_COUNTERCLOCKWISE);
-	const int ri = static_cast<int>(r + 0.5f), xi = static_cast<int>(x + 0.5f), yi = static_cast<int>(y + 0.5f);
-	Arc(p.dc, xi - ri, yi - ri, xi + ri, yi + ri, xi + static_cast<int>(r * cos(a0)), yi - static_cast<int>(r * sin(a0)),
-		xi + static_cast<int>(r * cos(a1)), yi - static_cast<int>(r * sin(a1)));
-	SelectObject(p.dc, op);
-	SelectObject(p.dc, ob);
-	DeleteObject(pen);
-	const float ex = x + r * static_cast<float>(cos(a1)), ey = y - r * static_cast<float>(sin(a1));
-	const float tx = -static_cast<float>(sin(a1)), ty = -static_cast<float>(cos(a1));
-	const float nx = static_cast<float>(cos(a1)), ny = -static_cast<float>(sin(a1));
-	const float len = 4.0f * p.s, half = 3.5f * p.s;
-	POINT pts[3] = {{static_cast<LONG>(ex + tx * len), static_cast<LONG>(ey + ty * len)},
-		{static_cast<LONG>(ex + nx * half), static_cast<LONG>(ey + ny * half)},
-		{static_cast<LONG>(ex - nx * half), static_cast<LONG>(ey - ny * half)}};
-	HBRUSH b = CreateSolidBrush(c);
-	HPEN pen2 = CreatePen(PS_SOLID, 1, c);
-	op = SelectObject(p.dc, pen2);
-	ob = SelectObject(p.dc, b);
-	Polygon(p.dc, pts, 3);
-	SelectObject(p.dc, op);
-	SelectObject(p.dc, ob);
-	DeleteObject(b);
-	DeleteObject(pen2);
+	p.Shape(cx - 9, cy - 10, 18, 18, InTurnBack, c);
 }
 
 HFONT KeyFont(float s);
@@ -603,6 +588,11 @@ void DrawRow(Painter &p, const State &st, const Layout &l, int row, int y, int l
 		p.Text(c.cell0, y, cellW, rowH, "By position", pal::edgeHot, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		return;
 	}
+	if (!r.gesture.empty()) {
+		p.Font(3);
+		p.Text(c.cell0, y, c.cell1 + cellW - c.cell0, rowH, r.gesture, pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		return;
+	}
 	const float beat = 0.5f + 0.5f * static_cast<float>(sin((GetTickCount() % 1400) / 1400.0 * 6.2831853));
 	auto mix = [](COLORREF a, COLORREF b, float t) {
 		return RGB(static_cast<int>(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t), static_cast<int>(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t),
@@ -616,8 +606,7 @@ void DrawRow(Painter &p, const State &st, const Layout &l, int row, int y, int l
 		const bool clash = st.clash[row * 2 + slot].row >= 0;
 		if (capturing) {
 			const COLORREF edge = mix(pal::red, pal::body, beat);
-			p.RoundRect(cx, cy, cellW, ch, 8, edge);
-			p.RoundRect(cx + 2, cy + 2, cellW - 4, ch - 4, 6, pal::hairline);
+			p.RoundBox(cx, cy, cellW, ch, 8, edge, pal::hairline, 2);
 			const unsigned char held = HeldMods();
 			if (held) {
 				std::vector<std::string> caps;
@@ -681,6 +670,10 @@ struct KbKey {
 	float x2 = 0, y2 = 0, w2 = 0, h2 = 0;
 };
 
+// How many keys wide the keyboard is with the mouse at its right, and where the mouse is.
+const float kKeyboardW = 27;
+const struct { float x, y, w, h; } kMouse = {24.1f, 0.8f, 2.9f, 4.9f};
+
 bool AnsiLayout()
 {
 	return HIWORD(reinterpret_cast<UINT_PTR>(ControlsLayout())) == 0x0409;
@@ -702,9 +695,13 @@ const std::vector<KbKey> &Keyboard()
 	add(15.5f, 0, 1, 1, 0, VK_SNAPSHOT, "Prt\nScr");
 	add(16.5f, 0, 1, 1, 0, VK_SCROLL, "Scroll\nLock", true);
 	add(17.5f, 0, 1, 1, 0, VK_PAUSE, "Pause");
-	add(19, 0, 4.0f / 3, 1, 0, VK_MBUTTON, "Wheel");
-	add(19 + 4.0f / 3, 0, 4.0f / 3, 1, 0, VK_XBUTTON1, "Mouse\n4");
-	add(19 + 8.0f / 3, 0, 4.0f / 3, 1, 0, VK_XBUTTON2, "Mouse\n5");
+	add(kMouse.x, kMouse.y, kMouse.w / 2 - 0.36f, kMouse.h * 0.4f, 0, VK_LBUTTON, "");
+	add(kMouse.x + kMouse.w / 2 + 0.36f, kMouse.y, kMouse.w / 2 - 0.3f, kMouse.h * 0.4f, 0, VK_RBUTTON, "");
+	add(kMouse.x + kMouse.w / 2 - 0.27f, kMouse.y + 0.14f, 0.6f, 0.5f, 0, kVkWheelUp, "");
+	add(kMouse.x + kMouse.w / 2 - 0.27f, kMouse.y + 0.64f, 0.6f, 0.75f, 0, VK_MBUTTON, "");
+	add(kMouse.x + kMouse.w / 2 - 0.27f, kMouse.y + 1.39f, 0.6f, 0.5f, 0, kVkWheelDown, "");
+	add(kMouse.x - 0.12f, kMouse.y + 2.05f, 0.62f, 0.85f, 0, VK_XBUTTON2, "5");
+	add(kMouse.x - 0.12f, kMouse.y + 2.95f, 0.62f, 0.85f, 0, VK_XBUTTON1, "4");
 	add(0, 1.5f, 1, 1, 0x29, 0);
 	for (int i = 0; i < 12; i++) add(1.0f + i, 1.5f, 1, 1, static_cast<unsigned short>(0x02 + i), 0);
 	add(13, 1.5f, 2, 1, 0, VK_BACK, "Backspace");
@@ -825,6 +822,26 @@ KeyUse UseOf(const KeyUses &uses, unsigned short vk, unsigned char mods)
 	return u;
 }
 
+// The mouse in a box of 1 x 1: its outline, a little narrower at the middle, and inside it, with a seam between them, its two buttons and
+// what is left for the hand. The buttons are keys of the keyboard's, and are painted with the rest.
+bool InMouseOutline(double x, double y)
+{
+	const double half = 0.5 - 0.025 * (1 + std::cos((y - 0.55) * 6.283185307));
+	return std::pow(std::fabs(x - 0.5) / half, 2.7) + std::pow(std::fabs(y - 0.5) / 0.5, 2.7) <= 1;
+}
+bool InMouseFace(double x, double y) { return InMouseOutline(0.5 + (x - 0.5) * 1.022, 0.5 + (y - 0.5) * 1.013); }
+double MouseSeam(double x) { return 0.40 + 0.10 * (x - 0.5) * (x - 0.5) * 4; }
+bool InMouseLeft(double x, double y) { return InMouseFace(x, y) && y < MouseSeam(x) - 0.004 && x < 0.493; }
+bool InMouseRight(double x, double y) { return InMouseFace(x, y) && y < MouseSeam(x) - 0.004 && x > 0.507; }
+bool InMouseHand(double x, double y) { return InMouseFace(x, y) && y > MouseSeam(x) + 0.004; }
+
+void PaintMouse(Painter &p, int x, int y, int w, int h)
+{
+	p.Shape(x, y + 3, w, h, InMouseOutline, pal::bg);
+	p.Shape(x, y, w, h, InMouseOutline, pal::lineStrong);
+	p.Shape(x, y, w, h, InMouseHand, pal::panel);
+}
+
 HFONT KeyFont(float s)
 {
 	static HFONT font = nullptr;
@@ -843,6 +860,8 @@ struct KbOut {
 	ListGeom geom;
 };
 
+bool IsClick(unsigned short vk) { return vk == VK_LBUTTON || vk == VK_RBUTTON; }
+
 void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int my, int areaBottom, KbOut &out)
 {
 	const Metrics &m = MetricsFor(l.full);
@@ -851,7 +870,7 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 	const int layerMods[] = {0, kKeyCtrl, kKeyShift, kKeyAlt};
 	const int grow = l.full ? 20 : 0;
 	const int lw[] = {p.ButtonWidth(layers[0], 150 + grow), p.ButtonWidth(layers[1], 70 + grow), p.ButtonWidth(layers[2], 80 + grow), p.ButtonWidth(layers[3], 70 + grow)};
-	int lx = x0 + w0 - 10 - (lw[0] + lw[1] + lw[2] + lw[3]);
+	int lx = x0 + w0 - (l.full ? 0 : 10) - (lw[0] + lw[1] + lw[2] + lw[3]);
 	for (int i = 0; i < 4; i++) {
 		p.Button(lx, y0, lw[i], ctlH, layers[i], kKbLayer, layerMods[i], mx, my, true, st.layer == layerMods[i], 4);
 		lx += lw[i];
@@ -862,22 +881,24 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 	};
 	const Swatch kLegend[] = {{pal::red, pal::edgeHot, "Action"}, {RGB(62, 70, 44), RGB(120, 136, 84), "Commands"},
 		{pal::selected, pal::lineStrong, "Free"}, {pal::selected, pal::bad, "Clash"}};
-	int gx = x0 + 10;
+	int gx = x0 + (l.full ? 0 : 10);
 	p.Font(3);
 	for (const Swatch &sw : kLegend) {
 		const int sy = y0 + (ctlH - 14) / 2;
-		p.RoundRect(gx, sy, 16, 14, 4, sw.edge);
-		p.RoundRect(gx + 1, sy + 1, 14, 12, 3, sw.face);
+		p.RoundBox(gx, sy, 16, 14, 4, sw.edge, sw.face);
 		p.Text(gx + 22, y0, 100, ctlH, sw.text, pal::textDim);
 		gx += 22 + p.TextWidth(sw.text) + 18;
 	}
 
 	const std::vector<KbKey> &keys = Keyboard();
 	const KeyUses uses = UsesOf(st);
-	const int u = std::min(m.keyUnit, (w0 - 8) / 23);
-	const int kx = x0 + (w0 - 23 * u) / 2, ky = y0 + ctlH + (l.full ? 30 : 14);
-	const float keyFontScale = l.full ? 1.3f : 1.0f;
+	const int ky = y0 + ctlH + (l.full ? 30 : 14);
+	// As large as fits with room under it for what a key does.
+	const int u = std::min({m.keyUnit, static_cast<int>((w0 - (l.full ? 32 : 8)) / kKeyboardW), static_cast<int>((areaBottom - ky - (l.full ? 180 : 0)) / 6.5f)});
+	const int kx = x0 + (w0 - static_cast<int>(kKeyboardW * u)) / 2;
+	const float keyFontScale = l.full ? std::min(1.4f, u / 43.0f) : std::min(1.0f, u / 35.0f);
 	if (l.full) PaintGlassCard(p, x0, ky - 16, w0, static_cast<int>(6.5f * u) + 28);
+	PaintMouse(p, kx + static_cast<int>(kMouse.x * u), ky + static_cast<int>(kMouse.y * u), static_cast<int>(kMouse.w * u), static_cast<int>(kMouse.h * u));
 	int hover = -1;
 	for (int i = 0; i < static_cast<int>(keys.size()); i++) {
 		const KbKey &k = keys[i];
@@ -912,10 +933,15 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 		const bool sel = st.kbSel == i;
 		if (sel) edge = pal::text;
 		if (hov && !sel) face = RGB(GetRValue(face) + 22, GetGValue(face) + 18, GetBValue(face) + 12);
-		if (sel) {
-			p.RoundRect(x - 3, y - 3, w + 6, h + 6, 9, pal::redText);
-			p.RoundRect(x - 1, y - 1, w + 2, h + 2, 7, pal::panel);
+		if (IsClick(vk)) {
+			if (sel) face = RGB(GetRValue(face) + 34, GetGValue(face) + 30, GetBValue(face) + 26);
+			p.Shape(kx + static_cast<int>(kMouse.x * u), ky + static_cast<int>(kMouse.y * u), static_cast<int>(kMouse.w * u), static_cast<int>(kMouse.h * u),
+				vk == VK_LBUTTON ? InMouseLeft : InMouseRight, face);
+			if (other) p.Ellipse(vk == VK_LBUTTON ? x + w - 12 : x + 6, y + h - 12, 5, 5, kSpecial);
+			p.AddHit(x, y, w, h, kKbKey, i);
+			continue;
 		}
+		if (sel) p.RoundBox(x - 3, y - 3, w + 6, h + 6, 9, pal::redText, pal::panel, 2);
 		if (k.w2 > 0) {
 			const int x2 = kx + static_cast<int>(k.x2 * u), y2 = ky + static_cast<int>(k.y2 * u);
 			const int w2 = static_cast<int>(k.w2 * u) - 4, h2 = static_cast<int>(k.h2 * u) - 4;
@@ -923,18 +949,20 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 			p.RoundRect(x2, y2 + 2, w2, h2, 6, pal::bg);
 			p.RoundRect(x, y, w, h, 6, edge);
 			p.RoundRect(x2, y2 - 8, w2, h2 + 8, 6, edge);
-			p.RoundRect(x + 1, y + 1, w - 2, h - 2, 5, face);
-			p.RoundRect(x2 + 1, y2 - 7, w2 - 2, h2 + 6, 5, face);
-			p.Fill(x2 + 1, y + h - 8, w2 - 2, 10, face);
+			p.RoundInside(x, y, w, h, 6, face);
+			p.RoundInside(x2, y2 - 8, w2, h2 + 8, 6, face);
+			p.RoundInside(x2, y + h - 9, w2, 12, 0, face);
 		}
 		else {
-			p.RoundRect(x, y + 2, w, h, 6, pal::bg);
-			p.RoundRect(x, y, w, h, 6, edge);
-			p.RoundRect(x + 1, y + 1, w - 2, h - 2, 5, face);
+			const int round = vk == VK_MBUTTON ? w : 6;
+			p.RoundRect(x, y + 2, w, h, round, pal::bg);
+			p.RoundBox(x, y, w, h, round, edge, face);
 		}
+		// The ridges of the wheel.
+		for (int ridge = -1; ridge <= 1 && vk == VK_MBUTTON; ridge++) p.Fill(x + w / 4, y + h / 2 + ridge * h / 6, w - w / 4 * 2, 2, fg);
 		const std::string label = KbLabel(k);
-		if (label.empty() && IsArrow(vk)) {
-			ArrowGlyph(p, x + w / 2, y + h / 2, vk, fg);
+		if (label.empty() && (IsArrow(vk) || vk == kVkWheelUp || vk == kVkWheelDown)) {
+			ArrowGlyph(p, x + w / 2, y + h / 2, vk == kVkWheelUp ? VK_UP : vk == kVkWheelDown ? VK_DOWN : vk, fg);
 		}
 		else if (label.find('\n') != std::string::npos) {
 			SelectObject(p.dc, KeyFont(p.s * keyFontScale));
@@ -947,7 +975,8 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 			else SelectObject(p.dc, KeyFont(p.s * keyFontScale));
 			p.Text(x, y, w, h, label, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
-		if (other) p.Ellipse(x + w - 9, y + 4, 5, 5, kSpecial);
+		const int dot = w < 24 ? 3 : 5;
+		if (other) p.Ellipse(x + w - (w < 24 ? 5 : 9), y + (w < 24 ? 2 : 4), dot, dot, kSpecial);
 		if (!k.modifier) {
 			p.AddHit(x, y, w, h, kKbKey, i);
 			if (k.w2 > 0) p.AddHit(kx + static_cast<int>(k.x2 * u), ky + static_cast<int>(k.y2 * u), static_cast<int>(k.w2 * u) - 4, static_cast<int>(k.h2 * u) - 4, kKbKey, i);
@@ -985,7 +1014,7 @@ void DrawKeyboardView(Painter &p, const State &st, const Layout &l, int mx, int 
 	p.Font(3);
 	p.Text(tx + titleW + 14, dy + 8, tw - titleW - 14, 26, summary, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	if (!use.Used()) {
-		p.Text(tx, dy + 40, tw, 20, "Free", pal::textDim);
+		p.Text(tx, dy + 40, tw, 20, !IsClick(vk) ? "Free" : st.layer ? "On the map it is the game's: an action you give it takes its place." : "Selects and gives orders. With Ctrl, Shift or Alt it can have an action.", pal::textDim);
 		return;
 	}
 	struct Item {
@@ -1194,13 +1223,11 @@ void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banne
 	const char *letters = st.grid ? "QWERT" : "SMAPD";
 	for (int i = 0; i < 5; i++) {
 		const int x = exX + i * (bs + gap);
-		p.RoundRect(x, exY, bs, bs, 6, pal::lineStrong);
-		p.RoundRect(x + 1, exY + 1, bs - 2, bs - 2, 5, pal::hairline);
+		p.RoundBox(x, exY, bs, bs, 6, pal::lineStrong, pal::hairline);
 		// As in the game: the icon, and the key on a plate at the bottom centre of the button.
 		const int plateW = 16, plateH = 13, plateX = x + (bs - plateW) / 2, plateY = exY + bs - plateH;
 		p.Fill(x + 10, exY + 5, bs - 20, plateY - exY - 8, pal::lineStrong);
-		p.RoundRect(plateX, plateY, plateW, plateH, 5, pal::edgeHot);
-		p.RoundRect(plateX + 1, plateY + 1, plateW - 2, plateH - 2, 4, pal::bg);
+		p.RoundBox(plateX, plateY, plateW, plateH, 5, pal::edgeHot, pal::bg);
 		SelectObject(p.dc, BrandFont(BrandFace::BodyBold, 10, p.s));
 		p.Text(plateX, plateY, plateW, plateH, std::string(1, letters[i]), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
@@ -1220,47 +1247,38 @@ void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banne
 	p.AddHit(tx, tgY, tgW, 22, kBarLetters);
 }
 
-const int kAskCardH = 78;
-
-struct AskButton {
-	const char *label;
-	int action;
-	bool strong;
-};
-
-// A question over the screen, with Cancel at the right and the other answers to its left.
-void PaintAskCard(Painter &p, int x, int y, int w, const std::string &text, const std::string &sub, const std::vector<AskButton> &answers, int mx, int my)
+// A question over the screen, in the dialog every screen has: as tall as its text, which is longer in some languages.
+void PaintQuestion(Painter &p, const Layout &l, const std::string &title, const std::string &text, const std::string &detail,
+	const std::vector<DialogButton> &answers, int mx, int my)
 {
-	const int h = kAskCardH;
-	p.Fill(x + 4, y + 4, w, h, pal::bg);
-	p.Fill(x, y, w, h, pal::selected);
-	p.Frame(x, y, w, h, pal::lineStrong);
+	const int w = 640, textTop = 64, gap = 10, inner = w - 2 * Dialog().pad;
 	p.Font(0);
-	p.Text(x + 14, y + 8, w - 28, 24, text, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	p.Font(3);
-	p.Text(x + 14, y + 30, w - 28, 18, sub, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	int bx = x + w - 14;
-	const int by = y + h - 36, bh = 28;
-	bx -= 100;
-	p.Button(bx, by, 100, bh, "Cancel", kCancelPending, 0, mx, my, true, false, 4);
-	for (const AskButton &a : answers) {
-		bx -= 158;
-		p.Button(bx, by, 150, bh, a.label, a.action, 0, mx, my, true, a.strong, 4);
-	}
+	const int textH = p.Measure(inner, text), detailH = p.Measure(inner, detail);
+	const Dialog d = DialogBegin(p, l.w, l.h, w, textTop + textH + gap + detailH + 24 + 56, title);
+	DialogText(p, d, textTop, text);
+	DialogText(p, d, textTop + textH + gap, detail, pal::textDim);
+	DialogButtons(p, d, answers, mx, my);
 }
 
-void PaintPendingCard(Painter &p, const State &st, const Layout &l, int mx, int my)
+void PaintQuestions(Painter &p, const State &st, const Layout &l, int mx, int my)
 {
+	if (st.confirmResetAll) {
+		PaintQuestion(p, l, "Reset controls", Tr("Put every key back as in the original game?"),
+			Tr("Your keys and command modes go back to the game's. You can undo it for a few seconds."),
+			{{"Reset", kResetAllYes, 0, true}, {"Cancel", kCancelPending}}, mx, my);
+		return;
+	}
 	if (st.pend.row < 0 || st.pend.row >= static_cast<int>(st.rows.size()) || st.pendWith.empty()) return;
 	const ControlInfo &r = st.rows[st.pend.row];
 	const ControlInfo &o = st.rows[st.pendWith[0].row];
-	std::string text = ControlsKeyLabel(st.pendKey) + Tr(" already belongs to «") + o.name + "» (" + Where(o) + ")";
+	std::string text = KeyText(st.pendKey) + Tr(" already belongs to «") + Shown(o.name) + "» (" + Where(o) + ")";
 	if (st.pendWith.size() > 1) text += Tr(" and ") + std::to_string(st.pendWith.size() - 1) + Tr(" more");
 	text += ".";
-	std::vector<AskButton> answers = {{"Use on both", kAssignAnyway, false}};
-	if (CanSwap(st)) answers.push_back({"Swap keys", kSwap, true});
-	PaintAskCard(p, l.listX + 8, l.listBottom - kAskCardH - 8, l.listW - 24, text,
-		std::string("For «") + r.name + "»" + (st.pend.slot ? Tr(" as an alternative.") : "."), answers, mx, my);
+	std::vector<DialogButton> answers;
+	if (CanSwap(st)) answers.push_back({"Swap keys", kSwap, 0, true});
+	answers.push_back({"Use on both", kAssignAnyway});
+	answers.push_back({"Cancel", kCancelPending});
+	PaintQuestion(p, l, "Key already in use", text, Tr("For «") + Shown(r.name) + "»" + (st.pend.slot ? Tr(" as an alternative.") : "."), answers, mx, my);
 }
 
 struct ListOut {
@@ -1326,8 +1344,6 @@ ListOut PaintListView(Painter &p, const State &st, const Layout &l, int mx, int 
 	ListState bar = st.list;
 	bar.scroll = scroll;
 	ScrollbarPaint(p, l.listX + l.listW - 8, listTop, listH, contentH, listH, bar, out.geom, mx, my);
-
-	PaintPendingCard(p, st, l, mx, my);
 	return out;
 }
 
@@ -1383,7 +1399,7 @@ std::string HoverStatus(const State &st, const std::vector<Hit> &hits, int mx, i
 		if (!PtInRect(&hh.r, pt)) continue;
 		if (hh.action == kCell && hh.arg >= 0 && hh.arg < static_cast<int>(st.clash.size()) && st.clash[hh.arg].row >= 0) {
 			const ControlInfo &o = st.rows[st.clash[hh.arg].row];
-			status = Tr("Clashes with «") + o.name + "» (" + Where(o) + Tr("): only one of the two will work.");
+			status = Tr("Clashes with «") + Shown(o.name) + "» (" + Where(o) + Tr("): only one of the two will work.");
 			color = pal::bad;
 		}
 		else if (hh.action == kCell && hh.arg >= 0 && hh.arg / 2 < static_cast<int>(st.rows.size()) && KeyOf(st.rows[hh.arg / 2], hh.arg % 2).vk) {
@@ -1478,6 +1494,8 @@ void ControlsUiDraw(uint32_t *buf, int w, int h)
 	std::vector<Hit> &hits = r.hits;
 	const int mx = st.mx, my = st.my;
 
+	// Nothing under a question lights up with the mouse.
+	p.noHover = Asking(st);
 	PaintHeader(p, st, l, mx, my);
 	g_captureCell = {};
 	ListOut list;
@@ -1487,16 +1505,8 @@ void ControlsUiDraw(uint32_t *buf, int w, int h)
 	PaintFooter(p, st, l, mx, my);
 	COLORREF statusColor = pal::text;
 	std::string status = HoverStatus(st, hits, mx, my, statusColor);
-	if (st.confirmResetAll) {
-		const char *question = "Put every key back as in the original game?", *detail = "Your keys and command modes go back to the game's. You can undo it for a few seconds.";
-		p.Font(0);
-		int need = p.TextWidth(question);
-		p.Font(3);
-		need = std::max(need, p.TextWidth(detail));
-		const int cw = std::min(l.w - 32, std::max(560, need + 32));
-		PaintAskCard(p, (l.w - cw) / 2, l.footerY - kAskCardH - 8, cw, question, detail, {{"Reset", kResetAllYes, true}}, mx, my);
-	}
-	PaintStatus(p, st, l);
+	if (Asking(st)) PaintQuestions(p, st, l, mx, my);
+	else PaintStatus(p, st, l);
 	if (!HoverSettled(hits, mx, my)) status.clear();
 	if (!status.empty()) PaintHoverTip(p, l, status, statusColor, mx, my, r.ox, r.oy, r.s);
 	if (st.capture.row >= 0 && g_captureCell.right > g_captureCell.left) PaintCaptureTip(p, l);
@@ -1540,6 +1550,14 @@ bool IsModifier(WPARAM vk)
 		vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN;
 }
 
+// A button of the mouse for the cell that waits for a key: alone it says why not, and the cell goes on waiting.
+void TryClick(State &st, unsigned short vk)
+{
+	const Ref at = st.capture;
+	TryAssign(st, at, {vk, Mods()});
+	if (!Mods()) st.capture = at;
+}
+
 Ref CellRef(int arg)
 {
 	return {arg / 2, arg % 2};
@@ -1569,7 +1587,7 @@ void SetGrid(State &st, bool on)
 			const ControlKey k = KeyOf(r, s);
 			if (!k.vk || k.mods || keys.find(static_cast<char>(k.vk)) == std::string::npos) continue;
 			if (r.withOrders && k == r.def) continue;
-			text += Tr(" Heads up: the ") + ControlsKeyLabel(k) + Tr(" is «") + r.name + "».";
+			text += Tr(" Heads up: the ") + KeyText(k) + Tr(" is «") + Shown(r.name) + "».";
 			SetStatus(st, text, false);
 			return;
 		}
@@ -1674,7 +1692,7 @@ void Activate(State &st, int action, int arg, POINT pt)
 		if (reset) ResetRow(r);
 		else AssignKey(r, at.slot, k);
 		Refresh(st);
-		SetStatus(st, r.name + ": " + KeyText(k) + "  ·  " + o.name + ": " + KeyText(old), false);
+		SetStatus(st, Shown(r.name) + ": " + KeyText(k) + "  ·  " + Shown(o.name) + ": " + KeyText(old), false);
 		break;
 	}
 	case kAssignAnyway: {
@@ -1789,7 +1807,8 @@ void MoveRow(State &st, int delta)
 			y += MetricsFor(st.full).headerH;
 			continue;
 		}
-		rows.push_back({it.row, y});
+		// The mouse's own have no cell to stop at.
+		if (st.rows[it.row].gesture.empty()) rows.push_back({it.row, y});
 		y += ItemHeight(st, it);
 	}
 	int at = -1;
@@ -1842,6 +1861,11 @@ static bool HandleLocked(UINT msg, WPARAM wp, LPARAM lp)
 		{
 			const POINT at = PointOf(lp);
 			st.tabAction = -1;
+			int cell = 0;
+			if (st.capture.row >= 0 && (Mods() || (HitAt(st, at, cell) == kCell && CellRef(cell).row == st.capture.row && CellRef(cell).slot == st.capture.slot))) {
+				TryClick(st, VK_LBUTTON);
+				return true;
+			}
 			if (!Asking(st) && st.capture.row < 0 &&
 				(st.view == 1 ? ListDown(st.kbList, st.kbGeom, at) : ListDown(st.list, st.listGeom, at))) {
 				return true;
@@ -1862,10 +1886,18 @@ static bool HandleLocked(UINT msg, WPARAM wp, LPARAM lp)
 		return true;
 	case WM_RBUTTONDOWN: {
 		int arg = 0;
+		if (st.capture.row >= 0) {
+			TryClick(st, VK_RBUTTON);
+			return true;
+		}
 		if (!Asking(st) && HitAt(st, PointOf(lp), arg) == kCell) TryAssign(st, CellRef(arg), ControlKey());
 		return true;
 	}
 	case WM_MOUSEWHEEL:
+		if (st.capture.row >= 0) {
+			TryAssign(st, st.capture, {GET_WHEEL_DELTA_WPARAM(wp) > 0 ? kVkWheelUp : kVkWheelDown, Mods()});
+			return true;
+		}
 		if (st.view == 1) {
 			// The question of the reset lies over the list.
 			if (Asking(st)) return true;
@@ -1923,12 +1955,12 @@ static bool HandleLocked(UINT msg, WPARAM wp, LPARAM lp)
 		}
 		if (wp == VK_ESCAPE && st.escArmed) {
 			st.escArmed = false;
-			if (st.view == 1 && st.kbSel >= 0) st.kbSel = -1;
-			else if (st.pend.row >= 0) {
+			if (st.pend.row >= 0) {
 				st.pend = Ref();
 				st.pendReset = false;
 			}
 			else if (st.confirmResetAll) st.confirmResetAll = false;
+			else if (st.view == 1 && st.kbSel >= 0) st.kbSel = -1;
 			else if (!st.search.empty()) ClearSearch(st);
 			else Leave(st);
 		}

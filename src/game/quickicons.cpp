@@ -18,6 +18,7 @@
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
 #include "game/quickicons.h"
+#include "game/worldhooks.h"
 
 namespace {
 typedef void *(__cdecl *OperatorNew_t)(size_t size);
@@ -373,6 +374,12 @@ void __fastcall HookRefreshAll(void *bar)
 
 int __fastcall HookBarMouse(void *bar, void *edx, int message, short *pos)
 {
+	// The drop of an item asks with a point of the screen: it was refused under an icon, and done over one.
+	short dropped[2];
+	if (const short *drop = WorldItemDropPoint()) {
+		memcpy(dropped, drop, sizeof(dropped));
+		pos = dropped;
+	}
 	const int handled = g_origBarMouse(bar, edx, message, pos);
 	if (handled == 0 || g_failed) return handled;
 	for (void *icon : g_extra) {

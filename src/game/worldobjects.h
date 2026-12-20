@@ -64,7 +64,7 @@ struct WorldIcon {
 	uint32_t priority = 0;
 };
 
-// A settlement that is somebody's: the corners of one shape (projected, in order) and its owner's colour. That shape grown by
+// A settlement that is somebody's, or selected: the corners of one shape (projected, in order) and its owner's colour, or white. That shape grown by
 // `grow`, as a circle on the ground looks (kZoneFlat as tall as it is wide), holds the pictures of all its buildings.
 constexpr int kZoneCorners = 16;
 constexpr float kZoneFlat = 181.0f / 256.0f;
@@ -88,12 +88,16 @@ struct WorldScene {
 	int missing = 0;
 	// In the order they are drawn.
 	std::vector<WorldSprite> sprites;
-	// Only when asked for: the settlements that are somebody's, and the pictures of the soldiers and priests that are, again, with `color`
-	// their owner's (the presenter draws a line of it round their shapes).
+	// Only when asked for: the settlements that are somebody's or selected, and the pictures of the soldiers and priests that are, again, with `color`
+	// their owner's, or white while they are selected (the presenter draws a line of it round their shapes).
 	std::vector<WorldZone> zones;
 	std::vector<WorldSprite> armies;
 	std::vector<WorldViewer> viewers;
 	std::vector<WorldIcon> icons;
+	// The siege engine (or the mist) about to be placed, with the circle of its reach, and the projected point it was read at: the
+	// presenter puts it under the cursor.
+	std::vector<WorldSprite> placing;
+	float placingX = 0, placingY = 0;
 	// What no viewer sees is darkened.
 	bool vision = false;
 	// What is not explored is black; null: all is explored.

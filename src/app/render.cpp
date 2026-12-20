@@ -4,7 +4,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
 #include <emmintrin.h>
 
 #include <algorithm>
@@ -61,6 +60,7 @@
 #include "game/worldhooks.h"
 #include "game/worldzoom.h"
 #include "app/render.h"
+#include "app/shaders.h"
 #include "app/worldgpu.h"
 #include "core/keypixel.h"
 #include "hooks/tweaks.h"
@@ -260,42 +260,6 @@ RECT BlitToFrame(const BITMAPINFO *bmi, const void *bits, int xDst, int yDst, in
 	return RECT{xDst + x0, yDst + y0, xDst + x1, yDst + y1};
 }
 
-const char kShader[] = R"(
-Texture2D tex : register(t0);
-SamplerState smp : register(s0);
-cbuffer Params : register(b0) { float4 rect; float4 info; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VS(uint id : SV_VertexID) {
-	float2 uv = float2(id & 1, id >> 1);
-	VSOut o;
-	o.pos = float4(rect.x + uv.x * rect.z, rect.y - uv.y * rect.w, 0, 1);
-	o.uv = uv;
-	return o;
-}
-float4 PS(VSOut i) : SV_Target {
-	float2 uv = i.uv;
-	float4 c;
-	if (info.z < 0) {
-		// Shrinking: one pixel covers up to two texels, so four bilinear taps spread over them average all of
-		// them; a single tap would skip some and leave text and edges jagged.
-		float2 o = -info.z * 0.25 / info.xy;
-		c = (tex.Sample(smp, uv - o) + tex.Sample(smp, uv + o) + tex.Sample(smp, uv + float2(o.x, -o.y)) + tex.Sample(smp, uv + float2(-o.x, o.y))) * 0.25;
-	}
-	else {
-		if (info.z > 0) {
-			float2 texel = uv * info.xy;
-			float2 base = floor(texel);
-			float2 d = texel - base - 0.5;
-			float range = 0.5 - 0.5 / info.z;
-			uv = (base + (d - clamp(d, -range, range)) * info.z + 0.5) / info.xy;
-		}
-		c = tex.Sample(smp, uv);
-	}
-	c.rgb = saturate(c.rgb * info.w);
-	return c;
-}
-)";
-
 const char *FeatureLevelName(D3D_FEATURE_LEVEL level)
 {
 	switch (level) {
@@ -410,20 +374,9 @@ bool CreateGpu(Gpu &g)
 		factory->Release();
 	}
 
-	ID3DBlob *vsBlob = nullptr, *psBlob = nullptr, *err = nullptr;
-	if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vsBlob, &err)) ||
-		FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &psBlob, &err))) {
-		LogE("render", "error compiling shaders: %s", err ? static_cast<const char *>(err->GetBufferPointer()) : "?");
-		SafeRelease(vsBlob);
-		SafeRelease(psBlob);
-		SafeRelease(err);
-		ReleaseGpu(g);
-		return false;
-	}
-	HRESULT vsHr = g.dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g.vs);
-	HRESULT psHr = g.dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &g.ps);
-	SafeRelease(vsBlob);
-	SafeRelease(psBlob);
+	const ShaderCode vs = VertexShader(Shader::kScreen), ps = PixelShader(Shader::kScreen);
+	HRESULT vsHr = g.dev->CreateVertexShader(vs.data, vs.size, nullptr, &g.vs);
+	HRESULT psHr = g.dev->CreatePixelShader(ps.data, ps.size, nullptr, &g.ps);
 
 	D3D11_SAMPLER_DESC smp = {};
 	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;

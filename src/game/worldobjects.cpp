@@ -104,6 +104,10 @@ const int kBadgeSide = 5;
 // (allies) and 3 (enemies) of g_healthBarMode. The bit 4 of an owner's towards the local player: it sees what the owner does.
 const ptrdiff_t kGameLocalPlayer = 0x12c8, kPlayerDiplomacy = 0x24;
 const unsigned kSharesSight = 0x10;
+// CSelectionManager: the ghost of what is about to be placed, and the colour the game gives its ring, as wide as a siege engine reaches
+// (UpdatePlacementPreview 005e63b0).
+const ptrdiff_t kManagerPlacing = 0x68;
+const int kPlacingColor = 0x6318;
 // CVXEntity: its directions (+0x284), images (+0x2b8, 32 of them), states (+0x640 of them from +0x644, 0x54 bytes each: +0x40 image or
 // -1, +0x44 its row, +0x48 offset, +0x50 a short animation or 0xffff and +0x52 its frame), layers (+0x8e4 of them from +0x928, 0x5c
 // bytes each: +0 default image, +4 z, +8 offset, +0x10 the offset it is sorted by, +0x18 percent, +0x19 xray, +0x1a not tinted on a
@@ -154,6 +158,10 @@ const DWORD kDecorCheckEveryMs = 2000;
 const double kDecorBudgetMs = 1.0;
 const int kMaxObjectsInCell = 4096;
 const size_t kMostObjects = 100000;
+// From afar, the soldiers that are selected and the settlement a selected building is of: white, whoever they are of.
+const uint32_t kSelectedColor = 0xffffffffu;
+// The line round nobody's troops, far from the white of what is selected.
+const uint32_t kNobodyColor = 0xff8c8c8cu;
 // The most the relief lifts an object, in projected pixels (what GetHeightAt takes off its flat y), for the test of whether it is near the
 // scene before its frame is found.
 const int kMaxRelief = 2048;
@@ -392,6 +400,8 @@ struct Context {
 	// g_healthBarMode and the local player's allies (a bit for each player).
 	int barMode = 0;
 	unsigned allies = 0;
+	// What is about to be placed (CSelectionManager +0x68), null with nothing.
+	const char *placing = nullptr;
 	// Each player's colour for the line round what it owns, 0 for those that are nobody.
 	uint32_t ownerColors[layout::kPlayerCount] = {};
 };
@@ -469,6 +479,8 @@ bool ReadContext(char *game, char *map, Context &c)
 		c.plainClouds = *reinterpret_cast<const uint8_t *>(addr::kDefaultLayerTint + kTintClouds);
 		c.plainAlpha = *reinterpret_cast<const uint8_t *>(addr::kDefaultLayerTint + kTintAlpha);
 		c.barMode = *reinterpret_cast<const int *>(addr::kHealthBarMode);
+		const char *manager = *reinterpret_cast<const char *const *>(addr::kSelectionManager);
+		c.placing = manager ? Field<const char *>(manager, kManagerPlacing) : nullptr;
 		const char *local = Field<const char *>(game, kGameLocalPlayer);
 		for (int i = 0; local && i < 17; i++) {
 			if (Field<unsigned>(local, kPlayerDiplomacy + 4 * i) & 1) c.allies |= 1u << i;
@@ -510,6 +522,8 @@ struct ClassKind {
 	// Whose it is shows from afar: what fights, the priests (BaseMage, which the game has among the peaceful) and the beasts a player
 	// summons. Not the sentries on the walls: they are the settlement's, which has its own line.
 	bool army = false;
+	// Of those, the beasts: nobody's are the wild ones, which have no line.
+	bool beast = false;
 };
 std::unordered_map<const char *, ClassKind> g_classKinds;
 
@@ -604,7 +618,8 @@ bool AskClass(const char *cls, ClassKind &k)
 		k.animal = is(const_cast<char *>(cls), nullptr, "Animal") != 0;
 		k.military = is(const_cast<char *>(cls), nullptr, "Military") != 0;
 		const auto isA = [&](const char *name) { return is(const_cast<char *>(cls), nullptr, name) != 0; };
-		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || isA("BaseAnimal");
+		k.beast = isA("BaseAnimal");
+		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || k.beast;
 		k.waterSteps = is(const_cast<char *>(cls), nullptr, "Watersteps") != 0;
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
@@ -649,7 +664,7 @@ struct Obj {
 	// Its health bar: its row from the position, its kind and half width, and the badge of what it carries.
 	bool bar = false, badge = false;
 	int barY = 0, barKind = 0, barHalf = 0;
-	// The colour of the player a unit is of (Context::ownerColors), 0 for nobody's.
+	// The colour of the player a live unit is of (Context::ownerColors), kNobodyColor for nobody's, 0 for the rest.
 	uint32_t ownerColor = 0;
 };
 
@@ -945,7 +960,10 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 				o.maxHealth = Field<int>(obj, kObjMaxHealth);
 				o.stamina = Field<int>(obj, kObjStamina);
 				o.sight = Field<int>(obj, kObjSight);
-				if (o.health > 0 && (o.flags & kFlagUnit)) o.ownerColor = ColorOfOwner(c, Field<const char *>(obj, kObjOwner));
+				if (o.health > 0 && (o.flags & kFlagUnit)) {
+					o.ownerColor = ColorOfOwner(c, Field<const char *>(obj, kObjOwner));
+					if (!o.ownerColor) o.ownerColor = kNobodyColor;
+				}
 				o.held = (o.flags & kFlagUnit) && Field<uint16_t>(obj, kUnitHolder) != 0xffff;
 				o.shared = (o.flags & c.viewerMask) != 0 || (owner && (Field<unsigned>(owner, kPlayerDiplomacy + 4 * static_cast<ptrdiff_t>(c.viewer)) & kSharesSight));
 			}
@@ -966,12 +984,15 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 				f.opacity = Field<int>(vis, kVisOpacity);
 				f.tinted = Field<unsigned>(vis, kVisTinted);
 				f.tint = Field<WorldTint>(vis, kVisTint);
-				if (o.script && Field<const char *>(vis, kVisOwner) == obj) {
+				const bool shows = Field<const char *>(vis, kVisOwner) == obj;
+				if (shows) {
 					o.ringColor = Field<int>(vis, kVisRingColor);
 					o.ringX = Field<int>(vis, kVisRingOffset);
 					o.ringY = Field<int>(vis, kVisRingOffset + 4);
 					o.ringImage = Field<const char *>(vis, kVisRingImage);
 					o.ringRadius = Field<int>(o.cls, kClassRingRadius);
+				}
+				if (shows && o.script) {
 					o.badge = Field<int>(vis, kVisBarBadge) != 0;
 					ReadBar(c, o, Field<int>(vis, kVisBarShown) != 0, Field<short>(vis, kVisBarY));
 				}
@@ -1019,6 +1040,10 @@ bool OwnLook(const Context &c, const ClassKind &kind, Obj &o)
 		if (o.update == addr::kFlyingUnitUpdateVisual) {
 			o.ringY = o.frame.shiftY;
 			if (o.frame.aloft) o.ringZ = kAloftRingZ;
+		}
+		if (o.ptr == c.placing) {
+			o.ringColor = kPlacingColor;
+			o.ringRadius = Field<int>(o.cls, kClassRingRadius);
 		}
 		if (o.script) {
 			Frame &f = o.frame;
@@ -1945,6 +1970,8 @@ void PlaceIcons(char *map, std::vector<WorldIcon> &icons)
 }
 
 namespace {
+// The manager's selection: its list, and the handle in each node.
+const ptrdiff_t kSelectedList = 0xf0 + 0x18, kSelectedHandle = 8;
 // The settlements are gone over this often while their zones show.
 const DWORD kZonesEveryMs = 500;
 const int kMostSettlements = 1024, kMostBuildings = 256;
@@ -1960,7 +1987,12 @@ struct Footprint {
 	std::vector<HullPoint> points;
 };
 std::unordered_map<const char *, Footprint> g_footprints;
-std::vector<WorldZone> g_zones;
+// The zone of every settlement, also of nobody's (no colour), with what is in it.
+struct Zone {
+	WorldZone shape;
+	std::vector<const char *> buildings;
+};
+std::vector<Zone> g_zones;
 DWORD g_zonesAt = 0;
 
 struct Settlement {
@@ -1981,7 +2013,7 @@ int ReadSettlement(const Context &c, int index, Settlement &s)
 			r = 1;
 			const char *from = list[index];
 			s.color = from ? ColorOfOwner(c, Field<const char *>(from, kSettlementOwner)) : 0;
-			if (s.color) {
+			if (from) {
 				char *const *table = reinterpret_cast<char *const *>(addr::kHandleTable);
 				const uint16_t *const *blocks = Field<const uint16_t *const *>(from, kBuildingBlocks);
 				const unsigned blockCount = Field<unsigned>(from, kBuildingBlockCount), first = Field<unsigned>(from, kBuildingFirst);
@@ -2033,6 +2065,21 @@ const Footprint *FootprintOf(const Context &c, char *building)
 	return f.points.empty() ? nullptr : &f;
 }
 
+// A siege engine is a settlement of its own. In the fog the game still shows its picture, as any building's, but a line in its owner's
+// colour would give it away from afar.
+bool EngineOutOfSight(const Context &c, const Settlement &s)
+{
+	if (!c.vision) return false;
+	const float everywhere[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+	for (int i = 0; i < s.count; i++) {
+		const ObjectKind kind = KindOf(s.buildings[i]);
+		if (kind.update != addr::kCatapultUpdateVisual) continue;
+		Obj o;
+		return ReadObject(c, s.buildings[i], kind, everywhere, false, o) <= 0 || !(o.shared || g_eyes.See(o.wx, o.wy));
+	}
+	return false;
+}
+
 void RefreshZones(const Context &c)
 {
 	const DWORD now = GetTickCount();
@@ -2046,7 +2093,7 @@ void RefreshZones(const Context &c)
 		const int r = ReadSettlement(c, i, s);
 		if (r == 0) break;
 		if (r < 0) g_report.faults++;
-		if (r < 0 || !s.color || !s.count) continue;
+		if (r < 0 || !s.count || EngineOutOfSight(c, s)) continue;
 		const Footprint *centre = s.centre ? FootprintOf(c, s.centre) : nullptr;
 		points.clear();
 		for (int k = 0; k < s.count; k++) {
@@ -2058,7 +2105,10 @@ void RefreshZones(const Context &c)
 		for (HullPoint &p : points) p.y /= kZoneFlat;
 		std::vector<HullPoint> hull = ConvexHull(points, kZoneCorners);
 		if (hull.size() < 3) continue;
-		WorldZone zone;
+		Zone with;
+		with.buildings.assign(s.buildings, s.buildings + s.count);
+		if (s.centre) with.buildings.push_back(s.centre);
+		WorldZone &zone = with.shape;
 		zone.color = s.color;
 		zone.grow = kZoneRound + RoundHull(hull);
 		zone.count = static_cast<uint32_t>(hull.size());
@@ -2066,7 +2116,40 @@ void RefreshZones(const Context &c)
 			zone.corners[k][0] = hull[k].x;
 			zone.corners[k][1] = hull[k].y * kZoneFlat;
 		}
-		g_zones.push_back(zone);
+		g_zones.push_back(std::move(with));
+	}
+}
+
+// The first objects selected, enough for the building that is.
+int ReadSelected(const char **out, int most)
+{
+	int n = 0;
+	++g_crashLogQuiet;
+	__try {
+		const char *manager = *reinterpret_cast<const char *const *>(addr::kSelectionManager);
+		const char *list = manager ? Field<const char *>(manager, kSelectedList) : nullptr;
+		for (const char *node = list ? Field<const char *>(list, 0) : nullptr; node && node != list && n < most; node = Field<const char *>(node, 0)) {
+			const uint16_t handle = Field<uint16_t>(node, kSelectedHandle);
+			if (handle != 0xffff) out[n++] = reinterpret_cast<const char *const *>(addr::kHandleTable)[handle];
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		n = 0;
+	}
+	--g_crashLogQuiet;
+	return n;
+}
+
+void AddZones(std::vector<WorldZone> &out)
+{
+	const char *selected[16];
+	const int count = ReadSelected(selected, static_cast<int>(std::size(selected)));
+	for (const Zone &z : g_zones) {
+		const bool white = std::any_of(z.buildings.begin(), z.buildings.end(),
+			[&](const char *b) { return std::find(selected, selected + count, b) != selected + count; });
+		if (!white && !z.shape.color) continue;
+		out.push_back(z.shape);
+		if (white) out.back().color = kSelectedColor;
 	}
 }
 }
@@ -2168,7 +2251,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 
 	if (owned) {
 		RefreshZones(c);
-		scene->zones = g_zones;
+		AddZones(scene->zones);
 	}
 
 	g_items.clear();
@@ -2281,17 +2364,27 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 			uint64_t key = SortKey(32767, f.px, f.py);
 			DrawBar(o, [&](const WorldSprite &s) { push(key, s); });
 		}
+		if (o.ptr == c.placing) {
+			const auto from = g_order.end() - static_cast<ptrdiff_t>(g_items.size() - first);
+			std::sort(from, g_order.end());
+			for (auto it = from; it != g_order.end(); ++it) scene->placing.push_back(g_items[it->second]);
+			g_order.erase(from, g_order.end());
+			g_items.resize(first);
+			scene->placingX = static_cast<float>(f.px);
+			scene->placingY = static_cast<float>(f.py);
+			continue;
+		}
 		if (backX || backY) {
 			for (size_t i = first; i < g_items.size(); i++) {
 				g_items[i].backX = static_cast<int16_t>(backX);
 				g_items[i].backY = static_cast<int16_t>(backY);
 			}
 		}
-		if (owned && o.ownerColor && ClassOf(o.cls).army) {
+		if (owned && o.ownerColor && ClassOf(o.cls).army && (o.ownerColor != kNobodyColor || !ClassOf(o.cls).beast)) {
 			for (size_t i = first; i < shapes; i++) {
 				if (g_items[i].kind != kSpriteIndexed) continue;
 				WorldSprite s = g_items[i];
-				s.color = o.ownerColor;
+				s.color = o.ringColor != -1 ? kSelectedColor : o.ownerColor;
 				scene->armies.push_back(s);
 			}
 		}

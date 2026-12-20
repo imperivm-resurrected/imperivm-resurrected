@@ -348,6 +348,21 @@ struct Painter {
 		const RECT r = R(x, y, w, h);
 		Solid(c, [&] { ::RoundRect(dc, r.left, r.top, r.right, r.bottom, S(radius), S(radius)); });
 	}
+	// What a border of that width leaves of the rounded box. It goes in by whole pixels, the same on the four sides: a box one unit smaller
+	// can round to the same side as the one under it, and below scale 1 the border loses that side.
+	void RoundInside(int x, int y, int w, int h, int radius, COLORREF c, int border = 1)
+	{
+		RECT r = R(x, y, w, h);
+		const int in = std::max(1, S(border)), round = S(std::max(0, radius - border));
+		InflateRect(&r, -in, -in);
+		if (r.right <= r.left || r.bottom <= r.top) return;
+		Solid(c, [&] { ::RoundRect(dc, r.left, r.top, r.right, r.bottom, round, round); });
+	}
+	void RoundBox(int x, int y, int w, int h, int radius, COLORREF edge, COLORREF face, int border = 1)
+	{
+		RoundRect(x, y, w, h, radius, edge);
+		RoundInside(x, y, w, h, radius, face, border);
+	}
 	void Frame(int x, int y, int w, int h, COLORREF c)
 	{
 		Fill(x, y, w, 1, c);

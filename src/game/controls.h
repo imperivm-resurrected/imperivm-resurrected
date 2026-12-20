@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "core/mouseicon.h"
+
 struct HKL__;
 
 void InstallControls(bool knownExe);
@@ -31,11 +33,22 @@ enum ModKey {
 	kModKeyPingRegroup,
 	kModKeyAllyColors,
 	kModKeyPerfCapture,
+	kModKeySpecFollow,
 };
 bool ControlsModKeyPressed(int id, unsigned vk);
+// The wheel turned, as two keys Windows has no use for; the buttons have their own.
+constexpr unsigned short kVkWheelUp = 0x9a, kVkWheelDown = 0x9b;
+bool ControlsIsMouse(unsigned short vk);
+// What an icon of the mouse says besides the part it fills: the number of a side button, the way the wheel turns.
+const char *ControlsMouseSign(unsigned short vk);
+MousePart ControlsMousePart(unsigned short vk);
+// What the wheel or the middle button does on the map with the modifiers held now.
+enum MouseUse { kMouseFree, kMouseKey, kMouseZoomIn, kMouseZoomOut, kMouseWholeMap, kMouseCamera };
+MouseUse ControlsMouseUse(unsigned short vk);
+// Which way the camera goes with it, when its use is kMouseCamera: -1, 0 or 1 in each axis.
+void ControlsMouseCamera(unsigned short vk, int &dx, int &dy);
+// A button of the mouse pressed or let go that has an action: true when it is to reach the game as the key `vk`.
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down);
-// Some key action of the game has that mouse button.
-bool ControlsMouseBound(unsigned short vk);
 bool ControlsEatChar(unsigned msg, unsigned wp);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
@@ -57,6 +70,10 @@ ControlKey ControlsModKey(int id);
 enum KeyRule {
 	kRuleAny,
 	kRulePlain,
+	// Plain, and it lasts while the key is held.
+	kRuleHeld,
+	// The camera's: plain on the keyboard; a key of the mouse can have modifiers, and the wheel moves it a step.
+	kRuleCamera,
 	kRuleOrder,
 	kRuleShortcut,
 };
@@ -81,6 +98,8 @@ struct ControlInfo {
 	ControlKey key, def;
 	ControlKey key2, def2;
 	std::vector<std::string> ids;
+	// What is done with the mouse instead of a key: only told, it cannot be changed.
+	std::string gesture;
 };
 
 std::vector<ControlInfo> ControlsList();

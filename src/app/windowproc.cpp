@@ -97,7 +97,8 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 	unsigned vk;
 	bool down;
 	if (ControlsMouseButton(msg, static_cast<unsigned>(wp), vk, down)) {
-		DisplayForwardMessage(hwnd, down ? WM_KEYDOWN : WM_KEYUP, vk, down ? 1 : 0xC0000001);
+		// The whole way of a key, as the shortcuts of the mod are looked for along it.
+		SendMessageW(hwnd, down ? WM_KEYDOWN : WM_KEYUP, vk, down ? 1 : 0xC0000001);
 		result = msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_XBUTTONDBLCLK ? TRUE : 0;
 		return true;
 	}

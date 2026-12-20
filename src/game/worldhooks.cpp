@@ -39,6 +39,10 @@ typedef void *(__cdecl *GetUi_t)();
 typedef int(__fastcall *UiMouse_t)(void *ui, void *edx, int msg, short *local);
 typedef void(__fastcall *SelectionMessage_t)(void *selection, void *edx, int msg, uint32_t local, int extra);
 typedef void(__fastcall *BoxSelect_t)(void *selection, void *edx, int *rect);
+typedef int(__fastcall *DropTarget_t)(void *target, void *edx, char *dragged);
+typedef void(__fastcall *Preview_t)(char *manager);
+typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
+typedef void(__cdecl *RolloverText_t)(int left, int top, int right, int bottom, int x, int y, const char *text);
 typedef void(__fastcall *DrawRectPattern_t)(void *dc, void *edx, int *rect, int colour, unsigned pattern);
 typedef void(__fastcall *DarkFrame_t)(void *frame, void *edx, void *dc, void *area);
 typedef void(__cdecl *DarkenRect_t)(void *dc, int x0, int y0, int x1, int y1);
@@ -57,6 +61,9 @@ typedef void(__cdecl *MemUnlock_t)(unsigned handle);
 
 RenderToDC_t g_origRenderToDC = nullptr;
 BoxSelect_t g_origBoxSelect = nullptr;
+DropTarget_t g_origItemDrop = nullptr, g_origItemOver = nullptr;
+RolloverText_t g_origRolloverText = nullptr;
+Preview_t g_origPreview = nullptr;
 DrawRectPattern_t g_origDrawRectPattern = nullptr;
 DarkFrame_t g_origDarkFrame = nullptr;
 DarkenRect_t g_origDarkenRect = nullptr;
@@ -100,6 +107,10 @@ const int kMouseMove = 0x101, kLeftUp = 0x112;
 // CSelectionManager: +0x1c the projected point it saw last (its local point plus the view's corner), +0x2c where its box began
 // (projected), +0x54 set while the box is open (BeginBoxSelect to EndBoxSelect).
 const ptrdiff_t kManagerPoint = 0x1c, kManagerBoxStart = 0x2c, kManagerBoxOpen = 0x54;
+// The same point on the map, the ghost of what is about to be placed and the order that waits for its target.
+const ptrdiff_t kManagerMapPoint = 0x24, kManagerPlacing = 0x68, kManagerCommand = 0x120;
+// ShowCommandHint's size.
+const uintptr_t kCommandHintBytes = 718;
 
 // CVXVisible: its rectangle in the view's map pixels (+8), and the one it was last drawn in (+0x18).
 const ptrdiff_t kVisualRect = 8, kVisualDrawn = 0x18;
@@ -109,6 +120,10 @@ const ptrdiff_t kNoticePlace = 0x34, kNoticeRect = 0x84, kNoticeShown = 0x100, k
 // and 14 tell its rows and cells a row. CWinOS slot 23: the time in ms.
 const ptrdiff_t kManagerScroll = 0x2c;
 const int kScrollCell = 64, kScrollCellMs = 100, kSlotRows = 0x34 / 4, kSlotCells = 0x38 / 4, kSlotTime = 0x5c / 4;
+
+// CDDObject, what is dragged: the cursor's screen point. CVXVisibleMgr::ClampedScreenToWorld 006246a0 takes the map view's top to be 80.
+const ptrdiff_t kDraggedPoint = 0x24;
+const int kDropTop = 0x50;
 
 bool MouseMessage(int msg) { return msg == kMouseMove || (msg >= 0x110 && msg < 0x140); }
 
@@ -292,7 +307,79 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 			handle(selection, nullptr, kMouseMove, packed, 0);
 	}
 	handle(selection, nullptr, msg, packed, 0);
+	WorldZoomMarksMoved(false);
 	WorldSelectionBoxRead();
+}
+
+// An item dragged over the map (CVXWorldDropTarget): the game looks for whom it is for under the cursor in its own view, so it is given the
+// point of that view that shows what the camera has there.
+struct ItemDrag {
+	bool over = false, drop = false;
+	short screen[2] = {}, local[2] = {};
+};
+ItemDrag g_item;
+
+int AtCamera(DropTarget_t orig, void *target, char *dragged, int msg)
+{
+	const char *view = *reinterpret_cast<const char **>(addr::kMapView);
+	if (!dragged || !view) return orig(target, nullptr, dragged);
+	short *at = reinterpret_cast<short *>(dragged + kDraggedPoint);
+	const short *rect = reinterpret_cast<const short *>(view + kWindowRect);
+	const short screen[2] = {at[0], at[1]};
+	short game[2] = {static_cast<short>(screen[0] - rect[0]), static_cast<short>(screen[1] - rect[1])};
+	g_item.over = msg == kMouseMove;
+	g_item.drop = msg == kLeftUp;
+	memcpy(g_item.screen, screen, sizeof(screen));
+	memcpy(g_item.local, game, sizeof(game));
+	if (WorldZoomCameraOn()) WorldZoomMousePoint(msg, screen[0], screen[1], game);
+	at[0] = game[0];
+	at[1] = static_cast<short>(game[1] + kDropTop);
+	const int result = orig(target, nullptr, dragged);
+	memcpy(at, screen, sizeof(screen));
+	g_item.over = g_item.drop = false;
+	return result;
+}
+
+int __fastcall HookItemDrop(void *target, void *, char *dragged) { return AtCamera(g_origItemDrop, target, dragged, kLeftUp); }
+int __fastcall HookItemOver(void *target, void *, char *dragged) { return AtCamera(g_origItemOver, target, dragged, kMouseMove); }
+
+// The ghost of a siege engine goes to the manager's point, which is kept in the game's view: below z = 1 that view comes to the cursor only once
+// it is still, and the ghost stayed at its edge meanwhile. It goes to the very point under the cursor.
+void __fastcall HookPreview(char *manager)
+{
+	int point[2];
+	if (!Field<void *>(manager, kManagerCommand) || !WorldZoomPointer(point)) {
+		const bool had = Field<void *>(manager, kManagerPlacing) != nullptr;
+		g_origPreview(manager);
+		if (had) WorldZoomMarksMoved(true);
+		return;
+	}
+	unsigned on[2] = {static_cast<unsigned>(point[0]), static_cast<unsigned>(point[1])}, at[2] = {}, was[2];
+	reinterpret_cast<ScreenToMap_t>(addr::kScreenToMap)(at, on);
+	memcpy(was, manager + kManagerMapPoint, sizeof(was));
+	memcpy(manager + kManagerMapPoint, at, sizeof(at));
+	g_origPreview(manager);
+	memcpy(manager + kManagerMapPoint, was, sizeof(was));
+	if (Field<void *>(manager, kManagerPlacing)) WorldZoomMarksMoved(true);
+}
+
+// What an item dragged over the map would do there: the game puts it where the map's point would be on the screen, not at the cursor. What an
+// order would do is written by its target as the game's view has it: it goes where the camera shows it.
+void __cdecl HookRolloverText(int left, int top, int right, int bottom, int x, int y, const char *text)
+{
+	const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	const char *mgr = *reinterpret_cast<const char **>(addr::kVisibleMgr);
+	float l = 0, t = 0, r = 0, b = 0, cx = 0, cy = 0;
+	if (mgr && ret >= addr::kShowCommandHint && ret < addr::kShowCommandHint + kCommandHintBytes) {
+		const int vx = Field<int>(mgr, kViewRect), vy = Field<int>(mgr, kViewRect + 4) - kDropTop;
+		const auto shown = [&](int px, int py, float &sx, float &sy) { return WorldZoomToScreen(static_cast<float>(px + vx), static_cast<float>(py + vy), sx, sy); };
+		if (shown(left, top, l, t) && shown(right, bottom, r, b) && shown(x, y, cx, cy)) {
+			g_origRolloverText(static_cast<int>(l), static_cast<int>(t), static_cast<int>(r), static_cast<int>(b), static_cast<int>(cx), static_cast<int>(cy), text);
+			return;
+		}
+	}
+	const int dx = g_item.over ? g_item.screen[0] - x : 0, dy = g_item.over ? g_item.screen[1] - y : 0;
+	g_origRolloverText(left + dx, top + dy, right + dx, bottom + dy, x + dx, y + dy, text);
 }
 
 typedef void(__fastcall *CycleHero_t)(void *manager, void *edx, int steps);
@@ -569,6 +656,10 @@ void InstallWorldHooks(bool knownExe)
 	ok = Hook(addr::kDarkFrameDraw, &HookDarkFrame, &g_origDarkFrame, "CUIDarkFrame::Draw") && ok;
 	ok = Hook(addr::kDarkenRect, &HookDarkenRect, &g_origDarkenRect, "DarkenRectRgb555") && ok;
 	ok = Hook(addr::kPauseMenuBackground, &HookPauseBackground, &g_origPauseBackground, "CVXUIPauseMenu::DrawBackground") && ok;
+	Hook(addr::kWorldDropTargetOnDrop, &HookItemDrop, &g_origItemDrop, "CVXWorldDropTarget::OnDrop");
+	Hook(addr::kWorldDropTargetOnDragOver, &HookItemOver, &g_origItemOver, "CVXWorldDropTarget::OnDragOver");
+	Hook(addr::kShowRolloverText, &HookRolloverText, &g_origRolloverText, "ShowRolloverText");
+	Hook(addr::kUpdatePlacementPreview, &HookPreview, &g_origPreview, "CSelectionManager::UpdatePlacementPreview");
 	Hook(addr::kFeedbackSetPosition, &HookFeedbackSetPosition, &g_origFeedbackSetPosition, "CVXFeedback::SetPosition");
 	Hook(addr::kNotificationMsgUpdateRect, &HookNoticeRect, &g_origNoticeRect, "CNotificationMsg::UpdateRect");
 	Hook(addr::kNotificationMsgDrawAt, &HookNoticeDraw, &g_origNoticeDraw, "CNotificationMsg::DrawAt");
@@ -581,6 +672,11 @@ void InstallWorldHooks(bool knownExe)
 		LoadCurtainOnViewAgain(&WorldZoomViewAgain);
 	}
 	LogAt(ok ? kLogInfo : kLogError, "render", "continuous zoom: the game's world %s", ok ? "can be silenced" : "can NOT be silenced; the zoom stays off");
+}
+
+const short *WorldItemDropPoint()
+{
+	return g_item.drop ? g_item.local : nullptr;
 }
 
 bool WorldHooksReady()

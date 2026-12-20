@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -16,10 +15,9 @@
 
 #include "core/emojitext.h"
 #include "core/log.h"
-#include "core/rlesprite.h"
 #include "core/winpath.h"
-#include "mods/pak.h"
 #include "ui/emoji.h"
+#include "ui/gamesprites.h"
 
 namespace {
 struct Gesture {
@@ -73,23 +71,9 @@ struct Look {
 	int elapsed = 0;
 } g_look;
 
-struct File {
-	FILE *f = nullptr;
-	explicit File(const std::string &path) { if (fopen_s(&f, path.c_str(), "rb") != 0) f = nullptr; }
-	~File() { if (f) fclose(f); }
-	File(const File &) = delete;
-	File &operator=(const File &) = delete;
-	bool Read(uint32_t offset, uint32_t size, std::vector<uint8_t> &out)
-	{
-		if (!f || size > 16u * 1024 * 1024) return false;
-		out.resize(size);
-		return _fseeki64(f, offset, SEEK_SET) == 0 && fread(out.data(), 1, size, f) == size;
-	}
-};
-
-bool Load(const Gesture &g, const PakEntry &entry, File &pak, File &pixels, Sprite &out)
+bool Load(const Gesture &g, const PakEntry &entry, GameFile &pak, GameFile &pixels, Sprite &out)
 {
-	std::vector<uint8_t> file, block;
+	std::vector<uint8_t> file;
 	if (!pak.Read(entry.offset, entry.size, file) || !ParseSpriteSheet(file.data(), file.size(), out.sheet)) return false;
 	if (g.direction >= out.sheet.cols) return false;
 	const int frames = g.frames ? std::min(g.frames, out.sheet.rows) : out.sheet.rows;
@@ -98,12 +82,7 @@ bool Load(const Gesture &g, const PakEntry &entry, File &pak, File &pixels, Spri
 		const SpriteCell &c = out.sheet.cells[static_cast<size_t>(i) * out.sheet.cols + g.direction];
 		if (c.Empty()) continue;
 		SpritePixels px;
-		const uint8_t *data = file.data() + c.offset;
-		if (c.outside) {
-			if (!pixels.Read(c.offset, c.size, block)) return false;
-			data = block.data();
-		}
-		if (!DecodeSprite(c, data, c.size, px)) return false;
+		if (!ReadSpriteCell(c, file, pixels, px)) return false;
 		const bool first = out.frames.empty();
 		out.x = first ? c.x : std::min(out.x, c.x);
 		out.y = first ? c.y : std::min(out.y, c.y);
@@ -117,7 +96,6 @@ bool Load(const Gesture &g, const PakEntry &entry, File &pak, File &pixels, Spri
 	return !out.frames.empty();
 }
 
-// Reads the files itself, off the threads of the game and the screens: the game's own file system is not for other threads.
 void LoadAll()
 {
 	const std::string dir = winpath::GameDir();
@@ -126,22 +104,13 @@ void LoadAll()
 		LogW("ui", "gestures: Units.pak cannot be read, so they are not shown");
 		return;
 	}
-	File pak(dir + "\\Packs\\Units.pak"), pixels(dir + "\\rle.mmp");
+	GameFile pak(dir + "\\Packs\\Units.pak"), pixels(dir + "\\rle.mmp");
 	int loaded = 0;
 	for (int i = 0; i < kCount; i++) {
 		const std::string name = std::string(kGestures[i].file) + ".rle.mmp";
-		const auto entry = std::find_if(entries.begin(), entries.end(), [&](const PakEntry &e) {
-			if (e.name.size() < name.size()) return false;
-			const size_t at = e.name.size() - name.size();
-			if (at && e.name[at - 1] != '\\' && e.name[at - 1] != '/') return false;
-			for (size_t k = 0; k < name.size(); k++) {
-				const char a = e.name[at + k] == '/' ? '\\' : e.name[at + k];
-				if (tolower(static_cast<unsigned char>(a)) != tolower(static_cast<unsigned char>(name[k]))) return false;
-			}
-			return true;
-		});
+		const PakEntry *entry = FindGameFile(entries, name);
 		Sprite sprite;
-		if (entry == entries.end() || !Load(kGestures[i], *entry, pak, pixels, sprite)) {
+		if (!entry || !Load(kGestures[i], *entry, pak, pixels, sprite)) {
 			LogW("ui", "gestures: %s cannot be read", name.c_str());
 			continue;
 		}

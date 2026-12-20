@@ -28,6 +28,7 @@
 #include "addr/world.h"
 #include "core/keypixel.h"
 #include "core/winpath.h"
+#include "game/herokeys.h"
 
 void ComputeBarKeys();
 
@@ -48,6 +49,8 @@ enum Kind : unsigned char {
 	kInfobar,
 	kNotif,
 	kMod,
+	// Ours, with the map in view: the zoom and the hero's panel (game/herokeys.h).
+	kMapKey,
 };
 
 struct Action {
@@ -66,10 +69,10 @@ struct Action {
 const char kGroupHint[] = "Ctrl creates; Shift adds";
 
 const Action kActions[] = {
-	{"camera_left", kPageCamera, "Move camera left", "", VK_LEFT, 0, kCamera, kRulePlain},
-	{"camera_up", kPageCamera, "Move camera up", "", VK_UP, 0, kCamera, kRulePlain},
-	{"camera_right", kPageCamera, "Move camera right", "", VK_RIGHT, 0, kCamera, kRulePlain},
-	{"camera_down", kPageCamera, "Move camera down", "", VK_DOWN, 0, kCamera, kRulePlain},
+	{"camera_left", kPageCamera, "Move camera left", "", VK_LEFT, 0, kCamera, kRuleCamera},
+	{"camera_up", kPageCamera, "Move camera up", "", VK_UP, 0, kCamera, kRuleCamera},
+	{"camera_right", kPageCamera, "Move camera right", "", VK_RIGHT, 0, kCamera, kRuleCamera},
+	{"camera_down", kPageCamera, "Move camera down", "", VK_DOWN, 0, kCamera, kRuleCamera},
 	{"center", kPageCamera, "Center on selection", "", VK_HOME, 0, kGeneral, kRuleAny},
 	{"last_alert", kPageCamera, "Go to last alert", "", 'Q', 0, kNotif, kRuleAny},
 
@@ -107,10 +110,24 @@ const Action kActions[] = {
 	{"next_scoreboard", kPageInterface, "Next scoreboard", "with Shift, the previous one", VK_OEM_2, 0, kGeneral, kRulePlain},
 	{"compact_scoreboard", kPageInterface, "Compact scoreboard", "", VK_OEM_PERIOD, 0, kGeneral, kRuleAny},
 	{"health_bars", kPageInterface, "Health bars", "with Ctrl, changes which ones are shown", VK_OEM_3, 0, kGeneral, kRulePlain},
-	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRulePlain},
+	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
 	{"info_panel", kPageInterface, "Switch the info panel tab", "", 'I', 0, kInfobar, kRuleAny},
 
-	{"minimap", kPageInterface, "Whole map", "also by pressing the wheel; again, back to the normal view", VK_SPACE, 0, kGeneral, kRuleAny, VK_END},
+	{"minimap", kPageInterface, "Whole map", "again, back to the normal view", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
+
+	{"zoom_in", kPageMod, "Zoom in", "", VK_ADD, 0, kMapKey, kRuleAny, 0, kVkWheelUp},
+	{"zoom_out", kPageMod, "Zoom out", "", VK_SUBTRACT, 0, kMapKey, kRuleAny, 0, kVkWheelDown},
+	{"improve_skill_1", kPageMod, "Improve skill 1", "", 'Q', kAlt, kMapKey, kRuleAny},
+	{"improve_skill_2", kPageMod, "Improve skill 2", "", 'W', kAlt, kMapKey, kRuleAny},
+	{"improve_skill_3", kPageMod, "Improve skill 3", "", 'E', kAlt, kMapKey, kRuleAny},
+	{"improve_skill_4", kPageMod, "Improve skill 4", "", 'R', kAlt, kMapKey, kRuleAny},
+	{"improve_skill_5", kPageMod, "Improve skill 5", "", 'T', kAlt, kMapKey, kRuleAny},
+	{"use_item_1", kPageMod, "Use item 1", "only those that can be used count", '1', kAlt, kMapKey, kRuleAny},
+	{"use_item_2", kPageMod, "Use item 2", "only those that can be used count", '2', kAlt, kMapKey, kRuleAny},
+	{"use_item_3", kPageMod, "Use item 3", "only those that can be used count", '3', kAlt, kMapKey, kRuleAny},
+	{"use_item_4", kPageMod, "Use item 4", "only those that can be used count", '4', kAlt, kMapKey, kRuleAny},
+	{"use_item_5", kPageMod, "Use item 5", "only those that can be used count", '5', kAlt, kMapKey, kRuleAny},
+	{"use_item_6", kPageMod, "Use item 6", "only those that can be used count", '6', kAlt, kMapKey, kRuleAny},
 
 	{"performance_panel", kPageMod, "Performance panel", "off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
 	{"replay_pause", kPageMod, "Replay: pause", "pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
@@ -128,7 +145,17 @@ const Action kActions[] = {
 	{"ping_regroup", kPageMod, "Ping: regroup", "the point under the cursor, with the horn", 0, 0, kMod, kRuleShortcut},
 	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
 	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
+	{"replay_follow", kPageMod, "Broadcast: follow the next player", "their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
 };
+// What the mouse does with no key to change, each after the row it goes with.
+struct Gesture {
+	const char *after, *id, *name, *hint, *how;
+};
+const Gesture kGestures[] = {
+	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag"},
+	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
+};
+
 KeySpec DefaultOf(const Action &a, int slot)
 {
 	KeySpec k;
@@ -141,7 +168,19 @@ KeySpec DefaultOf(const Action &a, int slot)
 }
 
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
-const int kFirstModAction = kActionCount - 16;
+const int kFirstModAction = kActionCount - (kModKeySpecFollow + 1);
+
+// The action's kind and place among those of its kind, or false when it is not of the hero's panel.
+bool HeroAction(int action, HeroKeyKind &kind, int &index)
+{
+	static const char kSkill[] = "improve_skill_", kItem[] = "use_item_";
+	const char *id = kActions[action].id;
+	if (strncmp(id, kSkill, sizeof(kSkill) - 1) == 0) kind = kHeroSkill;
+	else if (strncmp(id, kItem, sizeof(kItem) - 1) == 0) kind = kHeroItem;
+	else return false;
+	index = id[strlen(id) - 1] - '1';
+	return true;
+}
 
 const char *kPageNames[kPageCount] = {"Camera", "Selection", "Groups", "Game", "Interface", "Resurrected", "Units", "Hero", "Druid",
 	"Buildings", "Content"};
@@ -226,11 +265,12 @@ const KeyName kKeyNames[] = {
 	{VK_OEM_PLUS, "Plus"}, {VK_OEM_1, "OEM1"}, {VK_OEM_2, "OEM2"}, {VK_OEM_3, "OEM3"}, {VK_OEM_4, "OEM4"},
 	{VK_OEM_5, "OEM5"}, {VK_OEM_6, "OEM6"}, {VK_OEM_7, "OEM7"}, {VK_OEM_102, "OEM102"},
 	{VK_MBUTTON, "MiddleMouse"}, {VK_XBUTTON1, "Mouse4"}, {VK_XBUTTON2, "Mouse5"},
+	{VK_LBUTTON, "LeftMouse"}, {VK_RBUTTON, "RightMouse"}, {kVkWheelUp, "WheelUp"}, {kVkWheelDown, "WheelDown"},
 };
 
-bool IsMouseVk(unsigned short vk)
+bool IsWheel(unsigned short vk)
 {
-	return vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+	return vk == kVkWheelUp || vk == kVkWheelDown;
 }
 
 unsigned short ParseKeyName(const std::string &s)
@@ -533,6 +573,17 @@ void LoadControls()
 		g_bind2[i] = k2;
 		changed++;
 	}
+	// A file written before the mouse had its keys here says nothing of them: they stay where they were, unless another action has them.
+	if (g_fileSeen && !GetPrivateProfileIntA("General", "MouseKeys", 0, path.c_str())) {
+		for (int i = 0; i < kActionCount; i++) {
+			const KeySpec own = DefaultOf(kActions[i], 1);
+			if (!ControlsIsMouse(own.vk)) continue;
+			bool taken = false;
+			for (int j = 0; j < kActionCount; j++) taken = taken || (j != i && (g_bind[j] == own || g_bind2[j] == own));
+			if (taken && g_bind2[i] == own) g_bind2[i] = KeySpec();
+			else if (!taken && g_bind[i].vk && !g_bind2[i].vk) g_bind2[i] = own;
+		}
+	}
 	char mode[32];
 	GetPrivateProfileStringA("General", "Layout", "", mode, sizeof(mode), path.c_str());
 	g_gridMode = _stricmp(mode, "grid") == 0;
@@ -579,9 +630,10 @@ void CheckReload()
 	ApplyOrders();
 }
 
-enum Act : unsigned char { kPass, kSwallow, kTranslate, kPassNoInfobar, kPassNoNotif };
+enum Act : unsigned char { kPass, kSwallow, kTranslate, kPassNoInfobar, kPassNoNotif, kUseMapKey };
 struct Decision {
 	Act act = kPass;
+	// The key to give the game, or our action.
 	unsigned short target = 0;
 };
 
@@ -593,6 +645,7 @@ Decision Decide(unsigned short vk, unsigned char mods)
 		for (int slot = 0; slot < 2; slot++) {
 			const KeySpec &b = slot ? g_bind2[i] : g_bind[i];
 			if (kActions[i].kind == kMod || !b.vk || b.vk != vk || (mods & b.mods) != b.mods) continue;
+			if (kActions[i].kind == kMapKey && mods != b.mods) continue;
 			int bits = 0;
 			for (unsigned char m = b.mods; m; m >>= 1) bits += m & 1;
 			const bool custom = b != DefaultOf(kActions[i], slot);
@@ -605,6 +658,11 @@ Decision Decide(unsigned short vk, unsigned char mods)
 	}
 	if (best >= 0) {
 		const Action &a = kActions[best];
+		if (a.kind == kMapKey) {
+			d.act = kUseMapKey;
+			d.target = static_cast<unsigned short>(best);
+			return d;
+		}
 		if (a.defVk == vk) return d;
 		if (a.kind == kCamera) {
 			d.act = kSwallow;
@@ -617,7 +675,7 @@ Decision Decide(unsigned short vk, unsigned char mods)
 	for (int i = 0; i < kActionCount; i++) {
 		const Action &a = kActions[i];
 		const bool stillUses = (g_bind[i].vk == vk && g_bind[i].mods == a.defMods) || (g_bind2[i].vk == vk && g_bind2[i].mods == a.defMods);
-		if (a.kind == kMod || a.defVk != vk || stillUses) continue;
+		if (a.kind == kMod || a.kind == kMapKey || a.defVk != vk || stillUses) continue;
 		switch (a.kind) {
 		case kCamera: return d;
 		case kInfobar: d.act = kPassNoInfobar; return d;
@@ -653,9 +711,11 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 	}
 	const unsigned short vk = static_cast<unsigned short>(key);
 	Decision d;
+	bool repeated = false;
 	if (msg == 0x201) {
 		if (vk < 256 && g_downSeen[vk]) {
 			d = g_down[vk];
+			repeated = true;
 		}
 		else {
 			ControlsNoteLayout();
@@ -685,6 +745,14 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 		break;
 	case kSwallow:
 		break;
+	case kUseMapKey: {
+		HeroKeyKind kind;
+		int index;
+		if (msg != 0x201) break;
+		if (!HeroAction(d.target, kind, index)) WorldZoomStep(strcmp(kActions[d.target].id, "zoom_in") == 0 ? 1 : -1);
+		else if (!repeated) HeroKeyUse(kind, index);
+		break;
+	}
 	case kTranslate:
 		g_blockOrders = true;
 		g_origMapViewOnKey(self, edx, msg, (key & 0xffff0000u) | d.target, mods);
@@ -709,9 +777,21 @@ ScrollHook_t g_origScrollHook = nullptr;
 
 unsigned short CameraKey(unsigned short vk)
 {
+	// With modifiers, the one that asks for most of them.
+	const unsigned char mods = CurrentMods();
+	int best = -1, bestMods = -1;
 	for (int i = 0; i < kActionCount; i++) {
-		if (kActions[i].kind == kCamera && (g_bind[i].vk == vk || g_bind2[i].vk == vk)) return kActions[i].defVk;
+		if (kActions[i].kind != kCamera) continue;
+		for (const KeySpec *k : {&g_bind[i], &g_bind2[i]}) {
+			if (k->vk != vk || (mods & k->mods) != k->mods) continue;
+			const int count = (k->mods & kCtrl ? 1 : 0) + (k->mods & kShift ? 1 : 0) + (k->mods & kAlt ? 1 : 0);
+			if (count > bestMods) {
+				best = i;
+				bestMods = count;
+			}
+		}
 	}
+	if (best >= 0) return kActions[best].defVk;
 	for (int i = 0; i < kActionCount; i++) {
 		if (kActions[i].kind == kCamera && kActions[i].defVk == vk) return 0x07;
 	}
@@ -942,7 +1022,7 @@ bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 
 bool ControlsModKeyPressed(int id, unsigned vk)
 {
-	if (id < kModKeyPanel || id > kModKeyPerfCapture) return false;
+	if (id < kModKeyPanel || id > kModKeySpecFollow) return false;
 	const int index = kFirstModAction + id;
 	const unsigned char mods = CurrentMods();
 	for (const KeySpec *k : {&g_bind[index], &g_bind2[index]}) {
@@ -953,7 +1033,7 @@ bool ControlsModKeyPressed(int id, unsigned vk)
 
 ControlKey ControlsModKey(int id)
 {
-	if (id < kModKeyPanel || id > kModKeyPerfCapture) return {};
+	if (id < kModKeyPanel || id > kModKeySpecFollow) return {};
 	const int index = kFirstModAction + id;
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
 }
@@ -1074,7 +1154,9 @@ void SaveControls()
 		count++;
 	}
 	WritePrivateProfileStringA(nullptr, nullptr, nullptr, path.c_str());
-	if (!count) DeleteFileA(path.c_str());
+	if (count) WritePrivateProfileStringA("General", "MouseKeys", "1", path.c_str());
+	else DeleteFileA(path.c_str());
+	WritePrivateProfileStringA(nullptr, nullptr, nullptr, path.c_str());
 	g_fileSeen = FileTime(g_fileTime);
 }
 
@@ -1108,6 +1190,16 @@ std::vector<ControlInfo> ControlsList()
 		c.key = g_bind[i];
 		c.key2 = g_bind2[i];
 		out.push_back(c);
+		for (const Gesture &g : kGestures) {
+			if (strcmp(g.after, a.id) != 0) continue;
+			ControlInfo m;
+			m.id = g.id;
+			m.name = g.name;
+			m.hint = g.hint;
+			m.page = a.page;
+			m.gesture = g.how;
+			out.push_back(m);
+		}
 	}
 	std::vector<std::string> seen;
 	auto add = [&](const Order &o, int page, const std::string &section, int context) {
@@ -1283,9 +1375,11 @@ std::string ControlsKeyLabel(ControlKey k)
 		{VK_PRIOR, "PgUp"}, {VK_NEXT, "PgDn"}, {VK_INSERT, "Insert"}, {VK_DELETE, "Del"}, {VK_SNAPSHOT, "PrtScn"},
 		{VK_PAUSE, "Pause"}, {VK_MULTIPLY, "Num *"}, {VK_ADD, "Num +"}, {VK_SUBTRACT, "Num -"}, {VK_DECIMAL, "Num ."},
 		{VK_DIVIDE, "Num /"}, {VK_MBUTTON, "Wheel (click)"}, {VK_XBUTTON1, "Mouse 4"}, {VK_XBUTTON2, "Mouse 5"},
+		{VK_LBUTTON, "Left click"}, {VK_RBUTTON, "Right click"}, {kVkWheelUp, "Wheel up"}, {kVkWheelDown, "Wheel down"},
 	};
 	for (const Label &l : kLabels) {
-		if (l.vk == k.vk) return s + l.text;
+		// Alone it is translated where it is shown.
+		if (l.vk == k.vk) return s.empty() ? l.text : s + Tr(l.text);
 	}
 	char buf[16];
 	if (k.vk >= VK_F1 && k.vk <= VK_F24) {
@@ -1315,9 +1409,19 @@ bool ControlsKeyAllowed(KeyRule rule, ControlKey k, std::string &why)
 		why = "Alt + Enter, Alt + Tab, Alt + F4 and Alt + Esc belong to Windows or Imperivm Resurrected";
 		return false;
 	}
+	if ((k.vk == VK_LBUTTON || k.vk == VK_RBUTTON) && !k.mods) {
+		why = "alone it selects and gives orders: hold Ctrl, Shift or Alt";
+		return false;
+	}
+	if (rule == kRuleHeld && (IsWheel(k.vk) || k.vk == VK_MBUTTON)) {
+		why = "the wheel can't be held down, and this action lasts while you hold it";
+		return false;
+	}
 	switch (rule) {
 	case kRulePlain:
-		if (k.mods) {
+	case kRuleHeld:
+	case kRuleCamera:
+		if (k.mods && !(rule == kRuleCamera && ControlsIsMouse(k.vk))) {
 			why = "this action already uses Ctrl and Shift for other things: pick a single key";
 			return false;
 		}
@@ -1333,11 +1437,7 @@ bool ControlsKeyAllowed(KeyRule rule, ControlKey k, std::string &why)
 		}
 		break;
 	case kRuleShortcut:
-		if (IsMouseVk(k.vk)) {
-			why = "mouse buttons only work in-game";
-			return false;
-		}
-		if (!(k.mods & (kCtrl | kAlt)) && !(k.vk >= VK_F1 && k.vk <= VK_F24)) {
+		if (!ControlsIsMouse(k.vk) && !(k.mods & (kCtrl | kAlt)) && !(k.vk >= VK_F1 && k.vk <= VK_F24)) {
 			why = "this shortcut also works while you type: it needs Ctrl or Alt, or an F key";
 			return false;
 		}
@@ -1431,57 +1531,114 @@ void ControlsRestore(const std::string &snapshot)
 }
 
 namespace {
-bool g_mouseDown[3];
+// Of the left, the right, the middle and the two side buttons: the press was an action's, and so is its release.
+bool g_mouseDown[5];
 
-bool MouseBound(unsigned short vk)
+// The shortcut of the mod that has the key with just those modifiers held.
+bool ModActionHas(KeySpec k)
 {
 	for (int i = 0; i < kActionCount; i++) {
-		if (kActions[i].kind == kMod) continue;
-		if (g_bind[i].vk == vk || g_bind2[i].vk == vk) return true;
+		if (kActions[i].kind == kMod && (g_bind[i] == k || g_bind2[i] == k)) return true;
 	}
 	return false;
 }
 
 }
 
-bool ControlsMouseBound(unsigned short vk)
+bool ControlsIsMouse(unsigned short vk)
 {
-	return MouseBound(vk);
+	return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2 || IsWheel(vk);
+}
+
+const char *ControlsMouseSign(unsigned short vk)
+{
+	switch (vk) {
+	case VK_XBUTTON1: return "4";
+	case VK_XBUTTON2: return "5";
+	case kVkWheelUp: return "↑";
+	case kVkWheelDown: return "↓";
+	default: return "";
+	}
+}
+
+MousePart ControlsMousePart(unsigned short vk)
+{
+	switch (vk) {
+	case VK_LBUTTON: return MousePart::kLeft;
+	case VK_RBUTTON: return MousePart::kRight;
+	case VK_XBUTTON1: case VK_XBUTTON2: return MousePart::kSide;
+	default: return MousePart::kWheel;
+	}
+}
+
+MouseUse ControlsMouseUse(unsigned short vk)
+{
+	const unsigned char mods = CurrentMods();
+	if (ModActionHas({vk, mods})) return kMouseKey;
+	Decision d = Decide(vk, mods);
+	// The wheel zooms whatever is held, except Shift, with which it is the game's.
+	if (d.act == kPass && IsWheel(vk) && mods && !(mods & kShift)) d = Decide(vk, 0);
+	if (d.act == kPass) return kMouseFree;
+	if (d.act == kUseMapKey) {
+		const char *id = kActions[d.target].id;
+		return strcmp(id, "zoom_in") == 0 ? kMouseZoomIn : strcmp(id, "zoom_out") == 0 ? kMouseZoomOut : kMouseKey;
+	}
+	if (d.act == kSwallow) return kMouseCamera;
+	return d.act == kTranslate && d.target == VK_SPACE ? kMouseWholeMap : kMouseKey;
+}
+
+void ControlsMouseCamera(unsigned short vk, int &dx, int &dy)
+{
+	const unsigned short way = CameraKey(vk);
+	dx = way == VK_LEFT ? -1 : way == VK_RIGHT ? 1 : 0;
+	dy = way == VK_UP ? -1 : way == VK_DOWN ? 1 : 0;
 }
 
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down)
 {
 	int index;
 	switch (msg) {
-	case WM_MBUTTONDOWN:
-	case WM_MBUTTONDBLCLK:
-		vk = VK_MBUTTON;
-		down = true;
+	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_LBUTTONUP:
+		vk = VK_LBUTTON;
 		index = 0;
 		break;
-	case WM_MBUTTONUP:
-		vk = VK_MBUTTON;
-		down = false;
-		index = 0;
+	case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: case WM_RBUTTONUP:
+		vk = VK_RBUTTON;
+		index = 1;
 		break;
-	case WM_XBUTTONDOWN:
-	case WM_XBUTTONDBLCLK:
-	case WM_XBUTTONUP:
+	case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP:
+		vk = VK_MBUTTON;
+		index = 2;
+		break;
+	case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP:
 		vk = HIWORD(wp) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1;
-		down = msg != WM_XBUTTONUP;
-		index = vk == VK_XBUTTON2 ? 2 : 1;
+		index = vk == VK_XBUTTON2 ? 4 : 3;
 		break;
 	default:
 		return false;
 	}
-	if (down) {
-		if (!MouseBound(static_cast<unsigned short>(vk))) return false;
-		g_mouseDown[index] = true;
-		return true;
+	down = msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP && msg != WM_XBUTTONUP;
+	if (!down) {
+		const bool ours = g_mouseDown[index];
+		g_mouseDown[index] = false;
+		return ours;
 	}
-	if (!g_mouseDown[index]) return false;
-	g_mouseDown[index] = false;
-	return true;
+	const unsigned short key = static_cast<unsigned short>(vk);
+	bool ours;
+	if (index < 2) {
+		// Only with the modifiers it was given, and only on the map: on the interface they stay the game's.
+		const KeySpec held = {key, CurrentMods()};
+		ours = false;
+		for (int i = 0; i < kActionCount && held.mods; i++) ours = ours || g_bind[i] == held || g_bind2[i] == held;
+		ours = ours && WorldZoomOverMap();
+	}
+	else {
+		const MouseUse use = ControlsMouseUse(key);
+		// The middle button opens the whole map only from the map itself (game/worldzoom.cpp).
+		ours = use != kMouseFree && !(index == 2 && use == kMouseWholeMap);
+	}
+	g_mouseDown[index] = ours;
+	return ours;
 }
 
 void ControlsNoteLayout()
@@ -1504,6 +1661,10 @@ namespace {
 struct BarKey {
 	RECT r;
 	std::string label;
+	// Its plate is small and in the top left corner, clear of what the icon has below, not low in the middle.
+	bool corner = false;
+	// A key of the mouse: its icon goes after the label, which has only the modifiers.
+	unsigned short mouse = 0;
 };
 std::mutex g_barMx;
 std::vector<BarKey> g_barKeys;
@@ -1601,18 +1762,18 @@ uintptr_t EmptyMenu()
 std::string BadgeLabel(ControlKey k)
 {
 	if (!k.vk) return "";
-	std::string base;
+	std::string base, mods;
+	if (k.mods & kCtrl) mods += "Ctrl+";
+	if (k.mods & kShift) mods += Tr("Shift+");
+	if (k.mods & kAlt) mods += "Alt+";
+	if (ControlsIsMouse(k.vk)) return mods;
 	switch (k.vk) {
 	case VK_SPACE: base = "Spc"; break;
 	case VK_BACK: base = "Bksp"; break;
 	case VK_RETURN: base = "Enter"; break;
 	default: base = ControlsKeyLabel({k.vk, 0});
 	}
-	std::string mods;
-	if (k.mods & kCtrl) mods += "Ctrl+";
-	if (k.mods & kShift) mods += "May+";
-	if (k.mods & kAlt) mods += "Alt+";
-	return mods + base;
+	return mods.empty() || base.size() < 2 ? mods + base : mods + Tr(base);
 }
 
 std::atomic<bool> g_barChanged{false};
@@ -1684,16 +1845,30 @@ void ComputeBarKeys()
 				if (!EmptyButtonRect(menu, eb.id, r)) continue;
 				for (int i = 0; i < kActionCount; i++) {
 					if (strcmp(kActions[i].id, eb.action) != 0) continue;
-					const std::string label = BadgeLabel(g_bind[i]);
-					if (!label.empty()) keys.push_back({r, label});
+					BarKey key = {r, BadgeLabel(g_bind[i])};
+					if (ControlsIsMouse(g_bind[i].vk)) key.mouse = g_bind[i].vk;
+					if (!key.label.empty() || key.mouse) keys.push_back(key);
 				}
+			}
+		}
+		const std::vector<HeroKeySpot> spots = HeroKeySpots();
+		for (int i = 0; i < kActionCount && !spots.empty(); i++) {
+			HeroKeyKind kind;
+			int index;
+			if (!HeroAction(i, kind, index)) continue;
+			for (const HeroKeySpot &s : spots) {
+				if (s.kind != kind || s.index != index) continue;
+				const KeySpec &k = g_bind[i].vk ? g_bind[i] : g_bind2[i];
+				BarKey key = {s.r, BadgeLabel(k), true};
+				if (ControlsIsMouse(k.vk)) key.mouse = k.vk;
+				if (!key.label.empty() || key.mouse) keys.push_back(key);
 			}
 		}
 	}
 	std::lock_guard<std::mutex> lock(g_barMx);
 	bool same = keys.size() == g_barKeys.size();
 	for (size_t i = 0; same && i < keys.size(); i++) {
-		same = EqualRect(&keys[i].r, &g_barKeys[i].r) && keys[i].label == g_barKeys[i].label;
+		same = EqualRect(&keys[i].r, &g_barKeys[i].r) && keys[i].label == g_barKeys[i].label && keys[i].mouse == g_barKeys[i].mouse;
 	}
 	if (!same) g_barChanged = true;
 	g_barKeys.swap(keys);
@@ -1728,7 +1903,7 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 		int w = 0, h = 0;
 		std::vector<uint32_t> pixels;
 	};
-	static std::map<std::tuple<std::string, int, int>, Plate> plates;
+	static std::map<std::tuple<std::string, int, int, int>, Plate> plates;
 	if (fontFace != face) {
 		if (dc) SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
 		for (auto &f : fonts) DeleteObject(f.second);
@@ -1740,11 +1915,11 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 		const int bw = k.r.right - k.r.left, bh = k.r.bottom - k.r.top;
 		if (bw < 8 || bh < 8) continue;
 		// Low on the button, so the icon's middle stays clear.
-		const int th = std::clamp(static_cast<int>(bh * 0.31f + 0.5f), 13, 24);
+		const int th = k.corner ? std::clamp(static_cast<int>(bh * 0.22f + 0.5f), 13, 18) : std::clamp(static_cast<int>(bh * 0.31f + 0.5f), 13, 24);
 		// A key's letter is never translated: only the names of keys are ("Spc", "Enter").
 		const std::string label = k.label.size() > 1 ? Tr(k.label) : k.label;
 		if (plates.size() > 256) plates.clear();
-		Plate &plate = plates[std::make_tuple(k.label, th, bw)];
+		Plate &plate = plates[std::make_tuple(k.label, static_cast<int>(k.mouse), th, bw)];
 		if (plate.pixels.empty() || plate.text != label) {
 			const int px = std::max(10, static_cast<int>(th * 0.74f + 0.5f));
 			HFONT &font = fonts[px];
@@ -1764,7 +1939,17 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 			SelectObject(dc, font);
 			SIZE size = {};
 			GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &size);
-			const int tw = std::min(bw - 2, std::max(th + 2, static_cast<int>(size.cx) + th * 2 / 3));
+			// With a key of the mouse: the modifiers, its icon and its sign.
+			const std::wstring sign = k.mouse ? winpath::WidenLenient(ControlsMouseSign(k.mouse), CP_UTF8) : std::wstring();
+			const int iconH = k.mouse ? th - 4 : 0, iconW = static_cast<int>(iconH * kMouseIconW + 0.5), textW = static_cast<int>(size.cx);
+			int signW = 0;
+			if (!sign.empty()) {
+				SIZE signSize = {};
+				GetTextExtentPoint32W(dc, sign.c_str(), static_cast<int>(sign.size()), &signSize);
+				signW = static_cast<int>(signSize.cx) + 1;
+			}
+			size.cx += iconW + signW;
+			const int tw = std::min(bw - 2, std::max(th + 2, static_cast<int>(size.cx) + (k.mouse ? 6 : th * 2 / 3)));
 			if (tw <= 0) continue;
 			if (!bits || tw > cw || th > ch) {
 				SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
@@ -1808,6 +1993,7 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 			const int textX = (tw - static_cast<int>(size.cx)) / 2, textY = (th - capH + 1) / 2 - (static_cast<int>(tm.tmAscent) - capH);
 			RECT clip = {0, 0, tw, th};
 			ExtTextOutW(dc, textX, textY, ETO_CLIPPED, &clip, wtext.c_str(), static_cast<UINT>(wtext.size()), nullptr);
+			if (signW) ExtTextOutW(dc, textX + textW + iconW + 1, textY, ETO_CLIPPED, &clip, sign.c_str(), static_cast<UINT>(sign.size()), nullptr);
 			GdiFlush();
 			// The font's metrics leave the ink off centre (side bearings, the cap height of a bold face): the ink itself is centred.
 			int inkL = tw, inkT = th, inkR = -1, inkB = -1;
@@ -1820,8 +2006,18 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 					inkB = std::max(inkB, y);
 				}
 			}
-			const int inkDx = inkR >= 0 ? (tw - 1 - inkR - inkL) / 2 : 0, inkDy = inkB >= 0 ? (th - 1 - inkB - inkT) / 2 : 0;
+			const int inkDx = inkR >= 0 && !k.mouse ? (tw - 1 - inkR - inkL) / 2 : 0, inkDy = inkB >= 0 ? (th - 1 - inkB - inkT) / 2 : 0;
+			// The share of the pixel the icon covers, from 0 to 255.
+			const auto iconAt = [&](int x, int y) -> uint32_t {
+				x -= textX + textW;
+				y -= (th - iconH) / 2;
+				if (x < 0 || y < 0 || x >= iconW || y >= iconH) return 0;
+				uint32_t in = 0;
+				for (int i = 0; i < 64; i++) in += InMouseIcon(ControlsMousePart(k.mouse), (x + (i % 8 + 0.5) / 8) / iconW, (y + (i / 8 + 0.5) / 8) / iconH);
+				return in * 255 / 64;
+			};
 			const auto inkAt = [&](int x, int y) -> uint32_t {
+				if (const uint32_t icon = iconAt(x, y)) return icon;
 				x -= inkDx;
 				y -= inkDy;
 				if (x < 0 || y < 0 || x >= tw || y >= th) return 0;
@@ -1861,7 +2057,7 @@ RECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face)
 				}
 			}
 		}
-		const int ox = k.r.left + (bw - plate.w) / 2, oy = k.r.bottom - plate.h;
+		const int ox = k.corner ? k.r.left + 2 : k.r.left + (bw - plate.w) / 2, oy = k.corner ? k.r.top + 2 : k.r.bottom - plate.h;
 		for (int y = 0; y < plate.h; y++) {
 			const int ty = oy + y;
 			if (ty < 0 || ty >= h) continue;
@@ -1905,6 +2101,10 @@ void ControlsSetPingClickMode(int mode)
 
 unsigned ControlsPingClickVk()
 {
+	const KeySpec click = {VK_LBUTTON, kAlt};
+	for (int i = 0; i < kActionCount; i++) {
+		if (g_bind[i] == click || g_bind2[i] == click) return 0;
+	}
 	return g_pingClickMode == kPingClickOff ? 0 : VK_MENU;
 }
 
@@ -1931,15 +2131,16 @@ bool ControlsMapHasFocus()
 
 bool ControlsEatChar(unsigned msg, unsigned wp)
 {
-	if (msg == WM_KEYDOWN) {
+	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
 		g_eatChar = false;
 		if (wp >= 256 || wp == VK_RETURN || InEditor() || !*reinterpret_cast<void **>(addr::kGame) || !MapViewFocused()) return false;
 		if (!MapVirtualKeyA(wp, MAPVK_VK_TO_CHAR)) return false;
 		const Decision d = g_downSeen[wp] ? g_down[wp] : Decide(static_cast<unsigned short>(wp), CurrentMods());
-		g_eatChar = d.act == kTranslate && d.target == VK_RETURN;
+		// Windows beeps at Alt and a letter that no menu has.
+		g_eatChar = d.act == kUseMapKey || (msg == WM_KEYDOWN && d.act == kTranslate && d.target == VK_RETURN);
 		return false;
 	}
-	if (msg == WM_CHAR && g_eatChar) {
+	if ((msg == WM_CHAR || msg == WM_SYSCHAR) && g_eatChar) {
 		g_eatChar = false;
 		return true;
 	}

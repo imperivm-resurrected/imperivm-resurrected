@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "game/supplyroutes.h"
 
+#include <algorithm>
 #include <cstddef>
 
 #include "addr/engine.h"
@@ -15,6 +16,36 @@
 namespace {
 typedef int *(__fastcall *ObjectPos_t)(void *object, void *edx, int *out);
 typedef unsigned(__fastcall *Height_t)(void *map, void *edx, unsigned *position);
+typedef char *(__fastcall *Cast_t)(void *base, void *edx, const char *className);
+typedef int(__fastcall *IsKindOf_t)(void *cls, void *edx, const char *name);
+
+// CVXMap's settlements (a vector of pointers) and the handle of a settlement's building. CVXMapObj: its handle and class; CVXScriptClass: the
+// radius of the ring round it.
+const size_t kMapSettlements = 0x4c, kMapSettlementsEnd = 0x50, kSettlementBuilding = 0x8c, kObjClass = 0x3c, kClassRadius = 0x2e0;
+// CVXTeleport: the handle of the other cave (GetDestination 005cd930) and the players that have gone through it (HasBeenTraversedBy 005cda20), by
+// the bit of each (CVXPlayer +0x18).
+const size_t kTeleportTo = 0x208, kTeleportSeen = 0x214, kPlayerBit = 0x18;
+// CSelectionManager: the list of handles selected, each node's at +8.
+const size_t kSelectedList = 0xf0 + 0x18, kSelectedHandle = 8;
+const uint32_t kCaveColor = 0xe8dcc0;
+
+char *AsTeleport(char *object)
+{
+	if (!object || !reinterpret_cast<IsKindOf_t>(addr::kIsKindOfName)(Field<void *>(object, kObjClass), nullptr, "Teleport")) return nullptr;
+	char *base = object + Field<int>(Field<char *>(object, 4), 4) + 4;
+	return reinterpret_cast<Cast_t>((*reinterpret_cast<void ***>(base))[1])(base, nullptr, *reinterpret_cast<const char **>(addr::kTeleportClassName));
+}
+
+bool Selected(const char *object)
+{
+	const char *manager = *reinterpret_cast<const char *const *>(addr::kSelectionManager);
+	const char *list = manager ? Field<const char *>(manager, kSelectedList) : nullptr;
+	int n = 0;
+	for (const char *node = list ? Field<const char *>(list, 0) : nullptr; node && node != list && n < 16; node = Field<const char *>(node, 0), n++) {
+		if (reinterpret_cast<const char *const *>(addr::kHandleTable)[Field<uint16_t>(node, kSelectedHandle)] == object) return true;
+	}
+	return false;
+}
 }
 
 // Its slot 0x3c, as the game's own route drawing asks it, called only when its table and the function are the game's.
@@ -76,5 +107,34 @@ void ReadSupplyRoutes(std::vector<SupplyRoute> &routes)
 		MapProject(map, bx, by, r.bx, r.by);
 		r.rgb = Rgb555ToRgb(Field<unsigned>(owner, layout::kPlayerColor) & 0x7fff);
 		routes.push_back(r);
+	}
+}
+
+void ReadCaveLinks(std::vector<SupplyRoute> &links, bool pointed, float px, float py, float reach)
+{
+	links.clear();
+	char *map = *reinterpret_cast<char **>(addr::kMap);
+	char *game = *reinterpret_cast<char **>(addr::kGame);
+	const char *local = map && game ? layout::LocalPlayer(game) : nullptr;
+	if (!local) return;
+	const unsigned bit = Field<unsigned>(local, kPlayerBit);
+	char **table = reinterpret_cast<char **>(addr::kHandleTable);
+	char **it = Field<char **>(map, kMapSettlements), **end = Field<char **>(map, kMapSettlementsEnd);
+	for (int n = 0; it && it != end && n < 1024; ++it, ++n) {
+		char *building = *it ? table[Field<uint16_t>(*it, kSettlementBuilding)] : nullptr;
+		char *cave = AsTeleport(building);
+		if (!cave) continue;
+		char *other = table[Field<uint16_t>(cave, kTeleportTo)], *otherCave = AsTeleport(other);
+		if (!otherCave || other == building || !((Field<unsigned>(cave, kTeleportSeen) | Field<unsigned>(otherCave, kTeleportSeen)) & bit)) continue;
+		int ax = 0, ay = 0, bx = 0, by = 0;
+		if (!MapObjectPosition(building, ax, ay) || !MapObjectPosition(other, bx, by)) continue;
+		SupplyRoute r;
+		MapProject(map, ax, ay, r.ax, r.ay);
+		const float radius = std::max(reach, static_cast<float>(Field<int>(Field<char *>(building, kObjClass), kClassRadius)));
+		const float dx = px - r.ax, dy = (py - r.ay) * 256.0f / 181.0f;
+		if (!(pointed && dx * dx + dy * dy <= radius * radius) && !Selected(building)) continue;
+		MapProject(map, bx, by, r.bx, r.by);
+		r.rgb = kCaveColor;
+		links.push_back(r);
 	}
 }

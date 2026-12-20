@@ -4,7 +4,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +15,7 @@
 
 #include "app/worldgpu.h"
 
+#include "app/shaders.h"
 #include "app/worldlabels.h"
 #include "core/log.h"
 #include "game/worldcam.h"
@@ -25,488 +25,11 @@
 #include "game/worldterrain.h"
 #include "game/worldwater.h"
 #include "game/worldzoom.h"
+#include "hooks/displaymode.h"
 
 namespace {
-// A quad from `src` of its texture to `dst` of the screen (NDC left, top, right, bottom). opts.x 1: the far land of
-// game/worldterrain.h, premultiplied (where it is not drawn yet it is transparent), with the brightness info.w. opts.x 2: what is round the
-// map, over `fill`: the land mirrored at its edges, more and more blurred and dark up to info.z projected pixels from it (src in widths
-// of the land, info.xy its size in projected pixels, opts.y projected pixels a texel). Else the colour `fill`. water: the frames of the
-// shallow and the deep water, and 1 when they move; map: the land's projected top left and size; flow: 1 / the projected size of the texture
-// of how much water shows.
-const char kQuadHlsl[] = R"(
-Texture2D tex : register(t0);
-Texture2D<float2> shown : register(t1);
-Texture2DArray shallow : register(t2);
-Texture2DArray deep : register(t3);
-SamplerState smp : register(s0);
-SamplerState tiled : register(s1);
-cbuffer Quad : register(b0) { float4 dst; float4 src; float4 info; float4 opts; float4 fill; float4 water; float4 map; float4 flow; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VS(uint id : SV_VertexID) {
-	float2 k = float2(id & 1, id >> 1);
-	VSOut o;
-	o.pos = float4(lerp(dst.x, dst.z, k.x), lerp(dst.y, dst.w, k.y), 0, 1);
-	o.uv = lerp(src.xy, src.zw, k);
-	return o;
-}
-float4 Around(float2 uv, float2 grad) {
-	float2 off = max(max(-uv, uv - 1), 0) * info.xy;
-	float d = saturate(length(off) / info.z);
-	if (d <= 0) return fill;
-	float lod = max(0, log2(max(grad.x * info.x, grad.y * info.y) / opts.y)) + 1.5 + 2.5 * saturate(4 * d);
-	float2 reach = exp2(lod) * opts.y / info.xy;
-	float4 sum = 0;
-	[unroll] for (int y = -1; y <= 1; y++) {
-		[unroll] for (int x = -1; x <= 1; x++) {
-			float2 m = abs(uv + float2(x, y) * reach);
-			sum += tex.SampleLevel(smp, 1 - abs(1 - m), lod) * ((2 - abs(x)) * (2 - abs(y)) / 16.0);
-		}
-	}
-	float3 c = (sum.rgb + fill.rgb * (1 - sum.a)) * info.w * lerp(0.5, 0.1, smoothstep(0, 1, d));
-	return float4(saturate(c), 1);
-}
-// What the water adds at the projected point p: as much of each (game/worldwater.h) as shows there of what its frame differs from its first.
-float3 Moved(float2 p, float2 shows) {
-	float3 size;
-	shallow.GetDimensions(size.x, size.y, size.z);
-	float2 at = p / size.xy;
-	float3 by = (shallow.Sample(tiled, float3(at, water.x)).rgb - shallow.Sample(tiled, float3(at, 0)).rgb) * shows.x;
-	deep.GetDimensions(size.x, size.y, size.z);
-	at = p / size.xy;
-	return by + (deep.Sample(tiled, float3(at, water.y)).rgb - deep.Sample(tiled, float3(at, 0)).rgb) * shows.y;
-}
-float4 PS(VSOut i) : SV_Target {
-	float2 grad = fwidth(i.uv);
-	float2 p = i.uv * map.zw;
-	float3 by = Moved(p + map.xy, shown.Sample(smp, p * flow.xy));
-	if (opts.x < 0.5) return fill;
-	if (opts.x > 1.5) return Around(i.uv, grad);
-	float4 land = tex.SampleBias(smp, i.uv, -0.5);
-	if (water.z > 0) land.rgb = saturate(land.rgb + by * land.a);
-	return float4(saturate(land.rgb * info.w), land.a);
-}
-)";
-
-// The land's strips at 1:1 (WorldLandStrip), from their array. cam: back-buffer pixels a projected pixel and the back-buffer point of the
-// projected origin; ndc: back-buffer pixels to NDC; look.x the brightness, look.y 1 to put the corners on whole back-buffer pixels.
-// water: as for the land.
-const char kStripHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; float4 water; };
-Texture2DArray strips : register(t0);
-Texture2DArray<float2> shown : register(t1);
-Texture2DArray shallow : register(t2);
-Texture2DArray deep : register(t3);
-SamplerState smp : register(s0);
-SamplerState tiled : register(s1);
-SamplerState soft : register(s2);
-struct VIn { float4 rect : RECT; float slot : SLOT; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float3 uv : TEXCOORD0; float2 p : TEXCOORD1; };
-VOut VS(VIn i) {
-	float2 k = float2(i.vid & 1, i.vid >> 1);
-	float2 b = (i.rect.xy + k * i.rect.zw) * cam.x + cam.yz;
-	if (look.y > 0) b = floor(b + 0.5);
-	VOut o;
-	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);
-	o.uv = float3(k, i.slot);
-	o.p = i.rect.xy + k * i.rect.zw;
-	return o;
-}
-// What the water adds at the projected point p: as much of each (game/worldwater.h) as shows there of what its frame differs from its first.
-float3 Moved(float2 p, float2 shows) {
-	float3 size;
-	shallow.GetDimensions(size.x, size.y, size.z);
-	float2 at = p / size.xy;
-	float3 by = (shallow.Sample(tiled, float3(at, water.x)).rgb - shallow.Sample(tiled, float3(at, 0)).rgb) * shows.x;
-	deep.GetDimensions(size.x, size.y, size.z);
-	at = p / size.xy;
-	return by + (deep.Sample(tiled, float3(at, water.y)).rgb - deep.Sample(tiled, float3(at, 0)).rgb) * shows.y;
-}
-float4 PS(VOut i) : SV_Target {
-	float4 c = strips.Sample(smp, i.uv);
-	float3 by = Moved(i.p, shown.Sample(soft, i.uv));
-	if (water.z > 0) c.rgb = saturate(c.rgb + by * c.a);
-	return float4(c.rgb * look.x, c.a);
-}
-)";
-
-// The foam of the shores (WorldFoam), over the land and its water. foam: the first mask of its frame, and the frame of its picture.
-const char kFoamHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; float4 foam; };
-Texture2DArray<float> masks : register(t0);
-Texture2DArray picture : register(t1);
-SamplerState smp : register(s0);
-SamplerState tiled : register(s1);
-struct VIn { float2 at : AT; uint4 of : OF; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float2 in64 : TEXCOORD0; float2 p : TEXCOORD1; nointerpolation uint4 of : TEXCOORD2; };
-VOut VS(VIn i) {
-	float2 k = float2(i.vid & 1, i.vid >> 1), size = float2(64, i.of.w);
-	float2 p = i.at + k * size;
-	float2 b = p * cam.x + cam.yz;
-	if (look.y > 0) b = floor(b + 0.5);
-	VOut o;
-	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);
-	o.in64 = k * size / float2(64, 46);
-	o.p = p;
-	o.of = i.of;
-	return o;
-}
-float4 PS(VOut i) : SV_Target {
-	float3 size;
-	picture.GetDimensions(size.x, size.y, size.z);
-	float a = masks.Sample(smp, float3(i.in64, foam.x + i.of.x));
-	float under = masks.Sample(smp, float3(i.in64, i.of.y == 255 ? 0 : i.of.y));
-	if (i.of.y != 255) a *= 1 - under;
-	float3 c = saturate(picture.Sample(tiled, float3(i.p / size.xy, foam.y)).rgb * (i.of.z / 100.0));
-	return float4(c * look.x, 1) * a;
-}
-)";
-
-// The instances of game/worldobjects.h (WorldSprite), in the order given, premultiplied. A picture's texels are read as the game keeps them
-// (game/worldsprites.h) and coloured here. From a back-buffer pixel a projected pixel on (look.y 1) each shows one texel, as the game's own
-// blitters; below, each pixel is the mean of what it covers (the quad grows half a pixel each way so its rim is covered in part too), up to
-// six taps a side: nothing is dropped, so nothing flickers as the camera moves. The constants are the strips'; with army.x 1 each shape
-// is of its instance's colour alone, as strong as army.y.
-const char kSpriteHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; float4 army; };
-Texture2D<float4> palettes : register(t0);
-Texture2DArray<uint> atlas0 : register(t1);
-Texture2DArray<uint> atlas1 : register(t2);
-Texture2DArray<uint> atlas2 : register(t3);
-Texture2DArray<uint> atlas3 : register(t4);
-Texture2DArray<uint> atlas4 : register(t5);
-Texture2DArray<uint> atlas5 : register(t6);
-struct VIn {
-	float4 rect : RECT; uint4 cell : CELL; uint4 look : LOOK; float4 color : COLOR; float alpha : ALPHA; int2 back : BACK; uint vid : SV_VertexID;
-};
-struct VOut {
-	float4 pos : SV_Position; float2 at : TEXCOORD0; nointerpolation float2 size : TEXCOORD1; nointerpolation uint4 cell : TEXCOORD2;
-	nointerpolation uint4 look : TEXCOORD3; nointerpolation float4 color : COLOR0; nointerpolation float alpha : TEXCOORD4;
-};
-VOut VS(VIn i) {
-	float2 k = float2(i.vid & 1, i.vid >> 1);
-	float grow = look.y > 0 || i.look.x >= 6 ? 0 : 0.5 / cam.x;
-	float2 moved = i.back * look.z;
-	float2 corner = i.rect.xy + (look.y > 0 ? floor(moved + 0.5) : moved);
-	float2 p = corner + k * i.rect.zw + (k * 2 - 1) * grow;
-	VOut o;
-	o.at = p - corner;
-	o.size = i.rect.zw;
-	o.cell = i.cell;
-	o.look = i.look;
-	o.color = i.color;
-	o.alpha = i.alpha;
-	float2 b = p * cam.x + cam.yz;
-	if (look.y > 0) b = floor(b + 0.5);
-	// A bar too small to be told apart is left out.
-	bool hide = (i.look.x == 6 || i.look.x == 8) && i.rect.w * cam.x < 0.75;
-	o.pos = hide ? float4(0, 0, 0, 1) : float4(b * ndc.xy + ndc.zw, 0, 1);
-	return o;
-}
-uint Byte(uint2 at, uint page) {
-	int4 p = int4(at, page & 31, 0);
-	uint a = page >> 5;
-	uint v = 0;
-	[branch] if (a == 0) v = atlas0.Load(p);
-	else [branch] if (a == 1) v = atlas1.Load(p);
-	else [branch] if (a == 2) v = atlas2.Load(p);
-	else [branch] if (a == 3) v = atlas3.Load(p);
-	else [branch] if (a == 4) v = atlas4.Load(p);
-	else v = atlas5.Load(p);
-	return v;
-}
-float4 Texel(int2 t, VOut i) {
-	if (any(t < 0) || any(t >= (int2)i.size)) return 0;
-	uint2 at = i.cell.xy + (uint2)t;
-	uint page = i.cell.z;
-	if (i.look.y == 1) {
-		uint bits = Byte(uint2(i.cell.x + ((uint)t.x >> 3), at.y), page);
-		return ((bits >> ((uint)t.x & 7)) & 1) ? float4(0, 0, 0, 0.5) : float4(0, 0, 0, 0);
-	}
-	if (i.look.y == 2) {
-		uint x = i.cell.x + 2 * (uint)t.x;
-		uint v = Byte(uint2(x, at.y), page) | (Byte(uint2(x + 1, at.y), page) << 8);
-		if ((v & 0x8000) == 0) return 0;
-		float3 c = float3((v >> 10) & 31, (v >> 5) & 31, v & 31) / 31.0;
-		if (i.look.x == 3) return float4(c, 1);
-		float lum = dot(c, 1.0 / 3.0);
-		return i.look.x == 4 ? float4(c, lum) : float4(0, 0, 0, 1 - lum);
-	}
-	uint v = Byte(at, page);
-	if (v == i.look.z) return 0;
-	if (i.look.x == 1) return float4(0, 0, 0, 0.5);
-	if (i.look.x == 2) return float4(i.color.rgb, 1) * (v / 255.0);
-	return float4(palettes.Load(int3(v, i.cell.w, 0)).rgb, 1);
-}
-float4 Shape(VOut i) {
-	if (i.look.x == 7) {
-		float2 r = max(i.size * 0.5, 1);
-		float2 l = i.at / r - 1;
-		float d = length(l);
-		float f = max(fwidth(d), 1e-4);
-		float ring = max(1 / r.x, 1 / max(r.x * cam.x, 1));
-		float a = saturate((d - (1 - ring)) / f + 0.5) * saturate((1 - d) / f + 0.5);
-		return float4(i.color.rgb * a, a);
-	}
-	if (i.look.x == 8) {
-		uint x = (uint)max(i.at.x, 0) % 3;
-		bool top = i.at.y < 1;
-		float3 pale = float3(18, 30, 31) / 31.0, mid = float3(2, 26, 28) / 31.0, dark = float3(0, 3, 23) / 31.0;
-		return float4(x == 2 ? float3(0, 0, 0) : top ? (x == 0 ? mid : dark) : (x == 0 ? pale : mid), 1);
-	}
-	return float4(i.color.rgb, 1) * i.color.a;
-}
-float4 PS(VOut i) : SV_Target {
-	float4 shape = Shape(i);
-	float4 c = 0;
-	[branch] if (i.look.x >= 6) {
-		c = shape;
-	}
-	else [branch] if (look.y > 0) {
-		c = Texel((int2)floor(i.at), i);
-	}
-	else {
-		float span = 1 / cam.x;
-		int n = (int)clamp(ceil(span), 1, 6);
-		float step = span / n;
-		float2 from = i.at - span * 0.5 + step * 0.5;
-		[loop] for (int y = 0; y < n; y++) {
-			[loop] for (int x = 0; x < n; x++) c += Texel((int2)floor(from + float2(x, y) * step), i);
-		}
-		c /= n * n;
-	}
-	if (army.x > 0) return float4(i.color.rgb, 1) * c.a * army.y;
-	c *= i.alpha;
-	c.rgb *= look.x;
-	return c;
-}
-)";
-
-// What the local player's units see now, into a texture of the explored grid's cells (game/worldfog.h), kept with the brightest:
-// an ellipse a viewer (its sight in world units, flattened by the projection), soft over three cells at its rim.
-// grid: the grid's projected top left, cells a projected pixel, the projection's flattening; size: the grid's columns and rows.
-const char kSeenHlsl[] = R"(
-cbuffer Seen : register(b0) { float4 grid; float4 size; };
-struct VIn { float4 v : VIEWER; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float2 d : TEXCOORD0; float r : TEXCOORD1; };
-VOut VS(VIn i) {
-	float2 k = float2(i.vid & 1, i.vid >> 1) * 2 - 1;
-	float2 r = float2(i.v.z, i.v.z * grid.w) * grid.z;
-	float2 e = r + 2;
-	float2 t = (i.v.xy - grid.xy) * grid.z + k * e;
-	VOut o;
-	o.pos = i.v.z > 0 ? float4(t.x / size.x * 2 - 1, 1 - t.y / size.y * 2, 0, 1) : float4(0, 0, 0, 1);
-	o.d = k * e / max(r, 0.001);
-	o.r = max(r.x, 1);
-	return o;
-}
-float4 PS(VOut i) : SV_Target { return saturate((1 - length(i.d)) * i.r / 3 + 0.5); }
-)";
-
-// The fog of war over the world, as the game draws it over everything: black where the local player has not explored, darker where
-// none of its units sees (as the game's light outside their sight). It multiplies what is drawn; off the grid it leaves it as it is.
-// cam as for the objects; grid: the grid's projected top left and 1 / its projected size; opts: vision on, how dark out of sight, an
-// explored grid; dst: the quad in NDC. Both edges fade: the explored grid comes softened
-// (SoftenExplored) and both are read through a cubic B-spline, so the cells do not show however close the camera is.
-const char kFogHlsl[] = R"(
-cbuffer Fog : register(b0) { float4 cam; float4 grid; float4 opts; float4 dst; float4 land; };
-Texture2D<float> explored : register(t0);
-Texture2D<float> seen : register(t1);
-SamplerState smp : register(s0);
-float4 VS(uint id : SV_VertexID) : SV_Position {
-	float2 k = float2(id & 1, id >> 1);
-	return float4(lerp(dst.x, dst.z, k.x), lerp(dst.y, dst.w, k.y), 0, 1);
-}
-float Soft(Texture2D<float> t, float2 uv) {
-	float2 size;
-	t.GetDimensions(size.x, size.y);
-	float2 p = uv * size - 0.5, i = floor(p), f = p - i, n = 1 - f;
-	float2 w0 = n * n * n / 6, w1 = (4 - 6 * f * f + 3 * f * f * f) / 6, w3 = f * f * f / 6;
-	float2 g0 = w0 + w1, g1 = 1 - g0;
-	float2 a = (i - 0.5 + w1 / g0) / size, b = (i + 1.5 + w3 / g1) / size;
-	return lerp(lerp(t.SampleLevel(smp, b, 0), t.SampleLevel(smp, float2(a.x, b.y), 0), g0.x),
-		lerp(t.SampleLevel(smp, float2(b.x, a.y), 0), t.SampleLevel(smp, a, 0), g0.x), g0.y);
-}
-float4 PS(float4 pos : SV_Position) : SV_Target {
-	float2 p = (pos.xy - cam.yz) / cam.x;
-	// Round the map, the fog of the land mirrored there.
-	p = land.xy + (1 - abs(1 - abs((p - land.xy) / land.zw))) * land.zw;
-	float2 uv = saturate((p - grid.xy) * grid.zw);
-	// Black from the edge of the last explored cell on: the softened grid is 0.5 at that edge and less past it, so the fade is all
-	// on explored ground.
-	float e = opts.z > 0 ? smoothstep(0, 1, Soft(explored, uv) * 2 - 1) : 1;
-	float s = opts.x > 0 ? smoothstep(0, 1, Soft(seen, uv)) : 1;
-	float f = e * lerp(opts.y, 1, s);
-	return float4(f, f, f, 1);
-}
-)";
-
-// Whose the settlements are (WorldScene::zones), painted on the land before anything stands on it: a line round each in its owner's
-// colour, as wide on screen at any z, that fades away inwards and, sooner, outwards. The corners grow as a circle on the ground looks, so
-// the shape is round. Over the objects, from afar, only a faint tint of the inside. cam and grid as for the fog; opts: how wide the line is
-// and how strong, the brightness, an explored grid (nothing shows where the local player has not explored); more: 1 / the back buffer's
-// size, how much more than its own the corners grow, how much of it all shows; soft: how far the line fades inwards and outwards, from how strong, and the
-// tint of the inside.
-const char kZoneHlsl[] = R"(
-cbuffer Owned : register(b0) { float4 cam; float4 grid; float4 opts; float4 more; float4 soft; };
-Texture2D<float> explored : register(t0);
-SamplerState smp : register(s0);
-// A circle on the ground is 181 / 256 as tall as wide: distances are taken with y this much longer.
-static const float2 kGround = float2(1, 256.0 / 181.0);
-struct VIn { float4 v[8] : CORNERS; float4 color : COLOR; uint count : COUNT; float grow : GROW; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; nointerpolation float4 v[8] : TEXCOORD0; nointerpolation float3 color : COLOR0; nointerpolation uint count : TEXCOORD8; nointerpolation float grow : TEXCOORD9; };
-VOut VS(VIn i) {
-	VOut o;
-	float2 low = 1e9, high = -1e9;
-	for (uint k = 0; k < 16; k++) {
-		float2 p = (k & 1 ? i.v[k >> 1].zw : i.v[k >> 1].xy) * cam.x + cam.yz;
-		if (k & 1) o.v[k >> 1].zw = p * kGround;
-		else o.v[k >> 1].xy = p * kGround;
-		if (k < i.count) {
-			low = min(low, p);
-			high = max(high, p);
-		}
-	}
-	o.grow = i.grow * cam.x + more.z;
-	float grow = o.grow + opts.x + soft.y + 2;
-	float2 at = lerp(low - grow, high + grow, float2(i.vid & 1, i.vid >> 1));
-	o.pos = float4(at * more.xy * float2(2, -2) + float2(-1, 1), 0, 1);
-	o.color = i.color.rgb;
-	o.count = i.count;
-	return o;
-}
-float2 Corner(VOut i, uint k) { return k & 1 ? i.v[k >> 1].zw : i.v[k >> 1].xy; }
-void Over(inout float4 d, float3 c, float a) { d = float4(c * a + d.rgb * (1 - a), a + d.a * (1 - a)); }
-float4 PS(VOut i) : SV_Target {
-	float2 p = i.pos.xy * kGround, a = Corner(i, i.count - 1), way = float2(1, 0);
-	float nearest = 1e12;
-	bool inside = i.count > 2;
-	[loop] for (uint k = 0; k < i.count; k++) {
-		float2 b = Corner(i, k), e = b - a, w = p - a;
-		float2 off = w - e * saturate(dot(w, e) / max(dot(e, e), 1e-4));
-		float q = dot(off, off);
-		if (q < nearest) {
-			nearest = q;
-			way = off;
-		}
-		if (e.x * w.y - e.y * w.x < 0) inside = false;
-		a = b;
-	}
-	// On the ground, then on the screen.
-	float far = sqrt(nearest), d = (inside ? -far : far) - i.grow;
-	d /= length(way / max(far, 1e-3) * kGround) + (far < 1e-3);
-	float seen = 1;
-	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((i.pos.xy - cam.yz) / cam.x - grid.xy) * grid.zw), 0) * 2 - 1);
-	float fade = saturate(1 - abs(d) / max(d < 0 ? soft.x : soft.y, 1e-3));
-	float4 c = 0;
-	Over(c, i.color, soft.w * smoothstep(0, 1, saturate(0.5 - d / 3)));
-	Over(c, i.color, soft.z * fade * fade);
-	Over(c, i.color, opts.y * saturate(0.5 + opts.x * 0.5 - abs(d)));
-	c.rgb *= opts.z;
-	return c * seen * more.w;
-}
-)";
-
-// Whose the soldiers are, over the fog: their shapes (WorldScene::armies, drawn before into a texture as large as the back buffer, in
-// their owner's colour) filled with most of that colour and a thin line of it round them. The constants are the zones'.
-const char kArmyHlsl[] = R"(
-cbuffer Owned : register(b0) { float4 cam; float4 grid; float4 opts; float4 more; };
-Texture2D<float> explored : register(t0);
-Texture2D shapes : register(t1);
-SamplerState smp : register(s0);
-float4 VS(uint id : SV_VertexID) : SV_Position { return float4(float2(id & 1, id >> 1) * float2(2, -2) + float2(-1, 1), 0, 1); }
-void Over(inout float4 d, float3 c, float a) { d = float4(c * a + d.rgb * (1 - a), a + d.a * (1 - a)); }
-float4 PS(float4 pos : SV_Position) : SV_Target {
-	float2 uv = pos.xy * more.xy;
-	float4 here = shapes.SampleLevel(smp, uv, 0), sum = here;
-	float by = here.a, beyond = 0;
-	[unroll] for (int i = 0; i < 8; i++) {
-		float2 way;
-		sincos(i * 0.7853982, way.y, way.x);
-		way *= more.xy * opts.x;
-		float4 a = shapes.SampleLevel(smp, uv + way, 0);
-		sum += a;
-		by = max(by, a.a);
-		beyond = max(beyond, shapes.SampleLevel(smp, uv + way * 1.9, 0).a);
-	}
-	float seen = 1;
-	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((pos.xy - cam.yz) / cam.x - grid.xy) * grid.zw), 0) * 2 - 1);
-	float3 color = sum.rgb / max(sum.a, 0.001);
-	float4 c = 0;
-	Over(c, 0, 0.3 * saturate(beyond * 1.5) * (1 - by));
-	Over(c, color, saturate(by * 1.5) * (1 - here.a));
-	Over(c, color, here.a * opts.y);
-	c.rgb *= opts.z;
-	return c * seen;
-}
-)";
-
-// The supply routes (game/supplyroutes.h), over the fog: still dots in the owner's colour, through which a shade of it flows, one for every
-// three dots, towards the settlement supplied, and a head there, as wide on screen at any z. look: the brightness, back-buffer pixels
-// a logical one, how far the shade has gone to the next one's place and how much of the routes shows.
-const char kRouteHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; };
-struct VIn { float4 ends : ENDS; float4 color : COLOR; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float2 p : TEXCOORD0; nointerpolation float2 span : TEXCOORD1; nointerpolation float3 color : COLOR0; };
-VOut VS(VIn i) {
-	float2 a = i.ends.xy * cam.x + cam.yz, b = i.ends.zw * cam.x + cam.yz, d = b - a;
-	float len = max(length(d), 0.001), m = 7 * look.y;
-	float2 u = d / len, n = float2(-u.y, u.x), k = float2(i.vid & 1, i.vid >> 1);
-	float2 q = float2(lerp(-m, len + m, k.x), lerp(-m, m, k.y));
-	VOut o;
-	o.p = q / look.y;
-	// Clear of both settlements.
-	o.span = float2(len / look.y, max(9, 60 * cam.x / look.y));
-	o.color = i.color.rgb;
-	bool hide = o.span.x < 2 * o.span.y + 12;
-	o.pos = hide ? float4(0, 0, 0, 1) : float4((a + u * q.x + n * q.y) * ndc.xy + ndc.zw, 0, 1);
-	return o;
-}
-float Cover(float inside) { return saturate(inside * look.y + 0.5); }
-void Over(inout float4 d, float3 c, float a) { d = float4(c * a + d.rgb * (1 - a), a + d.a * (1 - a)); }
-float Head(float2 p, float tip, float grow) {
-	float l = 10 + 1.6 * grow, w = 4 + grow, x = tip + grow - p.x;
-	return Cover(min(l - x, (x * w - abs(p.y) * l) / length(float2(l, w))));
-}
-float4 PS(VOut i) : SV_Target {
-	float start = i.span.y, tip = i.span.x - i.span.y, stop = tip - 7;
-	// Darker, or lighter where the colour is dark itself.
-	float3 shade = dot(i.color, float3(0.3, 0.59, 0.11)) < 0.2 ? lerp(i.color, 1, 0.5) : i.color * 0.4;
-	float4 c = 0;
-	float last = floor((stop - 5 - start) / 11);
-	if (last >= 0) {
-		float n = clamp(round((i.p.x - start) / 11), 0, last), r = length(float2(i.p.x - (start + 11 * n), i.p.y));
-		// By the pixel, not by the dot: it is seen going in by one side and out by the other.
-		float wave = 0.5 + 0.5 * cos(6.2831853 * ((i.p.x - start) / 33 - look.z));
-		Over(c, 0, 0.4 * Cover(3.9 - r));
-		Over(c, lerp(i.color, shade, wave * sqrt(wave)), Cover(3.2 - r));
-	}
-	Over(c, 0, 0.4 * Head(i.p, tip, 1.2));
-	Over(c, i.color, Head(i.p, tip, 0));
-	c *= look.w;
-	c.rgb *= look.x;
-	return c;
-}
-)";
-
-// The dots of the routes of what is selected (game/unitroutes.h), over the fog, in pixels of the back buffer. ends: the centre, the radius and
-// the width of the dark rim round it.
-const char kDotHlsl[] = R"(
-cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; };
-struct VIn { float4 ends : ENDS; float4 color : COLOR; uint vid : SV_VertexID; };
-struct VOut { float4 pos : SV_Position; float2 p : TEXCOORD0; nointerpolation float2 size : TEXCOORD1; nointerpolation float3 color : COLOR0; };
-VOut VS(VIn i) {
-	VOut o;
-	o.p = (float2(i.vid & 1, i.vid >> 1) * 2 - 1) * (i.ends.z + i.ends.w + 1);
-	o.size = i.ends.zw;
-	o.color = i.color.rgb;
-	o.pos = float4((i.ends.xy + o.p) * ndc.xy + ndc.zw, 0, 1);
-	return o;
-}
-float4 PS(VOut i) : SV_Target {
-	float r = length(i.p), body = saturate(i.size.x - r + 0.5), rim = 0.65 * saturate(i.size.x + i.size.y - r + 0.5);
-	return float4(i.color * body * look.x, body + rim * (1 - body));
-}
-)";
+// A dot without an arrow has this angle or more (shaders/dot.hlsl), and how far its arrow reaches and half its width, for a dot of radius 1.
+const float kNoLook = 100, kArrowTip = 3.9f, kArrowHalf = 1.15f;
 
 struct RouteInstance {
 	float ends[4];
@@ -522,7 +45,7 @@ struct SeenConstants {
 	float grid[4], size[4];
 };
 struct FogConstants {
-	float cam[4], grid[4], opts[4], dst[4], land[4];
+	float cam[4], grid[4], opts[4], dst[4];
 };
 struct OwnedConstants {
 	float cam[4], grid[4], opts[4], more[4], soft[4];
@@ -623,10 +146,6 @@ const size_t kPicturesAFrame = static_cast<size_t>(12) << 20;
 const size_t kAtlasArrayBytes = static_cast<size_t>(kWorldAtlasSide) * kWorldAtlasSide * kWorldAtlasArrayPages;
 // What is out of sight is this dark.
 const float kOutOfSight = 0.5f;
-// The land mirrored round the map is at its darkest this far from it, in parts of the map's shorter side.
-const float kAroundFade = 0.45f;
-// Where nothing is drawn yet.
-const float kVoid[4] = {0.07f, 0.07f, 0.07f, 1.0f};
 
 struct Timing {
 	int64_t freq = 0, since = 0, total = 0, worst = 0;
@@ -764,17 +283,6 @@ void ReleaseAll()
 	SafeRelease(g.quadVs);
 }
 
-ID3DBlob *Compile(const char *source, const char *entry, const char *target)
-{
-	ID3DBlob *blob = nullptr, *err = nullptr;
-	if (FAILED(D3DCompile(source, strlen(source), nullptr, nullptr, nullptr, entry, target, 0, 0, &blob, &err))) {
-		LogE("render", "world: error compiling %s: %s", entry, err ? static_cast<const char *>(err->GetBufferPointer()) : "?");
-		SafeRelease(blob);
-	}
-	SafeRelease(err);
-	return blob;
-}
-
 bool MakeConstants(ID3D11Device *dev, UINT bytes, ID3D11Buffer *&cb)
 {
 	D3D11_BUFFER_DESC cbd = {};
@@ -787,37 +295,31 @@ bool MakeConstants(ID3D11Device *dev, UINT bytes, ID3D11Buffer *&cb)
 
 bool Create(ID3D11Device *dev)
 {
-	ID3DBlob *quadVs = Compile(kQuadHlsl, "VS", "vs_4_0"), *quadPs = Compile(kQuadHlsl, "PS", "ps_4_0");
-	ID3DBlob *stripVs = Compile(kStripHlsl, "VS", "vs_4_0"), *stripPs = Compile(kStripHlsl, "PS", "ps_4_0");
-	ID3DBlob *spriteVs = Compile(kSpriteHlsl, "VS", "vs_4_0"), *spritePs = Compile(kSpriteHlsl, "PS", "ps_4_0");
-	ID3DBlob *seenVs = Compile(kSeenHlsl, "VS", "vs_4_0"), *seenPs = Compile(kSeenHlsl, "PS", "ps_4_0");
-	ID3DBlob *fogVs = Compile(kFogHlsl, "VS", "vs_4_0"), *fogPs = Compile(kFogHlsl, "PS", "ps_4_0");
-	ID3DBlob *routeVs = Compile(kRouteHlsl, "VS", "vs_4_0"), *routePs = Compile(kRouteHlsl, "PS", "ps_4_0");
-	ID3DBlob *dotVs = Compile(kDotHlsl, "VS", "vs_4_0"), *dotPs = Compile(kDotHlsl, "PS", "ps_4_0");
-	ID3DBlob *zoneVs = Compile(kZoneHlsl, "VS", "vs_4_0"), *zonePs = Compile(kZoneHlsl, "PS", "ps_4_0");
-	ID3DBlob *armyVs = Compile(kArmyHlsl, "VS", "vs_4_0"), *armyPs = Compile(kArmyHlsl, "PS", "ps_4_0");
-	ID3DBlob *foamVs = Compile(kFoamHlsl, "VS", "vs_4_0"), *foamPs = Compile(kFoamHlsl, "PS", "ps_4_0");
-	bool ok = foamVs && foamPs && quadVs && quadPs && stripVs && stripPs && spriteVs && spritePs && seenVs && seenPs && fogVs && fogPs && routeVs && routePs && dotVs && dotPs && zoneVs && zonePs && armyVs && armyPs;
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(quadVs->GetBufferPointer(), quadVs->GetBufferSize(), nullptr, &g.quadVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(quadPs->GetBufferPointer(), quadPs->GetBufferSize(), nullptr, &g.quadPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(stripVs->GetBufferPointer(), stripVs->GetBufferSize(), nullptr, &g.stripVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(stripPs->GetBufferPointer(), stripPs->GetBufferSize(), nullptr, &g.stripPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(spriteVs->GetBufferPointer(), spriteVs->GetBufferSize(), nullptr, &g.spriteVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(spritePs->GetBufferPointer(), spritePs->GetBufferSize(), nullptr, &g.spritePs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(seenVs->GetBufferPointer(), seenVs->GetBufferSize(), nullptr, &g.seenVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(seenPs->GetBufferPointer(), seenPs->GetBufferSize(), nullptr, &g.seenPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(fogVs->GetBufferPointer(), fogVs->GetBufferSize(), nullptr, &g.fogVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(fogPs->GetBufferPointer(), fogPs->GetBufferSize(), nullptr, &g.fogPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(routeVs->GetBufferPointer(), routeVs->GetBufferSize(), nullptr, &g.routeVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(routePs->GetBufferPointer(), routePs->GetBufferSize(), nullptr, &g.routePs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(dotVs->GetBufferPointer(), dotVs->GetBufferSize(), nullptr, &g.dotVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(dotPs->GetBufferPointer(), dotPs->GetBufferSize(), nullptr, &g.dotPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(zoneVs->GetBufferPointer(), zoneVs->GetBufferSize(), nullptr, &g.zoneVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(zonePs->GetBufferPointer(), zonePs->GetBufferSize(), nullptr, &g.zonePs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(armyVs->GetBufferPointer(), armyVs->GetBufferSize(), nullptr, &g.armyVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(armyPs->GetBufferPointer(), armyPs->GetBufferSize(), nullptr, &g.armyPs));
-	ok = ok && SUCCEEDED(dev->CreateVertexShader(foamVs->GetBufferPointer(), foamVs->GetBufferSize(), nullptr, &g.foamVs));
-	ok = ok && SUCCEEDED(dev->CreatePixelShader(foamPs->GetBufferPointer(), foamPs->GetBufferSize(), nullptr, &g.foamPs));
+	const struct {
+		Shader shader;
+		ID3D11VertexShader **vs;
+		ID3D11PixelShader **ps;
+	} shaders[] = {
+		{Shader::kQuad, &g.quadVs, &g.quadPs},
+		{Shader::kStrip, &g.stripVs, &g.stripPs},
+		{Shader::kSprite, &g.spriteVs, &g.spritePs},
+		{Shader::kSeen, &g.seenVs, &g.seenPs},
+		{Shader::kFog, &g.fogVs, &g.fogPs},
+		{Shader::kRoute, &g.routeVs, &g.routePs},
+		{Shader::kDot, &g.dotVs, &g.dotPs},
+		{Shader::kZone, &g.zoneVs, &g.zonePs},
+		{Shader::kArmy, &g.armyVs, &g.armyPs},
+		{Shader::kFoam, &g.foamVs, &g.foamPs},
+	};
+	bool ok = true;
+	for (const auto &s : shaders) {
+		const ShaderCode vs = VertexShader(s.shader), ps = PixelShader(s.shader);
+		ok = ok && SUCCEEDED(dev->CreateVertexShader(vs.data, vs.size, nullptr, s.vs)) && SUCCEEDED(dev->CreatePixelShader(ps.data, ps.size, nullptr, s.ps));
+	}
+	const auto layout = [&](const D3D11_INPUT_ELEMENT_DESC *parts, UINT count, Shader shader, ID3D11InputLayout **out) {
+		const ShaderCode vs = VertexShader(shader);
+		ok = ok && SUCCEEDED(dev->CreateInputLayout(parts, count, vs.data, vs.size, out));
+	};
 	// One instance a picture: WorldSprite, WorldLandStrip and WorldViewer of game/worldobjects.h.
 	const D3D11_INPUT_ELEMENT_DESC sprite[] = {
 		{"RECT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
@@ -835,7 +337,7 @@ bool Create(ID3D11Device *dev)
 		{"AT", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
 		{"OF", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 8, D3D11_INPUT_PER_INSTANCE_DATA, 1},
 	};
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(foam, 2, foamVs->GetBufferPointer(), foamVs->GetBufferSize(), &g.foamLayout));
+	layout(foam, 2, Shader::kFoam, &g.foamLayout);
 	const D3D11_INPUT_ELEMENT_DESC viewer[] = {{"VIEWER", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1}};
 	const D3D11_INPUT_ELEMENT_DESC route[] = {
 		{"ENDS", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
@@ -848,14 +350,11 @@ bool Create(ID3D11Device *dev)
 	zone[8] = {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 128, D3D11_INPUT_PER_INSTANCE_DATA, 1};
 	zone[9] = {"COUNT", 0, DXGI_FORMAT_R32_UINT, 0, 132, D3D11_INPUT_PER_INSTANCE_DATA, 1};
 	zone[10] = {"GROW", 0, DXGI_FORMAT_R32_FLOAT, 0, 136, D3D11_INPUT_PER_INSTANCE_DATA, 1};
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(zone, 11, zoneVs->GetBufferPointer(), zoneVs->GetBufferSize(), &g.zoneLayout));
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(route, 2, routeVs->GetBufferPointer(), routeVs->GetBufferSize(), &g.routeLayout));
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(sprite, 6, spriteVs->GetBufferPointer(), spriteVs->GetBufferSize(), &g.spriteLayout));
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(strip, 2, stripVs->GetBufferPointer(), stripVs->GetBufferSize(), &g.stripLayout));
-	ok = ok && SUCCEEDED(dev->CreateInputLayout(viewer, 1, seenVs->GetBufferPointer(), seenVs->GetBufferSize(), &g.seenLayout));
-	for (ID3DBlob *b : {quadVs, quadPs, stripVs, stripPs, spriteVs, spritePs, seenVs, seenPs, fogVs, fogPs, routeVs, routePs, dotVs, dotPs, zoneVs, zonePs, armyVs, armyPs, foamVs, foamPs}) {
-		if (b) b->Release();
-	}
+	layout(zone, 11, Shader::kZone, &g.zoneLayout);
+	layout(route, 2, Shader::kRoute, &g.routeLayout);
+	layout(sprite, 6, Shader::kSprite, &g.spriteLayout);
+	layout(strip, 2, Shader::kStrip, &g.stripLayout);
+	layout(viewer, 1, Shader::kSeen, &g.seenLayout);
 	ok = ok && MakeConstants(dev, sizeof(QuadConstants), g.quadCb) && MakeConstants(dev, sizeof(SpriteConstants), g.spriteCb) &&
 		MakeConstants(dev, sizeof(SeenConstants), g.seenCb) && MakeConstants(dev, sizeof(FogConstants), g.fogCb) &&
 		MakeConstants(dev, sizeof(OwnedConstants), g.ownedCb);
@@ -1576,10 +1075,6 @@ void DrawFog(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSa
 	c.dst[1] = 1;
 	c.dst[2] = 1;
 	c.dst[3] = -1;
-	c.land[0] = g.landLayout.x0;
-	c.land[1] = g.landLayout.y0;
-	c.land[2] = static_cast<float>(g.landLayout.w * g.landLayout.scale);
-	c.land[3] = static_cast<float>(g.landLayout.h * g.landLayout.scale);
 	if (!SetConstants(ctx, g.fogCb, &c, sizeof(c))) return;
 	ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	ctx->VSSetShader(g.fogVs, nullptr, 0);
@@ -1709,9 +1204,9 @@ void DrawArmies(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCa
 	ctx->PSSetShaderResources(0, 2, none);
 }
 
-void DrawRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<SupplyRoute> &routes)
+void DrawRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<SupplyRoute> &routes, bool always)
 {
-	const float shown = std::clamp((kWorldMarksFromZ - cam.z) * 10, 0.0f, 1.0f);
+	const float shown = always ? 1.0f : std::clamp((kWorldMarksFromZ - cam.z) * 10, 0.0f, 1.0f);
 	if (routes.empty() || shown <= 0) return;
 	std::vector<RouteInstance> ends;
 	for (const SupplyRoute &r : routes) {
@@ -1748,7 +1243,7 @@ void DrawRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCa
 }
 
 // The routes of what is selected: dots as far apart on screen at any z, counted back from the end of each order so they stay on the land while
-// the unit walks, and a larger one at that end.
+// the unit walks, and a larger one at that end, with an arrow to where the army was told to look.
 void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<UnitRoute> &routes)
 {
 	if (cam.z <= 0 || t.scale <= 0) return;
@@ -1757,11 +1252,12 @@ void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Wor
 	const uint32_t color = 0xff46c8ffu;
 	float cc[4];
 	CameraConstant(cc, t, cam, false);
-	std::vector<RouteInstance> dots;
-	const auto add = [&](float x, float y, float r) {
-		const float m = r + rim + 1;
+	std::vector<RouteInstance> dots, arrows;
+	const auto add = [&](float x, float y, float r, const UnitRoutePoint *looks) {
+		const bool arrow = looks && (looks->lookX != 0 || looks->lookY != 0);
+		const float m = (arrow ? r * kArrowTip : r) + rim + 1;
 		if (x < -m || y < -m || x > t.bbW + m || y > t.bbH + m) return;
-		dots.push_back({{x, y, r, rim}, color});
+		(arrow ? arrows : dots).push_back({{x, y, r, arrow ? std::atan2(looks->lookY, looks->lookX) : kNoLook}, color});
 	};
 	for (const UnitRoute &route : routes) {
 		if (route.size() < 2) continue;
@@ -1774,18 +1270,27 @@ void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Wor
 				for (; left <= length && length > 0; left += gap) {
 					const float x = bx + dx * left / length, y = by + dy * left / length;
 					const float ox = x - sx, oy = y - sy;
-					if (ox * ox + oy * oy >= clear * clear) add(x, y, dotR);
+					if (ox * ox + oy * oy >= clear * clear) add(x, y, dotR, nullptr);
 				}
 				left -= length;
 			}
 			if (route[i].stop) {
-				add(ax, ay, stopR);
+				add(ax, ay, stopR, &route[i]);
 				left = stopR + gap;
 			}
 			bx = ax;
 			by = ay;
 		}
 	}
+	// No dot under an arrow: it would change its shape.
+	for (const RouteInstance &a : arrows) {
+		const float dx = std::cos(a.ends[3]), dy = std::sin(a.ends[3]), reach = a.ends[2] * kArrowTip, half = a.ends[2] * kArrowHalf;
+		dots.erase(std::remove_if(dots.begin(), dots.end(), [&](const RouteInstance &d) {
+			const float x = d.ends[0] - a.ends[0], y = d.ends[1] - a.ends[1], along = x * dx + y * dy, off = std::fabs(y * dx - x * dy), m = d.ends[2] + 2 * rim;
+			return d.ends[2] < a.ends[2] && along > 0 && along < reach + m && off < half + m;
+		}), dots.end());
+	}
+	dots.insert(dots.end(), arrows.begin(), arrows.end());
 	if (!FillInstances(ctx, g.dots, g.dotRoom, dots.data(), dots.size(), sizeof(RouteInstance), g.dotCount) || !g.dotCount) return;
 	SpriteConstants c = {};
 	c.ndc[0] = 2.0f / t.bbW;
@@ -1793,6 +1298,7 @@ void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Wor
 	c.ndc[2] = -1.0f;
 	c.ndc[3] = 1.0f;
 	c.look[0] = t.brightness;
+	c.look[1] = rim;
 	if (!SetConstants(ctx, g.spriteCb, &c, sizeof(c))) return;
 	const UINT stride = sizeof(RouteInstance), offset = 0;
 	ctx->IASetInputLayout(g.routeLayout);
@@ -1844,25 +1350,68 @@ void DrawIcons(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCam
 	DrawInstances(ctx, t, screen, t.scale >= 0.999f, g.marks, g.markCount, true);
 }
 
+// The four sides of a rectangle (projected, exclusive), `w` wide and inside it.
+void AddSides(std::vector<WorldSprite> &lines, float l, float t, float r, float b, float w, uint32_t color)
+{
+	const float sides[4][4] = {{l, t, r - l, w}, {l, b - w, r - l, w}, {l, t, w, b - t}, {r - w, t, w, b - t}};
+	for (const float (&side)[4] : sides) {
+		WorldSprite s;
+		s.x = side[0];
+		s.y = side[1];
+		s.w = std::max(side[2], w);
+		s.h = std::max(side[3], w);
+		s.kind = kSpriteFill;
+		s.color = color;
+		lines.push_back(s);
+	}
+}
+
+// Where the map ends: a line of the interface's gold, two logical pixels wide, with a dark one inside it. It is within the map, so it is also
+// seen where the camera stops at its edge.
+void DrawMapEnd(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const RECT &bounds)
+{
+	if (cam.z <= 0 || t.scale <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+	const float w = std::max(1.0f, t.scale) / (cam.z * t.scale);
+	const float l = static_cast<float>(bounds.left), top = static_cast<float>(bounds.top), r = static_cast<float>(bounds.right), b = static_cast<float>(bounds.bottom);
+	std::vector<WorldSprite> lines;
+	AddSides(lines, l, top, r, b, 3 * w, 0xff000000u);
+	// 0xAABBGGRR.
+	AddSides(lines, l, top, r, b, 2 * w, 0xff5fa0c8u);
+	if (!FillInstances(ctx, g.marks, g.markRoom, lines.data(), lines.size(), sizeof(WorldSprite), g.markCount)) return;
+	DrawInstances(ctx, t, cam, crisp, g.marks, g.markCount, true);
+}
+
 // The game's selection box (projected, inclusive): its four sides in white, each a logical pixel wide (at least a pixel of the back
 // buffer), over the world and its fog as the game drew it last in its map view.
 void DrawBox(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const float *box)
 {
 	if (cam.z <= 0 || t.scale <= 0) return;
 	const float w = std::max(1.0f, t.scale) / (cam.z * t.scale);
-	const float l = box[0], top = box[1], r = box[2] + 1, b = box[3] + 1;
-	const float sides[4][4] = {{l, top, r - l, w}, {l, b - w, r - l, w}, {l, top, w, b - top}, {r - w, top, w, b - top}};
-	WorldSprite lines[4];
-	for (int i = 0; i < 4; i++) {
-		WorldSprite &s = lines[i];
-		s.x = sides[i][0];
-		s.y = sides[i][1];
-		s.w = std::max(sides[i][2], w);
-		s.h = std::max(sides[i][3], w);
-		s.kind = kSpriteFill;
-		s.color = 0xffffffffu;
+	std::vector<WorldSprite> lines;
+	AddSides(lines, box[0], box[1], box[2] + 1, box[3] + 1, w, 0xffffffffu);
+	if (!FillInstances(ctx, g.marks, g.markRoom, lines.data(), lines.size(), sizeof(WorldSprite), g.markCount)) return;
+	DrawInstances(ctx, t, cam, crisp, g.marks, g.markCount, true);
+}
+
+// What is about to be placed and the circle of its reach, of the newest scene and under the cursor as it is now: it must not trail behind it as
+// the rest of the world, which is shown a little late.
+void DrawPlacing(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const WorldScene &scene, bool follows)
+{
+	if (scene.placing.empty() || cam.z <= 0) return;
+	float dx = 0, dy = 0;
+	int x = 0, y = 0;
+	if (follows && DisplayGameCursor(x, y)) {
+		float wx = 0, wy = 0;
+		WorldCamToWorld(cam, static_cast<float>(x), static_cast<float>(y), wx, wy);
+		dx = std::floor(wx) - scene.placingX;
+		dy = std::floor(wy) - scene.placingY;
 	}
-	if (!FillInstances(ctx, g.marks, g.markRoom, lines, 4, sizeof(WorldSprite), g.markCount)) return;
+	std::vector<WorldSprite> placed = scene.placing;
+	for (WorldSprite &s : placed) {
+		s.x += dx;
+		s.y += dy;
+	}
+	if (!FillInstances(ctx, g.marks, g.markRoom, placed.data(), placed.size(), sizeof(WorldSprite), g.markCount)) return;
 	DrawInstances(ctx, t, cam, crisp, g.marks, g.markCount, true);
 }
 
@@ -2017,10 +1566,8 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 	float cc[4];
 	CameraConstant(cc, t, cam, crisp);
 	{
-		QuadConstants c = {{-1, 1, 1, -1}, {(-cc[1] / cc[0] - l.x0) / w, (-cc[2] / cc[0] - l.y0) / h,
-			((t.bbW - cc[1]) / cc[0] - l.x0) / w, ((t.bbH - cc[2]) / cc[0] - l.y0) / h},
-			{w, h, kAroundFade * std::min(w, h), t.brightness}, {2, static_cast<float>(l.scale), 0, 0}, {}};
-		memcpy(c.fill, kVoid, sizeof(kVoid));
+		// Black round the map, and where the land is not drawn yet.
+		const QuadConstants c = {{-1, 1, 1, -1}, {}, {}, {}, {0, 0, 0, 1}};
 		DrawQuad(ctx, c, g.landSrv, nullptr);
 	}
 	{
@@ -2047,7 +1594,10 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 		const bool fogged = frame.fogShaded && FogReady();
 		if (scene && scene->epoch == g.epoch) DrawZones(ctx, t, cam, crisp, true, fogged);
 		if (shapes) DrawArmies(ctx, t, cam, crisp, fogged);
-		DrawRoutes(ctx, t, cam, frame.routes);
+		DrawMapEnd(ctx, t, cam, crisp, frame.bounds);
+		if (frame.scene && frame.scene->epoch == g.epoch) DrawPlacing(ctx, t, cam, crisp, *frame.scene, frame.placingFollows);
+		DrawRoutes(ctx, t, cam, frame.routes, false);
+		DrawRoutes(ctx, t, cam, frame.caves, true);
 		if (frame.unitRoutes) DrawUnitRoutes(ctx, t, cam, *frame.unitRoutes);
 		DrawTimers(ctx, t, cam, frame.timers);
 		if (scene && scene->epoch == g.epoch) DrawIcons(ctx, t, cam, scene->icons);

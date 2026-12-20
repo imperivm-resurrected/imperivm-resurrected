@@ -557,6 +557,7 @@ struct Builder {
 				b.title = Tr(r.name);
 				b.context = r.hint.empty() ? std::string() : Tr(r.hint);
 				b.keys = KnownKeys({r.key, r.key2});
+				if (!r.gesture.empty()) b.key = W(Tr(r.gesture));
 				b.h = b.context.empty() ? 32 : 46;
 				Add(b, first ? kBlockGap : 0);
 				first = false;
@@ -944,7 +945,9 @@ struct Pane {
 		p.Fill(x, y + b.h - 1, kContentW, 1, pal::hairline);
 		// The caps say Shift or Mayús in the player's language, as on the Controls screen.
 		p.raw = false;
-		const int keysW = b.keys.empty() ? 0 : KeysWidth(p, b.keys);
+		p.Font(3);
+		const std::string how = Utf8(b.key);
+		const int keysW = !b.keys.empty() ? KeysWidth(p, b.keys) : how.empty() ? 0 : p.TextWidth(how) + 8;
 		p.raw = true;
 		const int nameW = kContentW - std::max(keysW, 90) - 24;
 		p.Font(0);
@@ -958,7 +961,8 @@ struct Pane {
 		}
 		if (b.keys.empty()) {
 			p.Font(3);
-			p.Text(x + kContentW - 96, y, 90, b.h, Tr("No key"), pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			const int w = std::max(keysW, 90);
+			p.Text(x + kContentW - 6 - w, y, w, b.h, how.empty() ? Tr("No key") : how, how.empty() ? pal::caption : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			return;
 		}
 		p.raw = false;
@@ -1261,7 +1265,7 @@ std::vector<HelpRow> ControlRows(const std::vector<ControlInfo> &controls)
 		HelpRow row;
 		row.title = Tr(r.name);
 		row.context = Tr(ControlsPageName(r.page));
-		row.text = keys.empty() ? Tr("No key") : keys;
+		row.text = !r.gesture.empty() ? Tr(r.gesture) : keys.empty() ? Tr("No key") : keys;
 		if (!r.hint.empty()) row.text += "  \xC2\xB7  " + Tr(r.hint);
 		rows.push_back(row);
 	}

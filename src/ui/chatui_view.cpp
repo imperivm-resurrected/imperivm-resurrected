@@ -160,16 +160,16 @@ Measured Measure(Painter &p, const Line &l)
 		m.indent = m.textX = kPad;
 		if (l.localKind == kLocalGame && !m.clock.empty()) {
 			m.clockX = kPad;
-			m.indent = m.textX = kPad + WidthOf(p.dc, g_f.meta, m.clock, p.s) + 6;
+			m.indent = m.textX = kPad + WidthOf(p.dc, g_f.text, m.clock, p.s) + 6;
 		}
 		return m;
 	}
 	int x = kPad;
 	m.clockX = x;
-	if (!m.clock.empty()) x += WidthOf(p.dc, g_f.meta, m.clock, p.s) + 6;
+	if (!m.clock.empty()) x += WidthOf(p.dc, g_f.text, m.clock, p.s) + 6;
 	m.indent = x;
 	m.tagX = x;
-	x += WidthOf(p.dc, g_f.meta, m.tag, p.s) + 6;
+	x += WidthOf(p.dc, g_f.name, m.tag, p.s) + 6;
 	if (l.patron != PatronTier::None) {
 		m.laurelX = x;
 		x += kLaurel + kLaurelGap;
@@ -371,8 +371,8 @@ void PaintLocalRow(Painter &p, const Line &l, const Row &row, const Measured &m,
 	}
 	case kLocalGame:
 		if (row.first && !m.clock.empty()) {
-			SelectObject(p.dc, g_f.meta);
-			ShadowLine(p, m.clockX, y + 3, m.clock, kClock);
+			SelectObject(p.dc, g_f.text);
+			ShadowLine(p, m.clockX, y, m.clock, kClock);
 		}
 		SelectObject(p.dc, g_f.text);
 		ShadowLine(p, row.first ? m.textX : m.indent, y, row.text, l.error ? kAttack : kGameLine);
@@ -401,9 +401,11 @@ void PaintRow(Painter &p, const View &v, const Layout &L, int r, int y)
 		ShadowLine(p, m.indent, y, row.text, m.note ? (PingOf(l) == kPingHere ? kNote : PingColor(PingOf(l))) : kCream);
 		return;
 	}
-	SelectObject(p.dc, g_f.meta);
-	if (!m.clock.empty()) ShadowLine(p, m.clockX, y + 3, m.clock, kClock);
-	ShadowLine(p, m.tagX, y + 3, m.tag, TagColor(l.scope));
+	// As tall as the name and the text, so the whole line is level.
+	SelectObject(p.dc, g_f.text);
+	if (!m.clock.empty()) ShadowLine(p, m.clockX, y, m.clock, kClock);
+	SelectObject(p.dc, g_f.name);
+	ShadowLine(p, m.tagX, y, m.tag, TagColor(l.scope));
 	if (l.patron != PatronTier::None) DrawPatron(p, m.laurelX, y + (kRowH - kLaurel) / 2, kLaurel, m.laurelX, y, 0, 0, std::string(), l.patron, DT_LEFT);
 	SelectObject(p.dc, g_f.name);
 	const COLORREF nameColor = Readable(l.color);

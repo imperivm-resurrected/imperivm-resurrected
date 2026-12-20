@@ -10,6 +10,8 @@ struct UnitRoutePoint {
 	float x = 0, y = 0;
 	// The end of an order.
 	bool stop = false;
+	// There, where the army was told to look (the right button dragged), one unit long; (0, 0) when it was not.
+	float lookX = 0, lookY = 0;
 };
 typedef std::vector<UnitRoutePoint> UnitRoute;
 

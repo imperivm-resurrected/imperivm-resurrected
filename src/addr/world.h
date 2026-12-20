@@ -37,12 +37,20 @@ inline constexpr uintptr_t kCounterUnitsPathPush = 0x0041c28a;
 inline constexpr uintptr_t kInitCounterUnits = 0x0041c690;
 inline constexpr uintptr_t kOnUnitRemoved = 0x0041eee0;
 inline constexpr uintptr_t kAddSquadUnitsIsDead = 0x0042832c;
+// Where the AI asks for the order a unit follows (GetCommand) and takes none for an answer: Squad.TakeNearbyItems, FoodComing, SendFoodWagon and
+// CalcGoAround, SquadList::Train and the search of a ship to go on.
+inline constexpr uintptr_t kTakeNearbyItemsCommand = 0x004295c4;
+inline constexpr uintptr_t kFoodComingCommand = 0x0042a6c0;
+inline constexpr uintptr_t kSendFoodWagonCommand = 0x0042a8de;
+inline constexpr uintptr_t kCalcGoAroundCommand = 0x0042e619;
 inline constexpr uintptr_t kCreatePlayerAI = 0x00434ca0;
 inline constexpr uintptr_t kBestTemple = 0x00435750;
+inline constexpr uintptr_t kTrainCommand = 0x00436c1d;
 // ObjList::DoSiege (__cdecl: ObjList, target, how many machines, state): the order of Squad::Siege and ObjList::Siege.
 inline constexpr uintptr_t kDoSiege = 0x004383c0;
 inline constexpr uintptr_t kBestProtPosFirstUnit = 0x0043a6f5;
 inline constexpr uintptr_t kBestProtPosFirstUnitAgain = 0x0043a704;
+inline constexpr uintptr_t kFindTransportCommand = 0x00441806;
 inline constexpr uintptr_t kGetFirstUnit = 0x00443df0;
 inline constexpr uintptr_t kGetSquad = 0x00444190;
 inline constexpr uintptr_t kGetClassCount = 0x004441e0;
@@ -242,6 +250,8 @@ inline constexpr uintptr_t kUnitBonusesFind = 0x005e0530;
 inline constexpr uintptr_t kInfobarSwitch = 0x005e18f0;
 inline constexpr uintptr_t kPostCloseGameMenu = 0x005e19b0;
 inline constexpr uintptr_t kToggleGameMenu = 0x005e1a20;
+// CSelectionManager::ShowCommandHint: what the order would do, written by its target in the game's view.
+inline constexpr uintptr_t kShowCommandHint = 0x005e1df0;
 inline constexpr uintptr_t kLoadCornerImages = 0x005e2120;
 inline constexpr uintptr_t kEndBoxSelect = 0x005e3180;
 inline constexpr uintptr_t kSetInterfaceHidden = 0x005e31e0;
@@ -251,6 +261,8 @@ inline constexpr uintptr_t kBoxSelect = 0x005e32d0;
 inline constexpr uintptr_t kSelectSimilarOrArmy = 0x005e4370;
 // CSelectionManager::SendSelectionDelta (__thiscall manager): tells the other players the selection before an order.
 inline constexpr uintptr_t kSendSelectionDelta = 0x005e5cf0;
+// CSelectionManager::UpdatePlacementPreview (__fastcall manager): the ghost of the siege engine or the mist to be placed, at the manager's point.
+inline constexpr uintptr_t kUpdatePlacementPreview = 0x005e63b0;
 // CSelectionManager::OnFormDirDragEnd (__fastcall manager): the release of the land's right drag, the default order where it began.
 inline constexpr uintptr_t kOnFormDirDragEnd = 0x005e6ae0;
 // CSelectionManager::SetCurrentCommand (__thiscall manager, command; ret 4): null drops the order waiting for its target.
@@ -418,6 +430,8 @@ inline constexpr uintptr_t kScrollRefresh = 0x00824694;
 inline constexpr uintptr_t kScrollEdge = 0x00824698;
 inline constexpr uintptr_t kScrollInitialWait = 0x0082469c;
 inline constexpr uintptr_t kScrollStepAlign = 0x008246a0;
+// g_pszClassNameCVXTeleport, the name a map object is cast to a teleport (a cave) with.
+inline constexpr uintptr_t kTeleportClassName = 0x00824be0;
 inline constexpr uintptr_t kGameSpecialNames = 0x00824bf0;
 inline constexpr uintptr_t kUnitClassName = 0x00824d10;
 // g_defaultLayerTint: what CVXVisibleEntity::Draw hands a layer without its owner's tint instead of the visual's; its byte 25 is the

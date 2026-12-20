@@ -13,6 +13,7 @@
 #include "core/version.h"
 #include "ui/colorwheel.h"
 #include "ui/fullscreen.h"
+#include "ui/optionpreview.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
 
@@ -363,12 +364,16 @@ void PaintRow(Painter &p, const Metrics &m, const Row &r, const View &v, int x, 
 // The row the panel beside the list tells about: the last one under the mouse on this page, its first one until then.
 int g_infoPage = -1, g_infoRow = 0;
 
-void PaintInfo(Painter &p, const Metrics &m, const Page &page, int x, int y, int w, int h)
+void PaintInfo(Painter &p, const Metrics &m, const Page &page, const Values &v, int x, int y, int w, int h)
 {
 	if (m.screen) PaintGlassCard(p, x, y, w, h);
 	else PaintCard(p, x, y, w, h);
-	const int mark = std::min(h / 3, m.screen ? 220 : 130);
-	PaintIsotype(p, x + w / 2, y + h - m.infoPad - mark / 2, mark, 34);
+	const int gap = m.screen ? 20 : 12;
+	// The mark of the mod below, as large as what is above leaves.
+	const auto mark = [&](int room) {
+		const int side = std::min({h / 3, m.screen ? 220 : 130, room});
+		if (side >= 90) PaintIsotype(p, x + w / 2, y + h - m.infoPad - side / 2, side, 34);
+	};
 	for (const Card &c : page.cards) {
 		for (const Row &r : c.rows) {
 			if (r.id != g_infoRow && !(r.kind == kRowColors && r.colorIds[0] == g_infoRow)) continue;
@@ -383,9 +388,17 @@ void PaintInfo(Painter &p, const Metrics &m, const Page &page, int x, int y, int
 			iy += titleH + (m.screen ? 14 : 8);
 			p.Font(0);
 			p.TextWrapped(ix, iy, iw, y + h - m.infoPad - iy, TipOf(r), pal::body);
+			iy += p.Measure(iw, TipOf(r)) + gap;
+			const int room = y + h - m.infoPad - iy, tall = HasPreview(g_infoRow) ? std::min(room, iw * 2 / 3) : 0;
+			if (tall >= 80) {
+				PaintPreview(p, ix, iy, iw, tall, g_infoRow, v);
+				iy += tall + gap;
+			}
+			mark(y + h - m.infoPad - iy);
 			return;
 		}
 	}
+	mark(h);
 }
 
 int ListHeight(Painter &p, const Metrics &m, const Page &page, int w)
@@ -470,7 +483,7 @@ void PaintPage(Painter &p, const Metrics &base, const Page &page, int number, co
 		g_colorAnchor.top = std::max<LONG>(g_colorAnchor.top, top);
 		g_colorAnchor.bottom = std::max(g_colorAnchor.top, std::min<LONG>(g_colorAnchor.bottom, top + h));
 	}
-	PaintInfo(p, m, page, x + listW + m.gap, top, m.infoW, h);
+	PaintInfo(p, m, page, v.values, x + listW + m.gap, top, m.infoW, h);
 }
 
 // Rows that only matter with the one over them, which are on show only then.
@@ -625,15 +638,16 @@ std::vector<TabSpec> PageTabs(const std::vector<Page> &pages, int current)
 // Opened from the main menu: the pages are tabs beside the title, and the list and its panel fill the screen over the backdrop.
 void PaintFullScreen(Painter &p, const View &v, const std::vector<Page> &pages, int current)
 {
-	const Metrics &m = kScreenMetrics;
+	Metrics m = kScreenMetrics;
 	const int mx = v.mouseX, my = v.mouseY;
 	UseScreenFonts(p);
 	const ScreenLayout l = ScreenLayoutFor(v.screenW, v.screenH);
 	const int right = PaintHeaderActions(p, l, {{"Back", kActCancel, true, true}}, mx, my);
 	PaintScreenTitle(p, l, "Options", PageTabs(pages, current), right, mx, my);
 
-	// On a wider screen a row would put each control too far from its label.
-	const int x = l.margin, contentW = std::min(1792, l.w - 2 * l.margin);
+	const int x = l.margin, contentW = l.w - 2 * l.margin;
+	// On a screen wider than 16:9 the panel beside the list takes half of what is left over, so a control isn't too far from its label.
+	m.infoW += std::max(0, contentW - (kDesignScreenW - 2 * l.margin)) / 2;
 	RECT dropAnchor = {};
 	std::vector<std::string> dropItems;
 	int dropSel = -1;

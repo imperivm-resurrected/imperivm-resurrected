@@ -76,6 +76,7 @@
 #include "net/spectator.h"
 #include "game/bigmap.h"
 #include "game/povfog.h"
+#include "game/herokeys.h"
 #include "game/quickicons.h"
 #include "game/noteicons.h"
 #include "game/objectives.h"
@@ -316,6 +317,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallGreatBattlesHooks(knownExe);
 		InstallCreditsHooks(knownExe);
 		InstallControls(knownExe);
+		InstallHeroKeys(knownExe);
 		InstallDiplomacy(knownExe);
 		InstallAllyColors(knownExe);
 		InstallModernAudio(knownExe);
