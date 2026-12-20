@@ -17,6 +17,7 @@
 #include "i18n/tr.h"
 #include "addr/state.h"
 
+#include "net/nettune.h"
 #include "net/steamnet_internal.h"
 #include "core/uiport.h"
 
@@ -49,6 +50,12 @@ std::string MemberBuild(uint64 member)
 	return b ? b : "";
 }
 
+std::string MemberRulesLevel(uint64 member)
+{
+	const char *l = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberData(g_steam.mm, g_lobby, member, "irlvl");
+	return l ? l : "";
+}
+
 // The host turns away a member of another build, or of none: it loses its number, so the game's network does not take it, and it is
 // put on the room's list of other builds ("nobuild"), which makes a build of the check leave with the reason. It is not kicked: once
 // it has the room's build it comes in again. One from before the check stays in the room without a number, and the start waits for
@@ -70,7 +77,7 @@ void RefuseBuild(uint64 member, const std::string &theirs)
 bool AdmitBuild(uint64 member, bool numbered)
 {
 	const std::string theirs = MemberBuild(member);
-	switch (JudgeMemberBuild(BuildSha256(), theirs, g_buildSeen.Waited(member, GetTickCount()), kBuildGraceMs)) {
+	switch (JudgeMemberBuild(BuildSha256(), theirs, NetRulesLevel(), MemberRulesLevel(member), g_buildSeen.Waited(member, GetTickCount()), kBuildGraceMs)) {
 	case BuildVerdict::kAdmit: {
 		const std::string list = Data(g_lobby, "nobuild");
 		if (IdListHas(list, member)) S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "nobuild", IdListWithout(list, member).c_str());
@@ -86,7 +93,9 @@ bool AdmitBuild(uint64 member, bool numbered)
 
 void AnnounceOwnBuild()
 {
-	if (g_lobby) S.SteamAPI_ISteamMatchmaking_SetLobbyMemberData(g_steam.mm, g_lobby, "irbuild", BuildSha256().c_str());
+	if (!g_lobby) return;
+	S.SteamAPI_ISteamMatchmaking_SetLobbyMemberData(g_steam.mm, g_lobby, "irbuild", BuildSha256().c_str());
+	S.SteamAPI_ISteamMatchmaking_SetLobbyMemberData(g_steam.mm, g_lobby, "irlvl", NetRulesLevel().c_str());
 }
 
 void ForgetArrival(uint64 member)
@@ -271,7 +280,8 @@ void UpdateRoom()
 	// A game that comes back with the room's build waits for the host to take it off the list.
 	if (g_lobby && !BuildSha256().empty()) {
 		const char *announced = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberData(g_steam.mm, g_lobby, g_steam.me, "irbuild");
-		if (!announced || BuildSha256() != announced) AnnounceOwnBuild();
+		const char *level = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberData(g_steam.mm, g_lobby, g_steam.me, "irlvl");
+		if (!announced || BuildSha256() != announced || !level || NetRulesLevel() != level) AnnounceOwnBuild();
 	}
 	if (g_lobby && !g_signal.kickedHandled && IdListHas(Data(g_lobby, "nobuild"), g_steam.me) && CompareBuilds(BuildSha256(), Data(g_lobby, "irbuild")) != BuildMatch::kSame) {
 		g_signal.kickedHandled = true;

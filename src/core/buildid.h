@@ -28,6 +28,10 @@ bool BuildShaValid(const std::string &sha256);
 // A host that could not read its own build judges nobody.
 enum class BuildVerdict { kAdmit, kWait, kRefuse };
 BuildVerdict JudgeMemberBuild(const std::string &mine, const std::string &theirs, unsigned waitedMs, unsigned graceMs);
+// The same, but a member of another build is admitted when both announce the same rules level ("irlvl": simulation level,
+// rules schema, script API and the simulation signature): another release that plays the same game. Empty levels never match.
+BuildVerdict JudgeMemberBuild(const std::string &mine, const std::string &theirs, const std::string &mineLevel, const std::string &theirLevel,
+	unsigned waitedMs, unsigned graceMs);
 
 // When the host first saw each member of its room, for the wait above. A member who left and came back waits afresh: its
 // announcement goes with it when it leaves, and is sent again when it enters.

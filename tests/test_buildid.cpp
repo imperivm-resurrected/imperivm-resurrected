@@ -35,6 +35,36 @@ void TheHostJudgesEachMember()
 	CHECK(JudgeMemberBuild("", other, 60000, 15000) == BuildVerdict::kAdmit);
 }
 
+void AnotherReleaseOfTheSameRulesIsAdmitted()
+{
+	const std::string mine(64, 'a'), other(64, 'b');
+	const std::string level = "gbr/sim7/esq2/api7+pf1", otherSim = "gbr/sim7/esq2/api7+pf0", otherRules = "gbr/sim8/esq2/api7+pf1";
+	CHECK(JudgeMemberBuild(mine, other, level, level, 0, 15000) == BuildVerdict::kAdmit);
+	CHECK(JudgeMemberBuild(mine, other, level, otherSim, 0, 15000) == BuildVerdict::kRefuse);
+	CHECK(JudgeMemberBuild(mine, other, level, otherRules, 0, 15000) == BuildVerdict::kRefuse);
+	// A release from before the rules announcement says nothing: it still needs the same build.
+	CHECK(JudgeMemberBuild(mine, other, level, "", 0, 15000) == BuildVerdict::kRefuse);
+	CHECK(JudgeMemberBuild(mine, other, "", "", 0, 15000) == BuildVerdict::kRefuse);
+	// The build check itself is unchanged.
+	CHECK(JudgeMemberBuild(mine, mine, level, otherRules, 0, 15000) == BuildVerdict::kAdmit);
+	CHECK(JudgeMemberBuild(mine, "", level, level, 3000, 15000) == BuildVerdict::kWait);
+	CHECK(JudgeMemberBuild(mine, "", level, level, 15000, 15000) == BuildVerdict::kRefuse);
+	CHECK(JudgeMemberBuild("", other, level, otherRules, 60000, 15000) == BuildVerdict::kAdmit);
+}
+
+void AThreeReleaseRoomAdmitsWhoPlaysTheSameGame()
+{
+	// Host on one release; guests on two others, one of them with another simulation setting.
+	const std::string host(64, 'a'), level = "gbr/sim7/esq2/api7+pf1";
+	struct Guest {
+		std::string build, level;
+		BuildVerdict expected;
+	};
+	const Guest guests[] = {{std::string(64, 'b'), level, BuildVerdict::kAdmit}, {std::string(64, 'c'), level, BuildVerdict::kAdmit},
+		{std::string(64, 'd'), "gbr/sim7/esq2/api7+pf0", BuildVerdict::kRefuse}, {host, "", BuildVerdict::kAdmit}};
+	for (const Guest &g : guests) CHECK(JudgeMemberBuild(host, g.build, level, g.level, 20000, 15000) == g.expected);
+}
+
 void AMemberWhoComesBackWaitsAfresh()
 {
 	ArrivalClock clock;
@@ -82,6 +112,8 @@ int main()
 {
 	BuildsCompareByTheirHash();
 	TheHostJudgesEachMember();
+	AnotherReleaseOfTheSameRulesIsAdmitted();
+	AThreeReleaseRoomAdmitsWhoPlaysTheSameGame();
 	AMemberWhoComesBackWaitsAfresh();
 	IdListsAddAndTakeOut();
 	TheRunningBuildHasAHash();

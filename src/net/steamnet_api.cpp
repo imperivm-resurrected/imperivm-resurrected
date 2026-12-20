@@ -865,6 +865,8 @@ std::string SteamScenarioModName()
 std::string SteamVersionMismatch(const std::string &roomVersion, const std::string &roomRulesLevel, const std::string &roomBuild)
 {
 	const std::string mine = ModVersionText();
+	// Another release, or another build, that announces the same rules level plays the same game: the host admits it too.
+	if (!BuildSha256().empty() && !roomRulesLevel.empty() && roomRulesLevel == NetRulesLevel()) return "";
 	if (roomVersion == mine) {
 		if (BuildSha256().empty() && BuildShaValid(roomBuild)) {
 			return "This game could not read its own mod DLL, so it cannot join rooms that check the build. Reinstall Imperivm Resurrected.";

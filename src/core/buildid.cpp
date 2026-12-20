@@ -98,6 +98,14 @@ BuildVerdict JudgeMemberBuild(const std::string &mine, const std::string &theirs
 	}
 }
 
+BuildVerdict JudgeMemberBuild(const std::string &mine, const std::string &theirs, const std::string &mineLevel, const std::string &theirLevel,
+	unsigned waitedMs, unsigned graceMs)
+{
+	const BuildVerdict byBuild = JudgeMemberBuild(mine, theirs, waitedMs, graceMs);
+	if (byBuild != BuildVerdict::kRefuse || CompareBuilds(mine, theirs) != BuildMatch::kDifferent) return byBuild;
+	return !mineLevel.empty() && mineLevel == theirLevel ? BuildVerdict::kAdmit : BuildVerdict::kRefuse;
+}
+
 unsigned ArrivalClock::Waited(unsigned long long id, unsigned now)
 {
 	const auto it = seen_.find(id);
