@@ -666,20 +666,29 @@ int SteamRoomWatchers()
 void SteamSetPlaying(bool playing)
 {
 	if (!SteamOnlineReady()) return;
-	Post([playing] {
-		if (OwnLobby()) {
-			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "playing", playing ? "1" : "");
-			S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, !playing);
-			g_startedAt = playing ? static_cast<long long>(time(nullptr)) : 0;
+	const uint32_t membership = SteamMembership();
+	Post([playing, membership] {
+		if (!OwnLobby() || membership != g_membership || g_leave.active) return;
+		if (playing && Data(g_lobby, "playing") == "1") return;
+		if (playing && !g_startedAtMs) {
 			FILETIME ft;
 			GetSystemTimeAsFileTime(&ft);
 			const unsigned long long now = (static_cast<unsigned long long>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-			g_startedAtMs = playing ? static_cast<long long>((now - 116444736000000000ULL) / 10000ULL) : 0;
-			S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
-			VoteMatchStart(g_lobby, g_startedAtMs.load());
-			MirrorSpectators();
-			LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
+			g_startedAtMs = static_cast<long long>((now - 116444736000000000ULL) / 10000ULL);
+			const unsigned serverSeconds = SteamServerSeconds();
+			g_startedAt = serverSeconds ? serverSeconds : g_startedAtMs.load() / 1000;
 		}
+		else if (!playing) {
+			g_startedAt = 0;
+			g_startedAtMs = 0;
+		}
+		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0", playing ? std::to_string(g_startedAt.load()).c_str() : "");
+		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
+		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "playing", playing ? "1" : "");
+		S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, !playing);
+		VoteMatchStart(g_lobby, g_startedAtMs.load());
+		MirrorSpectators();
+		LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
 	});
 }
 
@@ -921,18 +930,43 @@ void SteamReportDownloadProgress(uint64_t got, uint64_t total)
 	});
 }
 
-void SteamBroadcastCamera(int player, int x, int y, uint32_t clock)
+void SteamBroadcastCamera(int player, int x, int y, int zoom, uint32_t clock)
 {
 	if (!SteamOnlineReady()) return;
-	Post([player, x, y, clock] {
+	Post([player, x, y, zoom, clock] {
 		if (!g_lobby) return;
-		// An older version reads the first three numbers and leaves the clock.
-		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(clock);
+		// An older version reads the first three or four numbers and leaves the rest.
+		const std::string text = std::to_string(player) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(clock) + " " +
+			std::to_string(zoom);
 		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
 		for (int i = 0; i < n; i++) {
 			const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
 			if (m != g_steam.me) ShareSend(m, kShCam, text.data(), text.size());
 		}
+	});
+}
+
+uint64_t SteamPovRoom(uint64_t &host)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	const OnlineLobby &info = g_room.info;
+	if (!g_room.id || !info.playing || info.spectate || !info.specLobby || info.startedMs <= 0) return 0;
+	for (const auto &member : g_room.members) {
+		if (member.owner) {
+			host = member.id;
+			return info.startedMs;
+		}
+	}
+	return 0;
+}
+
+void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire)
+{
+	if (!host || !SteamOnlineReady()) return;
+	Post([host, match, wire] {
+		if (g_lobby && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == host &&
+			Data(g_lobby, "t0ms") == std::to_string(match))
+			ShareSend(host, kShPov, wire.data(), wire.size());
 	});
 }
 

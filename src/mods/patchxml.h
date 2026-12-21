@@ -24,6 +24,8 @@ struct PatchedValue {
 // operation, INI line (a -Key and the Key = value that follows it count once) and script directive.
 struct PatchPolicy {
 	bool addOnly = false;
+	// A built-in patch for one exact version of the game's file: a .vs one may be a single @replace-fragment.
+	bool versionedBuiltin = false;
 	// The game's own INI file: "[section]key" (lowercase) to its value ("" for a line without =). Needed for INI when addOnly.
 	const std::map<std::string, std::string> *gameIni = nullptr;
 	unsigned skipped = 0;
@@ -40,6 +42,8 @@ std::vector<std::string> PatchSkippedOps(const std::string &file, const std::str
 struct PatchInput {
 	std::string text;
 	bool addOnly = false;
+	// A built-in patch for one exact version of the game's file (PatchPolicy::versionedBuiltin).
+	bool versionedBuiltin = false;
 };
 
 struct PatchOutcome {

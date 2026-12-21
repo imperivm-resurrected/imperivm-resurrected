@@ -191,6 +191,47 @@ function ancestry(index, id) {
 	return out;
 }
 
+// Kinds gbr.exe itself asks for by name, that the older games did not have and keep a class's objects working: a ShipBattle
+// is selected as a ship, finds its way with a ship's radius, takes units on board with ShipBattle's commands and is not
+// taken for a unit that is stuck (CVXMapObj::IsShipBattle 00540210; 0040a310, 0040a990, 005e5720).
+const ENGINE_KINDS = new Set(['shipbattle']);
+
+// The class of Great Battles of Rome a full copy of `g` hangs from: the one of the name of its nearest older ancestor
+// (`byName`), or `g` itself when that one would take it out of a kind the engine asks for.
+function copyParent(gIndex, g, byName) {
+	const kinds = (c) => ancestry(gIndex, c.id).map((x) => lower(x.id)).filter((id) => ENGINE_KINDS.has(id));
+	const has = new Set(kinds(byName));
+	return kinds(g).some((k) => !has.has(k)) ? g : byName;
+}
+
+// Whether a command with those <src> and <nsrc> names is given to a class of the names `names` (its own first, then each
+// ancestor's): the nearest name decides, as the games do (gbr.exe CVXScriptClass::ResolveCmdLists 0059e670). Imperivm I
+// gives boardunit to ShipL and takes it from Unit, which ShipL derives from.
+function givenTo(names, src, nsrc) {
+	for (const n of names) {
+		if (nsrc.has(n)) return false;
+		if (src.has(n)) return true;
+	}
+	return false;
+}
+
+// The right-click commands (or the texts) on a class the campaign has its own copy of are also for that copy, which need
+// not derive from the class of the name (<defaultcmd target="Inn">: I1Inn hangs from BaseHouse). `answers(copy, name)`:
+// whether it does. Returns {text, added: [names]}.
+function copyTargets(text, classLiterals, answers) {
+	const byLower = new Map(Object.entries(classLiterals).map(([k, v]) => [lower(k), v]));
+	const there = new Set([...text.matchAll(/<(?:defaultcmd|cmdtext)\s+target\s*=\s*"([^"]*)"/gi)].map((m) => lower(m[1])));
+	const added = [];
+	const out = text.replace(/([ \t]*)<(defaultcmd|cmdtext)\s+target\s*=\s*"([^"]+)"(?:[^>]*\/>|[^>]*>[\s\S]*?<\/\2>)/gi, (all, indent, tag, target) => {
+		const copy = byLower.get(lower(target));
+		if (!copy || there.has(lower(copy)) || answers(copy, target)) return all;
+		added.push(copy);
+		const eol = text.includes('\r\n') ? '\r\n' : '\n';
+		return all + eol + all.replace(/(target\s*=\s*")[^"]+"/i, `$1${copy}"`);
+	});
+	return { text: out, added };
+}
+
 // Every class of the game of the GAME_CPP types that no other class derives from (the ones the maps place) and that
 // Great Battles of Rome has under its id or a substitute (rules.substitutes), not given by `manual`: a def
 // {id: prefix + id, gbr, i1} for each.
@@ -345,7 +386,8 @@ function planI1Classes(gbr, src, report, rules) {
 		const behaviors = [...new Set(chain.flatMap((c) => c.behaviors.filter((b) => hasI1(b) || (missing.push(b), false)).map((b) => portedPath(b, dir))))];
 		if (missing.length) report.add(section, `${def.id}: left out, ${src.label} has no ${[...new Set(missing)].join(', ')}`);
 		// Its parent: Great Battles of Rome's class of the name of the nearest Imperivm I ancestor it has.
-		const parentClass = def.fromI1 ? null : chain.slice(1).map((c) => gIndex.get(lower(c.id))).find(Boolean);
+		const byName = def.fromI1 ? null : chain.slice(1).map((c) => gIndex.get(lower(c.id))).find(Boolean);
+		const parentClass = byName && copyParent(gIndex, g, byName);
 		if (!def.fromI1 && !parentClass) throw new Error(`${section}: ${def.id}: no ancestor of ${def.i1} is a class of Great Battles of Rome`);
 		const built = def.fromI1
 			? buildFromI1Text(def, i1Texts[0], g ? g.entity : '', gbrIds, behaviors, methods)
@@ -437,6 +479,7 @@ function portParam(value, classLiterals) {
 function portCommands(i1Commands, owners, gbr, classLiterals, rightClick = new Set(), opts = {}) {
 	const dir = opts.dir || SCRIPT_DIR;
 	const gbrClassOf = opts.gbrClassOf || ((id) => id);
+	const answers = opts.answers || (() => true);
 	const gbrCmds = new Map();
 	const byTrained = new Map();
 	const byRollover = new Map();
@@ -484,11 +527,12 @@ function portCommands(i1Commands, owners, gbr, classLiterals, rightClick = new S
 		// A full copy keeps Great Battles of Rome's command of the same name when its parent already gives it that one: the
 		// command runs the class's method, which is Imperivm I's.
 		const theirs = gbrReach.get(lower(name || '')) || new Set();
+		const srcNames = new Set([...m[2].matchAll(/<src\s+obj\s*=\s*"([^"]*)"/g)].map((x) => lower(x[1])));
 		const srcs = [];
 		for (const s of m[2].matchAll(/<src\s+obj\s*=\s*"([^"]*)"([^>]*?)\s*\/>/g)) {
 			for (const d of owners.get(lower(s[1])) || []) {
 				if (srcs.some((x) => x.id === d.id)) continue;
-				if (d.i1Names && [...d.i1Names].some((n) => nsrcs.has(n))) continue;
+				if (d.i1Names && !givenTo(d.i1Names, srcNames, nsrcs)) continue;
 				if (d.gbrNames && [...d.gbrNames].some((n) => theirs.has(n))) continue;
 				srcs.push({ id: d.id, rest: s[2] });
 			}
@@ -509,7 +553,7 @@ function portCommands(i1Commands, owners, gbr, classLiterals, rightClick = new S
 			const to = v && pictureFor(a, v, name, attrs);
 			if (to && to !== v) attrs = attrs.replace(new RegExp(`(\\b${a}\\s*=\\s*")[^"]*(")`), `$1${to}$2`);
 		}
-		const body = m[2]
+		const body = copyTargets(m[2], classLiterals, answers).text
 			.replace(/[ \t]*<n?src\b[^>]*\/>[ \t]*(\r?\n)?/g, '')
 			.replace(/\s+$/, '');
 		out.push(`<cmd ${attrs}>${body}`, ...srcs.map((s) => `\t<src obj="${s.id}"${s.rest}/>`), '</cmd>', '');
@@ -616,7 +660,9 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 		}
 	}
 	const gbrOf = new Map(plan.defs.filter((d) => d.gbr).map((d) => [lower(d.id), d.gbr]));
-	const commands = portCommands(i1Commands, i1CommandOwners(plan), gbr, classLiterals, rightClick, { dir, gbrClassOf: (id) => gbrOf.get(lower(id)) || id });
+	const gIndex = classIndex(gbr);
+	const answers = (copy, name) => ancestry(gIndex, copy).some((c) => lower(c.id) === lower(name) || lower(c.altid || '') === lower(name));
+	const commands = portCommands(i1Commands, i1CommandOwners(plan), gbr, classLiterals, rightClick, { dir, answers, gbrClassOf: (id) => gbrOf.get(lower(id)) || id });
 	if (commands.count) {
 		for (const n of commands.names) gbr.commands.add(lower(n));
 		files.set(commandsFile, Buffer.from(commands.text, 'latin1'));
@@ -636,7 +682,13 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 		const kids = [...new Set(src.classes.values())].filter((k) => k.parent && lower(k.parent) === lower(c.id)).map((k) => classLiterals[k.id] || k.id);
 		if (kids.length && kids.every((k) => gbrIds.has(lower(k)))) classSets[c.id] = kids;
 	}
-	for (const d of plan.defs) files.set(`data/classes/${d.id}.sc.xml`, Buffer.from(d.built.text, 'latin1'));
+	const targets = new Map();
+	for (const d of plan.defs) {
+		const t = copyTargets(d.built.text, classLiterals, answers);
+		for (const c of t.added) targets.set(c, (targets.get(c) || 0) + 1);
+		files.set(`data/classes/${d.id}.sc.xml`, Buffer.from(t.text, 'latin1'));
+	}
+	if (targets.size) report.add(section, `right-click commands given on the campaign's own classes too: ${[...targets].map(([c, n]) => `${c} (${n} classes)`).join(', ')}`);
 	for (const s of [...new Set([...plan.defs.flatMap((d) => d.scripts), ...commands.scripts])]) {
 		const to = portedPath(s, dir);
 		const buf = src.read(s);
@@ -657,7 +709,7 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 	}
 	const i1Gives = (cmd, d) => {
 		const r = i1Reach.get(lower(cmd));
-		return !!r && [...d.i1Names].some((n) => r.src.has(n)) && ![...d.i1Names].some((n) => r.nsrc.has(n));
+		return !!r && givenTo(d.i1Names, r.src, r.nsrc);
 	};
 	const excluded = new Map();
 	for (const name of gbr.dataNames(/^DATA\\COMMANDS\\[^\\]+\.XML$/i)) {
@@ -710,10 +762,17 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 	// Its AI helpers, under names of their own (the campaign's RunAIHelper calls are renamed to them): the game's helpers
 	// of the same names stay as they are for every other game.
 	for (const f of src.aiHelpers) {
-		const text = portScript(f.read().toString('latin1'), classLiterals, constants, classSets, src.label, specialities).src;
+		let text = portScript(f.read().toString('latin1'), classLiterals, constants, classSets, src.label, specialities).src;
+		if (f.name === 'siege gate') text = S.siegeGateCrew(text).src;
 		files.set(`data/ai helpers/${lower(aiProfile)} ${f.name}.vs`, Buffer.from(withFormations(text), 'latin1'));
 	}
 	if (src.aiHelpers.length) report.add(section, `data/ai helpers/${lower(aiProfile)} *.vs: ${src.label}'s AI helpers (${src.aiHelpers.map((f) => f.name).join(', ')})`);
+	// Which unit beats which, for the AI: the mod's DLL has the game read it instead of its own. The Teutons go by the ids gbr.exe asks for.
+	if (src.counterUnits) {
+		const text = src.counterUnits.toString('latin1').replace(/\bTeuton(?:Archer|Wolf)\b/g, (c) => M.CLASS_SUBSTITUTES[c]);
+		files.set(`${scriptDir(src)}counterunits.xml`, Buffer.from(text, 'latin1'));
+		report.add(section, `${scriptDir(src)}counterunits.xml: ${src.label}'s counter-units`);
+	}
 	// Imperivm I's combat values, which Great Battles of Rome's classes cannot hold: the mod's DLL reads them to fight as
 	// Imperivm I did (imperivm-re/analisis/i1-vs-gbr/combate.md).
 	const stats = plan.defs.filter((d) => d.built.stats && Object.keys(d.built.stats).length);
@@ -747,4 +806,4 @@ function i1ClassFiles(plan, gbr, src, classLiterals, report, aiProfile, itemBonu
 	return files;
 }
 
-module.exports = { planI1Classes, specialityClasses, i1ClassFiles, readFormations, formationsByName, buildFromI1Text, buildFullText, portParam, i1Methods, portScript, portCommands, readConstants, SCRIPT_DIR };
+module.exports = { copyParent, copyTargets, givenTo, classIndex, planI1Classes, specialityClasses, i1ClassFiles, readFormations, formationsByName, buildFromI1Text, buildFullText, portParam, i1Methods, portScript, portCommands, readConstants, SCRIPT_DIR };

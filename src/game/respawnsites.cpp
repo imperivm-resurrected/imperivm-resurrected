@@ -31,7 +31,7 @@ namespace {
 constexpr unsigned kObjectSlots = 0xffff;
 constexpr DWORD kSampleMs = 500;
 // Items that come back within this time are told in one line; water and mushrooms, which come back every few minutes at every site,
-// at most once a minute each (the big map shows the rest).
+// at most once a minute each (the map shows the rest).
 constexpr DWORD kNoticeGatherMs = 4000, kNoticeEveryMs = 60000;
 
 std::array<RespawnSiteState, kObjectSlots> g_sites;

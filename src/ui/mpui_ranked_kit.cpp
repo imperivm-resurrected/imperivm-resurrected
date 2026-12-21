@@ -18,6 +18,8 @@
 #include "core/leagueseasons.h"
 #include "core/leagueteam.h"
 #include "core/tournament.h"
+#include "game/gameroom.h"
+#include "game/roomcountdown.h"
 #include "i18n/tr.h"
 #include "net/leagueclient.h"
 #include "net/patrons.h"
@@ -199,6 +201,52 @@ FoundBox PaintFoundBox(Painter &p, const State &st, int maxW, int maxH)
 	return b;
 }
 
+void PaintMatchClock(Painter &p, const State &st, int mid, int top, int h)
+{
+	const LeagueRankedView &v = st.ranked.view;
+	const bool accepted = v.phase == LeagueRankedPhase::Accepted;
+	const bool live = v.phase == LeagueRankedPhase::Ready || v.phase == LeagueRankedPhase::Playing;
+	const int width = 10, radius = (h - 68 - width) / 2, y = top + h - radius - width / 2;
+	Display(p, 60);
+	p.TextCaps(mid - 120, top - 6, 240, 62, "VS", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+	const auto ring = [&](COLORREF c, float left) { PaintArc(p, mid, y, radius, width, c, left); };
+	const auto number = [&](int64_t ms, int up) {
+		Display(p, 100);
+		p.raw = true;
+		p.Text(mid - radius, y - 50 - up, radius * 2, 100, std::to_string(ms), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		p.raw = false;
+	};
+	const auto under = [&](int down, const char *text) {
+		p.Font(4);
+		p.TextCaps(mid - radius, y + down, radius * 2, 18, text, pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 2);
+	};
+	ring(pal::hairline, 1.0f);
+	const int64_t now = LeagueServerNowMs();
+	const int left = live ? GameRoomCountdownLeftMs() : 0;
+	if (!live) {
+		ring(accepted ? pal::ok : pal::red, LeagueCountdownFraction(v.found.acceptBy, now));
+		number(LeagueCountdownSeconds(v.found.acceptBy, now), 10);
+		under(40, "seconds");
+	}
+	else if (left > 0) {
+		ring(pal::red, static_cast<float>(left) / kRoomCountdownMs);
+		number((left + 999) / 1000, 10);
+		under(40, "seconds");
+	}
+	else if (left == 0 || st.startingCover || st.inOnlineGame) {
+		// The room's countdown ran out: the game is loading, not counting again.
+		p.Spinner(mid, y - 8, 32, 7, GetTickCount());
+		under(44, "Starting...");
+	}
+	else if (v.ticketLoaded && v.ticket.startBy) {
+		// In the room, before its start countdown: the minute the server gives to be ready.
+		const int64_t startLeft = std::max<int64_t>(0, v.ticket.startBy - now);
+		ring(startLeft < 15000 ? pal::red : pal::warn, static_cast<float>(startLeft) / 60000.0f);
+		number((startLeft + 999) / 1000, 0);
+	}
+	else p.Spinner(mid, y, 32, 7, GetTickCount());
+}
+
 std::array<MatchFact, 6> MatchFacts(const LeagueRoomSettings &s)
 {
 	return {{
@@ -209,17 +257,6 @@ std::array<MatchFact, 6> MatchFacts(const LeagueRoomSettings &s)
 		{"Diplomacy", s.diplomacy == "locked" ? Tr("Locked") : s.diplomacy.empty() ? std::string("\xE2\x80\x94") : Tr("Free")},
 		{"Spectators", s.specDelay == 0 ? Tr("No spectators") : TrFmt("With a %s s delay", {std::to_string(s.specDelay > 0 ? s.specDelay : 120)})},
 	}};
-}
-
-void PaintEvenness(Painter &p, const LeagueRankedView &v, bool team, int x, int y, int w)
-{
-	const double expected = v.ticketLoaded && v.ticket.expected >= 0 ? v.ticket.expected : v.found.expected;
-	const char *even = LeagueEvennessText(expected, team);
-	if (!even) return;
-	const COLORREF ink = std::string(even) == "Even match" ? pal::ok : expected > 0.5 ? pal::text : pal::warn;
-	p.Font(1);
-	if (p.TextWidth(even) > w) p.Font(3);
-	p.Text(x, y, w, 24, even, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 int64_t LocalTime(int64_t serverMs)

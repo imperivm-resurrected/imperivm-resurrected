@@ -174,6 +174,7 @@ int PaintGloryBody(Painter &p, const LeagueRanked &rk, int ix, int top, int iw)
 	};
 	static const Rule kRules[] = {
 		{"Each game", "Between 5 and 40 Glory: about 20 against a rival of your level, more for beating a stronger one, less for a weaker one."},
+		{"Hidden level", "Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to 10 more and lose up to 10 less."},
 		{"Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
 		{"Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
 		{"Placement", "Your first 5 games of a season. You start on the cautious side of your level, at most Centurion I, and climb faster from there."},

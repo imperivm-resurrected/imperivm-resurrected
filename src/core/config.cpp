@@ -181,10 +181,12 @@ void LoadConfig()
 	g_config.panelCompact = ini.Flag("Display", "PanelCompact", true);
 	g_config.perfGraphFrame = ini.Flag("Perf", "GraphFrameTime", true);
 	g_config.perfGraphCpu = ini.Flag("Perf", "GraphCpu", false);
+	g_config.perfGraphGpu = ini.Flag("Perf", "GraphGpu", false);
 	g_config.perfGraphMemory = ini.Flag("Perf", "GraphMemory", false);
 	g_config.perfGraphPing = ini.Flag("Perf", "GraphPing", true);
 	g_config.perfShowLows = ini.Flag("Perf", "ShowLows", true);
 	g_config.perfShowCpu = ini.Flag("Perf", "ShowCpu", true);
+	g_config.perfShowGpu = ini.Flag("Perf", "ShowGpu", true);
 	g_config.perfShowMemory = ini.Flag("Perf", "ShowMemory", true);
 	g_config.perfShowSim = ini.Flag("Perf", "ShowSimulation", true);
 	g_config.perfWindow = ini.Clamped("Perf", "Window", 30, 10, 60);
@@ -200,12 +202,12 @@ void LoadConfig()
 	g_config.modernAudio = ini.Flag("Sound", "ModernAudio", true);
 	g_config.fixVoices = ini.Flag("Sound", "FixVoices", true);
 	g_config.onlineAlerts = ini.Flag("Sound", "OnlineAlerts", true);
-	g_config.alertVolume = ini.Clamped("Sound", "AlertVolume", 100, 1, 100);
+	g_config.alertVolume = ini.Clamped("Sound", "AlertVolume", 50, 1, 100);
 	g_config.masterVolume = ini.Clamped("Sound", "MasterVolume", 100, 0, 100);
 	g_config.natureVolume = ini.Number("Sound", "NatureVolume", -1);
 	if (g_config.natureVolume < 1 || g_config.natureVolume > 100) g_config.natureVolume = -1;
-	g_config.conversationVolume = ini.Number("Sound", "ConversationVolume", 100);
-	if (g_config.conversationVolume < 1 || g_config.conversationVolume > 100) g_config.conversationVolume = 100;
+	g_config.conversationVolume = ini.Number("Sound", "ConversationVolume", 50);
+	if (g_config.conversationVolume < 1 || g_config.conversationVolume > 100) g_config.conversationVolume = 50;
 	g_config.outputDevice = ini.Text("Sound", "OutputDevice", "", kDeviceText);
 
 	g_config.scrollSpeed = static_cast<float>(atof(ini.Text("Game", "ScrollSpeed", "1.0", kShortText).c_str()));
@@ -223,7 +225,6 @@ void LoadConfig()
 		g_config.autosaveSlots = 3;
 	}
 	g_config.crashFix = ini.Flag("Game", "CrashFix", true);
-	g_config.smoothScroll = ini.Flag("Game", "SmoothScroll", true);
 	g_config.healthBarOwners = ini.Clamped("Game", "HealthBarOwners", 0, 0, 3);
 	g_config.healthBarHeroesOnly = ini.Flag("Game", "HealthBarHeroesOnly", false);
 	g_config.allyColors = ini.Flag("Game", "AllyColors", false);
@@ -237,8 +238,8 @@ void LoadConfig()
 	g_config.pauseInBackground = ini.Flag("Game", "PauseInBackground", false);
 	g_config.respawnTimers = ini.Flag("Game", "RespawnTimers", true);
 	g_config.zoomExtras = ini.Flag("Map", "ZoomExtras", true);
-	g_config.zoomFog = ini.Flag("Map", "FogVisible", true);
-	g_config.zoomRefreshMs = ini.Clamped("Map", "RefreshMs", 16, 0, 1000);
+	g_config.zoomSpeed = ini.Clamped("Map", "ZoomSpeed", 100, 50, 200);
+	g_config.ownerOutlines = ini.Flag("Map", "OwnerOutlines", true);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
 	g_config.hotReloadKeysFound = ini.Number("Mods", "ConstHotReload", -1) != -1 || ini.Number("Mods", "FullHotReload", -1) != -1;
@@ -288,6 +289,16 @@ void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s)
 	(windowed ? c.windowScreenH : c.resolutionScreenH) = s.screenH;
 }
 
+bool ConfigWheelAsked()
+{
+	return GetPrivateProfileIntA("Controls", "WheelAsked", 0, IniPath().c_str()) != 0;
+}
+
+void ConfigSetWheelAsked()
+{
+	WritePrivateProfileStringA("Controls", "WheelAsked", "1", IniPath().c_str());
+}
+
 Config &MutableConfig()
 {
 	return g_config;
@@ -333,7 +344,6 @@ void SaveConfig()
 	ini.WriteNumber("Game", "AutosaveMinutes", g_config.autosaveMinutes);
 	ini.WriteNumber("Game", "AutosaveSlots", g_config.autosaveSlots);
 	ini.WriteFlag("Game", "AutosaveOnExit", g_config.autosaveOnExit);
-	ini.WriteFlag("Game", "SmoothScroll", g_config.smoothScroll);
 	ini.WriteNumber("Game", "HealthBarOwners", g_config.healthBarOwners);
 	ini.WriteFlag("Game", "HealthBarHeroesOnly", g_config.healthBarHeroesOnly);
 	ini.WriteFlag("Game", "AllyColors", g_config.allyColors);
@@ -344,6 +354,8 @@ void SaveConfig()
 	ini.Write("Game", "Theme", g_config.theme);
 	ini.WriteFlag("Game", "PauseInBackground", g_config.pauseInBackground);
 	ini.WriteFlag("Game", "RespawnTimers", g_config.respawnTimers);
+	ini.WriteNumber("Map", "ZoomSpeed", g_config.zoomSpeed);
+	ini.WriteFlag("Map", "OwnerOutlines", g_config.ownerOutlines);
 	ini.WriteFlag("Game", "CrashFix", g_config.crashFix);
 	ini.WriteFlag("Mods", "Override", g_config.modOverrides);
 	ini.WriteFlag("Display", "ShowPerformance", g_config.showPerf);
@@ -353,10 +365,12 @@ void SaveConfig()
 	ini.WriteFlag("Display", "PanelCompact", g_config.panelCompact);
 	ini.WriteFlag("Perf", "GraphFrameTime", g_config.perfGraphFrame);
 	ini.WriteFlag("Perf", "GraphCpu", g_config.perfGraphCpu);
+	ini.WriteFlag("Perf", "GraphGpu", g_config.perfGraphGpu);
 	ini.WriteFlag("Perf", "GraphMemory", g_config.perfGraphMemory);
 	ini.WriteFlag("Perf", "GraphPing", g_config.perfGraphPing);
 	ini.WriteFlag("Perf", "ShowLows", g_config.perfShowLows);
 	ini.WriteFlag("Perf", "ShowCpu", g_config.perfShowCpu);
+	ini.WriteFlag("Perf", "ShowGpu", g_config.perfShowGpu);
 	ini.WriteFlag("Perf", "ShowMemory", g_config.perfShowMemory);
 	ini.WriteFlag("Perf", "ShowSimulation", g_config.perfShowSim);
 	ini.WriteNumber("Perf", "Window", g_config.perfWindow);

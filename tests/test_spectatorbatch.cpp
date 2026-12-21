@@ -11,6 +11,26 @@ static std::string Word(uint32_t n)
 
 int main()
 {
+	const std::string legacy = Word(2000) + Word(2) + Word(900);
+	SpectatorSnapshotHeader header;
+	for (bool freeAttachment : {false, true}) {
+		const std::string wire = SpectatorSnapshotBegin(2000, 2, 900, 1200, freeAttachment);
+		CHECK_EQ(wire.substr(0, 16), legacy + Word(1200));
+		CHECK(ReadSpectatorSnapshotBegin(wire, header));
+		CHECK_EQ(header.bytes, 2000u);
+		CHECK_EQ(header.buckets, 2u);
+		CHECK_EQ(header.visible, 900u);
+		CHECK(header.freeAttachment.has_value() && *header.freeAttachment == freeAttachment);
+	}
+	CHECK(ReadSpectatorSnapshotBegin(legacy + Word(1200), header));
+	CHECK(!header.freeAttachment.has_value());
+	CHECK(ReadSpectatorSnapshotBegin(legacy, header));
+	CHECK(!header.freeAttachment.has_value());
+	CHECK(!ReadSpectatorSnapshotBegin(legacy + "x", header));
+	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + "x", header));
+	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + Word(2), header));
+	CHECK(!ReadSpectatorSnapshotBegin(SpectatorSnapshotBegin(0, 0, 0, 0, false), header));
+
 	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
 	// The delay falls inside a record. Advancing to 18000 would miss its first orders.
 	const auto snapshot = PlanSpectatorBatch(records, 0, 18000, SpectatorBatchKind::Snapshot);

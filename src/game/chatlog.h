@@ -83,7 +83,7 @@ private:
 	std::deque<uint32_t> times_;
 };
 
-enum ChatPingType { kPingHere, kPingAttack, kPingDanger, kPingTypes };
+enum ChatPingType { kPingHere, kPingAttack, kPingDanger, kPingRegroup, kPingTypes };
 // The English phrase a ping of that type carries as its text, translated to the sender's language.
 const char *ChatPingPhrase(int type);
 // A ping is a chat line with a location whose text is empty (the plain "here") or one of its type's phrases, in any of the

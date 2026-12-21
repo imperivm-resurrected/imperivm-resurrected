@@ -24,7 +24,7 @@ struct ChatPlayer {
 };
 
 struct ChatMatch {
-	// A match on screen that the player can write in: not a replay and not the editor. The open zoom map counts.
+	// A match on screen that the player can write in: not a replay and not the editor. The game's open big map counts.
 	bool playing = false;
 	// A match or a replay on screen, where received lines are shown.
 	bool onScreen = false;
@@ -34,6 +34,8 @@ struct ChatMatch {
 	bool alive = false;
 	bool severalHumans = false;
 	int local = -1;
+	// The local player's colour, 0xRRGGBB.
+	uint32_t localRgb = 0;
 	unsigned enemies = 0;
 	// Every other player, human or computer: a line to a computer player is harmless and Tab always has somewhere to go.
 	std::vector<ChatPlayer> others;
@@ -66,13 +68,15 @@ struct ChatMarkLabel {
 std::vector<ChatMarkLabel> ChatMarkLabels();
 bool ChatMutedMessages(int player);
 bool ChatMutedMarks(int player);
-// An empty chat line with a location: the point under the mouse (map or open zoom map), else the centre of the camera. The
+// An empty chat line with a location: the point under the mouse on the map, else the centre of the camera. The
 // sender also gets the type's notification, which the game itself only gives to the others. how says what asked for it, for
 // the log; type is a ChatPingType.
 bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type, ChatTarget target);
-// Whether (x, y) is on the map itself: inside the big map's picture when it is open, else on the map view and not on a bar or
+// Whether (x, y) is on the map itself: on the map view, with the big map closed, and not on a bar or
 // window of the game. area is the part of the screen around it that is map, to keep a menu inside; why says what is there.
 bool ChatPointOnMap(int x, int y, int *area, const char *&why);
+// Whether the native battlefield, rather than a game window above it, receives input at this pixel.
+bool GameMapWindowAt(int x, int y);
 // A line in the chat for the local player only.
 void ChatAddLocal(const std::string &text);
 void ChatAddLocalEntry(ChatEntry e);

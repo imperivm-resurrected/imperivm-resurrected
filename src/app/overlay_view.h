@@ -42,8 +42,8 @@ struct Spark {
 // The panel's settings, as the gear's menu changes them.
 struct Settings {
 	bool perf = true, net = false, compact = true;
-	bool showLows = true, showCpu = true, showMemory = true, showSim = true;
-	bool graphFrame = true, graphCpu = false, graphMemory = false, graphPing = true;
+	bool showLows = true, showCpu = true, showGpu = true, showMemory = true, showSim = true;
+	bool graphFrame = true, graphCpu = false, graphGpu = false, graphMemory = false, graphPing = true;
 	int window = 30, corner = 1, scale = 100, opacity = 90, refresh = 500;
 	int captureSeconds = 30;
 };
@@ -60,6 +60,8 @@ struct View {
 	// The game thread's share of one core and the process's share of all of them; below 0 before the first second.
 	float cpuThread = -1, cpuProcess = -1;
 	int cores = 1;
+	// The graphics card: what the game takes of it and how busy it is; below 0 when Windows does not say.
+	float gpuProcess = -1, gpuTotal = -1;
 	// The address space the 32-bit game can use (4 GB with Large Address Aware on 64-bit Windows), how much of it is taken, and the
 	// memory the process owns.
 	double addrUsedGB = 0, addrTotalGB = 0, privateGB = 0;
@@ -71,7 +73,7 @@ struct View {
 	std::wstring voteName, voteProgress;
 	int turnAvgMs = -1, turnMaxMs = 0, turnSizeMs = -1, turnWaitMs = 0, turnLateMs = -1, resends = 0;
 	int lagMs = -1, delaySec = 0;
-	Spark cpuSpark, memSpark;
+	Spark cpuSpark, gpuSpark, memSpark;
 	std::vector<Spark> pingSparks;
 	bool hover = false, menuOpen = false;
 	// The mouse over the menu, in its canvas's pixels.

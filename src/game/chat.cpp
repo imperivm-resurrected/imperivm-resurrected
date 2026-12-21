@@ -23,10 +23,11 @@
 #include "core/log.h"
 #include "core/winpath.h"
 #include "i18n/tr.h"
+#include "game/bigmap.h"
 #include "game/chat.h"
+#include "game/worldcam.h"
 #include "game/controls.h"
 #include "game/gamelayout.h"
-#include "game/zoomview.h"
 #include "hooks/hookcount.h"
 
 namespace {
@@ -153,12 +154,12 @@ ChatMatch Build(const RawMatch &raw)
 {
 	ChatMatch m;
 	if (!raw.game || raw.editor) return m;
-	const bool zoomMap = ZoomViewOpen();
-	m.onScreen = raw.shown || zoomMap;
+	m.onScreen = raw.shown || BigMapShown();
 	m.playing = m.onScreen && !raw.demo && raw.local >= 0 && raw.local < 16;
 	m.watching = m.onScreen && raw.demo;
 	m.severalHumans = raw.severalHumans;
 	m.local = raw.local;
+	if (raw.local >= 0 && raw.local < kSlots) m.localRgb = raw.players[raw.local].rgb;
 	m.alive = raw.localState == layout::kStatePlaying;
 	m.enemies = raw.enemies;
 	m.clockMs = raw.clock;
@@ -229,9 +230,9 @@ void RunAsScript(const std::string &text)
 using layout::GameString;
 typedef void(__cdecl *PostNotification_t)(const GameString *type, GameString text, int mapX, int mapY);
 typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
-// "location message" is the game's (VXNOTIFICATIONS.XML); the other two are added to that file by the built-in patch
-// data/vxnotifications.xml, with the sprite and sound of "unit attacked" and "building attacked".
-const char *const kPingNotices[kPingTypes] = {"location message", "mod ping attack", "mod ping danger"};
+// "location message" is the game's (VXNOTIFICATIONS.XML); the others are added to that file by the built-in patch
+// data/vxnotifications.xml, with sprites and sounds the game already has.
+const char *const kPingNotices[kPingTypes] = {"location message", "mod ping attack", "mod ping danger", "mod ping regroup"};
 
 // Read only by the game, so a text past the 15 characters of the buffer can stay where it is.
 GameString GameText(const char *text)
@@ -395,7 +396,8 @@ int OtherHumans(const ChatMatch &m)
 }
 
 struct RawChat {
-	bool show = false, own = false, location = false;
+	// watching: a replay or a game watched as a spectator, where every line shows, whoever it went to.
+	bool show = false, own = false, location = false, watching = false;
 	int sender = -1, local = -1;
 	int at[2] = {-1, -1};
 	unsigned mask = 0;
@@ -420,6 +422,7 @@ bool ReadChat(const char *cmd, RawChat &c)
 		c.sender = Field<int>(sender, layout::kPlayerId);
 		const bool demo = reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0;
 		c.own = !demo && sender == local;
+		c.watching = demo;
 		if (!demo && (c.local < 0 || c.local > 15 || !(c.mask & (1u << c.local)))) return false;
 		c.at[0] = Field<int>(cmd, kCmdLocation);
 		c.at[1] = Field<int>(cmd, kCmdLocation + 4);
@@ -456,6 +459,14 @@ ChatEntry EntryOf(const RawChat &c)
 	e.name = c.name;
 	e.rgb = c.rgb;
 	if (e.scope == kChatPrivate && c.own && to >= 0 && to < kSlots) e.toName = c.names[to];
+	// Who watches sees every side's lines: an allies or private line names the players it went to.
+	if (c.watching && e.scope != kChatAll) {
+		for (int i = 0; i < kSlots; i++) {
+			if (i == c.sender || !(c.mask & (1u << i)) || !c.names[i][0]) continue;
+			if (!e.toName.empty()) e.toName += ", ";
+			e.toName += c.names[i];
+		}
+	}
 	e.text = c.text;
 	e.location = c.location;
 	e.x = c.at[0];
@@ -522,12 +533,12 @@ void __fastcall HookExecute(void *cmd)
 		return;
 	}
 	// The sender raised its own when sending; the game gives the sender none.
-	const bool typed = e.ping == kPingAttack || e.ping == kPingDanger;
+	const bool typed = e.ping > kPingHere && e.ping < kPingTypes;
 	if (typed && !raw.own) {
 		CallExecuteWithoutLocation(cmd);
 		const bool shown = NotifyPing(e.ping, raw.at[0], raw.at[1]);
 		if (shown) TrackMark(e.ping, raw.sender, raw.at[0], raw.at[1]);
-		LogI("game", "chat: %s ping from player %d at %d,%d, %s", e.ping == kPingAttack ? "attack" : "danger", raw.sender + 1, raw.at[0], raw.at[1],
+		LogI("game", "chat: %s ping from player %d at %d,%d, %s", e.ping == kPingAttack ? "attack" : e.ping == kPingDanger ? "danger" : "regroup", raw.sender + 1, raw.at[0], raw.at[1],
 			shown ? "notified here" : "NOT notified here");
 	}
 	else {
@@ -693,23 +704,24 @@ void UpdateMarkLabels()
 	RawMatch raw;
 	if (!g_marks.empty() && ReadRaw(raw) && raw.game) {
 		const ChatMatch m = Build(raw);
-		// On the zoom map when it is open, else on the main view.
-		const bool zoomMap = ZoomViewOpen();
+		const bool bigMap = BigMapShown();
+		const WorldCamSample cam = WorldCamAt(WorldCamNow());
 		const int spanX = std::max(1, raw.visible[2] - raw.visible[0]), spanY = std::max(1, raw.visible[3] - raw.visible[1]);
 		for (const Mark &mark : g_marks) {
 			if (mark.sender < 0 || mark.sender >= kSlots || mark.x < 0 || !NodeShown(mark, raw.clock)) continue;
 			const RawPlayer &p = raw.players[mark.sender];
 			if (!p.exists) continue;
 			ChatMarkLabel l;
-			if (zoomMap) {
-				if (!ZoomViewPointOnScreen(mark.x, mark.y, &l.x, &l.y)) continue;
+			if (bigMap || !raw.haveVisible || !m.haveView) continue;
+			if (cam.on) {
+				l.x = static_cast<int>(cam.mcx + (mark.x - cam.cx) * cam.z);
+				l.y = static_cast<int>(cam.mcy + (mark.y - cam.cy) * cam.z);
 			}
 			else {
-				if (!raw.haveVisible || !m.haveView) continue;
 				l.x = m.viewLeft + (mark.x - raw.visible[0]) * (m.viewRight - m.viewLeft) / spanX;
 				l.y = m.viewTop + (mark.y - raw.visible[1]) * (m.viewBottom - m.viewTop) / spanY;
-				if (l.x < m.viewLeft || l.x >= m.viewRight || l.y < m.viewTop || l.y >= m.viewBottom) continue;
 			}
+			if (l.x < m.viewLeft || l.x >= m.viewRight || l.y < m.viewTop || l.y >= m.viewBottom) continue;
 			l.name = p.name;
 			l.rgb = p.rgb;
 			labels.push_back(l);
@@ -717,7 +729,7 @@ void UpdateMarkLabels()
 	}
 	static size_t s_logged = 0;
 	if (labels.size() != s_logged) {
-		LogD("game", "chat: %u of %u marks named on the %s", static_cast<unsigned>(labels.size()), static_cast<unsigned>(g_marks.size()), ZoomViewOpen() ? "zoom map" : "main view");
+		LogD("game", "chat: %u of %u marks named", static_cast<unsigned>(labels.size()), static_cast<unsigned>(g_marks.size()));
 		s_logged = labels.size();
 	}
 	std::lock_guard<std::mutex> lock(g_labelLock);
@@ -761,14 +773,20 @@ bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type,
 	const ChatMatch m = Build(raw);
 	int point[2] = {-1, -1};
 	const char *from = "the camera (the mouse is not over the map)";
-	if (haveMouse && ZoomViewScreenPoint(mouseX, mouseY, point)) {
-		from = "the zoom map";
-	}
-	else if (haveMouse && m.haveView && raw.haveVisible && mouseX >= m.viewLeft && mouseX < m.viewRight && mouseY >= m.viewTop && mouseY < m.viewBottom &&
+	if (haveMouse && !BigMapShown() && m.haveView && raw.haveVisible && mouseX >= m.viewLeft && mouseX < m.viewRight && mouseY >= m.viewTop && mouseY < m.viewBottom &&
 		(!m.haveBar || mouseY < m.barTop)) {
-		const int spanX = std::max(1, m.viewRight - m.viewLeft), spanY = std::max(1, m.viewBottom - m.viewTop);
-		point[0] = raw.visible[0] + (mouseX - m.viewLeft) * (raw.visible[2] - raw.visible[0]) / spanX;
-		point[1] = raw.visible[1] + (mouseY - m.viewTop) * (raw.visible[3] - raw.visible[1]) / spanY;
+		const WorldCamSample cam = WorldCamAt(WorldCamNow());
+		if (cam.on) {
+			float wx = 0, wy = 0;
+			WorldCamToWorld(cam, static_cast<float>(mouseX), static_cast<float>(mouseY), wx, wy);
+			point[0] = static_cast<int>(wx);
+			point[1] = static_cast<int>(wy);
+		}
+		else {
+			const int spanX = std::max(1, m.viewRight - m.viewLeft), spanY = std::max(1, m.viewBottom - m.viewTop);
+			point[0] = raw.visible[0] + (mouseX - m.viewLeft) * (raw.visible[2] - raw.visible[0]) / spanX;
+			point[1] = raw.visible[1] + (mouseY - m.viewTop) * (raw.visible[3] - raw.visible[1]) / spanY;
+		}
 		from = "the map view";
 	}
 	else if (!CameraCentre(raw, point[0], point[1])) {
@@ -782,7 +800,7 @@ bool ChatPing(int mouseX, int mouseY, bool haveMouse, const char *how, int type,
 	const bool shown = NotifyPing(type, point[0], point[1]);
 	if (shown) TrackMark(type, raw.local, point[0], point[1]);
 	const int humans = OtherHumans(m);
-	static const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger"};
+	static const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger", "regroup"};
 	LogAt(ok && shown ? kLogInfo : kLogError, "game", "chat: %s ping (%s) at %d,%d from %s: %s to %s (%d other humans), %s here", kTypeNames[type], how, point[0], point[1], from,
 		ok ? "sent" : "NOT sent", target.kind == kTargetAllies ? "the allies" : target.kind == kTargetPlayer ? "one player" : "everyone", humans,
 		shown ? "notified" : "NOT notified");
@@ -805,9 +823,11 @@ bool SameWindow(const char *a, const char *b)
 	}
 }
 
+}
+
 // The game's own answer to "which window is here" (CWindow::FindDeepestWindowAt 00632130, slot 15, from the root): the top bar,
 // the command bar and every dialog sit over the map view, so a point on them does not reach it.
-bool MapViewAt(int x, int y)
+bool GameMapWindowAt(int x, int y)
 {
 	__try {
 		char *root = *reinterpret_cast<char **>(addr::kUIRoot);
@@ -821,17 +841,12 @@ bool MapViewAt(int x, int y)
 		return false;
 	}
 }
-}
 
 bool ChatPointOnMap(int x, int y, int *area, const char *&why)
 {
-	if (ZoomViewOpen()) {
-		if (!ZoomViewBitmap(area)) {
-			why = "the big map could not be read";
-			return false;
-		}
-		why = "outside the big map's picture";
-		return x >= area[0] && x < area[2] && y >= area[1] && y < area[3];
+	if (BigMapShown()) {
+		why = "the big map is open";
+		return false;
 	}
 	const ChatMatch m = ChatReadMatch();
 	if (!m.haveView) {
@@ -842,13 +857,13 @@ bool ChatPointOnMap(int x, int y, int *area, const char *&why)
 	area[1] = m.viewTop;
 	area[2] = m.viewRight;
 	area[3] = m.haveBar ? std::min(m.viewBottom, m.barTop) : m.viewBottom;
-	if (x < area[0] || x >= area[2] || y < area[1] || y >= area[3] || !MapViewAt(x, y)) {
+	if (x < area[0] || x >= area[2] || y < area[1] || y >= area[3] || !GameMapWindowAt(x, y)) {
 		why = "over the game's interface";
 		return false;
 	}
 	// The top bar covers the top of the map view: the map starts where the game finds the view again.
 	for (int top = area[1]; top < y; top += 4) {
-		if (MapViewAt(x, top)) {
+		if (GameMapWindowAt(x, top)) {
 			area[1] = top;
 			break;
 		}

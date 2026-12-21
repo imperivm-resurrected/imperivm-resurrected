@@ -5,23 +5,31 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <map>
 #include <atomic>
+#include <cstring>
 
 #include "MinHook.h"
 #include "hooks/hookcount.h"
+#include "hooks/gamestate.h"
 #include "hooks/audio.h"
 #include "game/civs.h"
 #include "game/controls.h"
+#include "game/tickparts.h"
 #include "net/spectator.h"
 #include "net/spectatorbatch.h"
+#include "net/spectatorpov.h"
+#include "core/leagueseats.h"
 #include "core/buildid.h"
 #include "core/log.h"
 #include "mods/savelib.h"
+#include "mods/modoptions.h"
 #include "net/sharemsg.h"
 #include "net/steamnet.h"
 #include "i18n/tr.h"
@@ -34,6 +42,10 @@
 #include "core/version.h"
 #include "game/cmdcheck.h"
 #include "game/gamelayout.h"
+#include "game/povzoom.h"
+#include "game/povfog.h"
+#include "game/worldcam.h"
+#include "game/worldzoom.h"
 
 namespace {
 const unsigned kMagic = 0x76787367;
@@ -242,21 +254,6 @@ int StreamAppend(const char *path, uint8_t *game, uint32_t *ticks, int maxTicks)
 	return count;
 }
 
-enum : uint8_t {
-	kSpHello = 40,
-	kSpOk = 41,
-	kSpNo = 42,
-	kSpSnapBegin = 43,
-	kSpSnapData = 44,
-	kSpSnapEnd = 45,
-	kSpTicks = 46,
-	kSpEnd = 47,
-	kSpBye = 48,
-	kSpWait = 49,
-	kSpResend = 50,
-	kSpCams = 51,
-};
-static_assert(kSpectatorMessages.Has(kSpHello) && kSpectatorMessages.Has(kSpCams), "spectator messages out of their range");
 const DWORD kResendWaitMs = 6000;
 // The cover over a catch-up only gives up when the game stops getting closer to live: a long game
 // on a slow computer can take minutes and must not be shown fast-forwarding.
@@ -275,6 +272,11 @@ struct Msg {
 };
 std::mutex g_mx;
 std::deque<Msg> g_queue;
+struct IncomingPov {
+	int number;
+	std::string wire;
+};
+std::deque<IncomingPov> g_povQueue;
 
 void Send(uint64_t peer, uint8_t type, const std::string &data = std::string()) { SteamSpectatorSend(peer, type, data); }
 
@@ -283,19 +285,23 @@ struct CamSample {
 	uint32_t clock = 0;
 	int32_t x = 0, y = 0;
 	uint32_t player = 0;
+	// In thousandths; 0 while the player has the game's own view, and from a version that does not send it.
+	uint32_t zoom = 0;
 };
+const uint32_t kMostZoom = 64000;
 const size_t kCamsMax = 400000;
 const size_t kCamsPerMsg = 300;
 // A spectator who joins gets the cameras of the last minute before what they will see first.
 const uint32_t kCamsBackMs = 60000;
 std::mutex g_camMx;
-std::vector<CamSample> g_hostCams;
+std::atomic<uint32_t> g_cameraClock{0};
 
 struct Client {
 	uint64_t id = 0;
 	int state = 0;
 	size_t next = 0;
 	size_t camNext = 0;
+	size_t povNext[spectatorpov::kPlayers] = {};
 	uint32_t nextBucket = 0;
 	DWORD lastSend = 0, since = 0, lastWait = 0;
 	bool seen = false;
@@ -304,9 +310,14 @@ struct Host {
 	bool armed = false;
 	uint8_t *game = nullptr;
 	std::vector<SpectatorRecord> recs;
+	std::vector<CamSample> cams;
 	size_t captured = 0;
 	std::map<uint64_t, Client> clients;
 	uint32_t lastClock = 0;
+	uint32_t visible = 0;
+	bool decided = false;
+	uint64_t match = 0;
+	spectatorpov::Timeline pov[spectatorpov::kPlayers];
 	DWORD armedAt = 0;
 } g_h;
 std::atomic<int> g_clientCount{0};
@@ -322,6 +333,9 @@ bool BuildFile(uint8_t *game, size_t first, size_t last, bool header, std::strin
 	return ok;
 }
 
+void HostSendPov(Client &c, uint32_t visible, bool flush);
+void HostSendCams(Client &c, uint32_t visible, bool flush, bool last);
+
 void HostSendSnapshot(Client &c, uint8_t *game, uint32_t V, uint32_t clock)
 {
 	const SpectatorBatch batch = PlanSpectatorBatch(g_h.recs, 0, V, SpectatorBatchKind::Snapshot);
@@ -334,46 +348,58 @@ void HostSendSnapshot(Client &c, uint8_t *game, uint32_t V, uint32_t clock)
 		c.state = -1;
 		return;
 	}
-	std::string begin;
-	Put32(begin, static_cast<uint32_t>(file.size()));
-	Put32(begin, static_cast<uint32_t>(nb));
-	Put32(begin, V);
-	Put32(begin, clock);
-	Send(c.id, kSpSnapBegin, begin);
+	Send(c.id, kSpSnapBegin, SpectatorSnapshotBegin(static_cast<uint32_t>(file.size()), static_cast<uint32_t>(nb),
+		V, clock, (ModRulesActive() & kRuleFreeAttach) != 0));
 	for (size_t p = 0; p < file.size(); p += kChunk) Send(c.id, kSpSnapData, file.substr(p, kChunk));
 	Send(c.id, kSpSnapEnd);
 	c.next = batch.end;
 	c.nextBucket = static_cast<uint32_t>(nb);
 	c.state = 2;
+	for (unsigned i = 0; i < spectatorpov::kPlayers; ++i) c.povNext[i] = g_h.pov[i].StartAt(V);
 	{
 		std::lock_guard<std::mutex> lock(g_camMx);
 		c.camNext = 0;
-		while (c.camNext < g_hostCams.size() && g_hostCams[c.camNext].clock + kCamsBackMs < V) c.camNext++;
+		while (c.camNext < g_h.cams.size() && g_h.cams[c.camNext].clock + kCamsBackMs < V) c.camNext++;
 	}
+	HostSendCams(c, V, true, false);
+	HostSendPov(c, V, true);
 	c.lastSend = GetTickCount();
 	LogD("spectator", "header sent to %llu (%u bytes, %u buckets up to tick %u)", c.id, static_cast<unsigned>(file.size()),
 		static_cast<unsigned>(nb), V);
 }
 
 // The cameras that arrived since the last ones sent to this spectator. An older viewer ignores the message.
-void HostSendCams(Client &c)
+void HostSendCams(Client &c, uint32_t visible, bool flush, bool last)
 {
-	std::string data;
-	{
-		std::lock_guard<std::mutex> lock(g_camMx);
-		if (c.camNext >= g_hostCams.size()) return;
-		const size_t last = (std::min)(g_hostCams.size(), c.camNext + kCamsPerMsg);
-		Put32(data, static_cast<uint32_t>(last - c.camNext));
-		for (size_t i = c.camNext; i < last; i++) {
-			const CamSample &s = g_hostCams[i];
-			Put32(data, s.clock);
-			Put32(data, s.player);
-			Put32(data, static_cast<uint32_t>(s.x));
-			Put32(data, static_cast<uint32_t>(s.y));
+	do {
+		std::string data(sizeof(uint32_t), '\0'), zooms;
+		uint32_t count = 0;
+		{
+			std::lock_guard<std::mutex> lock(g_camMx);
+			count = spectatorpov::CameraBatch(g_h.cams, c.camNext, visible, last, kCamsPerMsg, [&](const CamSample &s) {
+				Put32(data, s.clock);
+				Put32(data, s.player);
+				Put32(data, static_cast<uint32_t>(s.x));
+				Put32(data, static_cast<uint32_t>(s.y));
+				Put32(zooms, s.zoom);
+			});
 		}
-		c.camNext = last;
+		if (!count) return;
+		std::memcpy(data.data(), &count, sizeof(count));
+		// The zooms go after all of them, where an older viewer does not look.
+		Send(c.id, kSpCams, data + zooms);
+	} while (flush);
+}
+
+void HostSendPov(Client &c, uint32_t visible, bool flush)
+{
+	for (unsigned i = 0; i < spectatorpov::kPlayers; ++i) {
+		do {
+			const auto data = spectatorpov::Batch(g_h.pov[i], i, c.povNext[i], visible);
+			if (data.empty()) break;
+			Send(c.id, kSpPov, data);
+		} while (flush);
 	}
-	Send(c.id, kSpCams, data);
 }
 
 void HostSendTicks(Client &c, uint32_t V, bool force, bool all = false)
@@ -386,18 +412,20 @@ void HostSendTicks(Client &c, uint32_t V, bool force, bool all = false)
 	Put32(data, batch.clock);
 	Put32(data, c.nextBucket);
 	Put32(data, static_cast<uint32_t>(last - c.next));
-	uint8_t *hostGame = Game();
+	uint8_t *hostGame = all ? nullptr : g_h.game;
 	Put32(data, hostGame ? At<uint32_t>(hostGame, kGameSpeed) : 0);
 	Put32(data, hostGame && GamePaused(hostGame) ? 1u : 0u);
 	for (size_t i = c.next; i < last; i++) {
 		Put32(data, static_cast<uint32_t>(g_h.recs[i].bytes.size()));
 		data += g_h.recs[i].bytes;
 	}
+	const uint32_t povClock = spectatorpov::VisibleClock(batch.clock, all, g_h.decided, g_h.visible);
+	HostSendCams(c, povClock, all, all && last == g_h.recs.size());
+	HostSendPov(c, povClock, all);
 	Send(c.id, kSpTicks, data);
 	if (last > c.next) c.nextBucket = g_h.recs[last - 1].first + g_h.recs[last - 1].count;
 	c.next = last;
 	c.lastSend = now;
-	HostSendCams(c);
 }
 void HostFinish()
 {
@@ -415,9 +443,12 @@ void HostFinish()
 	LogI("spectator", "the game ended; %u buckets, %u spectators", static_cast<unsigned>(g_h.captured), static_cast<unsigned>(g_h.clients.size()));
 	{
 		std::lock_guard<std::mutex> lock(g_camMx);
-		g_hostCams.clear();
+		g_h.cams.clear();
+		g_h.armed = false;
 	}
-	g_h.armed = false;
+	for (auto &timeline : g_h.pov) timeline = {};
+	g_h.decided = false;
+	g_h.match = 0;
 	g_h.game = nullptr;
 	g_h.recs.clear();
 	g_h.captured = 0;
@@ -486,6 +517,7 @@ void HostTick(std::deque<Msg> &msgs)
 	int delaySec = 0;
 	const bool open = SteamSpectatorsOpen(delaySec);
 	uint8_t *game = Game();
+	if (g_h.game && (game != g_h.game || IsDemo() || static_cast<uint64_t>(SteamGameStartedAtMs()) != g_h.match)) HostFinish();
 	for (const Msg &m : msgs) {
 		if (m.type == kSpHello) HostHello(m.peer, m.data, open, delaySec);
 		else if (m.type == kSpBye) {
@@ -507,14 +539,18 @@ void HostTick(std::deque<Msg> &msgs)
 	}
 	g_clientCount = static_cast<int>(g_h.clients.size());
 	SteamPublishWatchers(g_clientCount);
-	if (g_h.armed && (!game || game != g_h.game || IsDemo())) HostFinish();
 }
 
 void HostArmIfStarted(bool open, uint8_t *game)
 {
 	if (g_h.armed || !open || !game || IsDemo() || SteamGameStartedAt() == 0) return;
-	g_h.armed = true;
+	{
+		std::lock_guard<std::mutex> lock(g_camMx);
+		g_h.armed = true;
+	}
 	g_h.game = game;
+	g_h.match = static_cast<uint64_t>(SteamGameStartedAtMs());
+	g_h.visible = 0;
 	g_h.recs.clear();
 	g_h.captured = 0;
 	g_h.lastClock = 0;
@@ -559,6 +595,7 @@ void HostDrive(std::deque<Msg> &msgs)
 	if (!g_h.armed || !game) return;
 	if (!g_h.clients.empty()) HostCapture(game);
 	const uint32_t clock = At<uint32_t>(game, kGameTick);
+	g_cameraClock = clock;
 	g_h.lastClock = g_h.captured < BucketCount(game) ? SpectatorClockBefore(clock, BucketTickAt(game, g_h.captured)) : clock;
 	static DWORD lastDiag = 0;
 	if (GetTickCount() - lastDiag > 15000) {
@@ -569,6 +606,17 @@ void HostDrive(std::deque<Msg> &msgs)
 	}
 	const uint32_t delayMs = static_cast<uint32_t>(delaySec) * 1000;
 	const uint32_t V = (std::min)(clock > delayMs ? clock - delayMs : 0u, g_h.lastClock);
+	g_h.visible = V;
+	if (!g_h.decided) {
+		for (unsigned i = 0; i < spectatorpov::kPlayers; ++i) {
+			const char *p = layout::PlayerAt(reinterpret_cast<const char *>(game), i);
+			const int control = Field<int>(p, layout::kPlayerControl);
+			if (control != 3 && control != 4 && Field<int>(p, layout::kPlayerState) == 3) {
+				g_h.decided = true;
+				break;
+			}
+		}
+	}
 	for (auto &kv : g_h.clients) {
 		Client &c = kv.second;
 		if (c.state == 1) {
@@ -619,7 +667,7 @@ struct Viewer {
 	bool hostPaused = false;
 	int waitFrom = 0;
 	std::string snap;
-	uint32_t snapTotal = 0, snapBuckets = 0, snapV = 0;
+	SpectatorSnapshotHeader header;
 	std::deque<Msg> pending;
 	uint32_t limit = 0;
 	bool ended = false;
@@ -648,13 +696,16 @@ std::mutex g_viewMx;
 // The cameras the host sent, per player, in the order of the match's clock; and the player followed. Game thread, but for the
 // state the bar reads.
 std::vector<CamSample> g_viewCams[16];
+spectatorpov::Timeline g_viewPov[spectatorpov::kPlayers];
 struct Follow {
 	int player = -1;
 	bool paused = false;
 	bool placed = false;
-	int lastX = 0, lastY = 0;
+	int lastX = 0, lastY = 0, lastZoom = 0;
 	std::string name;
 	uint32_t rgb = 0;
+	bool hasPov = false;
+	PlayerPovView pov;
 };
 Follow g_follow;
 std::mutex g_followMx;
@@ -690,8 +741,13 @@ std::atomic<int64_t> g_seekReq{-1};
 std::atomic<unsigned> g_curMs{0}, g_totalMs{0};
 typedef void(__fastcall *CenterOn_t)(void *view, void *edx, int *pos, int x);
 
-bool GetCamera(int &x, int &y)
+// Where this computer looks: the camera of the continuous zoom, or the game's view while it is off (`zoom` is 0 then).
+bool GetCamera(int &x, int &y, int *zoom = nullptr)
 {
+	int z = 0;
+	const bool on = WorldCamView(WorldCamNow(), x, y, z);
+	if (zoom) *zoom = on ? z : 0;
+	if (on) return true;
 	char *view = *reinterpret_cast<char **>(addr::kVisibleMgr);
 	if (!view) return false;
 	x = (*reinterpret_cast<int *>(view + 0x618) + *reinterpret_cast<int *>(view + 0x620)) / 2;
@@ -811,6 +867,8 @@ void ViewerReset()
 	const std::string snap = DiskOf(ScratchVfs("live.dmo"));
 	DeleteFileA(snap.c_str());
 	g_v = Viewer();
+	for (auto &timeline : g_viewPov) timeline = {};
+	for (auto &cams : g_viewCams) cams.clear();
 	g_viewing = false;
 	g_watching = false;
 	g_covering = false;
@@ -830,8 +888,15 @@ void ViewerFail(const std::string &why)
 	SteamLeaveLobby();
 }
 
-void RequestReplayLoad(const std::string &vfs)
+// Those of the host's match. It only takes viewers of its own version (HostHello), so its units keep their route as this version's do.
+ReplayRules BroadcastRules()
 {
+	return {g_v.header.freeAttachment, true, true};
+}
+
+void RequestReplayLoad(const std::string &vfs, const ReplayRules &rules)
+{
+	GameStageReplayRules(vfs, rules);
 	reinterpret_cast<Assign_t>(addr::kStringAssign)(reinterpret_cast<void *>(addr::kSaveName), nullptr, vfs.c_str(), static_cast<unsigned>(vfs.size()));
 	*reinterpret_cast<int *>(addr::kReplayRequest) = 1;
 	if (char *frame = *reinterpret_cast<char **>(addr::kMenuFrame)) *reinterpret_cast<int *>(frame + 0x6c) = 1;
@@ -901,6 +966,9 @@ void ViewerHandle(const Msg &m)
 	g_v.lastHostMsg = GetTickCount();
 	switch (m.type) {
 	case kSpOk: {
+		if (g_v.phase >= kLoading) break;
+		g_v.header = {};
+		g_v.snap.clear();
 		const size_t tab = m.data.find('\t');
 		g_v.delayMs = static_cast<uint32_t>(atoi(m.data.c_str()));
 		const bool started = tab != std::string::npos && m.data.compare(tab + 1, 1, "1") == 0;
@@ -918,27 +986,36 @@ void ViewerHandle(const Msg &m)
 		}
 		break;
 	case kSpSnapBegin: {
-		size_t pos = 0;
+		if (g_v.phase != kWaitStart && g_v.phase != kRecvSnap) break;
 		g_v.snap.clear();
-		if (!ReadSpectatorWord(m.data, pos, g_v.snapTotal) || !ReadSpectatorWord(m.data, pos, g_v.snapBuckets) || !ReadSpectatorWord(m.data, pos, g_v.snapV)) {
+		if (!ReadSpectatorSnapshotBegin(m.data, g_v.header)) {
 			ViewerFail(Tr("The game arrived incomplete."));
 			break;
 		}
-		g_v.snap.reserve((std::min<size_t>)(g_v.snapTotal, kSnapReserveMax));
+		for (auto &timeline : g_viewPov) timeline = {};
+		for (auto &cams : g_viewCams) cams.clear();
+		{
+			std::lock_guard<std::mutex> lock(g_followMx);
+			g_follow = Follow();
+			g_followAsk = 0;
+		}
+		g_v.snap.reserve((std::min<size_t>)(g_v.header.bytes, kSnapReserveMax));
 		g_v.phase = kRecvSnap;
 		SetStatus("Receiving the game...");
 		break;
 	}
 	case kSpSnapData:
-		if (g_v.snap.size() + m.data.size() > g_v.snapTotal) {
+		if (g_v.phase != kRecvSnap) break;
+		if (!g_v.header.bytes || m.data.size() > g_v.header.bytes - g_v.snap.size()) {
 			ViewerFail("The game arrived incomplete.");
 			break;
 		}
 		g_v.snap += m.data;
-		if (g_v.snapTotal) g_progress = static_cast<int>((std::min<size_t>)(100, g_v.snap.size() * 100 / g_v.snapTotal));
+		g_progress = static_cast<int>(static_cast<uint64_t>(g_v.snap.size()) * 100 / g_v.header.bytes);
 		break;
 	case kSpSnapEnd: {
-		if (g_v.snap.size() != g_v.snapTotal) {
+		if (g_v.phase != kRecvSnap) break;
+		if (!g_v.header.bytes || g_v.snap.size() != g_v.header.bytes) {
 			ViewerFail("The game arrived incomplete.");
 			break;
 		}
@@ -950,13 +1027,13 @@ void ViewerHandle(const Msg &m)
 		}
 		g_v.snap.clear();
 		g_v.snap.shrink_to_fit();
-		g_v.buckets = g_v.snapBuckets;
+		g_v.buckets = g_v.header.buckets;
 		g_progress = -1;
 		g_v.phase = kLoading;
 		g_v.loadAt = GetTickCount();
 		SetStatus("Loading the game...");
-		LogI("spectator", "loading the broadcast (%u buckets up to tick %u)", g_v.snapBuckets, g_v.snapV);
-		RequestReplayLoad(vfs);
+		LogI("spectator", "loading the broadcast (%u buckets up to tick %u)", g_v.header.buckets, g_v.header.visible);
+		RequestReplayLoad(vfs, BroadcastRules());
 		break;
 	}
 	case kSpTicks:
@@ -967,18 +1044,33 @@ void ViewerHandle(const Msg &m)
 		size_t pos = 0;
 		uint32_t n = 0;
 		if (!ReadSpectatorWord(m.data, pos, n) || n > kCamsPerMsg) break;
+		std::vector<CamSample> cams;
 		for (uint32_t i = 0; i < n; i++) {
 			CamSample s;
 			uint32_t x = 0, y = 0;
 			if (!ReadSpectatorWord(m.data, pos, s.clock) || !ReadSpectatorWord(m.data, pos, s.player) || !ReadSpectatorWord(m.data, pos, x) || !ReadSpectatorWord(m.data, pos, y)) break;
-			if (s.player >= 16) continue;
 			s.x = static_cast<int32_t>(x);
 			s.y = static_cast<int32_t>(y);
+			cams.push_back(s);
+		}
+		for (CamSample &s : cams) {
+			if (!ReadSpectatorWord(m.data, pos, s.zoom)) break;
+			if (s.zoom > kMostZoom) s.zoom = 0;
+		}
+		for (const CamSample &s : cams) {
+			if (s.player >= 16) continue;
 			std::vector<CamSample> &v = g_viewCams[s.player];
 			if (v.size() >= kCamsMax / 16) continue;
 			if (v.empty() || v.back().clock <= s.clock) v.push_back(s);
 			else v.insert(std::upper_bound(v.begin(), v.end(), s, [](const CamSample &a, const CamSample &b) { return a.clock < b.clock; }), s);
 		}
+		break;
+	}
+	case kSpPov: {
+		unsigned player;
+		std::vector<PlayerPovFrame> frames;
+		if (spectatorpov::ReadBatch(m.data, player, frames))
+			for (auto &f : frames) g_viewPov[player].Add(std::move(f));
 		break;
 	}
 	case kSpEnd:
@@ -1003,12 +1095,12 @@ void ViewerAdopt(uint8_t *game)
 {
 	g_v.game = game;
 	const size_t n = BucketCount(game);
-	if (n != g_v.snapBuckets) {
-		LogW("spectator", "the snapshot has %u buckets and %u were expected", static_cast<unsigned>(n), g_v.snapBuckets);
+	if (n != g_v.header.buckets) {
+		LogW("spectator", "the snapshot has %u buckets and %u were expected", static_cast<unsigned>(n), g_v.header.buckets);
 		ViewerAbortStream();
 		return;
 	}
-	g_v.limit = g_v.snapV;
+	g_v.limit = g_v.header.visible;
 	g_v.phase = kViewing;
 	g_v.flow = kFlowWaiting;
 	g_v.covering = true;
@@ -1200,6 +1292,7 @@ void ViewerTick(std::deque<Msg> &msgs)
 
 bool StartReload(uint8_t *game, unsigned target, bool broadcast)
 {
+	const ReplayRules rules = broadcast ? BroadcastRules() : GameReplayRules();
 	EnsureScratchDir();
 	const std::string vfs = ScratchVfs("rewind.dmo");
 	DeleteFileA(DiskOf(vfs).c_str());
@@ -1218,7 +1311,7 @@ bool StartReload(uint8_t *game, unsigned target, bool broadcast)
 	g_curMs = 0;
 	g_sk.ffActive = false;
 	LogW("spectator", "going back, from tick %u to %u", g_sk.reloadClock, target);
-	RequestReplayLoad(vfs);
+	RequestReplayLoad(vfs, rules);
 	return true;
 }
 
@@ -1395,7 +1488,7 @@ void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 			At<int>(timer, kWindowTo) += back;
 			return;
 		}
-		g_origRunTicks(timer, edx, target);
+		RunTicksInParts(g_origRunTicks, timer, target);
 		return;
 	}
 	unsigned &cur = At<unsigned>(game, kGameTick);
@@ -1511,9 +1604,16 @@ void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 
 void SpectatorOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 {
+	if (type == kSpPov && data.size() > spectatorpov::kBatchBytes) return;
 	std::lock_guard<std::mutex> lock(g_mx);
 	g_queue.push_back({peer, type, data});
 	if (g_queue.size() > 5000) g_queue.pop_front();
+}
+
+void SpectatorOnPlayerPov(int number, const std::string &wire)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (g_povQueue.size() < 256) g_povQueue.push_back({number, wire});
 }
 
 static bool g_pauseShown = false;
@@ -1535,7 +1635,7 @@ static void SyncPauseVisual()
 
 namespace {
 // Where the followed player looked at this time of the match: between two cameras close in time it moves from one to the other.
-bool FollowedCamera(int player, uint32_t clock, int &x, int &y)
+bool FollowedCamera(int player, uint32_t clock, int &x, int &y, int &zoom)
 {
 	const std::vector<CamSample> &v = g_viewCams[player];
 	if (v.empty() || v.front().clock > clock) return false;
@@ -1543,10 +1643,12 @@ bool FollowedCamera(int player, uint32_t clock, int &x, int &y)
 	const CamSample &a = *(it - 1);
 	x = a.x;
 	y = a.y;
+	zoom = static_cast<int>(a.zoom);
 	if (it != v.end() && it->clock - a.clock <= 2000 && it->clock > a.clock) {
 		const double f = static_cast<double>(clock - a.clock) / (it->clock - a.clock);
 		x = a.x + static_cast<int>((it->x - a.x) * f);
 		y = a.y + static_cast<int>((it->y - a.y) * f);
+		if (a.zoom && it->zoom) zoom = static_cast<int>(std::lround(a.zoom * std::pow(static_cast<double>(it->zoom) / a.zoom, f)));
 	}
 	return true;
 }
@@ -1591,6 +1693,13 @@ void FollowTick()
 	uint8_t *game = Game();
 	const bool broadcast = game && IsDemo() && g_ctl.active && g_ctl.broadcast;
 	std::lock_guard<std::mutex> lock(g_followMx);
+	// A player with the game's big map open (a version without the zoom in matches with others) is followed from the whole map.
+	const bool bigMap = g_follow.hasPov && g_follow.pov.strategicMap;
+	g_follow.hasPov = false;
+	if (g_sk.reloading && g_sk.wasBroadcast) {
+		g_follow.placed = false;
+		return;
+	}
 	if (!broadcast) {
 		if (g_follow.player >= 0 || g_followAsk) g_follow = Follow();
 		g_followAsk = 0;
@@ -1601,31 +1710,91 @@ void FollowTick()
 	}
 	for (int asks = g_followAsk.exchange(0); asks > 0; asks--) FollowStep(game);
 	if (g_follow.player < 0 || g_follow.paused || g_sk.reloading) return;
-	int x = 0, y = 0, cx = 0, cy = 0;
-	if (!FollowedCamera(g_follow.player, *reinterpret_cast<uint32_t *>(game + layout::kGameClock), x, y) || !GetCamera(cx, cy)) return;
+	const uint32_t clock = At<uint32_t>(game, layout::kGameClock);
+	int x = 0, y = 0, zoom = 0, cx = 0, cy = 0, cz = 0;
+	if (!FollowedCamera(g_follow.player, clock, x, y, zoom) || !GetCamera(cx, cy, &cz)) return;
+	if (bigMap) zoom = 1;
 	// The spectator moved the camera: the follow waits until the button is pressed again.
-	if (g_follow.placed && (std::abs(cx - g_follow.lastX) > 48 || std::abs(cy - g_follow.lastY) > 48)) {
+	const bool zoomed = cz && g_follow.lastZoom && std::abs(cz - g_follow.lastZoom) > g_follow.lastZoom / 50 + 1;
+	if (g_follow.placed && (zoomed || std::abs(cx - g_follow.lastX) > 48 || std::abs(cy - g_follow.lastY) > 48)) {
 		g_follow.paused = true;
 		LogI("spectator", "following player %d's view: paused, the camera was moved", g_follow.player);
 		return;
 	}
-	if (std::abs(x - cx) > 2 || std::abs(y - cy) > 2) SetCamera(x, y);
-	GetCamera(g_follow.lastX, g_follow.lastY);
+	if (!WorldZoomFollowView(x, y, zoom) && (std::abs(x - cx) > 2 || std::abs(y - cy) > 2)) SetCamera(x, y);
+	GetCamera(g_follow.lastX, g_follow.lastY, &g_follow.lastZoom);
 	g_follow.placed = true;
+	if (!g_covering && !g_sk.ffActive && static_cast<unsigned>(g_follow.player) < spectatorpov::kPlayers) {
+		g_follow.hasPov = g_viewPov[g_follow.player].View(clock, g_follow.pov);
+		g_follow.pov.player = g_follow.player;
+	}
 }
 }
 
-void SpectatorNoteCamera(int player, int x, int y, uint32_t clock)
+bool SpectatorFollowPov(PlayerPovView &out)
 {
-	if (player < 0 || player >= 16 || !clock || !g_h.armed) return;
+	std::lock_guard<std::mutex> lock(g_followMx);
+	if (!g_follow.hasPov) return false;
+	out = g_follow.pov;
+	return true;
+}
+
+bool SpectatorPovBroadcastActive()
+{
+	uint64_t host = 0;
+	return SteamPovRoom(host) != 0;
+}
+
+void SpectatorPublishPov(int player, const PlayerPovFrame &frame)
+{
+	if (static_cast<unsigned>(player) >= spectatorpov::kPlayers || frame.selection.size() > kPovMaxSelection) return;
+	uint64_t host = 0;
+	const uint64_t match = SteamPovRoom(host);
+	if (!match) return;
+	if (host == SteamOwnId()) {
+		if (g_h.game && g_h.match == match) g_h.pov[player].Add(frame);
+		return;
+	}
+	std::string wire;
+	spectatorpov::Write(wire, match);
+	spectatorpov::Write(wire, static_cast<uint8_t>(player));
+	spectatorpov::WriteFrame(wire, frame);
+	SteamSendPlayerPov(host, match, wire);
+}
+
+namespace {
+void AcceptPov(const IncomingPov &msg)
+{
+	size_t pos = 0;
+	uint64_t match = 0;
+	uint8_t player = 0;
+	if (!g_h.game || !spectatorpov::Read(msg.wire, pos, match) || match != g_h.match ||
+		!spectatorpov::Read(msg.wire, pos, player) || player >= spectatorpov::kPlayers) return;
+	const char *game = reinterpret_cast<const char *>(g_h.game);
+	const char *settings = *reinterpret_cast<const char **>(addr::kGameSettings);
+	if (!settings || layout::PlayerAt(game, player) == layout::LocalPlayer(game) ||
+		Field<void *>(layout::PlayerAt(game, player), layout::kPlayerAi) || Field<int>(layout::SettingsEntry(settings, player), layout::kEntryType) != 0 ||
+		RoomNumberOfAddress(*reinterpret_cast<const uint32_t *>(settings + 0xdc8 + 4 * player)) != msg.number) return;
+	PlayerPovFrame f;
+	const uint32_t now = At<uint32_t>(g_h.game, layout::kGameClock);
+	if (spectatorpov::ReadFrame(msg.wire, pos, f) && pos == msg.wire.size() && (f.clock <= now || f.clock - now <= 2000))
+		g_h.pov[player].Add(std::move(f));
+}
+}
+
+void SpectatorNoteCamera(int player, int x, int y, int zoom, uint32_t clock)
+{
+	if (player < 0 || player >= 16 || !clock) return;
 	std::lock_guard<std::mutex> lock(g_camMx);
-	if (g_hostCams.size() >= kCamsMax) return;
+	const uint32_t now = g_cameraClock;
+	if (!g_h.armed || g_h.cams.size() >= kCamsMax || (clock > now && clock - now > 2000)) return;
 	CamSample s;
 	s.clock = clock;
 	s.player = static_cast<uint32_t>(player);
 	s.x = x;
 	s.y = y;
-	g_hostCams.push_back(s);
+	s.zoom = zoom > 0 && static_cast<uint32_t>(zoom) <= kMostZoom ? static_cast<uint32_t>(zoom) : 0;
+	g_h.cams.push_back(s);
 }
 
 void SpectatorGameThreadTick()
@@ -1637,9 +1806,11 @@ void SpectatorGameThreadTick()
 		~Leave() { inside = false; }
 	} leave;
 	std::deque<Msg> msgs;
+	std::deque<IncomingPov> pov;
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		msgs.swap(g_queue);
+		pov.swap(g_povQueue);
 	}
 	if (Game() && IsDemo() && g_ctl.active) SeekPoll(Game(), (g_v.phase == kViewing && Game() == g_v.game) || (g_sk.reloading && g_sk.wasBroadcast));
 	if (!Game() || !IsDemo()) {
@@ -1659,8 +1830,16 @@ void SpectatorGameThreadTick()
 		}
 	}
 	HostDrive(msgs);
+	for (const auto &msg : pov) AcceptPov(msg);
 	ViewerTick(msgs);
 	FollowTick();
+	PovFogFollow(Game(), g_ctl.broadcast && !g_sk.reloading ? g_follow.player : -1);
+	// The camera goes to the whole map by itself.
+	if (PovZoomFollow(Game(), g_follow.hasPov && !WorldZoomCameraOn() ? g_follow.player : -1, g_follow.hasPov && g_follow.pov.strategicMap)) {
+		std::lock_guard<std::mutex> lock(g_followMx);
+		g_follow.paused = true;
+		g_follow.hasPov = false;
+	}
 	SyncPauseVisual();
 }
 
@@ -1792,6 +1971,7 @@ bool SpectatorHandleKey(unsigned msg, unsigned wp, long)
 	if (g_ctl.broadcast && ControlsModKeyPressed(kModKeySpecLive, wp)) { SpectatorControl(4); return true; }
 	if (ControlsModKeyPressed(kModKeySpecUi, wp)) { SpectatorControl(5); return true; }
 	if (ControlsModKeyPressed(kModKeySpecBar, wp)) { SpectatorControl(6); return true; }
+	if (g_ctl.broadcast && ControlsModKeyPressed(kModKeySpecFollow, wp)) { SpectatorControl(7); return true; }
 	return false;
 }
 

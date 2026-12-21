@@ -14,6 +14,7 @@
 #include "game/loadcurtain.h"
 #include "game/gamehook.h"
 #include "hooks/gameload.h"
+#include "hooks/gamestate.h"
 
 // A match exists, with its bars and windows, before its view is painted for the first time: until then the screen keeps
 // what was there (the menus, the dialog that started it) under the new bars. From the moment a match is created or loaded
@@ -36,15 +37,22 @@ LoadReplay_t g_origLoadReplay = nullptr;
 MainMenuLoop_t g_origMainMenuLoop = nullptr;
 MapViewCtor_t g_origMapViewCtor = nullptr;
 MapViewRender_t g_origMapViewRender = nullptr;
-std::vector<void (*)()> g_onMatchView;
+std::vector<void (*)()> g_onMatchView, g_beforeMatch, g_onMatchEnd, g_onViewAgain;
 
-void Lower(const char *why)
+bool LowerOnly(const char *why)
 {
-	if (g_up) return;
+	if (g_up) return false;
 	g_painted = false;
 	g_since = GetTickCount();
 	g_up = true;
 	LogI("render", "loading curtain: the screen keeps its picture (%s)", why);
+	return true;
+}
+
+void Lower(const char *why)
+{
+	if (!LowerOnly(why)) return;
+	for (void (*callback)() : g_onMatchEnd) callback();
 }
 
 void LowerForLoad() { Lower("a game is loaded"); }
@@ -58,12 +66,13 @@ void *__fastcall HookCreateGame(void *ecx, void *edx)
 void *__cdecl HookLoadReplay(const char *path)
 {
 	Lower("a replay is loaded");
-	return g_origLoadReplay(path);
+	return GameLoadReplayWithRules(path, g_origLoadReplay);
 }
 
 bool __cdecl HookMainMenuLoop(void *settings, int *args)
 {
 	LoadCurtainLift("back in the menus");
+	for (void (*callback)() : g_onMatchEnd) callback();
 	return g_origMainMenuLoop(settings, args);
 }
 
@@ -76,7 +85,11 @@ int __fastcall HookConquestMap(void *ecx, void *edx)
 
 void *__fastcall HookMapViewCtor(void *self, void *edx, void *a, void *b, void *c, int d)
 {
-	Lower("the view of a match is created");
+	// With the curtain down already it is the view of the match that loads; else that of the match being played, whose window the game makes
+	// again when the size of its picture changes.
+	if (LowerOnly("the view of a match is created")) {
+		for (void (*callback)() : g_onViewAgain) callback();
+	}
 	void *view = g_origMapViewCtor(self, edx, a, b, c, d);
 	for (void (*callback)() : g_onMatchView) callback();
 	return view;
@@ -85,7 +98,10 @@ void *__fastcall HookMapViewCtor(void *self, void *edx, void *a, void *b, void *
 // The frame of the first paint is copied to the screen after the paint: the next paint starts once it has been shown whole.
 int __fastcall HookMapViewRender(void *self, void *edx)
 {
-	if (g_painted && g_up) LoadCurtainLift("the match is on screen");
+	if (g_painted && g_up) {
+		for (void (*callback)() : g_beforeMatch) callback();
+		LoadCurtainLift("the match is on screen");
+	}
 	const int painted = g_origMapViewRender(self, edx);
 	if (painted && g_up) g_painted = true;
 	return painted;
@@ -108,6 +124,21 @@ void LoadCurtainLift(const char *why)
 void LoadCurtainOnMatchView(void (*callback)())
 {
 	g_onMatchView.push_back(callback);
+}
+
+void LoadCurtainBeforeMatch(void (*callback)())
+{
+	g_beforeMatch.push_back(callback);
+}
+
+void LoadCurtainOnMatchEnd(void (*callback)())
+{
+	g_onMatchEnd.push_back(callback);
+}
+
+void LoadCurtainOnViewAgain(void (*callback)())
+{
+	g_onViewAgain.push_back(callback);
 }
 
 void InstallLoadCurtain(bool knownExe)

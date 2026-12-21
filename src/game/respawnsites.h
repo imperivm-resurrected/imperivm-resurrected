@@ -7,8 +7,8 @@
 #include <string_view>
 #include <vector>
 
-// Respawn timers: the sites of the map where items come back (poison mushrooms, healing water, the loot of the ruins) are marked
-// on the big map once the player's troops have seen them, with the time left until their item is back. Based on the learning
+// Respawn timers: the sites of the map where items come back (poison mushrooms, healing water, the loot of the ruins) show
+// the time left until their item is back when the camera is far (game/worldzoom.h), once the player's troops have seen them. Based on the learning
 // mode of a community build (game/resourcealerts there). Only what the player's own troops saw counts: a site emptied under the
 // fog shows no time, as nobody saw when. In multiplayer the room's rule decides whether the timers are allowed (kRuleNoTimers).
 

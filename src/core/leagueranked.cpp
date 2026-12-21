@@ -388,6 +388,42 @@ const LeaguePlayerCard *LeagueTicketPlayer(const LeagueMatchTicket &t, const std
 	return nullptr;
 }
 
+void LeagueHideRivals(LeagueQueueAnswer &found, LeagueMatchTicket &ticket, const std::string &own)
+{
+	int side = ticket.mySide ? ticket.mySide : found.mySide;
+	for (const LeaguePlayerCard &p : ticket.players) {
+		if (!side && p.steamId == own) side = p.team;
+	}
+	const auto hide = [&](LeaguePlayerCard &c, int team) {
+		// A partner in a duo is this player's own: a side has two players.
+		if (c.steamId == own || (c.duo && side && team == side)) return;
+		LeaguePlayerCard left;
+		left.hidden = true;
+		left.tier = c.tier;
+		left.division = c.division;
+		left.accepted = c.accepted;
+		left.team = c.team;
+		c = left;
+	};
+	// Who accepted is in the ticket's players, found by a name that will not be there.
+	for (std::vector<LeagueMatchTeam> *teams : {&found.teams, &ticket.teams}) {
+		for (LeagueMatchTeam &t : *teams) {
+			for (LeaguePlayerCard &c : t.players) {
+				for (const LeaguePlayerCard &p : ticket.players) c.accepted = c.accepted || (p.accepted && !p.steamId.empty() && p.steamId == c.steamId);
+			}
+		}
+	}
+	for (std::vector<LeagueMatchTeam> *teams : {&found.teams, &ticket.teams}) {
+		for (LeagueMatchTeam &t : *teams) {
+			for (LeaguePlayerCard &c : t.players) hide(c, t.side);
+		}
+	}
+	for (LeaguePlayerCard &p : ticket.players) hide(p, p.team);
+	hide(found.opponent, 0);
+	hide(ticket.opponent, 0);
+	ticket.host.clear();
+}
+
 uint64_t LeagueTicketLobby(const LeagueMatchTicket &t)
 {
 	return _strtoui64(t.lobby.c_str(), nullptr, 10);

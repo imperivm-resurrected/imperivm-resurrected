@@ -57,6 +57,17 @@ int g_rollState = 0;
 bool g_rollBusy = false;
 DWORD g_rollAt = 0;
 
+// The account of a profile link by its SteamID, the only kind the league server keeps; 0 for anything else.
+uint64_t AccountOfProfile(const std::string &url)
+{
+	const std::string start = "https://steamcommunity.com/profiles/";
+	if (url.compare(0, start.size(), start) != 0) return 0;
+	const size_t end = url.find_last_not_of('/') + 1;
+	const std::string id = url.substr(start.size(), end > start.size() ? end - start.size() : 0);
+	if (id.size() != 17 || id.find_first_not_of("0123456789") != std::string::npos) return 0;
+	return _strtoui64(id.c_str(), nullptr, 10);
+}
+
 PatronTier TierOfPlace(int place)
 {
 	if (place == 1) return PatronTier::Gold;
@@ -79,6 +90,7 @@ void ReadRoll()
 			e.hideAmount = p.GetBool("hideAmount");
 			e.amount = p.GetNumber("amount");
 			e.tier = TierOfPlace(e.place);
+			e.steamId = AccountOfProfile(p.GetString("steam"));
 			if (e.place > 0 && !e.name.empty()) roll.push_back(e);
 		}
 	}

@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -14,17 +16,22 @@
 
 #include "addr/state.h"
 #include "core/config.h"
+#include "core/hpfs.h"
 #include "core/log.h"
+#include "core/winpath.h"
 #include "core/uiport.h"
 #include "game/options.h"
 #include "hooks/audio.h"
 #include "hooks/dmshim.h"
 #include "hooks/soundlevels.h"
 #include "i18n/tr.h"
+#include "mods/mods.h"
+#include "mods/pak.h"
 #include "mods/updater.h"
 #include "ui/modui.h"
 #include "ui/optionsui_view.h"
 #include "ui/fullscreen.h"
+#include "ui/gamesprites.h"
 #include "ui/report.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
@@ -265,7 +272,6 @@ void SetExtras(Values &v, const Config &c)
 	SetDisplayExtras(v, c);
 	SetPanelExtras(v, c);
 	SetThemeExtras(v, c);
-	v.checks[kSmoothCamera] = c.smoothScroll;
 	v.combos[kHealthBars] = c.healthBarOwners;
 	v.combos[kAllyPalette] = c.allyPalette;
 	v.combos[kAllySelf] = static_cast<int>(c.allyRgb[0]);
@@ -273,13 +279,17 @@ void SetExtras(Values &v, const Config &c)
 	v.combos[kAllyEnemies] = static_cast<int>(c.allyRgb[2]);
 	v.checks[kHealthBarHeroes] = c.healthBarHeroesOnly;
 	v.checks[kRespawnTimers] = c.respawnTimers;
+	v.checks[kOwnerOutlines] = c.ownerOutlines;
 	v.checks[kPauseInBackground] = c.pauseInBackground;
 	v.checks[kChatBadges] = c.chatBadges;
 	v.checks[kMatchFoundSound] = c.matchFoundSound;
 	v.checks[kAlertFront] = c.alertFront;
 	v.checks[kAllyColors] = c.allyColors;
+	v.scrolls[kZoomSpeed] = c.zoomSpeed;
 	v.scrolls[kMasterVolume] = c.masterVolume;
-	v.scrolls[kNatureVolume] = c.natureVolume;
+	// Nature sounds that still follow the effects show that volume as their own, so moving the effects no longer moves them.
+	const auto effects = v.scrolls.find(kEffectsVolume);
+	v.scrolls[kNatureVolume] = SoundNatureVolume(c.natureVolume, effects != v.scrolls.end() ? effects->second : 100);
 	v.scrolls[kAlertVolume] = c.alertVolume;
 	v.scrolls[kConversationVolume] = c.conversationVolume;
 	SetDevices(v, c.outputDevice);
@@ -329,13 +339,14 @@ void SetUpdateStatus(Values &v)
 void CopyExtras(Values &to, const Values &from)
 {
 	CopySystemExtras(to, from);
-	for (int id : {kSmoothCamera, kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers}) CopyId(to.checks, from.checks, id);
+	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines}) CopyId(to.checks, from.checks, id);
 	CopyId(to.combos, from.combos, kHealthBars);
 	CopyId(to.combos, from.combos, kTheme);
 	CopyId(to.items, from.items, kTheme);
 	CopyId(to.combos, from.combos, kAllyPalette);
 	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
 	CopyDisplayExtras(to, from);
+	CopyId(to.scrolls, from.scrolls, kZoomSpeed);
 	for (int id : kSoundScrolls) CopyId(to.scrolls, from.scrolls, id);
 	CopyId(to.combos, from.combos, kOutputDevice);
 	CopyId(to.items, from.items, kOutputDevice);
@@ -364,6 +375,141 @@ void ApplySoundLive(const Values &v)
 	c.conversationVolume = SoundTypeVolume(ScrollOr(v, kConversationVolume, c.conversationVolume), c.conversationVolume);
 	DmShimSetMasterVolume(c.masterVolume);
 	SoundLevelsApply();
+}
+
+// A .wav of the pack at `path` whose name ends in `name`; empty without it.
+std::vector<uint8_t> PakWav(const std::string &path, const std::string &name)
+{
+	std::vector<PakEntry> entries;
+	std::vector<uint8_t> out;
+	if (!ReadPakIndex(path, entries)) return out;
+	GameFile pak(path);
+	const PakEntry *entry = FindGameFile(entries, name);
+	if (!entry || !pak.Read(entry->offset, entry->size, out)) out.clear();
+	return out;
+}
+
+// A line of the battle of Zama, which has its dialogues in the three languages of the game; in English for any other.
+std::vector<uint8_t> DialogueWav(const std::string &game, const std::string &language)
+{
+	std::vector<uint8_t> out;
+	std::ifstream in(game + "\\Adventures\\GreatBattles\\1_Great_Battles_Zama.BFHP", std::ios::binary);
+	const std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	HpfsFile adventure;
+	if (!adventure.Open(file.data(), file.size())) return out;
+	for (const std::string &lang : {language, std::string("english")}) {
+		const HpfsEntry *line = adventure.Find("Local/" + lang + "/Maps/6/conversations/cnv0_phrase0.wav");
+		if (line && adventure.Read(*line, out)) return out;
+	}
+	out.clear();
+	return out;
+}
+
+// A few seconds of a cutscene's sound, from where it starts to be heard: the uncompressed sound of its .avi in a .wav.
+std::vector<uint8_t> MovieWav(const std::string &path, double seconds)
+{
+	std::vector<uint8_t> avi, pcm, out;
+	GameFile file(path);
+	if (!file.Read(0, 12 * 1024 * 1024, avi) || avi.size() < 64) return out;
+	const auto at = [&](size_t i, const char *four) { return i + 4 <= avi.size() && memcmp(&avi[i], four, 4) == 0; };
+	const auto u32 = [&](size_t i) { uint32_t v = 0; memcpy(&v, &avi[i], 4); return v; };
+	const auto u16 = [&](size_t i) { return static_cast<uint32_t>(avi[i] | avi[i + 1] << 8); };
+	// The streams in their order: the sound's chunks are named by its number ("01wb").
+	int stream = -1, audio = -1;
+	size_t format = 0, movi = 0;
+	for (size_t i = 0; i + 8 < avi.size() && !movi; i++) {
+		if (at(i, "strh")) {
+			stream++;
+			if (at(i + 8, "auds")) audio = stream;
+		}
+		else if (at(i, "strf") && audio == stream && audio >= 0 && !format) format = i + 8;
+		else if (at(i, "movi")) movi = i + 4;
+	}
+	if (audio < 0 || !format || !movi || u16(format) != 1) return out;
+	const uint32_t channels = u16(format + 2), rate = u32(format + 4), bits = u16(format + 14), align = u16(format + 12);
+	if (!channels || !rate || bits != 16 || !align) return out;
+	const char id[4] = {static_cast<char>('0' + audio / 10), static_cast<char>('0' + audio % 10), 'w', 'b'};
+	const size_t want = static_cast<size_t>(seconds * rate) * align;
+	for (size_t i = movi; i + 8 <= avi.size() && pcm.size() < want;) {
+		const uint32_t size = u32(i + 4);
+		if (at(i, "LIST")) {
+			i += 12;
+			continue;
+		}
+		if (i + 8 + size > avi.size()) break;
+		if (memcmp(&avi[i], id, 4) == 0) {
+			// Silence before the first sound heard is left out.
+			long long loud = 0;
+			for (uint32_t k = 0; k + 1 < size; k += 2) loud += std::abs(static_cast<int16_t>(avi[i + 8 + k] | avi[i + 9 + k] << 8));
+			if (!pcm.empty() || (size >= 2 && loud / (size / 2) > 800)) pcm.insert(pcm.end(), avi.begin() + i + 8, avi.begin() + i + 8 + size);
+		}
+		i += 8 + size + (size & 1);
+	}
+	if (pcm.empty()) return out;
+	pcm.resize(std::min(pcm.size(), want) / align * align);
+	const uint32_t bytes = static_cast<uint32_t>(pcm.size());
+	out.resize(44);
+	const auto put32 = [&](size_t i, uint32_t v) { memcpy(&out[i], &v, 4); };
+	const auto put16 = [&](size_t i, uint32_t v) { out[i] = static_cast<uint8_t>(v); out[i + 1] = static_cast<uint8_t>(v >> 8); };
+	memcpy(&out[0], "RIFF", 4);
+	put32(4, 36 + bytes);
+	memcpy(&out[8], "WAVEfmt ", 8);
+	put32(16, 16);
+	put16(20, 1);
+	put16(22, channels);
+	put32(24, rate);
+	put32(28, rate * align);
+	put16(32, align);
+	put16(34, bits);
+	memcpy(&out[36], "data", 4);
+	put32(40, bytes);
+	out.insert(out.end(), pcm.begin(), pcm.end());
+	return out;
+}
+
+// A sound of the volume a slider sets, heard at that volume while it is dragged, as modern games do: a click for the whole, a sword for
+// the effects, birds for nature, a soldier for the voices, a line of a battle for the conversations, a cutscene and the alerts' tone.
+// The music is heard already.
+void PlayVolumeSample(int id, int value)
+{
+	enum { kClick, kSword, kBirds, kVoice, kTalk, kMovie, kKinds };
+	int kind = -1, maxMs = 0;
+	switch (id) {
+	case kMasterVolume: kind = kClick; break;
+	case kEffectsVolume: kind = kSword; break;
+	case kNatureVolume: kind = kBirds, maxMs = 1600; break;
+	case kSpeechVolume: kind = kVoice; break;
+	case kConversationVolume: kind = kTalk, maxMs = 2600; break;
+	case kMovieVolume: kind = kMovie; break;
+	case kAlertVolume: {
+		static DWORD last = 0;
+		if (GetTickCount() - last >= 300) {
+			last = GetTickCount();
+			UiSoundPlay(0);
+		}
+		return;
+	}
+	default: return;
+	}
+	static std::vector<uint8_t> wavs[kKinds];
+	static bool tried[kKinds] = {};
+	if (!tried[kind]) {
+		tried[kind] = true;
+		const std::string game = winpath::GameDir(), sounds = game + "\\Packs\\Sounds.pak";
+		std::string lang = ModsLanguage().empty() ? "spanish" : ModsLanguage();
+		if (GetFileAttributesA((game + "\\local\\" + lang + ".pak").c_str()) == INVALID_FILE_ATTRIBUTES) lang = "english";
+		switch (kind) {
+		case kClick: wavs[kind] = PakWav(sounds, "SOUNDS\\UI\\CLICK.WAV"); break;
+		case kSword: wavs[kind] = PakWav(sounds, "SOUNDS\\FIGHT\\SWORD_ATTACK\\SWORD_ATTACK_1.WAV"); break;
+		case kBirds: wavs[kind] = PakWav(sounds, "SOUNDS\\AMBIENT\\BIRDS5.WAV"); break;
+		case kVoice: wavs[kind] = PakWav(game + "\\local\\" + lang + ".pak", "GAXEMAN\\LET ME AT THEM.WAV"); break;
+		case kTalk: wavs[kind] = DialogueWav(game, lang); break;
+		default: wavs[kind] = MovieWav(game + "\\Movies\\1_Intro_Great_L_Rome.avi", 3.0); break;
+		}
+		if (wavs[kind].empty()) LogW("options", "the sample of a volume (%d) cannot be read, so it is not heard while it moves", kind);
+	}
+	// The whole volume is the engine's, already set: its click sounds at its full loudness under it.
+	SoundSamplePlay(kind, wavs[kind], id == kMasterVolume ? 0.8f : value / 100.0f, maxMs);
 }
 
 void Refresh(bool setBaseline = false)
@@ -413,7 +559,6 @@ void CommitExtras(const Values &v, const Values &baseline)
 	Config &c = MutableConfig();
 	CommitTheme(v, baseline);
 	ApplyPanelSettings(c, v);
-	c.smoothScroll = CheckOr(v, kSmoothCamera, c.smoothScroll);
 	const auto bars = v.combos.find(kHealthBars);
 	if (bars != v.combos.end()) c.healthBarOwners = bars->second;
 	const auto palette = v.combos.find(kAllyPalette);
@@ -427,6 +572,8 @@ void CommitExtras(const Values &v, const Values &baseline)
 	}
 	c.healthBarHeroesOnly = CheckOr(v, kHealthBarHeroes, c.healthBarHeroesOnly);
 	c.respawnTimers = CheckOr(v, kRespawnTimers, c.respawnTimers);
+	c.ownerOutlines = CheckOr(v, kOwnerOutlines, c.ownerOutlines);
+	c.zoomSpeed = std::clamp(ScrollOr(v, kZoomSpeed, c.zoomSpeed), 50, 200);
 	c.pauseInBackground = CheckOr(v, kPauseInBackground, c.pauseInBackground);
 	c.chatBadges = CheckOr(v, kChatBadges, c.chatBadges);
 	c.matchFoundSound = CheckOr(v, kMatchFoundSound, c.matchFoundSound);
@@ -463,11 +610,9 @@ const Row *FindRow(const State &st, int id)
 	static std::vector<Page> pages;
 	pages = BuildPages(st.view.values);
 	for (const Page &page : pages) {
-		for (const std::vector<Card> *column : {&page.left, &page.right}) {
-			for (const Card &card : *column) {
-				for (const Row &row : card.rows) {
-					if (row.id == id) return &row;
-				}
+		for (const Card &card : page.cards) {
+			for (const Row &row : card.rows) {
+				if (row.id == id) return &row;
 			}
 		}
 	}
@@ -548,6 +693,7 @@ void Execute(const Command &cmd)
 		SetSlider(cmd.arg, cmd.value);
 		ApplyPanelLive(ViewValues());
 		if (IsExtra(cmd.arg)) ApplySoundLive(ViewValues());
+		PlayVolumeSample(cmd.arg, cmd.value);
 		break;
 	case kActSegment:
 		OptionsWriteCheck(cmd.arg >> 4, (cmd.arg & 15) != 0);

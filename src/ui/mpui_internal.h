@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include "ui/emojipanel.h"
 #include "ui/fullscreen.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
@@ -63,11 +64,13 @@ enum Action {
 	// The colour menu's own colour: open the wheel, drag on it or on its brightness, take it, go back to the twelve.
 	kGColorCustom, kGColorWheel, kGColorValue, kGColorUse, kGColorBack,
 	// The list's filter tabs: the filter is the argument.
-	kRoomFilter, kBrowseRooms, kBackToRoom,
+	kRoomFilter, kRoomAway, kBackToRoom,
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
 	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
-	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry,
+	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry, kGRequestReady,
+	// The panel of emojis and gestures over the room's chat: open or close it, and one of each.
+	kEmojiOpen, kEmojiClose, kEmojiTab, kEmojiPick, kEmojiForget,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -81,6 +84,7 @@ typedef void *(__fastcall *GetChild_t)(void *dlg, void *edx, int id, const char 
 extern ThisOnly_t g_origLobbyUpdate;
 struct AutoJoinState {
 	bool active = false;
+	uint32_t handoffMembership = 0;
 	DWORD start = 0;
 	DWORD refresh = 0;
 	bool lan = false;
@@ -89,7 +93,7 @@ struct AutoJoinState {
 	int clicks = 0;
 	unsigned countAtClick = 0;
 	char *items = nullptr;
-	unsigned itemCount = 0;
+	unsigned itemCount = 0, selectedIndex = 0;
 };
 extern AutoJoinState g_autoJoin;
 struct JoinFlowState {
@@ -340,7 +344,7 @@ struct State {
 	std::string setupInput;
 	SetupApply setupApply;
 	std::vector<uint64_t> hostCandidates;
-	bool changingHost = false;
+	bool changingHost = false, reconnectingHost = false;
 	// The speed slider, while dragged and for a moment after it is let go (until the room has the new speed): its hit and its value.
 	bool speedDrag = false;
 	RECT speedRect = {};
@@ -393,6 +397,7 @@ struct State {
 	DWORD pressTime = 0;
 	bool mouseDown = false;
 	bool dropOpen = false;
+	ui::EmojiPanel emojis;
 	std::string createProfile;
 	std::vector<std::string> profiles;
 	ProfileSummary createProfileInfo;
@@ -458,7 +463,7 @@ struct State {
 	bool inOnlineGame = false;
 	bool leftByUser = false;
 	DWORD camTick = 0;
-	int camX = 0, camY = 0;
+	int camX = 0, camY = 0, camZoom = 0;
 	DWORD leagueTick = 0;
 	bool closedByUser = false;
 	bool startingCover = false;
@@ -527,7 +532,11 @@ struct State {
 	int dropKind = 0, dropIndex = 0, dropScroll = 0;
 	ScrollDrag dropBar;
 	int roomTab = 0;
-	bool browseRooms = false;
+	// Gone from the room to the main menu (RoomAway); and when the way back was asked, the room's screen already up over the menu.
+	bool roomAway = false;
+	DWORD roomReturnAt = 0;
+	bool canRequestReady = false;
+	int readyUltimatumLeftMs = -1;
 	std::string roomNameInput;
 	RankedScreen ranked;
 	// The offer to link the account over Ranked or Tournaments: open now, and already made in this session.
@@ -537,10 +546,21 @@ struct State {
 	int tourneyDropSel = -1;
 };
 
-inline bool BrowsingRooms(const State &st)
+// The player has gone from their room to the main menu: the room stays open behind it (RoomHeld), a pill takes them back, and they
+// join, watch, create or search nothing else until they leave it.
+inline bool RoomAway(const State &st)
 {
-	return st.game.active && st.game.online && st.game.host && st.browseRooms;
+	return st.game.active && st.game.online && st.roomAway;
 }
+
+// Under g_lock: the player's Steam room, and who comes and goes while they are away from it.
+void ReadCurrentRoom();
+// Under g_lock: back from the main menu to the room.
+void BackToRoom();
+// Asked by BackToRoom, done on the game thread out of the lock: the screens over the menus close, as their Back does, for the room to come
+// back under no screen of its own.
+extern std::atomic<bool> g_closeScreens;
+void CloseScreensOverMenus();
 
 extern std::mutex g_lock;
 extern State g_s;
@@ -718,6 +738,9 @@ struct UserQuitState {
 extern UserQuitState g_userQuit;
 unsigned __fastcall HookGameMenuMsg(void *dlg, void *edx, int *msg);
 void LeaveGameRoom();
+// The game thread, as the menus close for a game of the player's own with their room kept behind them: the room is left, as a ranked
+// search is stopped.
+void LeaveRoomForGame();
 bool SlotChangeBlocked(int slot, int newType);
 void AbortJoin();
 void DoAction(int action, int arg);
@@ -755,6 +778,8 @@ std::string RoomOptionText(const State &st, int id, const char *published);
 std::string RoomRandomMapType(const State &st);
 std::string RoomMapLabel(const State &st);
 void PaintGameTab(Painter &p, const State &st, int x, int y, int w, int h);
+// What an option of a match does, by its name in English; "" for one it does not know.
+const char *RoomOptionHelp(const char *label);
 void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool markers);
 std::string RoomNotice(const State &st, COLORREF &color);
 
@@ -765,6 +790,11 @@ void SetTeamTo(int slot, int team);
 int CountdownLeftMs();
 void RenameRoom(const std::string &name);
 void StartRoomCountdown();
+bool IsReadyUltimatumRoom(const State &st);
+bool CanRequestRoomReady(const State &st);
+void RequestRoomReady(const State &st);
+int RoomReadyUltimatumLeftMs(const State &st);
+void TickRoomReadyUltimatum();
 extern ListGeom g_syncGeomOut;
 void PaintSyncConfirm(Painter &p, const State &st);
 void PaintSyncProgress(Painter &p, const State &st);
@@ -781,6 +811,18 @@ extern RECT g_dropAnchor;
 void Combo(Painter &p, const State &st, int x, int y, int w, int h, const std::string &text, int kind, int index, bool enabled);
 void PaintDropList(Painter &p, const State &st);
 void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h);
+// The panel of emojis and gestures is open over a room that shows its chat.
+bool EmojiPanelShown(const State &st);
+// Where the chat's field and its buttons were painted in this frame, in design units.
+struct ChatRow {
+	int x = 0, y = 0, w = 0, h = 0, fieldW = 0, sendW = 0;
+};
+void EmojiPanelUnder(Painter &p, const ChatRow &row);
+void PaintRoomEmojiPanel(Painter &p, const State &st);
+// The longest line of the room's chat, in bytes.
+const size_t kRoomChatBytes = 200;
+// The player's colour in the room (0xRRGGBB).
+uint32_t OwnChatColor(const State &st);
 void PaintScreen(Painter &p, const State &st);
 std::string &FocusedText();
 int FieldOfAction(int action);
@@ -937,6 +979,11 @@ std::string EncodeHostSetup(const State &st);
 bool DecodeHostSetup(const std::string &text, RoomSetup &setup);
 bool CanTransferHost(const State &st);
 bool StepHostRoom(State &st, bool active);
+bool HostRoomReconnecting(const State &st);
+uint32_t HostRoomReconnectAddress(const State &st);
+bool HostReconnectMayStart(const State &st);
+bool RetryHostRoomConnection(State &st);
+void CancelHostRoomReconnect(State &st);
 void PaintHostChoices(Painter &p, const State &st);
 void ChooseHost(State &st, int row);
 void PaintSetupPrompt(Painter &p, const State &st);

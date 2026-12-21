@@ -24,8 +24,11 @@
 #include "game/scriptevents.h"
 #include "game/adventureresult.h"
 #include "game/i1engine.h"
+#include "game/campaignai.h"
+#include "game/campaignclasses.h"
 #include "game/campaigncmds.h"
-#include "game/zoomoutlines.h"
+#include "game/formdir.h"
+#include "game/terrainfix.h"
 #include "mods/modvars.h"
 #include "game/specials.h"
 #include "core/log.h"
@@ -57,6 +60,7 @@
 #include "ui/mpui.h"
 #include "net/vnet.h"
 #include "game/gameroom.h"
+#include "game/roomhold.h"
 #include "net/discord.h"
 #include "net/netdrop.h"
 #include "net/lobbygates.h"
@@ -72,13 +76,22 @@
 #include "hooks/orderdelay.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
-#include "game/mapfog.h"
+#include "game/bigmap.h"
+#include "game/povfog.h"
+#include "game/herokeys.h"
 #include "game/quickicons.h"
 #include "game/noteicons.h"
 #include "game/objectives.h"
 #include "game/respawnsites.h"
-#include "game/zoomview.h"
+#include "game/pathsearch.h"
+#include "game/gateblocks.h"
+#include "game/unitpreload.h"
+#include "game/groupselect.h"
+#include "game/orderstats.h"
+#include "game/unitroutes.h"
+#include "game/simlists.h"
 #include "game/viewgrid.h"
+#include "game/worldhooks.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
 #include "game/hotreload.h"
@@ -237,6 +250,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallAdventureResult(knownExe);
 		InstallI1Engine(knownExe);
 		InstallCampaignCommands(knownExe);
+		InstallCampaignClasses(knownExe);
+		InstallCampaignAi(knownExe);
 			InstallModVars(knownExe);
 			InstallSpecials(knownExe);
 		InstallCivs(knownExe);
@@ -270,14 +285,23 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSpectator(knownExe);
 		InstallChat(knownExe);
 		ChatUiInstall();
-		InstallZoomFog(knownExe);
+		InstallBigMap(knownExe);
+		InstallPovFog(knownExe);
 		InstallQuickIcons(knownExe);
 		InstallNoteIcons(knownExe);
 		InstallObjectives(knownExe);
-		InstallZoomView(knownExe);
-		InstallZoomOutlines(knownExe);
+		InstallFormDir(knownExe);
+		InstallTerrainFix(knownExe);
 		InstallRespawnSites(knownExe);
+		InstallSimLists(knownExe);
+		InstallGroupSelect(knownExe);
+		InstallOrderStats(knownExe);
+		InstallUnitRoutes(knownExe);
+		InstallPathSearch(knownExe);
+		InstallGateBlocks(knownExe);
+		InstallUnitPreload(knownExe);
 		InstallViewGrid(knownExe);
+		InstallWorldHooks(knownExe);
 		InstallHealthBars(knownExe);
 		InstallLoadCurtain(knownExe);
 		InstallSavesUi(knownExe);
@@ -286,10 +310,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallMpUi(knownExe);
 		VnetInstallHooks(knownExe);
 		GameRoomInstall(knownExe);
+		RoomHoldInstall(knownExe);
 		StartSteamOnline();
 		StartDiscordPresence();
 		InstallOptionsHooks(knownExe);
-		OptionsSetSpeedFixedQuery(&LeagueMatchDropRules);
+		// A league match and a game watched as a spectator keep the speed they were started at.
+		OptionsSetSpeedFixedQuery([] { return LeagueMatchDropRules() || SpectatorWatching(); });
 		LeagueMapSetContentSource(&RandomMapTypesOfContent);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);
@@ -297,6 +323,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallGreatBattlesHooks(knownExe);
 		InstallCreditsHooks(knownExe);
 		InstallControls(knownExe);
+		InstallHeroKeys(knownExe);
 		InstallDiplomacy(knownExe);
 		InstallAllyColors(knownExe);
 		InstallModernAudio(knownExe);

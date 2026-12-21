@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <atomic>
 #include <mutex>
 
 namespace perf {
@@ -357,6 +358,32 @@ double QpcMs()
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
 	return static_cast<double>(now.QuadPart) * 1000.0 / freq;
+}
+
+namespace {
+std::atomic<long long> g_spans[kSpanCount];
+}
+
+long long QpcTicks()
+{
+	LARGE_INTEGER t;
+	QueryPerformanceCounter(&t);
+	return t.QuadPart;
+}
+
+void SpanAdd(int kind, long long ticks)
+{
+	if (kind >= 0 && kind < kSpanCount && ticks > 0) g_spans[kind].fetch_add(ticks, std::memory_order_relaxed);
+}
+
+void SpanTake(double out[kSpanCount])
+{
+	static const double perMs = [] {
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		return static_cast<double>(f.QuadPart) / 1000.0;
+	}();
+	for (int i = 0; i < kSpanCount; i++) out[i] = static_cast<double>(g_spans[i].exchange(0, std::memory_order_relaxed)) / perMs;
 }
 
 void NoteEvent(int kind)
