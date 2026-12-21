@@ -69,6 +69,7 @@
 #include "hooks/handleguard.h"
 #include "game/packrules.h"
 #include "hooks/builtinfixes.h"
+#include "hooks/lzisfix.h"
 #include "hooks/xmlbuffer.h"
 #include "net/nettune.h"
 #include "hooks/movestart.h"
@@ -261,6 +262,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallVfsHooks(knownExe);
 		InstallModsHooks(knownExe);
 		InstallXmlBufferFix(knownExe);
+		InstallLzisFix(knownExe);
 		InstallHotReload(knownExe);
 		InstallNetModsHooks(knownExe);
 		DlStartUpdateCheck();
