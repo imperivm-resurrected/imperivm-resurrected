@@ -270,6 +270,7 @@ function loadI2(i2Dir) {
 		read: (p) => data.read(p),
 		commands: commands.join('\r\n'),
 		constants: (/^\[GamePlay\][^\r\n]*\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/im.exec(constText) || [])[1] || '',
+		counterUnits: data.read('DATA/COUNTERUNITS.XML'),
 		bonus: (data.read('DATA/BONUS.XML') || Buffer.alloc(0)).toString('latin1'),
 		formations: (data.read('DATA/FORMATIONS.XML') || Buffer.alloc(0)).toString('latin1'),
 		ai: aiFiles(data, 'DATA\\AI\\'),

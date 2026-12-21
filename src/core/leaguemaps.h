@@ -19,6 +19,9 @@ std::string LeagueMapSizeIdAt(int index);
 // Whether the text of an item of the room's map type or size list ("Mapa aleatorio: Montañoso", "Pequeño") names the id, in the
 // game's English, Spanish or Italian. Accents and case are ignored; an id it does not know matches by its words.
 bool LeagueMapTextMatches(const std::string &item, const std::string &id);
+// The random map type a room's text names ("Random map: Continente Torneo"): a content's type by its name first, then the game's; empty
+// when none.
+std::string LeagueMapTypeOfText(const std::string &text);
 // The item of a room list that is `id`: the one whose id behind it (`keys`, one per item, empty where unknown) is `id`, else the
 // one whose text names it; items marked in `disabled` are never chosen. -1 when neither finds it; `byText` says the text was used.
 int LeagueMapItemFor(const std::vector<std::string> &keys, const std::vector<std::string> &items, const std::vector<char> &disabled,

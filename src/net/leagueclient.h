@@ -228,7 +228,7 @@ struct LeagueRankedView {
 	bool practiceBot = false;
 	// The Glory of the opponents the server takes now (no window from a server without it).
 	LeagueSearchWindow window;
-	// The match found or being played.
+	// The match found or being played. Until everyone accepted, who the others are is not in it (LeagueHideRivals).
 	int64_t matchId = 0;
 	LeagueQueueAnswer found;
 	bool ticketLoaded = false;

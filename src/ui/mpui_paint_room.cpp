@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "ui/gestures.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/names.h"
@@ -22,10 +23,12 @@
 #include "net/spectator.h"
 
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/leaguemapthumb.h"
 #include "ui/leagueui.h"
 #include "ui/leaguerewards.h"
 #include "ui/mpui_internal.h"
+#include "ui/mpui_ranked_kit.h"
 #include "ui/mpui_tourney.h"
 #include "ui/patronui.h"
 #include "game/gamemodes.h"
@@ -811,6 +814,11 @@ void PaintPlayerTable(Painter &p, const State &st, const RoomFacts &f, int x, in
 	p.TextCaps(c.color, hy, c.colorW + 8, hh, "Color", pal::caption, head, 2);
 	p.TextCaps(c.bonus, hy, c.bonusW, hh, "Bonus", pal::caption, head, 2);
 	if (c.statusOn) p.TextCaps(c.status, hy, c.statusW, hh, "Status", pal::caption, head, 2);
+	const auto explain = [&](int cx, int cw, const char *title, const char *text) { HoverTip(p, cx, hy, cw, hh, st.mouseX, st.mouseY, title, text); };
+	explain(c.team, c.teamW, "Team", "Players with the same team begin as allies.");
+	explain(c.civ, c.civW, "Civilization", "The people each player begins with: their units and their buildings.");
+	explain(c.bonus, c.bonusW, "Bonus", "The boost each player begins with: gold or a level 12 hero.");
+	if (c.statusOn) explain(c.status, c.statusW, "Status", "The game can start when every player is ready.");
 
 	PaneSpec spec;
 	spec.id = kPaneRoomTable;
@@ -846,7 +854,8 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	std::vector<GhostButton> buttons;
 	if (CanTransferHost(st)) buttons.push_back({"Transfer host", kTransferOpen, false, true});
 	if (g.online && st.room.id && !RankedRoomLocked(st)) buttons.push_back({"Invite", kInvite, false, !RoomHasNoSeat(st)});
-	if (g.online && g.host && !RankedRoomLocked(st)) buttons.push_back({Tr("Browse rooms"), kBrowseRooms});
+	// The rest of the menu with the room kept open; a cup match's room has its own way, from the match's page.
+	if (g.online && !RankedRoomLocked(st) && !TourneyMatchOfTag(st.room.info.leagueTag)) buttons.push_back({"Menu", kRoomAway});
 	// Leaving goes last, at the right end. A ranked match's room has no way out: it starts, or its minute runs out and the match is
 	// called off, which closes it.
 	if (!RankedRoomLocked(st)) buttons.push_back({"Leave", kGCancel, true, true});
@@ -854,8 +863,24 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 	const int buttonsLeft = PaintTourneyRoomStatus(p, st, PaintHeaderActions(p, l, buttons, mx, my), l.margin, tourneyNote);
 	PaintScreenTitle(p, l, title, {{"Game", kGTab, 1, st.roomTab == 1, true}, {"Room", kGTab, 0, st.roomTab != 1, true}}, buttonsLeft, mx, my);
 
+	if (st.readyUltimatumLeftMs >= 0) {
+		const int seconds = (st.readyUltimatumLeftMs + 999) / 1000;
+		PaintScreenInfo(p, l, TrFmt("Warned guests who are still not ready will be removed in %d s.", {std::to_string(seconds)}), pal::bad);
+		return;
+	}
+	ScreenLayout infoLayout = l;
+	if (st.canRequestReady) {
+		const std::string label = Tr("Request ready (30 s)");
+		const int w = GhostButtonWidth(p, label, false), h = l.infoH + 8, x = l.w - l.margin - w, y = l.infoY - 4;
+		PaintGhostButton(p, x, y, w, h, label, kGRequestReady, false, true, mx, my);
+		infoLayout.w -= w + 16;
+		if (p.Hover(x, y, w, h, mx, my) || p.focusAction == kGRequestReady) {
+			PaintScreenInfo(p, infoLayout, Tr("Guests have 30 seconds to get ready before being removed from the room."), pal::bad);
+			return;
+		}
+	}
 	if (f.withoutSlot) {
-		PaintScreenInfo(p, l, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
+		PaintScreenInfo(p, infoLayout, Tr("The map is for ") + std::to_string(f.positions) + Tr(" players"), pal::bad);
 		return;
 	}
 	std::string info;
@@ -876,7 +901,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 		PaintScreenInfo(p, shifted, info);
 		return;
 	}
-	PaintScreenInfo(p, l, info);
+	PaintScreenInfo(p, infoLayout, info);
 }
 
 }
@@ -1062,6 +1087,108 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 	p.AddHit(cardX, cardY, cardW, cardH, kGTab, 1);
 }
 
+// The players as they will meet, filling the room it has: two sides face to face with VS between them (two teams, or two players without
+// one), else everyone in one or two columns. Online a mark says who is ready.
+void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
+{
+	const GameRoomSnapshot &g = st.game;
+	struct Seat {
+		int slot, side;
+	};
+	std::vector<Seat> seats;
+	for (int i = 0; i < 8; i++) {
+		const GameRoomSlot &s = g.slots[i];
+		if (!s.used || !(s.local || s.type == 1 || s.type == 3)) continue;
+		// A player without a team is a side of its own.
+		const int team = s.team > 0 && s.team <= kRoomTeams ? s.team : 0;
+		seats.push_back({i, team ? team : kRoomTeams + 1 + i});
+	}
+	if (seats.empty() || h < 24) return;
+	std::vector<int> sides;
+	for (const Seat &s : seats) {
+		if (std::find(sides.begin(), sides.end(), s.side) == sides.end()) sides.push_back(s.side);
+	}
+	std::sort(sides.begin(), sides.end());
+	std::stable_sort(seats.begin(), seats.end(), [](const Seat &a, const Seat &b) { return a.side < b.side; });
+	const bool versus = sides.size() == 2;
+	const int n = static_cast<int>(seats.size());
+	const int columns = versus || n > 4 ? 2 : 1, vsW = versus ? 40 : 0, gap = versus ? 0 : 20;
+	const int colW = (w - vsW - (columns - 1) * gap) / columns;
+	int rows = (n + columns - 1) / columns;
+	if (versus) {
+		rows = 0;
+		for (int side : sides) rows = std::max(rows, static_cast<int>(std::count_if(seats.begin(), seats.end(), [&](const Seat &s) { return s.side == side; })));
+	}
+	const int rowH = std::max(22, std::min(58, h / rows));
+	const int top = y + std::max(0, (h - rows * rowH) / 2);
+	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+
+	auto paintSeat = [&](int slot, int sx, int sy) {
+		const GameRoomSlot &s = g.slots[slot];
+		const float cy = static_cast<float>(sy + rowH / 2), dot = rowH >= 40 ? 7.0f : 6.0f;
+		const COLORREF color = SlotColor(st, g, slot);
+		PaintDisc(p, static_cast<float>(sx) + dot + 1, cy, dot, color, color);
+		int right = sx + colW;
+		if (g.online) {
+			const float mx = static_cast<float>(right) - 11;
+			if (s.type == 1 || s.ready) {
+				PaintDisc(p, mx, cy, 10, RGB(0x3d, 0x6b, 0x2e), RGB(0x3d, 0x6b, 0x2e));
+				PaintCheckMark(p, mx, cy, 11, 2.2f, pal::text);
+			}
+			else PaintRing(p, mx, cy, 9, 1.5f, pal::edge);
+			right -= 30;
+		}
+		const bool hidden = (g.rules & kRuleBlindPick) && !f.load && !s.local && !(g.host && s.type == 1);
+		std::string civ = hidden ? Tr("Hidden") : "";
+		if (!hidden && s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) && !(RaceSeparator(s.raceNames) && s.race == 9)) civ = s.raceNames[s.race];
+		// The AI's level goes under its name, with the civilization: "AI Unpredictable (hard)" did not fit a column.
+		std::string name = SlotLabel(s), sub = civ;
+		if (s.type == 1 && s.nameSel >= 0 && s.nameSel < static_cast<int>(s.nameItems.size())) {
+			const std::string &item = s.nameItems[s.nameSel];
+			const size_t open = item.find('('), close = item.find(')', open == std::string::npos ? 0 : open);
+			if (open != std::string::npos && close != std::string::npos && open > 0) {
+				std::string base = item.substr(0, open);
+				while (!base.empty() && base.back() == ' ') base.pop_back();
+				std::string level = item.substr(open + 1, close - open - 1);
+				if (!level.empty()) level[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(level[0])));
+				name = Tr("AI ") + base;
+				sub = civ.empty() ? level : level + " \xC2\xB7 " + civ;
+			}
+		}
+		const int tx = sx + static_cast<int>(dot * 2) + 10, tw = std::max(0, right - tx);
+		p.raw = true;
+		if (rowH >= 40) {
+			p.Font(0);
+			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, name, pal::text, line);
+			p.Font(3);
+			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, sub, pal::textDim, line);
+		}
+		else {
+			p.Font(0);
+			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : tw * 3 / 5);
+			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
+			p.Font(3);
+			if (!sub.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, sub, pal::textDim, line);
+		}
+		p.raw = false;
+	};
+	if (versus) {
+		for (int c = 0; c < 2; c++) {
+			int r = 0;
+			for (const Seat &s : seats) {
+				if (s.side == sides[c]) paintSeat(s.slot, x + c * (colW + vsW), top + rowH * r++);
+			}
+		}
+		Display(p, rows > 1 ? 28 : 24);
+		p.raw = true;
+		p.TextCaps(x + colW, top, vsW, rows * rowH, "VS", pal::redText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		p.raw = false;
+	}
+	else {
+		for (int i = 0; i < n; i++) paintSeat(seats[i].slot, x + (i / rows) * (colW + gap), top + rowH * (i % rows));
+	}
+}
+
 // What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, a mark for each player and a
 // wide button that says what a click does (be ready, stop being ready, start, stop the countdown).
 void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
@@ -1094,45 +1221,21 @@ void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int
 
 	p.Font(4);
 	p.TextCaps(ix, y + 20, iw, 20, g.online ? "Players ready" : "Game", pal::caption, left, 2);
-	int ty = y + 48;
-	std::string count;
-	if (g.online) count = f.ReadyText();
-	else {
-		int used = 0, places = 0;
-		for (const GameRoomSlot &s : g.slots) {
-			used += s.used ? 1 : 0;
-			places += s.exists || s.used ? 1 : 0;
-		}
-		count = TrFmt("%s of %s players", {std::to_string(used), std::to_string(places)});
-	}
-	p.Font(2);
-	p.raw = true;
-	p.Text(ix, ty, iw, 36, count, pal::text, left);
-	p.raw = false;
-	ty += 44;
-	// A bar cut in one piece per player: online the ready ones (an AI always is) fill green, offline the taken places fill red.
-	int pieces = 0, full = 0;
-	for (const GameRoomSlot &s : g.slots) {
-		if (g.online) {
-			if (!s.used || (s.type != 1 && s.type != 3)) continue;
-			pieces++;
-			full += s.type == 1 || s.ready ? 1 : 0;
-		}
-		else if (s.exists || s.used) {
-			pieces++;
-			full += s.used ? 1 : 0;
-		}
-	}
-	if (pieces > 0) {
-		const int gapW = 6, barH = 6, pieceW = (iw - (pieces - 1) * gapW) / pieces;
-		for (int i = 0; i < pieces; i++) p.RoundRect(ix + i * (pieceW + gapW), ty, pieceW, barH, barH, i < full ? (g.online ? pal::ok : pal::red) : pal::edge);
-		ty += barH + 14;
-	}
-	// The host reads why the game cannot start yet.
-	if (g.host && look == kIsReady && !f.block.label.empty() && btnY - 12 - ty > 16) {
+	if (g.online) {
 		p.Font(3);
-		p.TextWrapped(ix, ty, iw, btnY - 12 - ty, f.block.label, pal::caption);
+		p.raw = true;
+		p.Text(ix, y + 20, iw, 20, f.ReadyText(), f.allReady ? pal::ok : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.raw = false;
 	}
+	// The host reads why the game cannot start yet, over the button.
+	int listBottom = btnY - 14;
+	if (g.host && look == kIsReady && !f.block.label.empty()) {
+		p.Font(3);
+		const int noteH = std::min(60, p.Measure(iw, f.block.label));
+		listBottom -= noteH + 8;
+		p.TextWrapped(ix, listBottom + 4, iw, noteH, f.block.label, pal::caption);
+	}
+	PaintLineup(p, st, f, ix, y + 52, iw, listBottom - (y + 52));
 
 	const bool enabled = look != kWait;
 	const bool hot = enabled && p.Hover(ix, btnY, iw, btnH, mx, my);
@@ -1196,8 +1299,16 @@ void PaintChatBlock(Painter &p, const State &st, int cardX, int cardY, int cardW
 	p.TextCaps(x, y, w, 20, "Chat", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
 	const int fieldH = 40, sendW = 104, logTop = y + 30;
 	PaintChatLog(p, st, x, logTop, w, y + h - fieldH - 10 - logTop);
-	PaintField(p, st, x, y + h - fieldH, w - sendW - 10, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus);
-	p.Button(x + w - sendW, y + h - fieldH, sendW, fieldH, "Send", kChatSend, 0, st.mouseX, st.mouseY, true, false, 4);
+	const int rowY = y + h - fieldH, fieldW = w - sendW - fieldH - 2 * 10, emojiX = x + fieldW + 10;
+	EmojiPanelUnder(p, {x, rowY, w, fieldH, fieldW, sendW});
+	SetGestureLook(OwnChatColor(st), static_cast<int>(GetTickCount() & 0xffffff));
+	PaintField(p, st, x, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus);
+	const bool hot = p.Hover(emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY);
+	p.Fill(emojiX, rowY, fieldH, fieldH, st.emojis.open ? pal::wellOn : hot ? pal::wellHover : pal::well);
+	PaintEmojiButtonFace(p, emojiX, rowY, fieldH, fieldH, 24);
+	p.AddHit(emojiX, rowY, fieldH, fieldH, kEmojiOpen, 0);
+	HoverTip(p, emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY, "Emojis and gestures", "Put emojis and animated gestures in your message.");
+	p.Button(x + w - sendW, rowY, sendW, fieldH, "Send", kChatSend, 0, st.mouseX, st.mouseY, true, false, 4);
 }
 
 void PaintRoomTab(Painter &p, const State &st, const RoomFacts &f, const RoomLayout &l)
@@ -1270,27 +1381,16 @@ void PaintGameRoom(Painter &p, const State &st)
 	const RoomFacts f = Facts(st);
 	const RoomLayout l = LayoutFor(st);
 	UseScreenFonts(p);
-	const bool browsing = BrowsingRooms(st);
-	if (browsing) {
-		const ScreenLayout header = ScreenLayoutFor(st.viewW, st.viewH, false);
-		const int right = PaintHeaderActions(p, header, {{Tr("Back to room"), kBackToRoom, true}}, st.mouseX, st.mouseY);
-		PaintScreenTitle(p, header, "Rooms", {}, right, st.mouseX, st.mouseY);
-	}
-	else PaintRoomHeader(p, st, f, l);
-	if (st.roomTab == 1 || browsing) {
+	PaintRoomHeader(p, st, f, l);
+	if (st.roomTab == 1) {
 		{
 			std::lock_guard<std::mutex> lock(g_chat.mx);
 			g_chat.rectValid = false;
-			if (browsing) g_optRect = {};
 		}
 		// The host's slot menus and the seat buttons rely on where the arrivals go, also while the table is hidden.
 		Arrival arriving[8];
 		PlaceArrivals(st, f, arriving);
-		if (browsing) {
-			g_optGeomOut = ListGeom();
-			PaintList(p, st);
-		}
-		else PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
+		PaintGameTab(p, st, l.margin, l.top, l.w - 2 * l.margin, l.h - l.margin - l.top);
 	}
 	else {
 		{
@@ -1310,15 +1410,17 @@ void PaintConnecting(Painter &p, const State &st)
 	const int mx = st.mouseX, my = st.mouseY;
 	const bool creating = st.autoHost || st.room.owner;
 	const bool waiting = !st.connecting && st.room.id && !st.room.info.hosting;
-	const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 200, creating ? "Creating the game..." : waiting ? "Waiting for the host..." : "Joining the game...");
+	const Dialog d = DialogBegin(p, st.viewW, st.viewH, 480, 200, st.reconnectingHost ? "Reconnecting to your room..." :
+		creating ? "Creating the game..." : waiting ? "Waiting for the host..." : "Joining the game...");
 	PaintBusyBar(p, d.BodyX(), d.y + 72, d.BodyW(), 8, GetTickCount());
 	p.Font(3);
 	p.Text(d.BodyX(), d.y + 90, d.BodyW(), 24,
-		creating ? "Setting up the game room"
+		st.reconnectingHost ? st.room.info.name
+		: creating ? "Setting up the game room"
 		: waiting ? Tr("You'll join as soon as ") + st.room.info.host + Tr(" creates the game")
 							: Tr("Connecting to ") + (st.room.info.host.empty() ? std::string("the host") : st.room.info.host) + Tr(" over the Steam network"),
 		pal::textDim);
-	DialogButtons(p, d, {{"Cancel", kLeave}}, mx, my, true);
+	DialogButtons(p, d, {{st.reconnectingHost ? "Leave" : "Cancel", kLeave}}, mx, my, true);
 }
 
 void PaintSpectate(Painter &p, const State &st)
@@ -1341,8 +1443,19 @@ void PaintSpectate(Painter &p, const State &st)
 }
 
 namespace mpui_impl {
+bool EmojiPanelShown(const State &st)
+{
+	return st.emojis.open && st.game.active && st.game.online && st.roomTab != 1 && !st.dropOpen && !st.setupDialog && !st.changingHost &&
+		!(st.game.picker && !SaveMapPicking(st)) && !st.dropAsk && !st.swapAskFrom && !RoomAway(st);
+}
+
 void PaintScreen(Painter &p, const State &st)
 {
+	if (st.reconnectingHost) {
+		UseSharedFonts(p);
+		PaintConnecting(p, st);
+		return;
+	}
 	if (st.changingHost) {
 		UseSharedFonts(p);
 		if (st.room.transfer.retry) {
@@ -1358,8 +1471,8 @@ void PaintScreen(Painter &p, const State &st)
 		return;
 	}
 	const bool linkOffer = LinkOfferShown(st);
-	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st);
-	p.noHover = st.dropOpen || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
+	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
+	p.noHover = st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.game.active && st.game.picker && !hiddenRoom) || linkOffer;
 	if (st.game.active && !hiddenRoom) {
 		PaintGameRoom(p, st);
@@ -1369,6 +1482,10 @@ void PaintScreen(Painter &p, const State &st)
 			return;
 		}
 		PaintDropList(p, st);
+		if (EmojiPanelShown(st)) {
+			UseSharedFonts(p);
+			PaintRoomEmojiPanel(p, st);
+		}
 		if (st.setupDialog) {
 			UseSharedFonts(p);
 			if (st.setupDialog == kTransferOpen) PaintHostChoices(p, st);

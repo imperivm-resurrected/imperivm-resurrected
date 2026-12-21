@@ -14,6 +14,8 @@ void SavesUiOpenSave(void *dlg);
 void SavesUiOpenLoad(void *dlg);
 void InstallSavesUi(bool knownExe);
 bool SavesUiIsOpen();
+// Closes it as its Back does (the game's dialog under it is cancelled).
+void SavesUiClose();
 
 bool SavesUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
 

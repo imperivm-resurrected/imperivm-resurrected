@@ -916,10 +916,33 @@ HWND Child(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, i
 	return c;
 }
 
+// The functions for one window's DPI came with Windows 10 1607. Loaded by hand: an older Windows would not open the installer.
+template <typename F>
+F User32(const char *name)
+{
+	return reinterpret_cast<F>(GetProcAddress(GetModuleHandleW(L"user32.dll"), name));
+}
+
+UINT WindowDpi(HWND wnd)
+{
+	if (const auto forWindow = User32<UINT(WINAPI *)(HWND)>("GetDpiForWindow")) return forWindow(wnd);
+	HDC dc = GetDC(wnd);
+	const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 0;
+	if (dc) ReleaseDC(wnd, dc);
+	return dpi > 0 ? static_cast<UINT>(dpi) : 96;
+}
+
+void AdjustForDpi(RECT &rc, DWORD style, DWORD exStyle, UINT dpi)
+{
+	if (const auto forDpi = User32<BOOL(WINAPI *)(LPRECT, DWORD, BOOL, DWORD, UINT)>("AdjustWindowRectExForDpi")) forDpi(&rc, style, FALSE, exStyle, dpi);
+	else AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+}
+
 void Layout(UINT dpi)
 {
 	NONCLIENTMETRICSW ncm = {sizeof(ncm)};
-	SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+	if (const auto forDpi = User32<BOOL(WINAPI *)(UINT, UINT, PVOID, UINT, UINT)>("SystemParametersInfoForDpi")) forDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+	else SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
 	ncm.lfMessageFont.lfHeight = -MulDiv(kFontPoints, static_cast<int>(dpi), 72);
 	HFONT font = CreateFontIndirectW(&ncm.lfMessageFont);
 	for (const Placed &p : g_children) {
@@ -1091,9 +1114,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 	const std::wstring title = std::wstring(T(kTitle)) + (g_version.empty() ? L"" : L" " + g_version);
 	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 	g_wnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, kWidth, kHeight, nullptr, nullptr, inst, nullptr);
-	const UINT dpi = GetDpiForWindow(g_wnd);
+	const UINT dpi = WindowDpi(g_wnd);
 	RECT rc = {0, 0, MulDiv(kWidth, dpi, 96), MulDiv(kHeight, dpi, 96)};
-	AdjustWindowRectExForDpi(&rc, style, FALSE, WS_EX_CONTROLPARENT, dpi);
+	AdjustForDpi(rc, style, WS_EX_CONTROLPARENT, dpi);
 	SetWindowPos(g_wnd, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER);
 
 	Child(L"STATIC", T(kIntro), 0, 20, 16, 600, 64, 0);

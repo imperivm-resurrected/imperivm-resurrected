@@ -187,6 +187,7 @@ const char *ChatPingPhrase(int type)
 	switch (type) {
 	case kPingAttack: return "Attack here!";
 	case kPingDanger: return "Danger!";
+	case kPingRegroup: return "Regroup!";
 	default: return "On my way";
 	}
 }
@@ -204,7 +205,7 @@ int ChatPingTypeOf(const std::string &text, bool location, const std::vector<std
 }
 
 namespace {
-const double kMenuAngles[kPingTypes] = {-90.0, 30.0, 150.0};
+const double kMenuAngles[kPingTypes] = {-90.0, 0.0, 180.0, 90.0};
 }
 
 int ChatPingMenuPick(int dx, int dy, int deadZone)

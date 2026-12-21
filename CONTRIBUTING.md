@@ -39,7 +39,7 @@ tools\run-tests.bat
 
 This needs neither the game nor the Steamworks SDK, and the CI runs the same steps on every push and pull request:
 
-1. `gen-tr.js` regenerates `src/i18n/tr_data.cpp` from `translations.json`.
+1. `gen-tr.js` regenerates `src/i18n/tr_data.cpp` from `translations.json`, and `gen-shaders.js --check` that `src/app/shaders.cpp` was made from the shaders in `src/app/shaders/`. After changing one, run `node tools/gen-shaders.js` (it needs the Windows SDK).
 2. `check-addresses.js`, `check-layering.js`, `check-conventions.js` and `check-includes.js` check the source.
 3. `check-sdk.js` and `check-examples.js` check the SDK: its links, and that every example and template validates.
 4. `syntax-check.js` compiles every file that does not need the Steamworks headers (all of them if `STEAMWORKS_SDK` is set).

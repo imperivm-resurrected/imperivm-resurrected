@@ -24,6 +24,7 @@
 #include "net/leagueclient_tourney.h"
 #include "net/steamnet.h"
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_tourney_internal.h"
 #include "ui/scrollpane.h"
@@ -1696,12 +1697,13 @@ void PaintCupOptions(Painter &p, const State &st, const Ui &u)
 	const TourneyRoomRules r = TourneyRulesOf(u.cup.settings);
 	const int pad = d.pad, gap = 32, colW = (w - 2 * pad - gap) / 2, lx = d.x + pad, rx = lx + colW + gap;
 	int ly = d.y + 72, ry = ly;
-	const auto row = [&](int x, int &y, const std::string &label, const std::vector<Seg> &segs) {
-		y += Label(c, x, y, colW, label);
+	const auto row = [&](int x, int &y, const char *label, const std::vector<Seg> &segs) {
+		HoverTip(p, x, y, colW, c.k.labelH, c.mx, c.my, Tr(label), Tr(RoomOptionHelp(label)));
+		y += Label(c, x, y, colW, Tr(label));
 		Segments(c, x, y, colW, c.k.fieldH, segs);
 		y += c.k.fieldH + 14;
 	};
-	row(lx, ly, Tr("Preset"), {{Tr("Competitive"), CupArg(kCupPreset, 0), r.preset == TourneyPreset::Competitive},
+	row(lx, ly, "Preset", {{Tr("Competitive"), CupArg(kCupPreset, 0), r.preset == TourneyPreset::Competitive},
 								  {Tr("Classic"), CupArg(kCupPreset, 1), r.preset == TourneyPreset::Classic},
 								  {Tr("Various"), CupArg(kCupPreset, 2), r.preset == TourneyPreset::Various}});
 	{
@@ -1715,39 +1717,42 @@ void PaintCupOptions(Painter &p, const State &st, const Ui &u)
 		}
 		// A type the cup has that this game's content does not offer: shown chosen, so the organizer sees it.
 		if (!found) segs.push_back({GameTypeShown(r.gameType), 0, true, false});
-		row(lx, ly, Tr("Game type"), segs);
+		row(lx, ly, "Game type", segs);
 	}
 	{
 		std::vector<Seg> segs;
 		for (int i = 0; i < 5; i++) segs.push_back({GoldShown(kTourneyGoldChoices[i]), CupArg(kCupGold, i), r.gold == kTourneyGoldChoices[i]});
-		row(lx, ly, Tr("Starting gold"), segs);
+		row(lx, ly, "Starting gold", segs);
 	}
 	{
 		std::vector<Seg> segs;
 		for (int i = 0; i < 3; i++) segs.push_back({PopulationShown(kTourneyPopulationChoices[i]), CupArg(kCupPopulation, i), r.population == kTourneyPopulationChoices[i]});
-		row(lx, ly, Tr("Population"), segs);
+		row(lx, ly, "Population", segs);
 	}
-	row(rx, ry, Tr("Game speed"), {{Tr("Normal"), CupArg(kCupSpeed, 0), r.speed < 0}, {"170 %", CupArg(kCupSpeed, 170), r.speed == 170},
+	row(rx, ry, "Game speed", {{Tr("Normal"), CupArg(kCupSpeed, 0), r.speed < 0}, {"170 %", CupArg(kCupSpeed, 170), r.speed == 170},
 									  {"200 %", CupArg(kCupSpeed, 200), r.speed == 200}, {"250 %", CupArg(kCupSpeed, 250), r.speed == 250},
 									  {"300 %", CupArg(kCupSpeed, 300), r.speed == 300}});
 	{
 		std::vector<Seg> segs;
 		for (int i = 0; i < 3; i++) segs.push_back({Tr(kClimateNames[i]), CupArg(kCupClimate, i), r.climate == i});
-		row(rx, ry, Tr("Season"), segs);
+		row(rx, ry, "Season", segs);
 	}
 	struct Rule {
-		std::string label;
+		const char *label;
 		bool on;
 		int setting;
 	};
-	std::vector<Rule> rules = {{Tr("No fog of war"), !r.fog, kCupFog}, {Tr("Explored map"), r.explored, kCupExplored}, {Tr("Bonuses"), r.bonuses, kCupBonuses},
-		{Tr("Hide civilizations"), r.hideCivs, kCupHideCivs}, {Tr("Lock diplomacy"), r.lockedDiplomacy, kCupDiplomacy},
-		{Tr("Respawn timers"), r.timers, kCupTimers}, {Tr("Free unit attachment"), r.freeAttach, kCupFreeAttach}};
+	std::vector<Rule> rules = {{"No fog of war", !r.fog, kCupFog}, {"Explored map", r.explored, kCupExplored}, {"Bonuses", r.bonuses, kCupBonuses},
+		{"Hide civilizations", r.hideCivs, kCupHideCivs}, {"Lock diplomacy", r.lockedDiplomacy, kCupDiplomacy},
+		{"Respawn timers", r.timers, kCupTimers}, {"Free unit attachment", r.freeAttach, kCupFreeAttach}};
 	if (u.cup.mode == TourneyMode::Teams) {
-		rules.push_back({Tr("Shared control"), r.sharedControl, kCupSharedControl});
-		rules.push_back({Tr("Team colors"), r.teamColors, kCupTeamColors});
+		rules.push_back({"Shared control", r.sharedControl, kCupSharedControl});
+		rules.push_back({"Team colors", r.teamColors, kCupTeamColors});
 	}
-	for (const Rule &rule : rules) ry += Switch(c, rx, ry, colW, rule.on, rule.label, rule.setting) + 2;
+	for (const Rule &rule : rules) {
+		HoverTip(p, rx, ry, colW, 36, c.mx, c.my, Tr(rule.label), Tr(RoomOptionHelp(rule.label)));
+		ry += Switch(c, rx, ry, colW, rule.on, Tr(rule.label), rule.setting) + 2;
+	}
 	p.raw = false;
 	UseSharedFonts(p);
 	DialogButtons(p, d, {{Tr("Close"), kTourney, ArgOf(kSubCupOptions, 0), true}}, st.mouseX, st.mouseY);

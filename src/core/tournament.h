@@ -111,7 +111,7 @@ struct TourneySettings {
 	bool hideCivs = false;
 	// 1 on, 0 off, -1 when the tournament does not say: the preset's.
 	int fog = -1, explored = -1;
-	// The respawn timers of the big map: 0 forbidden, 1 allowed, -1 not said (allowed).
+	// The respawn timers of the map: 0 forbidden, 1 allowed, -1 not said (allowed).
 	int timers = -1;
 	// "locked", "free", or empty: the preset's.
 	std::string diplomacy;
@@ -136,7 +136,7 @@ Json TourneySettingsJson(const TourneySettings &s);
 struct TourneyRoomRules {
 	TourneyPreset preset = TourneyPreset::Competitive;
 	bool hideCivs = false, fog = true, explored = false, lockedDiplomacy = true;
-	// The respawn timers of the big map; a cup that says nothing allows them.
+	// The respawn timers of the map; a cup that says nothing allows them.
 	bool timers = true;
 	// TourneySettings::speed, -1 when it is not one a cup can choose.
 	int speed = -1;

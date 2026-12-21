@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/patronui.h"
+#include "ui/widgets.h"
 #include "i18n/tr.h"
 
 #include <shellapi.h>
@@ -280,24 +281,10 @@ void PaintPatronTip(ui::Painter &p, int screenW, int screenH)
 	const std::string title = Tr(dev ? "Developer of Imperivm Resurrected" : "Patron of Imperivm Resurrected");
 	const std::string place = !dev && g_tip.info.place > 0 ? TrFmt("Place %s on the honour roll", {PatronRoman(g_tip.info.place)}) : std::string();
 	const std::string call = Tr(dev ? "Click to support the mod" : "Click to support the mod and get your own laurel");
-	p.Font(1);
-	int w = p.TextWidth(title);
-	p.Font(3);
-	w = std::max({w, p.TextWidth(place), p.TextWidth(call)}) + 24;
-	const int h = place.empty() ? 58 : 78;
-	const int x = std::max(4, std::min(g_tip.x, screenW - w - 4));
-	const int y = g_tip.y + h > screenH - 4 ? std::max(4, g_tip.y - h - 40) : g_tip.y;
-	p.Fill(x, y, w, h, ui::pal::panel);
-	p.Frame(x, y, w, h, c.laurel);
-	p.Font(1);
-	p.Text(x + 12, y + 8, w - 20, 20, title, c.name, DT_LEFT | DT_TOP | DT_SINGLELINE);
-	p.Font(3);
-	int line = y + 30;
-	if (!place.empty()) {
-		p.Text(x + 12, line, w - 20, 18, place, ui::pal::body, DT_LEFT | DT_TOP | DT_SINGLELINE);
-		line += 20;
-	}
-	p.Text(x + 12, line, w - 20, 18, call, ui::pal::caption, DT_LEFT | DT_TOP | DT_SINGLELINE);
+	std::vector<ui::TipLine> lines;
+	if (!place.empty()) lines.push_back({place, ui::pal::body});
+	lines.push_back({call, ui::pal::caption});
+	ui::PaintTipBox(p, g_tip.x, g_tip.y, 40, title, c.laurel, lines, screenW, screenH);
 }
 
 void OpenPatronPage()

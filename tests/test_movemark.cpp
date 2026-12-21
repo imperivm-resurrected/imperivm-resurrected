@@ -7,12 +7,13 @@
 
 #include "hooks/movemark.h"
 
-// The marks of the earlier simulations of the movement patch: 1.0.3's, whose turn desynced, and the one without any turn.
+// The marks of the earlier simulations of the movement patch: 1.0.3's, whose turn desynced, the one without any turn, the one that
+// turned a unit with each repeated order, and the one with the game's queue of orders.
 struct OldMark {
 	unsigned hash;
 	const char *rules;
 };
-static const OldMark kOldMarks[] = {{0xc000, "/mfs1"}, {0xa000, "/mfs2"}};
+static const OldMark kOldMarks[] = {{0xc000, "/mfs1"}, {0xa000, "/mfs2"}, {0x6000, "/mfs3"}, {0xe000, "/mfs4"}};
 
 static void Off()
 {

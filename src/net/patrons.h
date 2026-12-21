@@ -40,6 +40,8 @@ struct PatronRollEntry {
 	double amount = 0;
 	bool hideAmount = false;
 	PatronTier tier = PatronTier::None;
+	// Their account of Steam, 0 when the roll doesn't tell it.
+	uint64_t steamId = 0;
 };
 
 // The honour roll as the website shows it, read in the background at most every five minutes.

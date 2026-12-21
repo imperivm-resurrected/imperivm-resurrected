@@ -17,6 +17,7 @@ struct ModOption {
 	std::string mod;
 };
 
+const unsigned kRuleFreeAttach = 0x20000;
 const unsigned kModOptionFirstBit = 0x80000;
 const int kModOptionBits = 8;
 const char kSeasonOptionId[] = "season";
