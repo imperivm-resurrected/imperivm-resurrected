@@ -116,7 +116,7 @@ bool WorldZoomTakeBigMap();
 // Game thread: the camera is far enough for a double click to bring it near (below the z where the lines round the settlements begin, or
 // on the whole of a small map).
 bool WorldZoomFar();
-// Game thread: the camera glides to z = 1 on the point the mouse was last at.
+// Game thread: the camera goes at once to z = 1 on the point the mouse was last at.
 void WorldZoomComeNear();
 // Game thread: a step of the game's scroll is running; SetViewRect asks whether to take its rectangle (true: the camera pans by it and
 // the game's view stays).

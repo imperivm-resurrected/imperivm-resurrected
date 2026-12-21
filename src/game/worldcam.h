@@ -33,7 +33,7 @@ int64_t WorldCamNow();
 // Starts the camera on (cx, cy) at z = 1 for a map view of mw x mh centred on (mcx, mcy). `bounds` are the map's (left, top, right,
 // bottom, exclusive); z stays within [zMin, zMax].
 void WorldCamStart(float mcx, float mcy, float mw, float mh, float cx, float cy, float zMin, float zMax, const float *bounds, int64_t now);
-// The camera just started goes at once to the centre and the z another one had.
+// Puts the centre on (cx, cy) and z there, at once.
 void WorldCamRestore(float cx, float cy, float z, int64_t now);
 // The map view or the map changed under a camera that is on: its frame is set again, the centre kept.
 void WorldCamSetFrame(float mcx, float mcy, float mw, float mh, float zMin, const float *bounds, int64_t now);
@@ -47,8 +47,6 @@ void WorldCamZoomAt(float lx, float ly, float zTo, int64_t now);
 void WorldCamZoomNow(float lx, float ly, float zTo, int64_t now);
 // Glides the centre to the projected point (wx, wy), z going on to the z it glides to.
 void WorldCamGlideTo(float wx, float wy, int64_t now);
-// Glides the centre there and z to zTo, both at once.
-void WorldCamComeTo(float wx, float wy, float zTo, int64_t now);
 // Puts the centre on (wx, wy) at once.
 void WorldCamJump(float wx, float wy, int64_t now);
 // Moves the camera by (dx, dy) projected pixels at once.

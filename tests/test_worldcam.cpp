@@ -53,24 +53,20 @@ void OutAndBack()
 	}
 }
 
-// From the whole map to a place: z = 1 with the place in the middle, or as near as the map's edge lets it, and on the way it only nears.
-void ComeTo()
+// From the whole map to a place, at once: z = 1 with the place in the middle, or as near as the map's edge lets it.
+void ToPlace()
 {
 	const float places[][4] = {{5000, 3000, 5000, 3000}, {100, 50, 800, 450}, {15900, 7900, 15200, 7550}};
 	for (const auto &p : places) {
 		const int64_t now = WorldCamNow();
 		Start(8000, 4000, now);
 		WorldCamZoomNow(800, 450, kMin, now);
-		WorldCamComeTo(p[0], p[1], 1, now);
-		CHECK(std::fabs(WorldCamAt(now).z - kMin) < 1e-4f && WorldCamTarget() == 1);
-		float z = kMin;
-		for (int ms = 10; ms <= 1500; ms += 10) {
+		WorldCamRestore(p[0], p[1], 1, now);
+		CHECK(WorldCamTarget() == 1);
+		for (int ms : {0, 10, 1500}) {
 			const WorldCamSample s = WorldCamAt(now + Ms(ms));
-			CHECK(s.z >= z);
-			z = s.z;
+			CHECK(s.z == 1 && std::fabs(s.cx - p[2]) < 0.5f && std::fabs(s.cy - p[3]) < 0.5f);
 		}
-		const WorldCamSample s = WorldCamAt(now + Ms(1500));
-		CHECK(s.z == 1 && std::fabs(s.cx - p[2]) < 0.5f && std::fabs(s.cy - p[3]) < 0.5f);
 	}
 }
 
@@ -176,7 +172,7 @@ int main()
 {
 	WheelSpeed();
 	OutAndBack();
-	ComeTo();
+	ToPlace();
 	Anchor();
 	NewTurn();
 	AtOnce();

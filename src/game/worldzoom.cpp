@@ -1218,8 +1218,8 @@ void WorldZoomComeNear()
 	int at[2];
 	if (!WorldZoomPointer(at)) return;
 	Ours ours;
-	WorldCamComeTo(static_cast<float>(at[0]), static_cast<float>(at[1]), 1.0f, WorldCamNow());
-	Capture(true);
+	WorldCamRestore(static_cast<float>(at[0]), static_cast<float>(at[1]), 1.0f, WorldCamNow());
+	Capture(true, 1.0f);
 }
 
 void WorldZoomScrollBegin()

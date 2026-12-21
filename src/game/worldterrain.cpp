@@ -15,13 +15,16 @@
 #include <mmintrin.h>
 #include <mutex>
 #include <new>
+#include <thread>
 #include <utility>
 
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "core/workers.h"
 #include "game/gamelayout.h"
+#include "game/landpaint.h"
 #include "game/worldhooks.h"
 
 namespace {
@@ -33,21 +36,23 @@ typedef void *(__cdecl *OperatorNew_t)(size_t size);
 typedef int(__cdecl *MemLock_t)(unsigned handle);
 typedef void(__cdecl *MemUnlock_t)(unsigned handle);
 typedef uint16_t *(__fastcall *PixelPtr_t)(void *bitmap, void *edx, int x, int y);
+typedef void(__fastcall *BlitBlock_t)(void *terrain, void *edx, uint16_t *to, int pitch, int *at, int *size);
 
 // CVXMap +0xc4: the terrain, a CVXTerrain of 0x10fc bytes (its operator new in CVXMap::CVXMap 00541de0). Its cache bitmap is at +0x1c
 // and the cache's rect at +0x20 (inclusive ints of the projected space), the only fields of it the copy changes.
 const ptrdiff_t kMapTerrain = 0xc4;
 const size_t kTerrainBytes = 0x10fc;
 const ptrdiff_t kTerrainCache = 0x1c, kTerrainCacheRect = 0x20;
-// CBitmap: memory handle +4, width +8, height +0xc, pitch in bytes +0x14; its rows through slot 4 (GetPixelPtr) while the handle is
+// CBitmap: memory handle +4, width +8, height +0xc, bits a pixel +0x10 (a short), pitch in bytes +0x14; its rows through slot 4 (GetPixelPtr) while the handle is
 // locked. Create's type 3 is RGB555; the 0x24 bytes are what the game allocates for one.
-const ptrdiff_t kBitmapHandle = 4, kBitmapW = 8, kBitmapH = 0xc, kBitmapPitch = 0x14;
+const ptrdiff_t kBitmapHandle = 4, kBitmapW = 8, kBitmapH = 0xc, kBitmapBits = 0x10, kBitmapPitch = 0x14;
 const size_t kBitmapBytes = 0x24;
 const int kBitmapRgb555 = 3;
-// CVXGame: its CTerrainTypes (how many at +0x1274, the array at +0x127c, 0x8c bytes each): whether its picture is a CVQImage (1) and that
-// one, its frame, how many it has, how tall each is, its group of masks, and the type whose picture the foam of its edges has (-1 none).
-const ptrdiff_t kGameTypeCount = 0x1274, kGameTypes = 0x127c, kTypeMode = 0, kTypeVq = 8, kTypeFrame = 0xc, kTypeFrames = 0x10, kTypeRows = 0x14;
-const ptrdiff_t kTypeGroup = 0x1c, kTypeEdge = 0x20;
+// CVXGame: its CTerrainTypes (how many at +0x1274, the array at +0x127c, 0x8c bytes each): whether its picture is a CBitmap (0) or a CVQImage (1) and
+// those, its frame, how many it has, how tall each is, its group of masks, the type whose picture the foam of its edges has (-1 none), and
+// the mean colour of its picture (RGB555).
+const ptrdiff_t kGameTypeCount = 0x1274, kGameTypes = 0x127c, kTypeMode = 0, kTypeBitmap = 4, kTypeVq = 8, kTypeFrame = 0xc, kTypeFrames = 0x10, kTypeRows = 0x14;
+const ptrdiff_t kTypeGroup = 0x1c, kTypeEdge = 0x20, kTypeMean = 0x28;
 const size_t kTypeBytes = 0x8c;
 // CVQImage: its codes, their codebook (8 bytes each: four RGB555 pixels), its format (0: a byte a code), width, stride and rows.
 const ptrdiff_t kVqCodes = 0, kVqBook = 4, kVqFormat = 8, kVqW = 0x14, kVqStride = 0x1c, kVqRows = 0x20;
@@ -75,6 +80,11 @@ const uint16_t kUnwritten = 0xffff;
 const size_t kQueueBudget = static_cast<size_t>(24) << 20;
 const int kMaxScale = kTileW;
 const DWORD kReportEveryMs = 10000;
+// The threads that help the game's with the strips, how many strips they take at a time, and how many are compared with the game's.
+const int kHelpers = 8, kBatch = 32, kCompared = 6;
+// The sketch of the land: as fine as this, and of so many texels at most.
+const int kSketchScale = 16;
+const size_t kSketchTexels = static_cast<size_t>(4) << 20;
 
 std::atomic<int> g_maxSide{0}, g_texelBytes{0};
 std::atomic<size_t> g_budget{0};
@@ -100,13 +110,16 @@ struct Build {
 	int originX = 0, originY = 0, scale = 1, w = 0, h = 0, cols = 0, rows = 0;
 	std::vector<uint8_t> done;
 	int left = 0;
+	// The strips drawn before the sketch is made, at its scale (empty: made already, or none to make).
+	LandSketch sketch;
 	// It cannot be drawn (said why once).
 	bool off = false;
 	bool checked = false;
+	// The strips are drawn by several threads; else by the game's RenderRect.
+	bool shared = false;
 	bool hooksSaid = false;
-	int64_t ticks = 0, worst = 0, pixels = 0;
+	int64_t ticks = 0, pixels = 0;
 	int drawn = 0;
-	int topBit = 0;
 	bool guardSaid = false;
 	DWORD startedAt = 0, reportAt = 0;
 };
@@ -117,6 +130,7 @@ uint64_t g_serial = 0;
 void *g_bitmap = nullptr;
 alignas(16) uint8_t g_copy[kTerrainBytes];
 std::vector<uint16_t> g_pixels;
+Workers &g_workers = *new Workers(std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, kHelpers));
 
 // The land near the camera at 1:1 (WorldTerrainNear): which strip each slot of the presenter's array holds and the scene that last drew
 // it, and the strips drawn for it the presenter has not taken yet.
@@ -181,6 +195,17 @@ int NoLandHooks()
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return -1;
+	}
+}
+
+bool CopyBytes(void *to, const void *from, size_t bytes)
+{
+	__try {
+		memcpy(to, from, bytes);
+		return true;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
 	}
 }
 
@@ -276,6 +301,119 @@ bool DrawLand(const void *terrain, int bx, int by, int *rect, const uint8_t *typ
 	}
 }
 
+// A block of flat land, by the game's BlitBlock on g_copy.
+void DrawBlock(void *, uint16_t *to, int x, int y, int w, int rows)
+{
+	int at[2] = {x, y}, size[2] = {w, rows};
+	reinterpret_cast<BlitBlock_t>(addr::kTerrainBlitBlock)(g_copy, nullptr, to, kLandFlatW, at, size);
+}
+
+// The same as DrawLand of the strip at (bx, by), on any thread, to `pixels` (kTileW x kTileH). The terrain is copied to g_copy before and
+// its types are in place already.
+bool PaintStrip(int bx, int by, const int *rect, uint16_t *flat, uint16_t *pixels)
+{
+	__try {
+		LandSource land;
+		land.heights = {Field<const uint8_t *>(g_copy, kTerrainHeights), Field<int>(g_copy, kTerrainHeightsRow)};
+		land.lights = {Field<const uint8_t *>(g_copy, kTerrainLights), Field<int>(g_copy, kTerrainLightsRow)};
+		land.red = reinterpret_cast<const uint16_t *>(addr::kLightRedLut);
+		land.greenBlue = reinterpret_cast<const uint16_t *>(addr::kLightGbLut);
+		land.block = &DrawBlock;
+		const bool painted = PaintLand(land, rect, bx, by, kTileW, kTileH, flat, pixels);
+		_mm_empty();
+		return painted;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		_mm_empty();
+		return false;
+	}
+}
+
+// What a thread draws a strip in.
+struct StripRoom {
+	std::vector<uint16_t> flat, pixels;
+	bool Clear()
+	{
+		try {
+			flat.resize(static_cast<size_t>(LandFlatRows(kTileH)) * kLandFlatW);
+			pixels.assign(static_cast<size_t>(kTileW) * kTileH, kUnwritten);
+			return true;
+		}
+		catch (const std::bad_alloc &) {
+			return false;
+		}
+	}
+};
+thread_local StripRoom t_room;
+
+// The game's bitmaps the threads read, its masks and the pictures of some types of land, stood in for by these: theirs find their pixels
+// through the table of the game's heap, under a lock that may not be there.
+struct StandIn {
+	alignas(4) uint8_t bitmap[kBitmapBytes];
+	uint8_t *first;
+};
+
+uint8_t *__fastcall StandInPixel(StandIn *of, void *, int x, int y)
+{
+	return of->first + static_cast<ptrdiff_t>(Field<int>(of->bitmap, kBitmapPitch)) * y + static_cast<ptrdiff_t>(x) * (Field<short>(of->bitmap, kBitmapBits) >> 3);
+}
+
+void *g_standInVtable[kSlotPixel + 1] = {nullptr, nullptr, nullptr, nullptr, reinterpret_cast<void *>(&StandInPixel)};
+StandIn g_masks[kWaterMasks];
+std::vector<StandIn> g_pictures;
+std::vector<uint8_t> g_types;
+
+bool StandInFor(void *bitmap, StandIn &out)
+{
+	__try {
+		memcpy(out.bitmap, bitmap, kBitmapBytes);
+		out.first = reinterpret_cast<uint8_t *>(reinterpret_cast<PixelPtr_t>(Vtable(bitmap)[kSlotPixel])(bitmap, nullptr, 0, 0));
+		At<void **>(out.bitmap, 0) = g_standInVtable;
+		return out.first != nullptr;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+// The terrain in g_copy and the types of land in g_types, with nothing of the game's heap to go through.
+bool ReadyToShare(const void *terrain, const uint8_t *types)
+{
+	const char *game = *reinterpret_cast<const char *const *>(addr::kGame);
+	int count = 0;
+	if (!CopyBytes(g_copy, terrain, kTerrainBytes) || !CopyBytes(&count, game + kGameTypeCount, sizeof(count)) || count <= 0 || count > 256) return false;
+	for (int i = 0; i < kWaterMasks; i++) {
+		void *&mask = At<void *>(g_copy, kTerrainMasks + 4 * static_cast<ptrdiff_t>(i));
+		if (!mask) continue;
+		if (!StandInFor(mask, g_masks[i])) return false;
+		mask = &g_masks[i];
+	}
+	g_types.resize(count * kTypeBytes);
+	g_pictures.resize(count);
+	if (!CopyBytes(g_types.data(), types ? types : Field<const uint8_t *>(game, kGameTypes), g_types.size())) return false;
+	for (int i = 0; i < count; i++) {
+		uint8_t *type = &g_types[i * kTypeBytes];
+		void *&picture = At<void *>(type, kTypeBitmap);
+		if (Field<int>(type, kTypeMode) != 0 || !picture) continue;
+		if (!StandInFor(picture, g_pictures[i])) return false;
+		picture = &g_pictures[i];
+	}
+	return true;
+}
+
+// part(i) for each i below `parts` by several threads, with the game's types of land or `types` in their place: this one, the game's,
+// takes part and waits for the rest. False, and nothing done, when what they need cannot be read.
+template <class Part> bool Share(const void *terrain, const uint8_t *types, int parts, Part &&part)
+{
+	if (!ReadyToShare(terrain, types)) return false;
+	char *game = *reinterpret_cast<char **>(addr::kGame);
+	const void *theirs = Field<const void *>(game, kGameTypes);
+	At<const void *>(game, kGameTypes) = g_types.data();
+	g_workers.Run(parts, part);
+	At<const void *>(game, kGameTypes) = theirs;
+	return true;
+}
+
 // The game's own cache of the land in view and its rect, inclusive.
 bool CacheOf(const void *terrain, void *&bmp, int rect[4], int &bw, int &bh)
 {
@@ -334,17 +472,6 @@ void SelfCheck(const void *terrain)
 		}
 	}
 	LogI("game", "zoom: the far view's land against the game's at %d,%d (%d x %d): %d pixels differ, %d not drawn (%.2f ms)", x, y, w, h, differ, left, Ms(ticks));
-}
-
-bool CopyBytes(void *to, const void *from, size_t bytes)
-{
-	__try {
-		memcpy(to, from, bytes);
-		return true;
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER) {
-		return false;
-	}
 }
 
 // A grid of bytes of the terrain, as large as the game holds it.
@@ -538,6 +665,66 @@ bool CheckMoving(const void *terrain, const WorldWater &water)
 	return c.moved <= 0.3 || c.moved < c.still * 0.6;
 }
 
+// The land drawn so far, at the scale of the sketch.
+void KeepForSketch(const WorldTerrainTile &tile)
+{
+	Build &b = g_build;
+	LandSketch &s = b.sketch;
+	if (s.texels.empty()) return;
+	const int k = s.scale / b.scale;
+	for (int y = tile.y / k; y * k < tile.y + tile.h && y < s.h; y++) {
+		for (int x = tile.x / k; x * k < tile.x + tile.w && x < s.w; x++) {
+			unsigned sum[3] = {}, n = 0;
+			for (int j = std::max(y * k, tile.y); j < std::min((y + 1) * k, tile.y + tile.h); j++) {
+				for (int i = std::max(x * k, tile.x); i < std::min((x + 1) * k, tile.x + tile.w); i++) {
+					const uint16_t p = tile.texels[static_cast<size_t>(j - tile.y) * tile.w + (i - tile.x)];
+					if (!(p & 0x8000)) continue;
+					for (int c = 0; c < 3; c++) sum[c] += (p >> (10 - 5 * c)) & 31;
+					n++;
+				}
+			}
+			if (n * 2 < static_cast<unsigned>(k * k)) continue;
+			unsigned out = 0x8000;
+			for (int c = 0; c < 3; c++) out |= (sum[c] + n / 2) / n << (10 - 5 * c);
+			s.texels[static_cast<size_t>(y) * s.w + x] = static_cast<uint16_t>(out);
+		}
+	}
+}
+
+void ShowSketch(std::shared_ptr<const LandSketch> sketch)
+{
+	g_build.layout.sketch = sketch;
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (g_layout.id == g_build.id) g_layout.sketch = std::move(sketch);
+}
+
+// The whole land at once, from the grids of the map and the strips drawn so far, for the presenter to show until the rest is drawn.
+void MakeSketch(const void *terrain)
+{
+	Build &b = g_build;
+	if (b.sketch.texels.empty()) return;
+	const std::shared_ptr<LandSketch> sketch = std::make_shared<LandSketch>(std::move(b.sketch));
+	b.sketch = LandSketch();
+	const int64_t t0 = Now();
+	WaterGrid grid;
+	int litCols = 0, litRows = 0, count = 0;
+	const uint8_t *types = nullptr;
+	uint16_t means[256] = {};
+	const char *game = static_cast<const char *>(b.game);
+	bool read = CopyBytes(&count, game + kGameTypeCount, sizeof(count)) && CopyBytes(&types, game + kGameTypes, sizeof(types)) && types && count > 0 && count <= 256;
+	for (int i = 0; read && i < count; i++) read = CopyBytes(&means[i], types + i * kTypeBytes + kTypeMean, sizeof(means[i]));
+	if (!read || !ReadGrid(terrain, kTerrainTypes, kTerrainTypesRow, grid.cols, grid.rows, grid.types) ||
+		!ReadGrid(terrain, kTerrainHeights, kTerrainHeightsRow, grid.fineCols, grid.fineRows, grid.heights) ||
+		!ReadGrid(terrain, kTerrainLights, kTerrainLightsRow, litCols, litRows, grid.lights) || litCols != grid.fineCols || litRows != grid.fineRows) {
+		LogW("game", "zoom: no sketch of the far view's land: the map's grids cannot be read");
+		return;
+	}
+	const LandSketchCheck c = SketchLand(grid, b.originX, b.originY, means, *sketch);
+	LogI("game", "zoom: a sketch of the far view's land, %d x %d at 1:%d, with %d of %d strips drawn: %.2f off them over %d texels, %d types from them (%.0f ms)",
+		sketch->w, sketch->h, sketch->scale, b.drawn, b.drawn + b.left, c.off, c.texels, c.learned, Ms(Now() - t0));
+	ShowSketch(sketch);
+}
+
 void Publish(const WorldTerrainLayout &layout)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -586,6 +773,14 @@ void Start(const int bounds[4], void *game, void *map, void *terrain, int maxSid
 	}
 	b.done.assign(static_cast<size_t>(b.cols) * b.rows, 0);
 	b.left = b.cols * b.rows;
+	LandSketch &sketch = b.sketch;
+	for (sketch.scale = std::max(b.scale, kSketchScale);; sketch.scale *= 2) {
+		const int k = sketch.scale / b.scale;
+		sketch.w = (b.w + k - 1) / k;
+		sketch.h = (b.h + k - 1) / k;
+		if (static_cast<size_t>(sketch.w) * sketch.h <= kSketchTexels) break;
+	}
+	sketch.texels.assign(static_cast<size_t>(sketch.w) * sketch.h, 0);
 	WorldTerrainLayout layout;
 	layout.id = b.id;
 	layout.w = b.w;
@@ -631,6 +826,58 @@ void StartWater(const void *terrain)
 	Publish(b.layout);
 }
 
+// The part of the strip `index` inside the map, inclusive, and its top left corner.
+void StripRect(int index, int &bx, int &by, int rect[4])
+{
+	const Build &b = g_build;
+	bx = b.originX + index % b.cols * kTileW;
+	by = b.originY + index / b.cols * kTileH;
+	rect[0] = std::max(bx, b.bounds[0]);
+	rect[1] = std::max(by, b.bounds[1]);
+	rect[2] = std::min(bx + kTileW, b.bounds[2]) - 1;
+	rect[3] = std::min(by + kTileH, b.bounds[3]) - 1;
+}
+
+// Once a map: whether the threads, all at once, draw some of its strips as the game does, with its water and without.
+bool CheckShared(const void *terrain)
+{
+	const Build &b = g_build;
+	const int64_t total = static_cast<int64_t>(b.cols) * b.rows;
+	int differ = 0, pixels = 0;
+	int64_t theirs = 0, ours = 0;
+	const uint8_t *with[2] = {StillTypes(), b.paint ? b.paint->marks.data() : nullptr};
+	for (int pass = 0; pass < (b.paint ? 2 : 1); pass++) {
+		std::vector<uint16_t> painted[kCompared];
+		std::atomic<int> failed{0};
+		const int64_t t0 = Now();
+		const bool shared = Share(terrain, with[pass], kCompared, [&](int i) {
+			int bx = 0, by = 0, rect[4] = {};
+			StripRect(static_cast<int>((i * 2 + 1) * total / (kCompared * 2)), bx, by, rect);
+			if (t_room.Clear() && PaintStrip(bx, by, rect, t_room.flat.data(), t_room.pixels.data())) painted[i].swap(t_room.pixels);
+			else failed++;
+		});
+		if (!shared || failed) {
+			LogW("game", "zoom: the mod cannot draw the land (%d of %d strips)", failed.load(), kCompared);
+			return false;
+		}
+		const int64_t t1 = Now();
+		for (int i = 0; i < kCompared; i++) {
+			int bx = 0, by = 0, rect[4] = {};
+			StripRect(static_cast<int>((i * 2 + 1) * total / (kCompared * 2)), bx, by, rect);
+			if (!BitmapRegion(g_bitmap, 0, 0, kTileW, kBitmapRows, nullptr) || !DrawLand(terrain, bx, by, rect, with[pass]) ||
+				!BitmapRegion(g_bitmap, 0, 0, kTileW, kTileH, g_pixels.data()))
+				return false;
+			pixels += kTileW * kTileH;
+			for (size_t k = 0; k < g_pixels.size(); k++) differ += g_pixels[k] != painted[i][k];
+		}
+		ours += t1 - t0;
+		theirs += Now() - t1;
+	}
+	LogI("game", "zoom: the land as the mod draws it against the game's: %d of %d pixels differ (%.1f ms, the game's %.1f ms)", differ, pixels, Ms(ours), Ms(theirs));
+	// A few might, where the game reads past the map's end.
+	return differ <= pixels / 10000;
+}
+
 // The strip not drawn yet nearest to (cx, cy).
 int Pick(float cx, float cy)
 {
@@ -653,33 +900,6 @@ int Pick(float cx, float cy)
 	return best;
 }
 
-// g_pixels shrunk to the scale: a texel is the mean of the pixels of its square that were drawn, and land when at least half were.
-void Shrink(int s, WorldTerrainTile &tile)
-{
-	const int n = s * s;
-	for (int j = 0; j < tile.h; j++) {
-		for (int i = 0; i < tile.w; i++) {
-			unsigned r = 0, g = 0, b = 0;
-			int k = 0;
-			for (int dy = 0; dy < s; dy++) {
-				const uint16_t *row = &g_pixels[static_cast<size_t>(j * s + dy) * kTileW + i * s];
-				for (int dx = 0; dx < s; dx++) {
-					const uint16_t p = row[dx];
-					if (p == kUnwritten) continue;
-					if (p & 0x8000) g_build.topBit++;
-					r += (p >> 10) & 31;
-					g += (p >> 5) & 31;
-					b += p & 31;
-					k++;
-				}
-			}
-			uint16_t out = 0;
-			if (k * 2 >= n) out = static_cast<uint16_t>(0x8000 | (((r + k / 2) / k) << 10) | (((g + k / 2) / k) << 5) | ((b + k / 2) / k));
-			tile.texels[static_cast<size_t>(j) * tile.w + i] = out;
-		}
-	}
-}
-
 // The guard rows after a strip: false when RenderRect drew there (or they cannot be read).
 bool GuardsClean()
 {
@@ -693,33 +913,81 @@ bool GuardsClean()
 	return written == 0;
 }
 
-// 1 drawn, 0 RenderRect faulted, -1 it drew past the strip's bitmap.
-int DrawStrip(int index, const void *terrain, WorldTerrainTile &tile)
+// The texture's strip of these pixels.
+void MakeTile(int index, const uint16_t *pixels, WorldTerrainTile &tile)
 {
-	Build &b = g_build;
+	const Build &b = g_build;
 	const int c = index % b.cols, r = index / b.cols;
-	const int bx = b.originX + c * kTileW, by = b.originY + r * kTileH;
-	int rect[4] = {std::max(bx, b.bounds[0]), std::max(by, b.bounds[1]), std::min(bx + kTileW, b.bounds[2]) - 1, std::min(by + kTileH, b.bounds[3]) - 1};
-	if (!BitmapRegion(g_bitmap, 0, 0, kTileW, kBitmapRows, nullptr) || !DrawLand(terrain, bx, by, rect, StillTypes()) ||
-		!BitmapRegion(g_bitmap, 0, 0, kTileW, kTileH, g_pixels.data()))
-		return 0;
-	if (!GuardsClean()) return -1;
-	b.pixels += static_cast<int64_t>(rect[2] - rect[0] + 1) * (rect[3] - rect[1] + 1);
 	tile.layout = b.id;
 	tile.x = c * kTileW / b.scale;
 	tile.y = r * kTileH / b.scale;
 	tile.w = std::min(kTileW / b.scale, b.w - tile.x);
 	tile.h = std::min(kTileH / b.scale, b.h - tile.y);
 	tile.texels.assign(static_cast<size_t>(tile.w) * tile.h, 0);
-	Shrink(b.scale, tile);
-	if (!b.water) return 1;
+	ShrinkLand(pixels, kTileW, b.scale, kUnwritten, tile.texels.data(), tile.w, tile.h);
+	if (!b.water) return;
 	const int s = b.water->scale;
-	if (!DrawWater(terrain, bx, by, rect, s, tile.water)) return 0;
 	tile.waterX = c * kTileW / s;
 	tile.waterY = r * kTileH / s;
 	tile.waterW = kTileW / s;
 	tile.waterH = kTileH / s;
-	return 1;
+}
+
+// A strip the threads draw.
+struct Shared {
+	int index = 0;
+	bool drawn = false;
+	WorldTerrainTile tile;
+	WorldNearPiece piece;
+};
+
+// The strips of `jobs` drawn by several threads, each handed to make(job, pixels), and then how they show the water, at 1:s, to
+// water(job). False when one could not be.
+template <class Make, class Water> bool DrawShared(const void *terrain, std::vector<Shared> &jobs, int s, Make &&make, Water &&water)
+{
+	const auto draw = [&](Shared &job) {
+		int bx = 0, by = 0, rect[4] = {};
+		StripRect(job.index, bx, by, rect);
+		return t_room.Clear() && PaintStrip(bx, by, rect, t_room.flat.data(), t_room.pixels.data());
+	};
+	// What a thread throws would end the game.
+	const auto part = [&](Shared &job, auto &&then) {
+		job.drawn = false;
+		try {
+			if (!draw(job)) return;
+			then();
+			job.drawn = true;
+		}
+		catch (const std::bad_alloc &) {
+		}
+	};
+	const auto all = [](const std::vector<Shared> &list) { return std::all_of(list.begin(), list.end(), [](const Shared &j) { return j.drawn; }); };
+	if (!Share(terrain, StillTypes(), static_cast<int>(jobs.size()), [&](int i) { part(jobs[i], [&] { make(jobs[i], t_room.pixels.data()); }); }) || !all(jobs)) return false;
+	const Build &b = g_build;
+	if (!b.paint) return true;
+	std::vector<Shared *> wet;
+	for (Shared &job : jobs) {
+		int bx = 0, by = 0, rect[4] = {};
+		StripRect(job.index, bx, by, rect);
+		if (WaterInStrip(b.grid, bx, by, kTileW, kTileH)) wet.push_back(&job);
+	}
+	if (wet.empty()) return true;
+	return Share(terrain, b.paint->marks.data(), static_cast<int>(wet.size()),
+			   [&](int i) { part(*wet[i], [&] { ShrinkWater(t_room.pixels.data(), kTileW, kTileH, s, kUnwritten, water(*wet[i])); }); }) && all(jobs);
+}
+
+// 1 drawn, 0 RenderRect faulted, -1 it drew past the strip's bitmap.
+int DrawStrip(int index, const void *terrain, WorldTerrainTile &tile)
+{
+	const Build &b = g_build;
+	int bx = 0, by = 0, rect[4] = {};
+	StripRect(index, bx, by, rect);
+	if (!BitmapRegion(g_bitmap, 0, 0, kTileW, kBitmapRows, nullptr) || !DrawLand(terrain, bx, by, rect, StillTypes()) ||
+		!BitmapRegion(g_bitmap, 0, 0, kTileW, kTileH, g_pixels.data()))
+		return 0;
+	if (!GuardsClean()) return -1;
+	MakeTile(index, g_pixels.data(), tile);
+	return !b.water || DrawWater(terrain, bx, by, rect, b.water->scale, tile.water) ? 1 : 0;
 }
 
 void Report(bool finished)
@@ -728,16 +996,14 @@ void Report(bool finished)
 	const DWORD now = GetTickCount();
 	const double nsPerPixel = b.pixels > 0 ? 1e6 * Ms(b.ticks) / static_cast<double>(b.pixels) : 0;
 	if (finished) {
-		LogI("game", "zoom: the far view's land is drawn: %d strips, %.1f Mpx in %.0f ms of the game's thread (%.1f ns a pixel, %.2f ms the slowest strip), "
-			"%.1f s after it started",
-			b.drawn, static_cast<double>(b.pixels) / 1e6, Ms(b.ticks), nsPerPixel, Ms(b.worst), (now - b.startedAt) / 1000.0);
-		if (b.topBit) LogW("game", "zoom: %d pixels of the land had their top bit set and were taken as not drawn", b.topBit);
+		LogI("game", "zoom: the far view's land is drawn: %d strips, %.1f Mpx in %.0f ms of the game's thread (%.1f ns a pixel, %s), %.1f s after it started", b.drawn,
+			static_cast<double>(b.pixels) / 1e6, Ms(b.ticks), nsPerPixel, b.shared ? "by several threads" : "by the game's own drawing", (now - b.startedAt) / 1000.0);
 		return;
 	}
 	if (now - b.reportAt < kReportEveryMs) return;
 	b.reportAt = now;
-	LogD("game", "zoom: far view's land: %d of %d strips in %.1f s, %.0f ms of the game's thread (%.1f ns a pixel, %.2f ms the slowest strip)", b.drawn,
-		b.drawn + b.left, (now - b.startedAt) / 1000.0, Ms(b.ticks), nsPerPixel, Ms(b.worst));
+	LogD("game", "zoom: far view's land: %d of %d strips in %.1f s, %.0f ms of the game's thread (%.1f ns a pixel)", b.drawn, b.drawn + b.left,
+		(now - b.startedAt) / 1000.0, Ms(b.ticks), nsPerPixel);
 }
 
 void Push(WorldTerrainTile &&tile)
@@ -756,13 +1022,18 @@ size_t Queued()
 }
 
 namespace {
+void NearTexels(const uint16_t *pixels, std::vector<uint16_t> &out)
+{
+	out.resize(static_cast<size_t>(kTileW) * kTileH);
+	for (size_t i = 0; i < out.size(); i++) out[i] = pixels[i] == kUnwritten ? 0 : static_cast<uint16_t>(pixels[i] | 0x8000);
+}
+
 // The 1:1 strip at `index` into slot `slot`: false when it cannot be drawn.
 bool DrawNear(int index, const void *terrain, int slot, uint64_t serial)
 {
-	Build &b = g_build;
-	const int c = index % b.cols, r = index / b.cols;
-	const int bx = b.originX + c * kTileW, by = b.originY + r * kTileH;
-	int rect[4] = {std::max(bx, b.bounds[0]), std::max(by, b.bounds[1]), std::min(bx + kTileW, b.bounds[2]) - 1, std::min(by + kTileH, b.bounds[3]) - 1};
+	const Build &b = g_build;
+	int bx = 0, by = 0, rect[4] = {};
+	StripRect(index, bx, by, rect);
 	if (!BitmapRegion(g_bitmap, 0, 0, kTileW, kBitmapRows, nullptr) || !DrawLand(terrain, bx, by, rect, StillTypes()) ||
 		!BitmapRegion(g_bitmap, 0, 0, kTileW, kTileH, g_pixels.data()) || !GuardsClean())
 		return false;
@@ -770,11 +1041,28 @@ bool DrawNear(int index, const void *terrain, int slot, uint64_t serial)
 	piece.serial = serial;
 	piece.build = b.id;
 	piece.slot = slot;
-	piece.texels.resize(g_pixels.size());
-	for (size_t i = 0; i < g_pixels.size(); i++) piece.texels[i] = g_pixels[i] == kUnwritten ? 0 : static_cast<uint16_t>(g_pixels[i] | 0x8000);
+	NearTexels(g_pixels.data(), piece.texels);
 	if (!DrawWater(terrain, bx, by, rect, kWaterNearScale, piece.water)) return false;
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_nearQueue.push_back(std::move(piece));
+	return true;
+}
+
+// The same for several at once, by several threads: `slots` has one for each of `indices`.
+bool DrawNearShared(const std::vector<int> &indices, const std::vector<int> &slots, const void *terrain, uint64_t serial)
+{
+	std::vector<Shared> jobs(indices.size());
+	for (size_t i = 0; i < jobs.size(); i++) {
+		jobs[i].index = indices[i];
+		jobs[i].piece.serial = serial;
+		jobs[i].piece.build = g_build.id;
+		jobs[i].piece.slot = slots[i];
+	}
+	if (!DrawShared(terrain, jobs, kWaterNearScale, [](Shared &job, const uint16_t *pixels) { NearTexels(pixels, job.piece.texels); },
+			[](Shared &job) -> std::vector<uint8_t> & { return job.piece.water; }))
+		return false;
+	std::lock_guard<std::mutex> lock(g_lock);
+	for (Shared &job : jobs) g_nearQueue.push_back(std::move(job.piece));
 	return true;
 }
 
@@ -831,10 +1119,42 @@ bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std
 		const int64_t start = Now(), budget = static_cast<int64_t>(budgetMs * Frequency() / 1000.0);
 		bool made = false;
 		try {
-			g_pixels.resize(static_cast<size_t>(kTileW) * kTileH);
-			g_bitmap = NewBitmap(kTileW, kBitmapRows);
-			made = g_bitmap != nullptr;
+			for (size_t k = 0; b.shared && k < missing.size() && (k == 0 || Now() - start < budget);) {
+				// One for each thread, so the budget is kept to.
+				std::vector<int> indices, slots;
+				const int64_t t0 = Now();
+				for (; k < missing.size() && static_cast<int>(indices.size()) < kHelpers; k++) {
+					const int slot = NearSlotFor(serial);
+					if (slot < 0) break;
+					NearSlot &s = g_near.slots[slot];
+					if (s.tile >= 0) g_near.slotOf[s.tile] = -1;
+					// Kept from the next ones of this batch.
+					s.tile = missing[k];
+					s.used = serial;
+					indices.push_back(missing[k]);
+					slots.push_back(slot);
+				}
+				if (indices.empty()) break;
+				const bool drawn = DrawNearShared(indices, slots, terrain, serial);
+				for (size_t i = 0; i < indices.size(); i++) {
+					if (drawn) g_near.slotOf[indices[i]] = slots[i];
+					else g_near.slots[slots[i]] = NearSlot();
+				}
+				if (!drawn) {
+					LogW("game", "zoom: the strips of the land near the camera could not be drawn by the mod; the game draws them");
+					b.shared = false;
+					break;
+				}
+				g_near.ticks += Now() - t0;
+				g_near.drawn += static_cast<int>(indices.size());
+			}
+			if (!b.shared) {
+				g_pixels.resize(static_cast<size_t>(kTileW) * kTileH);
+				g_bitmap = NewBitmap(kTileW, kBitmapRows);
+				made = g_bitmap != nullptr;
+			}
 			for (size_t k = 0; made && k < missing.size() && (k == 0 || Now() - start < budget); k++) {
+				if (g_near.slotOf[missing[k]] >= 0) continue;
 				const int slot = NearSlotFor(serial);
 				if (slot < 0) break;
 				NearSlot &s = g_near.slots[slot];
@@ -933,8 +1253,8 @@ void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs)
 		Off("no memory");
 		return;
 	}
-	g_bitmap = NewBitmap(kTileW, kBitmapRows);
-	if (!g_bitmap) {
+	if (!b.shared) g_bitmap = NewBitmap(kTileW, kBitmapRows);
+	if (!b.shared && !g_bitmap) {
 		Off("no bitmap of the game's to draw it in");
 		return;
 	}
@@ -944,7 +1264,18 @@ void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs)
 			b.checked = true;
 			SelfCheck(terrain);
 			StartWater(terrain);
+			b.shared = CheckShared(terrain);
+			if (!b.shared) LogW("game", "zoom: the game draws the land of the far view itself, more slowly");
 		}
+		const auto keep = [&](int index, WorldTerrainTile &tile) {
+			b.left--;
+			b.drawn++;
+			int bx = 0, by = 0, rect[4] = {};
+			StripRect(index, bx, by, rect);
+			b.pixels += static_cast<int64_t>(rect[2] - rect[0] + 1) * (rect[3] - rect[1] + 1);
+			KeepForSketch(tile);
+			Push(std::move(tile));
+		};
 		while (b.left > 0) {
 			// The presenter takes them meanwhile, under the loading curtain too.
 			if (Queued() > kQueueBudget) {
@@ -952,30 +1283,54 @@ void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs)
 				Sleep(1);
 				continue;
 			}
+			const int64_t t0 = Now();
+			if (b.shared) {
+				// Small batches in a match, whose budget is a few strips long.
+				const int batch = std::min(b.left, budgetMs < 100 ? kHelpers : kBatch);
+				std::vector<Shared> jobs(batch);
+				for (Shared &job : jobs) {
+					job.index = Pick(cx, cy);
+					b.done[job.index] = 1;
+				}
+				const bool drawn = DrawShared(terrain, jobs, b.water ? b.water->scale : 1, [](Shared &job, const uint16_t *pixels) { MakeTile(job.index, pixels, job.tile); },
+					[](Shared &job) -> std::vector<uint8_t> & { return job.tile.water; });
+				if (!drawn) {
+					for (const Shared &job : jobs) b.done[job.index] = 0;
+					b.shared = false;
+					LogW("game", "zoom: the strips of the far view's land could not be drawn by the mod; the game draws them");
+					// With the next update, which has a bitmap for it.
+					break;
+				}
+				for (Shared &job : jobs) keep(job.index, job.tile);
+				b.ticks += Now() - t0;
+				if (Now() - start >= budget) break;
+				continue;
+			}
 			const int index = Pick(cx, cy);
 			if (index < 0) break;
-			const int64_t t0 = Now();
 			WorldTerrainTile tile;
 			const int drawn = DrawStrip(index, terrain, tile);
 			if (drawn <= 0) {
 				Off(drawn < 0 ? "RenderRect drew past its strip" : "RenderRect faulted");
 				break;
 			}
-			const int64_t ticks = Now() - t0;
-			b.ticks += ticks;
-			b.worst = std::max(b.worst, ticks);
+			b.ticks += Now() - t0;
 			b.done[index] = 1;
-			b.left--;
-			b.drawn++;
-			Push(std::move(tile));
-			if (b.drawn == 1) LogD("game", "zoom: the far view's first strip of land took %.2f ms", Ms(ticks));
+			keep(index, tile);
 			if (Now() - start >= budget) break;
+		}
+		if (b.left > 0 && !b.off) {
+			MakeSketch(terrain);
+		}
+		else if (b.left == 0) {
+			b.sketch = LandSketch();
+			ShowSketch(nullptr);
 		}
 	}
 	catch (const std::bad_alloc &) {
 		Off("no memory");
 	}
-	DeleteBitmap(g_bitmap);
+	if (g_bitmap) DeleteBitmap(g_bitmap);
 	g_bitmap = nullptr;
 	if (!b.off) Report(b.left == 0);
 }

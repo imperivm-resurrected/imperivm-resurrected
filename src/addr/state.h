@@ -92,6 +92,8 @@ inline constexpr uintptr_t kTerrainOverlayCallbacks = 0x009c0d14;
 inline constexpr uintptr_t kPaletteShaderCache = 0x009dcce4;
 // g_pSelectionImages, the CSelectionImages with the rings of UI/selections.
 inline constexpr uintptr_t kSelectionImages = 0x009dcce8;
+// g_lightGbLut: ushort[32][1024], the green and the blue of a pixel of the land under each level of light.
+inline constexpr uintptr_t kLightGbLut = 0x009dd508;
 // g_lightRedLut: ushort[32][32], the red of a pixel of the land (already in its place) under each level of light.
 inline constexpr uintptr_t kLightRedLut = 0x009ed508;
 inline constexpr uintptr_t kVisibleMgr = 0x009edd18;

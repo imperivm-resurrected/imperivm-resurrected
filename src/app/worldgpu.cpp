@@ -79,6 +79,8 @@ struct Resources {
 	int landStrips = 0;
 	bool landDirty = false, landWhole = false;
 	int64_t landMipsAt = 0;
+	// What is seen of the land where its strips are still to come.
+	ID3D11ShaderResourceView *sketchSrv = nullptr;
 	// What moves of it (game/worldwater.h), null while the water is still: the pictures of the waters and the foam, the game's masks, how much
 	// water the far land and the strips near the camera show, and the squares with foam.
 	std::shared_ptr<const WorldWater> water;
@@ -175,6 +177,7 @@ void ReleaseWater()
 void ReleaseLand()
 {
 	ReleaseWater();
+	SafeRelease(g.sketchSrv);
 	SafeRelease(g.landSrv);
 	SafeRelease(g.land);
 	g.landLayout = WorldTerrainLayout();
@@ -569,6 +572,28 @@ bool MakePattern(ID3D11DeviceContext *ctx, const WorldWaterPattern &p, ID3D11Sha
 	UINT pitch = 0;
 	const void *texels = LandTexels(p.texels, pitch, p.w);
 	return MakePictures(ctx, p.w, p.h, p.frames, g.landFormat, texels, pitch, srv);
+}
+
+// The sketch of the land, on the card. Without it the land not drawn yet is black.
+void MakeSketchPicture(const LandSketch &s)
+{
+	SafeRelease(g.sketchSrv);
+	UINT pitch = 0;
+	D3D11_SUBRESOURCE_DATA data = {};
+	data.pSysMem = LandTexels(s.texels, pitch, s.w);
+	data.SysMemPitch = pitch;
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = static_cast<UINT>(s.w);
+	td.Height = static_cast<UINT>(s.h);
+	td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+	td.Format = g.landFormat;
+	td.Usage = D3D11_USAGE_IMMUTABLE;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	ID3D11Texture2D *texture = nullptr;
+	const bool ok = SUCCEEDED(g.dev->CreateTexture2D(&td, &data, &texture)) && SUCCEEDED(g.dev->CreateShaderResourceView(texture, nullptr, &g.sketchSrv));
+	SafeRelease(texture);
+	if (ok) LogD("render", "world: a sketch of the land, %d x %d at 1:%d", s.w, s.h, s.scale);
+	else LogW("render", "world: no sketch of the land (%d x %d)", s.w, s.h);
 }
 
 // What moves of the land, on the card. Without it the water stays still.
@@ -1541,6 +1566,10 @@ void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 		g.waterTried = true;
 		MakeWater(ctx, g.landLayout.water);
 	}
+	if (layout.sketch && layout.sketch != g.landLayout.sketch && !g.landWhole) {
+		g.landLayout.sketch = layout.sketch;
+		MakeSketchPicture(*layout.sketch);
+	}
 	for (const WorldTerrainTile &t : g.landTaken) {
 		if (t.layout != g.landLayout.id) continue;
 		UploadStrip(ctx, t);
@@ -1560,6 +1589,8 @@ void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	g.landDirty = false;
 	if (all && !g.landWhole) {
 		g.landWhole = true;
+		SafeRelease(g.sketchSrv);
+		g.landLayout.sketch.reset();
 		LogD("render", "world: the land's %d strips are on the card", g.landStrips);
 	}
 }
@@ -1595,13 +1626,18 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 	float cc[4];
 	CameraConstant(cc, t, cam, crisp);
 	{
-		// Black round the map, and where the land is not drawn yet.
+		// Black round the map.
 		const QuadConstants c = {{-1, 1, 1, -1}, {}, {}, {}, {0, 0, 0, 1}};
 		DrawQuad(ctx, c, g.landSrv, nullptr);
 	}
 	{
 		const auto ndcX = [&](float p) { return (p * cc[0] + cc[1]) * 2.0f / t.bbW - 1.0f; };
 		const auto ndcY = [&](float p) { return 1.0f - (p * cc[0] + cc[2]) * 2.0f / t.bbH; };
+		if (g.sketchSrv && l.sketch) {
+			const float sw = static_cast<float>(l.sketch->w), sh = static_cast<float>(l.sketch->h), s = static_cast<float>(l.sketch->scale);
+			const QuadConstants under = {{ndcX(l.x0), ndcY(l.y0), ndcX(l.x0 + sw * s), ndcY(l.y0 + sh * s)}, {0, 0, 1, 1}, {sw, sh, 0, t.brightness}, {1, 0, 0, 0}, {}, {}, {}, {}};
+			DrawQuad(ctx, under, g.sketchSrv, g.premultiplied);
+		}
 		QuadConstants c = {{ndcX(l.x0), ndcY(l.y0), ndcX(l.x0 + w), ndcY(l.y0 + h)}, {0, 0, 1, 1},
 			{static_cast<float>(l.w), static_cast<float>(l.h), 0, t.brightness}, {1, 0, 0, 0}, {}, {}, {l.x0, l.y0, w, h}, {}};
 		WaterConstant(c.water, frame.water);

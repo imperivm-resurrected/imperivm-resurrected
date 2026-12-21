@@ -7,14 +7,17 @@
 #include <memory>
 #include <vector>
 
+#include "game/worldsketch.h"
 #include "game/worldwater.h"
 
 // The land of the far view of the continuous zoom (game/worldzoom.h): the whole map as the game draws it, with its relief and its light, in
 // the game's projected pixels, kept by the presenter as one texture with mipmaps (app/worldgpu.h).
-// It is drawn on the game thread by the game's own CVXTerrain::RenderRect, on a copy of the terrain object that points at a bitmap of the
-// mod's, so the game's terrain and its cache are never written. One tall strip at a time (128 x 1024 projected pixels), the nearest to
-// the camera first, within a time budget of each update of the game; each strip is shrunk to the texture's scale and handed to the
-// presenter, which never reads the game's memory.
+// It is drawn by several threads (game/landpaint.h) while the game thread waits for them, so the game's memory does not change meanwhile,
+// and as the game's own CVXTerrain::RenderRect would: some strips are compared with each map, and if they are not alike that one draws
+// them all, on the game thread, on a copy of the terrain object that points at a bitmap of the mod's. The game's terrain and its cache are
+// never written. The strips are tall (128 x 1024 projected pixels) and come the nearest to the camera first, within a time budget of each
+// update of the game; each is shrunk to the texture's scale and handed to the presenter, which never reads the game's memory. Until the last of them is there, a sketch of the whole land (game/worldsketch.h) lies
+// under it.
 
 // The texture: w x h texels, each `scale` x `scale` projected pixels, with its top left corner at (x0, y0) of the projected space.
 // `tiles` strips make it whole. id 0: no land (no match, or it cannot be drawn).
@@ -25,6 +28,8 @@ struct WorldTerrainLayout {
 	int tiles = 0;
 	// What moves over it (null: the water stays as the land has it).
 	std::shared_ptr<const WorldWater> water;
+	// What to show where its strips are not there yet (null: nothing, or all are drawn).
+	std::shared_ptr<const LandSketch> sketch;
 };
 
 // A strip of the texture at (x, y), w x h texels, as A1R5G5B5 (DXGI's B5G5R5A1): the top bit is set where there is land.

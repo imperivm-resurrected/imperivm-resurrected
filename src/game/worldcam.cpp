@@ -251,13 +251,6 @@ void WorldCamGlideTo(float wx, float wy, int64_t now)
 	GlideLocked(wx, wy, g.mcx, g.mcy, g.zTo, now);
 }
 
-void WorldCamComeTo(float wx, float wy, float zTo, int64_t now)
-{
-	std::lock_guard<std::mutex> lock(g_lock);
-	Glide &g = g_glide;
-	if (g.on) GlideLocked(wx, wy, g.mcx, g.mcy, zTo, now);
-}
-
 void WorldCamJump(float wx, float wy, int64_t now)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
