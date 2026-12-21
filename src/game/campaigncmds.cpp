@@ -17,6 +17,7 @@
 #include "game/controls.h"
 #include "game/gamehook.h"
 #include "game/i1engine.h"
+#include "mods/mods_campaign.h"
 
 namespace {
 
@@ -95,7 +96,8 @@ int __fastcall HookIndexOfName(void *self, void *edx, const char *name)
 	Index(begin, end);
 	const auto it = g_shared.find(name);
 	if (it == g_shared.end()) return first;
-	const int game = I1EngineGame();
+	// The AI prices its units as a match starts, before any unit tells which game it is.
+	const int session = ModsCampaignSession(), game = session ? session : I1EngineGame();
 	for (const int want : {game, 0}) {
 		for (const Owner &o : it->second) {
 			if (o.game == want) return o.index;

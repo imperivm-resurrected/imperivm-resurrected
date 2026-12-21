@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "game/packrules.h"
+#include "game/campaignclasses.h"
 #include "game/gamehook.h"
 #include "core/json.h"
 #include "core/log.h"
@@ -119,6 +120,7 @@ int __fastcall HookDamage(char *self, void *edx, intptr_t damage)
 int __fastcall HookIsValidTarget(char *self, void *edx, intptr_t target)
 {
 	if (g_protecting && Protected(reinterpret_cast<char *>(target))) return 0;
+	if (CampaignNeverTarget(reinterpret_cast<const void *>(target))) return 0;
 	return g_origIsValidTarget(self, edx, target);
 }
 

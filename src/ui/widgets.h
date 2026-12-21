@@ -20,9 +20,10 @@
 
 namespace ui {
 
+// Half as bright. Where the picture is see-through (the world of the continuous zoom shows there) it becomes as much of a shade over it.
 inline void DimBackdrop(uint32_t *buf, int w, int h)
 {
-	for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; i++) buf[i] = 0xff000000u | ((buf[i] >> 1) & 0x7f7f7f);
+	for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; i++) buf[i] = (255 - (255 - (buf[i] >> 24)) / 2) << 24 | ((buf[i] >> 1) & 0x7f7f7f);
 }
 
 struct PanelRender {
@@ -196,6 +197,52 @@ inline void PaintCombo(Painter &p, int x, int y, int w, int h, const std::string
 	if (open && anchor) *anchor = {x, y, x + w, y + h};
 }
 
+// The box that says more of what is under the mouse: a patron's laurel, a badge, an option. A framed title and, under it, lines that
+// wrap past kTipTextW.
+struct TipLine {
+	std::string text;
+	COLORREF ink = pal::body;
+};
+
+constexpr int kTipTextW = 380, kTipLineH = 18;
+
+inline SIZE TipBoxSize(Painter &p, const std::string &title, const std::vector<TipLine> &lines)
+{
+	int w = 0;
+	if (!title.empty()) {
+		p.Font(1);
+		w = p.TextWidth(title);
+	}
+	p.Font(3);
+	for (const TipLine &l : lines) w = std::max(w, std::min(kTipTextW, p.TextWidth(l.text)));
+	int h = title.empty() ? 9 : 31;
+	for (const TipLine &l : lines) h += std::max(kTipLineH, p.Measure(w + 4, l.text)) + 2;
+	return {w + 24, h + 7};
+}
+
+// At (x, y), kept in the canvas; with no room under, above what it speaks of, which takes `over` from y up.
+inline void PaintTipBox(Painter &p, int x, int y, int over, const std::string &title, COLORREF ink, const std::vector<TipLine> &lines, int canvasW,
+	int canvasH)
+{
+	const SIZE size = TipBoxSize(p, title, lines);
+	const int w = size.cx, h = size.cy;
+	x = std::max(4, std::min(x, canvasW - w - 4));
+	if (y + h > canvasH - 4) y = std::max(4, y - over - h);
+	p.Fill(x, y, w, h, pal::panel);
+	p.Frame(x, y, w, h, ink);
+	if (!title.empty()) {
+		p.Font(1);
+		p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
+	}
+	p.Font(3);
+	int ly = y + (title.empty() ? 9 : 31);
+	for (const TipLine &l : lines) {
+		const int lh = std::max(kTipLineH, p.Measure(w - 20, l.text));
+		p.TextWrapped(x + 12, ly, w - 20, lh, l.text, l.ink);
+		ly += lh + 2;
+	}
+}
+
 struct DropItem {
 	std::string text;
 	COLORREF color = pal::text;
@@ -263,19 +310,16 @@ inline DropLayout PaintDropMenu(Painter &p, const RECT &anchor, const std::vecto
 		const COLORREF c = it.disabled ? pal::disabled : i == selected ? pal::text : it.color;
 		p.Text(d.x + 10, ry, textW, kMenuRowH, it.text.empty() ? "—" : it.text, c);
 		if (!it.disabled) p.AddHit(d.x + 2, ry, d.w - 4, kMenuRowH, pickAction, i);
-		if (hov && !it.tip.empty()) tipRow = r;
+		if (!it.tip.empty() && p.Hover(d.x + 2, ry, d.w - 4, kMenuRowH, mx, my)) tipRow = r;
 	}
 	if (tipRow >= 0) {
 		const DropItem &it = items[d.scroll + tipRow];
-		p.Font(3);
-		const int tw = 300, th = p.Measure(tw - 20, it.tip) + 14;
+		const std::vector<TipLine> lines = {{it.tip, pal::body}};
+		const SIZE size = TipBoxSize(p, it.text, lines);
 		int tx = d.x + d.w + 8;
-		if (tx + tw > canvasW - 8) tx = d.x - 8 - tw;
-		const int ty = std::max(8, std::min(d.y + 2 + tipRow * kMenuRowH, canvasH - 8 - th));
-		p.Fill(tx + 3, ty + 3, tw, th, pal::shadow);
-		p.Fill(tx, ty, tw, th, pal::panel);
-		p.Frame(tx, ty, tw, th, pal::edge);
-		p.TextWrapped(tx + 10, ty + 7, tw - 20, th - 10, it.tip, pal::text);
+		if (tx + size.cx > canvasW - 8) tx = d.x - 8 - size.cx;
+		const int ty = std::max(8, std::min<int>(d.y + 2 + tipRow * kMenuRowH, canvasH - 8 - size.cy));
+		PaintTipBox(p, tx, ty, 0, it.text, pal::redText, lines, canvasW, canvasH);
 		p.Font(0);
 	}
 	if (count > d.rows) {

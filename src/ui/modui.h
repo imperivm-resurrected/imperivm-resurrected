@@ -19,6 +19,8 @@ void ModUiAskRestart(const std::string &reason = "", int largeAddress = -1, cons
 struct ModRuleset;
 std::string ModUiRestartReason(const ModRuleset &ruleset);
 bool ModUiIsOpen();
+// Closes Content as its Back does, unless it asks something.
+void ModUiCloseScreen();
 // The cheats tab or panel drawn over a match covers this point.
 bool ModUiCoversPoint(int x, int y);
 int ModUiUpdatesAvailable();

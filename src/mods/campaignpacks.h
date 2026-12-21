@@ -16,7 +16,8 @@ struct CampaignPack {
 	uint64_t gbFileId = 0;
 	std::string md5;
 	uint64_t bytes = 0;
-	// The ids of the content packs the archive installs.
+	// The ids of the content packs the archive installs, those of the older archives included: they came one for each part, and now in
+	// a single one with the id of the classes (ModInfo::campaign and hasAdventure).
 	std::vector<std::string> ids;
 };
 
@@ -36,6 +37,8 @@ struct CampaignPackView {
 
 // game: 1 Imperivm I, 2 Imperivm II; null for any other.
 const CampaignPack *CampaignPackFor(int game);
+// The game of the campaign a content pack is part of, by its id; 0 for any other pack.
+int CampaignGameOfPack(const std::string &id);
 // installed: the id and version of every content pack in the mods folder.
 CampaignPackState CampaignPackStateOf(const CampaignPack &pack, const std::vector<std::pair<std::string, std::string>> &installed);
 // Reads the mods folder: call it when the list of content packs changes.

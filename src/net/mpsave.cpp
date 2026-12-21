@@ -15,6 +15,7 @@
 #include "core/log.h"
 #include "game/gamestats.h"
 #include "game/objectives.h"
+#include "game/worldcam.h"
 #include "hooks/gamestate.h"
 #include "net/mpsave.h"
 #include "net/rejoin.h"
@@ -227,6 +228,8 @@ bool LocalCamera(int &player, int &x, int &y)
 	if (!local) return false;
 	player = static_cast<int>((local - (game + 0x12cc)) / 800);
 	if (player < 0 || player >= 16) return false;
+	int zoom = 0;
+	if (WorldCamView(WorldCamNow(), x, y, zoom)) return true;
 	x = (*reinterpret_cast<int *>(view + 0x618) + *reinterpret_cast<int *>(view + 0x620)) / 2;
 	y = (*reinterpret_cast<int *>(view + 0x61c) + *reinterpret_cast<int *>(view + 0x624)) / 2;
 	return true;

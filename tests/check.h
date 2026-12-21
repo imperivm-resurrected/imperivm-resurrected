@@ -43,11 +43,12 @@ inline std::string Show(const std::vector<std::string> &list)
 	return out + "]";
 }
 
+// A new folder: Windows gives the number of a process again, and the folders of earlier runs stay.
 inline std::string TempDir(const char *name)
 {
 	char base[MAX_PATH];
 	GetTempPathA(MAX_PATH, base);
-	const std::string dir = std::string(base) + "imperivm-test-" + name + "-" + std::to_string(GetCurrentProcessId());
+	const std::string dir = std::string(base) + "imperivm-test-" + name + "-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64());
 	CreateDirectoryA(dir.c_str(), nullptr);
 	return dir;
 }

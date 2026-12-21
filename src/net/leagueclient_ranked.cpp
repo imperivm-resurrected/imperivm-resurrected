@@ -725,7 +725,7 @@ void PollQueueThread(unsigned gen, bool recovering, bool watching)
 				else if (!q.teams.empty()) g_q.queue = kLeagueQueueTeam;
 				g_q.foundSerial++;
 				g_q.notice.clear();
-				if (q.teams.empty()) LogI("league", "ranked: match %lld found against %s", static_cast<long long>(q.matchId), q.opponent.name.c_str());
+				if (q.teams.empty()) LogI("league", "ranked: match %lld found", static_cast<long long>(q.matchId));
 				else LogI("league", "ranked: 2v2 match %lld found", static_cast<long long>(q.matchId));
 			}
 			g_q.nextPoll = GetTickCount();
@@ -1326,12 +1326,13 @@ LeagueRankedView LeagueRankedState()
 	v.found = g_q.found;
 	v.ticketLoaded = g_q.ticketLoaded;
 	v.ticket = g_q.ticket;
+	if (g_q.phase == LeagueRankedPhase::Found || g_q.phase == LeagueRankedPhase::Accepted) LeagueHideRivals(v.found, v.ticket, own);
 	if (g_q.ticketLoaded) {
-		if (const LeaguePlayerCard *p = LeagueTicketPlayer(g_q.ticket, own, false)) v.me = *p;
-		if (const LeaguePlayerCard *p = LeagueTicketPlayer(g_q.ticket, own, true)) v.opponent = *p;
+		if (const LeaguePlayerCard *p = LeagueTicketPlayer(v.ticket, own, false)) v.me = *p;
+		if (const LeaguePlayerCard *p = LeagueTicketPlayer(v.ticket, own, true)) v.opponent = *p;
 		v.host = g_q.ticket.host == own;
 	}
-	else v.opponent = g_q.found.opponent;
+	else v.opponent = v.found.opponent;
 	v.roomRegistered = g_q.roomRegistered;
 	v.startedHere = g_q.matchId && g_q.startedId == g_q.matchId;
 	v.answering = g_q.answering;

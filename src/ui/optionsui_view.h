@@ -18,8 +18,8 @@ enum ControlId {
 	kConversationsOn = 0x1016, kSpeechVolume = 0x1018, kGameSpeed = 0x101D, kScrollSpeed = 0x101E, kWindowed = 0x1101, kVSync = 0x1102, kTrapMouse = 0x1104,
 	kMuteBackground = 0x1105, kShowPerf = 0x1106, kAutosave = 0x1109, kAutosaveEvery = 0x110A, kBrightness = 0x110C, kMovieVolume = 0x1110, kMovieOn = 0x1111,
 	kAlerts = 0x1113, kAutosaveCopies = 0x1116, kSaveOnExit = 0x1119, kShowNet = 0x111A, kLanguage = 0x111C, kMonitor = 0x111D, kUpdates = 0x111E,
-	kPanelCompact = 0x9001, kPanelOpacity = 0x9002, kSmoothCamera = 0x9003, kPanelCorner = 0x9004, kPanelScale = 0x9005, kPerfWindow = 0x9006, kOpenLogs = 0x9101, kCreateReport = 0x9102,
-	kHealthBars = 0x9030, kPauseInBackground = 0x9031, kHealthBarHeroes = 0x9035, kAllyColors = 0x9036, kAllyPalette = 0x9037, kAllySelf = 0x9038, kAllyAllies = 0x9039, kAllyEnemies = 0x903A, kRespawnTimers = 0x903B,
+	kPanelCompact = 0x9001, kPanelOpacity = 0x9002, kPanelCorner = 0x9004, kPanelScale = 0x9005, kPerfWindow = 0x9006, kOpenLogs = 0x9101, kCreateReport = 0x9102,
+	kHealthBars = 0x9030, kPauseInBackground = 0x9031, kHealthBarHeroes = 0x9035, kAllyColors = 0x9036, kAllyPalette = 0x9037, kAllySelf = 0x9038, kAllyAllies = 0x9039, kAllyEnemies = 0x903A, kRespawnTimers = 0x903B, kZoomSpeed = 0x903C, kOwnerOutlines = 0x903D,
 	kFpsLimit = 0x9012,
 	kMasterVolume = 0x9020, kNatureVolume = 0x9021, kConversationVolume = 0x9022, kOutputDevice = 0x9023,
 	kModVersion = 0x9040, kLogLevel = 0x9042, kCheckUpdates = 0x9103, kResetChatPlace = 0x9104,
@@ -40,22 +40,23 @@ struct Row {
 	int selected = -1;
 	std::string action;
 	std::string text, badge;
-	bool restart = false;
 	bool enabled = true;
+	// It depends on the row over it: drawn further in.
+	bool sub = false;
 	// A row of colours (kRowColors): each one's value id, colour (0xRRGGBB) and name, in items.
 	std::vector<int> colorIds;
 	std::vector<uint32_t> colors;
 };
 
+// A section of a page, under its heading.
 struct Card {
 	std::string title;
 	std::vector<Row> rows;
 };
 
 struct Page {
-	std::string title, blurb;
-	int leftW = 409;
-	std::vector<Card> left, right;
+	std::string title;
+	std::vector<Card> cards;
 };
 
 struct Values {
@@ -83,7 +84,7 @@ struct View {
 	int dragId = 0;
 	// The colour whose picker is open, and the part of it being dragged (kActColorWheel or kActColorValue).
 	int colorId = 0, colorDrag = 0;
-	// The page's columns, when they are taller than their space.
+	// The page's list, when it is taller than its space.
 	ui::PaneScrolls scroll;
 	bool dirty = false;
 	Values values;
@@ -93,7 +94,7 @@ struct View {
 };
 
 constexpr int kScreenW = 1100, kScreenH = 680;
-constexpr int kPaneColumns = ui::kPaneIdBase;
+constexpr int kPaneList = ui::kPaneIdBase;
 constexpr int kSliderMargin = 10;
 
 void PaintOptionsScreen(ui::Painter &p, const View &v);

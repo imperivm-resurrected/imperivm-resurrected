@@ -128,6 +128,12 @@ void Set(void *manager, const char *why)
 }
 }
 
+bool HealthBarsShow(char *script)
+{
+	if (!g_filtering || g_filterFailed || !HealthBarsFilterHolds(*reinterpret_cast<int *>(addr::kHealthBarMode))) return true;
+	return HealthBarsKeep(g_choice, (*reinterpret_cast<unsigned *>(script + kOffFlags) & kHeroFlag) != 0, SideOf(script));
+}
+
 void HealthBarsGameTick()
 {
 	if (!g_installed) return;

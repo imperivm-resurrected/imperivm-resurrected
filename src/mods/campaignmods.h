@@ -11,13 +11,12 @@ struct CampaignModEntry {
 	bool gameplay = false;
 	// It can go into any profile without changing the game (ModsLooseProfileWith's rule).
 	bool cosmetic = false;
+	// A campaign's pack with its adventures and their classes together, instead of one pack for each.
+	bool whole = false;
 };
 
-// The names of the gameplay mods of the mounted profile that are not one of the campaign's packs, in the profile's order.
-std::vector<std::string> CampaignForeignMods(const std::vector<std::string> &packIds, const std::vector<std::string> &mounted,
-	const std::vector<CampaignModEntry> &installed);
-
-// The folders of the profile the campaign is played with: one installed copy of each pack (the mounted one, else the newest) and the
+// The folders of the profile the campaign is played with: the newest whole pack, or else one installed copy of each pack (the mounted one,
+// else the newest), and the
 // cosmetic mods of the mounted profile. False, with `folders` empty, when a pack is not installed.
 bool CampaignProfileFolders(const std::vector<std::string> &packIds, const std::vector<std::string> &mounted,
 	const std::vector<CampaignModEntry> &installed, std::vector<std::string> &folders);

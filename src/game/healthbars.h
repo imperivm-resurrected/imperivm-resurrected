@@ -5,3 +5,6 @@
 
 void InstallHealthBars(bool knownExe);
 void HealthBarsGameTick();
+// Game thread: the options show the health bar of this CVXScriptObj (whose bars, and whether only the heroes'), on top of the game's own
+// mode. Reads the game's memory without a guard of its own.
+bool HealthBarsShow(char *script);

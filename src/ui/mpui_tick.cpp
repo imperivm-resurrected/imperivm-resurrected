@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/names.h"
 #include "hooks/alerts.h"
+#include "hooks/displaymode.h"
 #include "ui/modui.h"
 #include "mods/civsets.h"
 #include "mods/modoptions.h"
@@ -17,8 +18,11 @@
 #include "net/nettune.h"
 #include "net/rejoin.h"
 #include "game/gamelayout.h"
+#include "game/playerpov_capture.h"
 #include "net/spectator.h"
 #include "net/vnet.h"
+#include "game/roomhold.h"
+#include "game/worldcam.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 
@@ -26,6 +30,29 @@
 #include "ui/mpui_tourney.h"
 
 using namespace mpui_impl;
+
+namespace {
+void PublishPlayerPov(bool online)
+{
+	static const char *lastGame = nullptr;
+	const char *game = online ? *reinterpret_cast<const char **>(addr::kGame) : nullptr;
+	if (!game || !SpectatorPovBroadcastActive() || RejoinReloading()) game = nullptr;
+	if (lastGame != game) {
+		PlayerPovReset();
+		lastGame = game;
+	}
+	if (!game) return;
+	int slot = 0, cameraX = 0, cameraY = 0;
+	if (!MpSaveLocalCamera(slot, cameraX, cameraY)) return;
+	HWND hwnd = DisplayGameWindow();
+	if (!hwnd) return;
+	int width = 0, height = 0;
+	DisplayGetLogicalSize(hwnd, width, height);
+	std::vector<PlayerPovFrame> frames;
+	PlayerPovCollect(::Field<uint32_t>(game, layout::kGameClock), width, height, frames);
+	for (const PlayerPovFrame &frame : frames) SpectatorPublishPov(slot, frame);
+}
+}
 
 void MpUiGameThreadTick()
 {
@@ -41,6 +68,9 @@ void MpUiGameThreadTick()
 		GameRoomUseOnlineName(SteamOnlinePlayerName());
 	}
 	GameRoomTick();
+	if (g_closeScreens.exchange(false)) CloseScreensOverMenus();
+	RoomHoldTick();
+	TickRoomReadyUltimatum();
 	if (!g_hostAfter.savePath.empty()) {
 		if (GetTickCount() - g_hostAfter.time > 300000) {
 			g_hostAfter.savePath.clear();
@@ -53,13 +83,38 @@ void MpUiGameThreadTick()
 		}
 	}
 	const bool active = GameRoomActive();
-	if (GameRoomOnlineNameActive() && !active && !g_s.open && !g_s.connecting &&
+	// A message of the game closes the mod's screen while it is up, without the player having left.
+	if (GameRoomOnlineNameActive() && !active && !g_s.open && !g_s.connecting && g_gameModal == 0 &&
 		*reinterpret_cast<void **>(addr::kGame) == nullptr && GetTickCount() - g_flow.lastLobbyUpdate > 2000) {
 		GameRoomRestoreProfileName();
 	}
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
+		// Out of the room to the main menu and back: the room's screen gives way to the menu, and comes back with the room.
+		const bool held = RoomHeld();
+		if (!held) g_s.roomReturnAt = 0;
+		// The room's screen is up while it comes back; if it does not, the menu is.
+		const bool away = held && (!g_s.roomReturnAt || GetTickCount() - g_s.roomReturnAt > 3000);
+		if (away != g_s.roomAway) {
+			g_s.roomAway = away;
+			g_s.roomReturnAt = 0;
+			g_s.dropOpen = false;
+			g_s.view = kViewList;
+			g_s.open = !g_s.roomAway && active;
+			LogI("lobby", g_s.roomAway ? "out of the room, in the main menu" : "back from the main menu");
+		}
 		const bool changingHost = StepHostRoom(g_s, active);
+		// What needs the room on screen brings the player back to it: its countdown, the host asking for Ready, a new host, a game to come
+		// back to.
+		if (RoomAway(g_s) && (changingHost || g_s.classicPending || g_s.autoHost || g_flow.hostPending || GameRoomCountdownLeftMs() > 0 ||
+								 RoomReadyUltimatumLeftMs(g_s) >= 0 || RejoinBusy())) {
+			BackToRoom();
+		}
+		static DWORD awayReadAt = 0;
+		if (RoomAway(g_s) && !g_s.open && GetTickCount() - awayReadAt >= 250) {
+			awayReadAt = GetTickCount();
+			ReadCurrentRoom();
+		}
 		if (!changingHost && active) {
 			if (!g_s.gameWasActive) {
 				LogI("lobby", "game room ready");
@@ -68,12 +123,11 @@ void MpUiGameThreadTick()
 				g_s.setupDialog = 0;
 				g_s.createSave = -1;
 				g_s.roomTab = 0;
-				g_s.browseRooms = false;
 				g_s.teamColors = false;
 				for (int &want : g_s.teamColorWant) want = -1;
 				g_s.teamColorSeen.clear();
 			}
-			g_s.open = true;
+			if (!g_s.roomAway) g_s.open = true;
 			g_s.connecting = false;
 			g_s.gameWasActive = true;
 			const GameRoomSnapshot snap = GameRoomGet();
@@ -229,7 +283,7 @@ void MpUiGameThreadTick()
 							Json side;
 							const bool read = ReadJsonFile(g_s.hostSave.file + ".mods.json", side);
 							if (read) CivRoomSetsSet(CivSetsSplit(side.GetString("civSets")));
-							const unsigned saved = read ? static_cast<unsigned>(side.GetNumber("rules", 0)) & (kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | ModOptionsMask()) : 0;
+							const unsigned saved = read ? static_cast<unsigned>(side.GetNumber("rules", 0)) & (kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | kRuleFixedSpeed | ModOptionsMask()) : 0;
 							if (saved) {
 								GameRoomSetRules(saved);
 								LogD("saves", "saved game: mod rules 0x%x", saved);
@@ -362,7 +416,8 @@ void MpUiGameThreadTick()
 			g_s.startingCover = false;
 			if (playing) {
 				g_s.open = false;
-				if (g_s.gameWasOnline) {
+				// A room left for a game of one's own: that game is not the room's.
+				if (g_s.gameWasOnline && !g_s.closedByUser) {
 					g_s.inOnlineGame = true;
 					g_s.classicPending = false;
 					// A game of the local network has no Steam room: nothing to show in Steam, to come back to or to report.
@@ -563,17 +618,20 @@ void MpUiGameThreadTick()
 			LogI("lobby", "in a room by invitation; opening the menu to join the game");
 			OpenMpMenu(false);
 		}
+		PublishPlayerPov(g_s.inOnlineGame && !g_s.lan && !SpectatorWatching());
 		// The camera goes out four times a second while it moves, for the spectators who follow this player, and every 3 s anyway.
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.camTick > 250) {
-			int player = 0, x = 0, y = 0;
-			if (MpSaveLocalCamera(player, x, y) && (x != g_s.camX || y != g_s.camY || GetTickCount() - g_s.camTick > 3000)) {
+			int player = 0, x = 0, y = 0, atX = 0, atY = 0, zoom = 0;
+			if (!WorldCamView(WorldCamNow(), atX, atY, zoom)) zoom = 0;
+			if (MpSaveLocalCamera(player, x, y) && (x != g_s.camX || y != g_s.camY || zoom != g_s.camZoom || GetTickCount() - g_s.camTick > 3000)) {
 				g_s.camTick = GetTickCount();
 				g_s.camX = x;
 				g_s.camY = y;
+				g_s.camZoom = zoom;
 				const uint32_t clock = *reinterpret_cast<uint32_t *>(*reinterpret_cast<char **>(addr::kGame) + layout::kGameClock);
 				MpSaveSetPlayerCamera(player, x, y);
-				SpectatorNoteCamera(player, x, y, clock);
-				SteamBroadcastCamera(player, x, y, clock);
+				SpectatorNoteCamera(player, x, y, zoom, clock);
+				SteamBroadcastCamera(player, x, y, zoom, clock);
 			}
 		}
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.leagueTick > 2000) {

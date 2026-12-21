@@ -118,7 +118,7 @@ void PaintSegments(Painter &p, const View &v, int index, int x, int y, int w, Pr
 // The hovered permission's explanation, drawn last so that it lies over the cards.
 struct Tip {
 	int x = 0, y = 0;
-	const char *text = nullptr;
+	const char *text = nullptr, *title = nullptr;
 };
 
 void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, Tip &tip)
@@ -197,7 +197,7 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 		const bool rowHot = p.Hover(ix, ry, iw, kTableRowH, v.mouseX, v.mouseY);
 		if (rowHot) {
 			p.Fill(ix, ry, iw, kTableRowH, pal::raised);
-			tip = {ix + 8, ry + kTableRowH + 4, perm.tip};
+			tip = {ix + 8, ry + kTableRowH + 4, perm.tip, perm.label};
 		}
 		p.Font(0);
 		p.Text(ix + 4, ry, iw - kColW * 2 - 4, kTableRowH, perm.label, pal::text);
@@ -212,16 +212,7 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 void PaintTip(Painter &p, const Tip &tip, int panelH)
 {
 	if (!tip.text) return;
-	constexpr int w = 330;
-	p.Font(3);
-	const int h = p.Measure(w - 20, tip.text) + 14;
-	int y = tip.y;
-	if (y + h > panelH - 8) y = std::max(8, tip.y - kTableRowH - 8 - h);
-	const int x = std::min(tip.x, kPanelW - 8 - w);
-	p.Fill(x + 3, y + 3, w, h, pal::shadow);
-	p.Fill(x, y, w, h, pal::panel);
-	p.Frame(x, y, w, h, pal::edge);
-	p.TextWrapped(x + 10, y + 7, w - 20, h - 10, tip.text, pal::text);
+	PaintTipBox(p, tip.x, tip.y, kTableRowH + 8, tip.title ? tip.title : "", pal::redText, {{tip.text, pal::body}}, kPanelW, panelH);
 }
 
 void PaintCardsBar(Painter &p, const View &v, int x, int top, int h)
@@ -272,6 +263,7 @@ void PaintDiplomacy(Painter &p, const View &v)
 	PaintCheck(p, kPad, fy + 4, 20, v.alliedVictory, !v.locked, hot);
 	p.Font(1);
 	p.Text(kPad + 32, fy, 420, 26, "Allied victory", v.locked ? pal::textDim : pal::text);
+	if (p.Hover(kPad, fy, 420, kFooterH, v.mouseX, v.mouseY)) tip = {kPad, fy + kFooterH + 4, "You win together with your allies when no other player is left.", "Allied victory"};
 	if (!v.locked) p.AddHit(kPad, fy, 420, kFooterH, kActAllied);
 
 	constexpr int btnW = 150, btnH = 42, btnGap = 12;

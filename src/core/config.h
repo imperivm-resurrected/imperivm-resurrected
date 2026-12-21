@@ -47,8 +47,8 @@ struct Config {
 	int panelOpacity = 90;
 	// [Perf]: what the performance panel shows (its graphs and its rows), the time its graphs and numbers cover (s), its size (%), how
 	// often its numbers change (ms) and how long a capture of frame times lasts (s).
-	bool perfGraphFrame = true, perfGraphCpu = false, perfGraphMemory = false, perfGraphPing = true;
-	bool perfShowLows = true, perfShowCpu = true, perfShowMemory = true, perfShowSim = true;
+	bool perfGraphFrame = true, perfGraphCpu = false, perfGraphGpu = false, perfGraphMemory = false, perfGraphPing = true;
+	bool perfShowLows = true, perfShowCpu = true, perfShowGpu = true, perfShowMemory = true, perfShowSim = true;
 	int perfWindow = 30;
 	int perfScale = 100;
 	int perfRefresh = 500;
@@ -63,7 +63,7 @@ struct Config {
 	bool fixVoices = true;
 	bool onlineAlerts = true;
 	// [Sound] AlertVolume: how loud the online alerts are (the horn, the chat's and the rooms' tones), 1 to 100.
-	int alertVolume = 100;
+	int alertVolume = 50;
 
 	float scrollSpeed = 1.0f;
 	bool autosave = true;
@@ -71,7 +71,6 @@ struct Config {
 	bool autosaveOnExit = false;
 	int autosaveSlots = 3;
 	bool crashFix = true;
-	bool smoothScroll = true;
 	int healthBarOwners = 0;
 	bool healthBarHeroesOnly = false;
 	// [Game] AllyColors: on this PC, the player blue, allies yellow and enemies red in the game (game/allycolors.h).
@@ -83,11 +82,14 @@ struct Config {
 	// content profile, and never sent to other players.
 	std::string theme;
 	bool pauseInBackground = false;
-	// [Game] RespawnTimers: the big map marks the item sites seen and the time until their item is back (game/respawnsites.h).
+	// [Game] RespawnTimers: the time until the item sites seen have their item back (game/respawnsites.h).
 	bool respawnTimers = true;
+	// [Map] ZoomExtras: the icons of the groups 6 to 0 on the bar (game/quickicons.h).
 	bool zoomExtras = true;
-	bool zoomFog = true;
-	int zoomRefreshMs = 16;
+	// [Map] ZoomSpeed: how far each step of the wheel takes the camera (game/worldzoom.h), in percent (50 to 200).
+	int zoomSpeed = 100;
+	// [Map] OwnerOutlines: from afar, the outline of each settlement and army in its player's colour.
+	bool ownerOutlines = true;
 
 	bool modOverrides = true;
 	// [Mods] MultiTail=1: every package's rle.mmp.tail is served by the DLL from a window of its own after the game's rle.mmp, so several can be on at once (mods/rletail.h,
@@ -107,7 +109,7 @@ struct Config {
 
 	int masterVolume = 100;
 	int natureVolume = -1;
-	int conversationVolume = 100;
+	int conversationVolume = 50;
 	std::string outputDevice;
 
 	// [League]: the server's address (empty: the public one) and the account linked to this computer. The token is kept encrypted
@@ -132,6 +134,9 @@ SavedSize ConfigSavedSize(const Config &c, bool windowed);
 void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s);
 Config &MutableConfig();
 void SaveConfig();
+// The player chose a way of the wheel and Space on the screen shown once, or closed it: [Controls] WheelAsked of imperivm-mod.ini.
+bool ConfigWheelAsked();
+void ConfigSetWheelAsked();
 void SaveWindowClient(int width, int height);
 void LoadConfig();
 // Writes only the league account ([League] Token, SteamId and Name), or removes it when the token is empty.

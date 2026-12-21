@@ -333,6 +333,15 @@ bool RleRootTailActive()
 	return g_rootTail;
 }
 
+std::string RleMmpPath()
+{
+	{
+		std::lock_guard<std::mutex> lock(g_rleLock);
+		if (!g_rlePath.empty()) return g_rlePath;
+	}
+	return GameDir() + "\\rle.mmp";
+}
+
 uint64_t GameRleSize()
 {
 	static uint64_t size = 0;
@@ -660,3 +669,5 @@ std::string ModsRleMoved(const std::string &rel, const std::string &served)
 	}
 	return vfsPath;
 }
+
+std::string ModsRleMmpPath() { return mods_impl::RleMmpPath(); }
