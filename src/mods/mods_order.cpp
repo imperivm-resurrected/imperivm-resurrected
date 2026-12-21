@@ -331,7 +331,7 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		const size_t before = out.problems.size();
 		if (ModsSameMod(*a, *m)) out.problems.push_back(Tr("Another version of this content pack is active (") + a->version + Tr("): keep only one"));
 		const ModLayer *otherLayer = ModsActiveLayer(p, *a);
-		if ((m->rleTail || (layer && layer->rleTail)) && (a->rleTail || (otherLayer && otherLayer->rleTail))) out.problems.push_back(TrFmt("Only one content pack can add graphics to rle.mmp, and %s also does", {a->name}));
+		if ((m->rleTail || (layer && layer->rleTail)) && (a->rleTail || (otherLayer && otherLayer->rleTail)) && !RleTailsMayShare(*m, layer, *a, otherLayer)) out.problems.push_back(TrFmt("Only one content pack can add graphics to rle.mmp, and %s also does", {a->name}));
 		for (const std::string &x : m->incompatible) {
 			if (SameId(x, a->id)) out.problems.push_back(Tr("Not compatible with ") + a->name);
 		}
