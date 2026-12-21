@@ -30,6 +30,11 @@ void Put64(std::string &out, uint64_t v)
 	Put32(out, static_cast<uint32_t>(v >> 32));
 }
 
+void Put32At(std::string &out, size_t at, uint32_t v)
+{
+	for (int i = 0; i < 4; i++) out[at + i] = static_cast<char>((v >> (8 * i)) & 0xff);
+}
+
 int HexValue(char c)
 {
 	if (c >= '0' && c <= '9') return c - '0';
@@ -89,4 +94,79 @@ std::string RleCacheKey(const RleCacheSource &s)
 uint64_t RleCombinedSize(const RleCacheSource &s)
 {
 	return s.tailSize < kRleTailHeaderSize ? s.baseSize : s.baseSize + s.tailSize - kRleTailHeaderSize;
+}
+
+bool RleWindowsPlan(uint64_t baseSize, const std::vector<uint64_t> &lengths, std::vector<RleWindow> &out)
+{
+	out.clear();
+	uint64_t at = baseSize;
+	for (uint64_t length : lengths) {
+		out.push_back({at, length});
+		at += length;
+		if (at > 0xfffffffeull) return false;
+	}
+	return true;
+}
+
+int RleWindowAt(const std::vector<RleWindow> &windows, uint64_t offset)
+{
+	for (size_t i = 0; i < windows.size(); i++) {
+		if (offset >= windows[i].start && offset - windows[i].start < windows[i].length) return static_cast<int>(i);
+	}
+	return -1;
+}
+
+RleDescriptor RleDescriptorCells(const std::string &bytes, std::vector<RleCell> &cells)
+{
+	cells.clear();
+	const unsigned char *b = reinterpret_cast<const unsigned char *>(bytes.data());
+	const size_t n = bytes.size();
+	if (n < 6 || memcmp(b, "IMGRLE", 6) != 0) return RleDescriptor::kNot;
+	if (n < 26) return RleDescriptor::kDamaged;
+	const uint64_t count = static_cast<uint64_t>(Read32(b + 18)) * Read32(b + 22);
+	size_t p = 26;
+	for (uint64_t i = 0; i < count; i++) {
+		if (p + 16 > n) return RleDescriptor::kDamaged;
+		const int32_t x0 = static_cast<int32_t>(Read32(b + p)), y0 = static_cast<int32_t>(Read32(b + p + 4));
+		const int32_t x1 = static_cast<int32_t>(Read32(b + p + 8)), y1 = static_cast<int32_t>(Read32(b + p + 12));
+		p += 16;
+		if (x0 > x1 || y0 > y1) continue;
+		if (p + 30 > n || memcmp(b + p, "RLE2", 4) != 0) return RleDescriptor::kDamaged;
+		const uint32_t size = Read32(b + p + 14);
+		if (p + 38 <= n && memcmp(b + p + 30, "pamm", 4) == 0) {
+			cells.push_back({p + 34, Read32(b + p + 34), size});
+			p += 38;
+		}
+		else {
+			if (size > n - p - 30) return RleDescriptor::kDamaged;
+			p += 30 + size;
+		}
+	}
+	return RleDescriptor::kOk;
+}
+
+RleRebase RleRebaseDescriptor(std::string &bytes, uint64_t baseSize, uint64_t tailLength, int64_t delta)
+{
+	std::vector<RleCell> cells;
+	const RleDescriptor kind = RleDescriptorCells(bytes, cells);
+	if (kind == RleDescriptor::kNot) return RleRebase::kNot;
+	if (kind == RleDescriptor::kDamaged) return RleRebase::kDamaged;
+	bool any = false;
+	for (const RleCell &c : cells) {
+		const uint64_t end = static_cast<uint64_t>(c.offset) + c.size;
+		if (c.offset < baseSize) {
+			if (end > baseSize) return RleRebase::kDamaged; // starts in the game's part and ends in the tail's
+			continue;
+		}
+		if (end > baseSize + tailLength) return RleRebase::kDamaged;
+		const int64_t moved = static_cast<int64_t>(c.offset) + delta;
+		if (moved < static_cast<int64_t>(baseSize) || moved + static_cast<int64_t>(c.size) > 0xfffffffell) return RleRebase::kDamaged;
+		any = true;
+	}
+	if (!any || delta == 0) return RleRebase::kUnchanged;
+	for (const RleCell &c : cells) {
+		if (c.offset < baseSize) continue;
+		Put32At(bytes, c.at, static_cast<uint32_t>(static_cast<int64_t>(c.offset) + delta));
+	}
+	return RleRebase::kRebased;
 }

@@ -188,7 +188,7 @@ The validator helps (warnings, never errors): in a rules package (with `civs\`, 
 ## Limits
 
 - A `.pak` in the root of a rules package (`packs\*.pak`, `local\*.pak`) is mounted whole: the rule that ignores the root's files that replace the game's does not look inside it, so they apply under every ruleset. The validator warns about it; put those files loose in a ruleset layer.
-- A profile can use only one `rle.mmp.tail`. The one in the ruleset that is mounted counts as its package's, so a package cannot have a tail in its root and in a ruleset; two rulesets can each have theirs, because only one is mounted.
+- A profile can use only one `rle.mmp.tail` (unless `[Mods] MultiTail=1`, which is off by default and still untested in a game: then the tails of package **roots** can be on together, each in a window of its own, see `[Mods] MultiTail` in the [reference](reference.md); a tail in a ruleset still counts as one at a time). The one in the ruleset that is mounted counts as its package's, so a package cannot have a tail in its root and in a ruleset; two rulesets can each have theirs, because only one is mounted.
 - Do not put `[Resolutions]` in the `const.ini` of a ruleset: the screen resolutions are not part of the rules a room chooses. Keep that section in the package root.
 - The host chooses the ruleset before the room exists. The host can change it in an open room when the switch needs no restart; two rulesets cannot be mixed. Switching restarts the game, except in the cases of [Switching without a restart](#switching-without-a-restart).
 - The **Ruleset** combo only lists rulesets of packages that are in the profile.

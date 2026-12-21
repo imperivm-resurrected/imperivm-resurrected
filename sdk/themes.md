@@ -38,7 +38,7 @@ Everything in it is optional. A theme with only a `theme.json`, or only a `backd
 | `theme.json` | The colours and typefaces, below. |
 | `logo.png` | A wide picture (the brand's logotype is 960x212). On the main menu it takes the place of the brand's logotype, fitted in the same box. Transparent PNG. |
 | `isotype.png` | A square-ish mark (the brand's is 480x443). On the main menu it takes the place of the brand's isotype, and it is the mark of a picture that is missing on the full screens. Transparent PNG. |
-| `backdrop.jpg` or `backdrop.png` | A picture for the whole screen. It is scaled to cover the screen and shows under the full screens (their cards are the panel colour, a little see-through). Dark and quiet works best. Over the full screens' header (title, tabs, caption line) the picture is darkened by a scrim, whatever it is, so that text not on a card stays legible. The main menu keeps the game's own picture. |
+| `backdrop.jpg` or `backdrop.png` | A picture for the whole screen. It is scaled to cover the screen and shows under the full screens (their cards are the panel colour, a little see-through). Dark and quiet works best. Text that is not on a card (the full screens' header: title, tabs, caption line; the main menu's list) stands on a dark scrim over the picture that is only as strong as the picture needs there: a dark picture gets none. See [The scrim](#the-scrim). The main menu keeps the game's own picture. |
 | `scroll.jpg` or `scroll.png` | A wide strip that **scrolls sideways behind the main menu**, below. Only used when `theme.json` has a `scroll` key. |
 | `*.ttf`, `*.otf` | Typeface files `theme.json` names. |
 
@@ -69,7 +69,7 @@ The game's own `BmpScroll` control (the moving panorama of the AsvrMod VII and G
 { "scroll": { "speed": 30 } }
 ```
 
-and a `scroll.jpg` (or `scroll.png`) in the theme's folder. On the **main menu only**, the strip takes the place of the `backdrop` picture: it moves left, endlessly, behind the menu, under the same dark scrim over the list. The full screens (Options, rooms...) keep `backdrop.jpg`/`.png`, still. A theme with a `scroll` and no `backdrop` is fine: the full screens then use the brand's.
+and a `scroll.jpg` (or `scroll.png`) in the theme's folder. On the **main menu only**, the strip takes the place of the `backdrop` picture: it moves left, endlessly, behind the menu, under the same dark scrim over the list (for a strip it is as strong as the lightest part of the whole strip needs, so it never changes as the picture moves). The full screens (Options, rooms...) keep `backdrop.jpg`/`.png`, still. A theme with a `scroll` and no `backdrop` is fine: the full screens then use the brand's.
 
 - **`speed`**: pixels a second **on the game's 1024x768 menu**, the unit of the game's `Speed = 30`. Default 30. Positive moves the picture to the left, negative to the right, 0 holds it still. The game scales the strip to the window's height and the speed with it, so it covers the same share of the screen at 720p, 1080p and 4K; a strip of any height scrolls the same way (30 on a strip 8192 wide is a lap in about 4.5 minutes at 768 pixels of window height, 3 at 1080). Cut to ±1000, and a value that is not a number is 30; the validator warns for both.
 - **`rect`** (optional): `[x, y, width, height]`, fractions from 0 to 1 **of the `backdrop` picture**, to move the strip **inside a frame** instead of over the whole window. The `backdrop` shows still and whole (parchment, columns, the dark panel for the menu...), and only the rectangle moves:
@@ -93,10 +93,20 @@ The defaults are the game's own look: the list is in `src/core/palette.h` of the
 
 Small text needs a **4.5:1 contrast** over the surface it is on. The validator warns when `text`, `body`, `textDim`, `caption` or `redText` fall under it on `bg`, `panel` or `raised`, and when `onRed` falls under it on `red`.
 
+## The scrim
+
+Text that is painted straight on the picture, not on a card, would be unreadable over a light one: the main menu's list and logo, and the header of every full screen (title, tabs, caption line). The game puts a **scrim** behind them: a layer of the `bg` colour over the picture. You do not write it and cannot turn it off; you can make a picture that needs less of it.
+
+- **It follows the picture.** The scrim is as strong as the picture needs for the text of the default look to keep a **4.5:1 contrast** (the dimmest text, `caption`, is the one that decides), no stronger. A picture that is dark already gets **none**: no layer, no edge. A white one gets the most, 86 % of `bg`. Between them it depends on how light the lightest part under the text is, looked at in squares of about 8 pixels (1080p), so a bright spot as big as a letter is protected and a speck of noise or a star is not.
+- **It changes slowly.** Where the picture is light on one side and dark on the other, the scrim thins out toward the dark side along the picture, over about 128 pixels (1080p); beyond the menu's column it fades out over about 320 pixels, and below the header over about 96, on a smooth curve with no visible start or end.
+- **The main menu's column is measured once** per picture and window size (a resize or a theme switch measures it again from the picture already in memory); a scrolling strip is measured whole, once, so the scrim does not change as it moves. With a `rect`, the part of the column over the `backdrop` and the part over the strip are joined.
+- **To make a theme read well:** put the quiet part of the picture where the text is (the left, behind the menu's column, and the top, behind the header) and keep it dark or low in contrast: a theme whose picture is dark there gets no scrim, and the rest of the picture shows as it is. A light picture is allowed, and legible, but it shows darkened under the text.
+- It uses the colour `bg` of the theme as the shade, so a theme's own `bg` is what the picture is darkened toward.
+
 ## What it looks like in the game
 
 - **Main menu**: the theme's logo and isotype in the place of the brand's (the brand's own, in the accent's hue, where the theme ships none), its name on a line under the tagline when it has no logo. Its backdrop, when it has one, is the menu's picture, dimmed toward the list so the letters read; without a backdrop the picture is the game's own. With a `scroll` strip, the picture moves (below). With no theme chosen the menu is the default look, with any mod enabled.
-- **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, 86 % of the page colour at full strength, fading out below the caption line; the brand's own dark backdrop gets none.
+- **Full screens** (Options, rooms, league, saves, content, profile...): the palette, and the backdrop under the cards. The header of each (title, tabs, caption line) is on a dark scrim over the backdrop, as strong at each point as the picture there needs for the text to read (up to 86 % of the page colour), fading out smoothly below the caption line; a dark picture and the brand's own dark backdrop get none. See [The scrim](#the-scrim).
 - **Windows in a match**: the palette only.
 - Not themed: the game's own pictures (the match, the command bar, the help pictures), the league's ranks and emblems, the colours of players, and the few colours painted in a fixed value (some chat colours, the green and red of results). A few screens use fixed RGB values for details; those stay as they are.
 

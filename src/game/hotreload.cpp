@@ -242,10 +242,11 @@ void LogProcessState(const char *when)
 			if (!HeapValidate(heaps[i], 0, nullptr)) corrupt++;
 		}
 		const SIZE_T commit = haveInfo ? counters.pagefile : 0;
-		LogI("game", "memory (%s): process commit %u MB (%+d MB since the last line), working set %u MB, address space in use %u MB, %lu heaps, %u failed HeapValidate (%lu ms)",
+		LogI("game", "memory (%s): process commit %u MB (%+d MB since the last line), working set %u MB, address space in use %u of %u MB, %lu heaps, %u failed HeapValidate (%lu ms)",
 			when, static_cast<unsigned>(commit >> 20), static_cast<int>((static_cast<long long>(commit) - static_cast<long long>(g_lastCommit)) >> 20),
 			haveInfo ? static_cast<unsigned>(counters.workingSet >> 20) : 0u,
-			haveStatus ? static_cast<unsigned>((status.ullTotalVirtual - status.ullAvailVirtual) >> 20) : 0u, static_cast<unsigned long>(heapCount), corrupt,
+			haveStatus ? static_cast<unsigned>((status.ullTotalVirtual - status.ullAvailVirtual) >> 20) : 0u,
+			haveStatus ? static_cast<unsigned>(status.ullTotalVirtual >> 20) : 0u, static_cast<unsigned long>(heapCount), corrupt,
 			static_cast<unsigned long>(GetTickCount() - start));
 		g_lastCommit = commit;
 		// What the engine keeps loaded between matches and refills when a match needs it: a match after a reload starts with these at 0.

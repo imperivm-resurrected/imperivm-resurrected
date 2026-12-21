@@ -13,6 +13,9 @@ void InstallVfsHooks(bool knownExe);
 
 void VfsDumpAtStartup();
 void VfsLogStats();
+// One line with where the VFS spent the time since the last one (opens, loose layers, patches; mods/vfsstats.h): what = "boot", "match load"...
+// nullptr logs nothing and starts the next phase from now.
+void VfsLogPhase(const char *what);
 
 void VfsSetHidden(const std::set<std::string> &paths);
 bool VfsIsHidden(const std::string &rel);
