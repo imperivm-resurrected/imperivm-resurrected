@@ -11,6 +11,7 @@
 #include "mods/mods.h"
 #include "i18n/tr.h"
 
+#include "net/sendqueue.h"
 #include "net/steamnet_internal.h"
 
 using namespace steamnet_impl;
@@ -23,18 +24,19 @@ SeatState g_seats;
 void PumpRejoinOut()
 {
 	static DWORD lastFullLog = 0;
-	while (!g_share.rejoinOut.empty()) {
-		const RejoinOut &o = g_share.rejoinOut.front();
+	const size_t full = sendqueue::PumpPerPeer(g_share.rejoinOut, [](const RejoinOut &o) {
 		const EResult r = ShareSend(o.peer, o.type, o.data.data(), o.data.size());
-		if (r == k_EResultLimitExceeded) {
-			if (GetTickCount() - lastFullLog > 2000) {
-				lastFullLog = GetTickCount();
-				LogD("rejoin", "the Steam send queue is full; %u messages left to send", static_cast<unsigned>(g_share.rejoinOut.size()));
-			}
-			return;
+		if (r == k_EResultLimitExceeded) return sendqueue::SendResult::kFull;
+		if (r != k_EResultOK) {
+			LogW("rejoin", "could not send message %d (code %d)", o.type, static_cast<int>(r));
+			return sendqueue::SendResult::kFailed;
 		}
-		if (r != k_EResultOK) LogW("rejoin", "could not send message %d (code %d)", o.type, static_cast<int>(r));
-		g_share.rejoinOut.pop_front();
+		return sendqueue::SendResult::kSent;
+	});
+	if (full && GetTickCount() - lastFullLog > 2000) {
+		lastFullLog = GetTickCount();
+		LogD("rejoin", "the Steam send queue of %u peer(s) is full; %u messages left to send", static_cast<unsigned>(full),
+			static_cast<unsigned>(g_share.rejoinOut.size()));
 	}
 }
 
@@ -239,6 +241,7 @@ void PumpOut()
 
 void DropTransfers(uint64 peer)
 {
+	sendqueue::DropPeer(g_share.rejoinOut, peer);
 	for (size_t i = 0; i < g_share.out.size();) {
 		if (g_share.out[i].peer != peer) {
 			i++;
