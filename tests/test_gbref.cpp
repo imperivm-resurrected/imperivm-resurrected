@@ -119,6 +119,13 @@ void AuthorsFromTheCredits()
 	CHECK(Json::Parse(R"({"_aCredits":[{"_sGroupName":"Key Authors","_aAuthors":[]},{"_sGroupName":"Key Authors","_aAuthors":[{"_sName":"Ferónidas"},
 		{"_sName":"Ga33o"},{"_sName":"Ferónidas"}]}]})", own));
 	CHECK(GbCreditedAuthors(own) == std::vector<std::string>({"Ferónidas", "Ga33o"}));
+	// The credits of several submissions in one request come in their own shape.
+	Json several;
+	CHECK(Json::Parse(R"({"_idRow":1,"_aCredits":{"Key Authors":[],"Original Authors":[["Guigoras","",0,""],["Ga33o","Maps",6233474,""],["Guigoras","",0,""]],
+		"Special Thanks":[["Villoh","",0,""]]}})", several));
+	CHECK(GbCreditedAuthors(several) == std::vector<std::string>({"Guigoras", "Ga33o"}));
+	CHECK(Json::Parse(R"({"_aCredits":{"Key Authors":[],"Contributors":[]}})", several));
+	CHECK(GbCreditedAuthors(several).empty());
 	CHECK(Json::Parse(R"({"_aCredits":[]})", none));
 	CHECK(GbCreditedAuthors(none).empty());
 	CHECK(Json::Parse(R"({"_sName":"x"})", empty));

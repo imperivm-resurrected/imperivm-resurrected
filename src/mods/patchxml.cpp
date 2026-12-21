@@ -1084,6 +1084,23 @@ bool PatchScriptText(std::string &data, const std::string &patch, std::vector<st
 	};
 	std::vector<Op> ops;
 	const std::vector<std::string> pl = VsSplitLines(patch);
+	// An exact game-file hash lets a built-in replace an expression without redistributing the rest of the game's lines.
+	const char fragment[] = "@replace-fragment ";
+	const size_t prefix = sizeof(fragment) - 1;
+	if (policy && policy->versionedBuiltin && (pl.size() == 2 || (pl.size() == 3 && pl.back().empty())) &&
+		pl.front().compare(0, prefix, fragment) == 0 && pl.front().size() > prefix) {
+		const std::string anchor = pl.front().substr(prefix);
+		size_t at = data.find(anchor);
+		if (at == std::string::npos) {
+			errors.push_back(TrFmt("line %s: no line of the script contains \"%s\"", {"1", anchor}));
+			return false;
+		}
+		do {
+			data.replace(at, anchor.size(), pl[1]);
+			at = data.find(anchor, at + pl[1].size());
+		} while (at != std::string::npos);
+		return true;
+	}
 	for (size_t i = 0; i < pl.size(); i++) {
 		const std::string &l = pl[i];
 		if (l.empty() || l[0] != '@') {
@@ -1294,6 +1311,7 @@ bool PatchApplyAll(const std::string &file, std::string &data, const std::vector
 	for (size_t i = 0; i < in.size(); i++) {
 		PatchPolicy policy;
 		policy.addOnly = in[i].addOnly;
+		policy.versionedBuiltin = in[i].versionedBuiltin;
 		policy.gameIni = &gameIni;
 		bool ok = false;
 		if (xml) {

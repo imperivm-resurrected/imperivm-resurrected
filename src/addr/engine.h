@@ -15,19 +15,25 @@ inline constexpr uintptr_t kVectorPointPushBack = 0x0040a2a0;
 inline constexpr uintptr_t kObjListCtor = 0x0041edd0;
 inline constexpr uintptr_t kDequeUShortPushBack = 0x0041f290;
 inline constexpr uintptr_t kConsolePrintf = 0x00619060;
+// DarkenRectRgb555 (__cdecl dc, x0, y0, x1, y1, inclusive): halves the pixels of a rectangle of the DC in place.
+inline constexpr uintptr_t kDarkenRect = 0x00619230;
 inline constexpr uintptr_t kVfsFindFirst = 0x0063a4a0;
 inline constexpr uintptr_t kVfsFindNext = 0x0063a550;
 inline constexpr uintptr_t kVfsFindClose = 0x0063a5c0;
 inline constexpr uintptr_t kVfsFileExists = 0x0063a790;
 inline constexpr uintptr_t kBitmapGetPixelPtr = 0x0063d5e0;
+// CBitmap::CBitmap (__fastcall, on 36 bytes from kOperatorNew): an empty bitmap. Create is slot 3 of its vtable (width, height, type,
+// palette, pitch sign, extra; null when done) and the deleting destructor slot 2.
+inline constexpr uintptr_t kBitmapCtor = 0x0063df80;
+// CDC::DrawRectPattern (slot 24 of a DC, __thiscall dc, int rect[4], colour, 16-bit pattern; ret 12): a rectangle's outline. The game's
+// selection box is the one RenderToDC draws with the rect of the visible manager itself (its first 16 bytes).
+inline constexpr uintptr_t kDcDrawRectPattern = 0x0063e220;
 inline constexpr uintptr_t kHashIniGetString = 0x0063f190;
 inline constexpr uintptr_t kHashIniGetInt = 0x0063f200;
 inline constexpr uintptr_t kRandomRange = 0x0063ff00;
 inline constexpr uintptr_t kVfsOpenCompressedAware = 0x00644560;
 inline constexpr uintptr_t kMemLock = 0x00646380;
 inline constexpr uintptr_t kMemUnlock = 0x00646510;
-// MemHandleGetLockedPtr (__cdecl, handle): the memory of a handle that is locked, else null.
-inline constexpr uintptr_t kMemLockedPtr = 0x00646730;
 inline constexpr uintptr_t kCTransFSCtor = 0x00660ab0;
 inline constexpr uintptr_t kMountTransVolume = 0x00660b70;
 inline constexpr uintptr_t kStrDupPool = 0x00665030;
@@ -47,6 +53,9 @@ inline constexpr uintptr_t kLanguagePersist = 0x0067b920;
 inline constexpr uintptr_t kHasLocalNotes = 0x0067ba00;
 inline constexpr uintptr_t kStreamLoadCtor = 0x00683ad0;
 inline constexpr uintptr_t kSaveStreamCtor = 0x006851d0;
+// CVXThreadManager::RunDueThreads: its call to free() with the node of a thread that ended, already out of its list.
+inline constexpr uintptr_t kThreadEndedFree = 0x00687a48;
+inline constexpr uintptr_t kClearAllThreads = 0x00687ab0;
 inline constexpr uintptr_t kUnlinkThread = 0x00687b50;
 inline constexpr uintptr_t kStopThread = 0x00687bf0;
 inline constexpr uintptr_t kDeleteThread = 0x00687ce0;

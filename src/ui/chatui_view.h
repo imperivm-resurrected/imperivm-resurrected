@@ -13,6 +13,7 @@
 #include "game/chatlog.h"
 #include "game/controls.h"
 #include "net/patrons.h"
+#include "ui/emojipanel.h"
 #include "ui/textedit.h"
 #include "ui/uikit.h"
 
@@ -69,16 +70,24 @@ struct View {
 	int mouseX = -10000, mouseY = -10000;
 	bool dragging = false;
 	ui::ScrollDrag bar;
+	// The panel of emojis over the bar, while typing, and how far down its list is.
+	ui::EmojiPanel emojis;
+	int emojiScroll = 0;
+	// The colour the player's own gestures wear, 0xRRGGBB.
+	uint32_t ownRgb = 0;
 };
 
 // kActGoTo carries the place of a line's mark: x << 16 | y, in the map's pixels.
-enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo };
+enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo, kActEmojiOpen, kActEmojiBlank, kActEmojiTab, kActEmojiPick, kActEmojiForget };
 
 constexpr int kBarHistory = 0;
 
 struct Painted {
 	std::vector<ui::Hit> hits;
 	RECT panel = {};
+	// The panel of emojis, empty while it is closed, and its list for the wheel.
+	RECT emojis = {};
+	std::vector<ui::PaneArea> panes;
 	int maxScroll = 0;
 	int pageRows = 1;
 	// The scroll the panel was drawn with.

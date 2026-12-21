@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
 
+#include "game/campaignclasses.h"
 #include "game/civs.h"
 #include "game/gamelayout.h"
 #include "game/gamehook.h"
@@ -196,7 +197,9 @@ static_assert(sizeof(kWrappers) / sizeof(kWrappers[0]) == sizeof(g_sites) / size
 int __fastcall HookIsDerivedFrom(void *self, void *edx, void *other)
 {
 	const int r = g_origIsDerived(self, edx, other);
-	if (r || !g_haveClasses || !self || !other) return r;
+	if (r || !self || !other) return r;
+	if (CampaignKindOf(self, other)) return 1;
+	if (!g_haveClasses) return 0;
 	void *base = BaseClassOf(self);
 	return base ? g_origIsDerived(base, edx, other) : 0;
 }
@@ -204,7 +207,9 @@ int __fastcall HookIsDerivedFrom(void *self, void *edx, void *other)
 int __fastcall HookIsKindOfName(void *self, void *edx, const char *name)
 {
 	const int r = g_origIsKindOf(self, edx, name);
-	if (r || !g_haveClasses || !self || !name) return r;
+	if (r || !self || !name) return r;
+	if (CampaignKindOfName(self, name)) return 1;
+	if (!g_haveClasses) return 0;
 	void *base = BaseClassOf(self);
 	return base ? g_origIsKindOf(base, edx, name) : 0;
 }
@@ -212,6 +217,9 @@ int __fastcall HookIsKindOfName(void *self, void *edx, const char *name)
 int __fastcall HookClassCount(void *army, void *edx, const char *name)
 {
 	int r = g_origClassCount(army, edx, name);
+	// The AI counts what it has and what its enemies have by the game's names.
+	const std::string campaign = CampaignUnitName(name);
+	if (!campaign.empty()) r += g_origClassCount(army, edx, campaign.c_str());
 	if (!g_haveClasses || !name) return r;
 	std::lock_guard<std::mutex> lock(g_lock);
 	auto it = g_baseToClones.find(name);

@@ -35,18 +35,25 @@ std::vector<CampaignModEntry> Installed()
 	};
 }
 
-void OnlyOtherGameplayModsAreForeign()
-{
-	const std::vector<std::string> mounted = {"Imperivm1Campaign", "Imperivm1Data", "HdPortraits"};
-	CHECK(CampaignForeignMods(kPacks, mounted, Installed()).empty());
-	const std::vector<std::string> mixed = {"greekmod", "Imperivm1Data", "HdPortraits", "NoName", "Gone"};
-	CHECK_EQ(CampaignForeignMods(kPacks, mixed, Installed()), (std::vector<std::string>{"Greek Civilization Mod", "NoName"}));
-}
-
 void PackIdsMatchWithoutCase()
 {
-	const std::vector<CampaignModEntry> installed = {Mod("Data", "Imperivm1-Campaign-DATA", "Data", true)};
-	CHECK(CampaignForeignMods(kPacks, {"Data"}, installed).empty());
+	const std::vector<CampaignModEntry> installed = {Mod("Maps", "IMPERIVM1-campaign", "Maps", false), Mod("Data", "Imperivm1-Campaign-DATA", "Data", true)};
+	std::vector<std::string> folders;
+	CHECK(CampaignProfileFolders(kPacks, {}, installed, folders));
+	CHECK_EQ(folders, (std::vector<std::string>{"Maps", "Data"}));
+}
+
+void AWholePackStandsForTheOthers()
+{
+	std::vector<CampaignModEntry> installed = Installed();
+	installed.push_back(Mod("Whole", "imperivm1-campaign-data", "The Gallic War", true, "1.5"));
+	installed.back().whole = true;
+	std::vector<std::string> folders;
+	CHECK(CampaignProfileFolders(kPacks, {"GreekMod", "Imperivm1Data", "HdPortraits"}, installed, folders));
+	CHECK_EQ(folders, (std::vector<std::string>{"Whole", "HdPortraits"}));
+	// Also without the old packs.
+	CHECK(CampaignProfileFolders(kPacks, {}, {installed.back()}, folders));
+	CHECK_EQ(folders, (std::vector<std::string>{"Whole"}));
 }
 
 void TheProfileKeepsThePacksAndTheCosmetics()
@@ -90,8 +97,8 @@ void AMissingPackGivesNoProfile()
 
 int main()
 {
-	OnlyOtherGameplayModsAreForeign();
 	PackIdsMatchWithoutCase();
+	AWholePackStandsForTheOthers();
 	TheProfileKeepsThePacksAndTheCosmetics();
 	AModWithForbiddenFilesStaysOut();
 	TheMountedCopyOfAPackWins();

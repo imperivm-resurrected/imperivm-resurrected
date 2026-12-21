@@ -4,11 +4,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
+#include <emmintrin.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -16,14 +17,19 @@
 #include "core/config.h"
 #include "core/framefreeze.h"
 #include "core/framepace.h"
+#include "core/frametiles.h"
 #include "core/imagefit.h"
 #include "game/controls.h"
 #include "ui/controlsui.h"
 #include "core/guard.h"
 #include "core/log.h"
+#include "core/perfstats.h"
 #include "hooks/displaymode.h"
 #include "game/allycolors.h"
 #include "game/autosave.h"
+#include "game/bigmap.h"
+#include "game/formdir.h"
+#include "game/gamemenu.h"
 #include "ui/modui.h"
 #include "ui/theme.h"
 #include "ui/conquestui.h"
@@ -46,14 +52,20 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
+#include "ui/spectatorpov.h"
 #include "ui/uikit.h"
 #include "hooks/media.h"
 #include "app/overlay.h"
 #include "game/cheats.h"
 #include "game/loadcurtain.h"
-#include "game/mapfog.h"
-#include "game/zoomview.h"
+#include "game/worldcam.h"
+#include "game/worldhooks.h"
+#include "game/worldzoom.h"
 #include "app/render.h"
+#include "ui/optionpreview.h"
+#include "app/shaders.h"
+#include "app/worldgpu.h"
+#include "core/keypixel.h"
 #include "hooks/tweaks.h"
 
 void LogOverlayStatus(const char *when)
@@ -69,47 +81,70 @@ typedef int(WINAPI *SetDIBitsToDevice_t)(HDC, int, int, DWORD, DWORD, int, int, 
 SetDIBitsToDevice_t g_origSetDIBitsToDevice = nullptr;
 
 std::mutex g_frameLock;
-// The respawn timers of the big map on g_frame, taken with it (game/zoomview.h).
-std::vector<ZoomMapTimer> g_frameTimers;
-std::vector<ZoomRoute> g_frameRoutes;
+SpectatorPovPicture g_framePov;
+void *g_frameCoveredStats = nullptr;
 std::vector<uint32_t> g_frame;
 int g_frameW = 0, g_frameH = 0;
 bool g_frameDirty = false;
+
+// Native UI repaints may arrive in several blits. The scoreboard is safe to blend over once all the old labels have been erased.
+struct StatisticsRepaint {
+	void *dialog = nullptr;
+	int frameW = 0, frameH = 0;
+	HRGN pending = nullptr;
+
+	~StatisticsRepaint() { if (pending) DeleteObject(pending); }
+
+	void *Observe(const StatisticsPaintArea &native, const RECT &blit, int w, int h)
+	{
+		if (dialog != native.dialog || frameW != w || frameH != h) {
+			if (pending) DeleteObject(pending);
+			pending = nullptr;
+			dialog = native.dialog;
+			frameW = w;
+			frameH = h;
+			const RECT screen = {0, 0, w, h}, window = {native.left, native.top, native.right, native.bottom};
+			RECT visible = {};
+			if (dialog && IntersectRect(&visible, &screen, &window)) pending = CreateRectRgnIndirect(&visible);
+		}
+		if (pending && RectInRegion(pending, &blit)) {
+			HRGN painted = CreateRectRgnIndirect(&blit);
+			const int remains = painted ? CombineRgn(pending, pending, painted, RGN_DIFF) : ERROR;
+			if (painted) DeleteObject(painted);
+			if (remains == NULLREGION || remains == ERROR) {
+				DeleteObject(pending);
+				pending = nullptr;
+			}
+		}
+		return pending ? nullptr : dialog;
+	}
+} g_statsRepaint;
 // The part of g_frame written since the render thread last brought g_clean up to date, so the copy made under g_frameLock is only that.
-RECT g_frameChanged = {};
+FrameTiles g_frameChanged;
 // The render thread's copy of g_frame: synced under the lock, then copied to the image to draw on outside it.
 std::vector<uint32_t> g_clean;
+void *g_cleanCoveredStats = nullptr;
 int g_cleanW = 0, g_cleanH = 0;
-
-void AddFrameChange(const RECT &r)
-{
-	if (r.right <= r.left || r.bottom <= r.top) return;
-	if (g_frameChanged.right <= g_frameChanged.left || g_frameChanged.bottom <= g_frameChanged.top) {
-		g_frameChanged = r;
-		return;
-	}
-	g_frameChanged.left = (std::min)(g_frameChanged.left, r.left);
-	g_frameChanged.top = (std::min)(g_frameChanged.top, r.top);
-	g_frameChanged.right = (std::max)(g_frameChanged.right, r.right);
-	g_frameChanged.bottom = (std::max)(g_frameChanged.bottom, r.bottom);
-}
+// The render thread's, of the image it draws on: the tiles of g_clean it does not have yet, those something was painted over (which go
+// back to g_clean's before the next), and those the card does not have yet.
+FrameTiles g_changed, g_painted, g_upload;
 
 // With g_frameLock held.
 void SyncCleanLocked()
 {
+	g_cleanCoveredStats = g_frameCoveredStats;
+	g_changed.Fit(g_frameW, g_frameH);
 	if (g_cleanW != g_frameW || g_cleanH != g_frameH || g_clean.size() != g_frame.size()) {
 		g_clean = g_frame;
 		g_cleanW = g_frameW;
 		g_cleanH = g_frameH;
+		g_changed.AddAll();
 	}
-	else if (g_frameChanged.right > g_frameChanged.left && g_frameChanged.bottom > g_frameChanged.top) {
-		const size_t bytes = static_cast<size_t>(g_frameChanged.right - g_frameChanged.left) * 4;
-		for (int y = g_frameChanged.top; y < g_frameChanged.bottom; y++) {
-			const size_t at = static_cast<size_t>(y) * g_frameW + g_frameChanged.left;
-			memcpy(&g_clean[at], &g_frame[at], bytes);
-		}
+	else {
+		// The game draws again much that stays the same: the key over the whole view, its interface.
+		CopyChangedTiles(g_clean, g_frame, g_frameChanged, g_changed);
 	}
-	g_frameChanged = {};
+	g_frameChanged.Clear();
 }
 
 HWND g_hwnd = nullptr;
@@ -140,7 +175,29 @@ uint32_t Expand(uint32_t v, uint32_t mask)
 }
 
 uint32_t g_lut[65536];
+
+uint32_t LowestOf(uint32_t mask)
+{
+	return mask & (~mask + 1);
+}
 uint32_t g_lutMasks[3] = {0, 0, 0};
+uint16_t g_lutKey = 0;
+
+// A row of the game's picture. Over the map nearly all of it is the key, eight pixels at a time.
+void ToFrame(const uint16_t *src, uint32_t *dst, int count)
+{
+	int x = 0;
+	const __m128i key = _mm_set1_epi16(static_cast<short>(g_lutKey)), none = _mm_setzero_si128();
+	for (; x + 8 <= count; x += 8) {
+		if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src + x)), key)) == 0xffff) {
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + x), none);
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(dst + x + 4), none);
+			continue;
+		}
+		for (int i = x; i < x + 8; i++) dst[i] = g_lut[src[i]];
+	}
+	for (; x < count; x++) dst[x] = g_lut[src[x]];
+}
 
 void BuildLut(uint32_t r, uint32_t g, uint32_t b)
 {
@@ -150,6 +207,21 @@ void BuildLut(uint32_t r, uint32_t g, uint32_t b)
 	for (uint32_t p = 0; p < 65536; p++) {
 		g_lut[p] = 0xff000000u | (Expand(p, r) << 16) | (Expand(p, g) << 8) | Expand(p, b);
 	}
+	// The key colour of the continuous zoom (game/worldhooks.h), the darkest grey but black in these masks: transparent, so the world drawn
+	// under the game's picture shows there. Drawn alone it is black.
+	// It carries the bit the masks leave unused (the top one of the game's 555), which no pixel the game draws has: a dark pixel of the
+	// interface is never taken for it.
+	const uint16_t key = static_cast<uint16_t>(LowestOf(r) | LowestOf(g) | LowestOf(b) | (~(r | g | b) & 0xffff));
+	g_lut[key] = 0;
+	// Where the game darkens its picture over the key (the ground of a tooltip, game/worldhooks.cpp): a shade over the world.
+	// What it draws see-through there (the scroll of a new notice) goes with its colour and its opacity (core/keypixel.h).
+	if (key & kWorldKeyShade) {
+		for (uint32_t p = kWorldKeyShade; p < 65536; p++) {
+			if (p != key) g_lut[p] = KeyPixelArgb(static_cast<uint16_t>(p));
+		}
+	}
+	g_lutKey = key;
+	WorldSilenceSetKey(key);
 	g_lutMasks[0] = r;
 	g_lutMasks[1] = g;
 	g_lutMasks[2] = b;
@@ -186,46 +258,10 @@ RECT BlitToFrame(const BITMAPINFO *bmi, const void *bits, int xDst, int yDst, in
 		const uint16_t *src = reinterpret_cast<const uint16_t *>(
 			static_cast<const uint8_t *>(bits) + static_cast<size_t>(memRow) * stride);
 		uint32_t *dst = &g_frame[static_cast<size_t>(yDst + y) * g_frameW];
-		for (int x = x0; x < x1; x++) dst[xDst + x] = g_lut[src[xSrc + x]];
+		ToFrame(src + xSrc + x0, dst + xDst + x0, x1 - x0);
 	}
 	return RECT{xDst + x0, yDst + y0, xDst + x1, yDst + y1};
 }
-
-const char kShader[] = R"(
-Texture2D tex : register(t0);
-SamplerState smp : register(s0);
-cbuffer Params : register(b0) { float4 rect; float4 info; };
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VS(uint id : SV_VertexID) {
-	float2 uv = float2(id & 1, id >> 1);
-	VSOut o;
-	o.pos = float4(rect.x + uv.x * rect.z, rect.y - uv.y * rect.w, 0, 1);
-	o.uv = uv;
-	return o;
-}
-float4 PS(VSOut i) : SV_Target {
-	float2 uv = i.uv;
-	float4 c;
-	if (info.z < 0) {
-		// Shrinking: one pixel covers up to two texels, so four bilinear taps spread over them average all of
-		// them; a single tap would skip some and leave text and edges jagged.
-		float2 o = -info.z * 0.25 / info.xy;
-		c = (tex.Sample(smp, uv - o) + tex.Sample(smp, uv + o) + tex.Sample(smp, uv + float2(o.x, -o.y)) + tex.Sample(smp, uv + float2(-o.x, o.y))) * 0.25;
-	}
-	else {
-		if (info.z > 0) {
-			float2 texel = uv * info.xy;
-			float2 base = floor(texel);
-			float2 d = texel - base - 0.5;
-			float range = 0.5 - 0.5 / info.z;
-			uv = (base + (d - clamp(d, -range, range)) * info.z + 0.5) / info.xy;
-		}
-		c = tex.Sample(smp, uv);
-	}
-	c.rgb = saturate(c.rgb * info.w);
-	return c;
-}
-)";
 
 const char *FeatureLevelName(D3D_FEATURE_LEVEL level)
 {
@@ -292,7 +328,20 @@ struct Gpu {
 	ID3D11SamplerState *sampler = nullptr;
 	ID3D11Buffer *cb = nullptr;
 	int texW = 0, texH = 0, bbW = 0, bbH = 0;
+	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_10_0;
 };
+
+// What CreateGpu made before it failed, so the window is left to GDI.
+void ReleaseGpu(Gpu &g)
+{
+	SafeRelease(g.cb);
+	SafeRelease(g.sampler);
+	SafeRelease(g.ps);
+	SafeRelease(g.vs);
+	SafeRelease(g.ctx);
+	SafeRelease(g.swap);
+	SafeRelease(g.dev);
+}
 
 bool CreateGpu(Gpu &g)
 {
@@ -312,41 +361,43 @@ bool CreateGpu(Gpu &g)
 	sd.Windowed = TRUE;
 	sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
+	// The shaders are 4_0: without this list a 9_x device was taken and they failed with a black screen. Such a card falls back to GDI.
+	static const D3D_FEATURE_LEVEL kLevels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_10_0;
-	HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+	HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, kLevels, ARRAYSIZE(kLevels),
 		D3D11_SDK_VERSION, &sd, &g.swap, &g.dev, &featureLevel, &g.ctx);
 	if (FAILED(hr)) {
 		LogE("render", "D3D11CreateDeviceAndSwapChain failed (0x%08x); back to GDI", hr);
 		return false;
 	}
+	g.featureLevel = featureLevel;
 	IDXGIFactory *factory = nullptr;
 	if (SUCCEEDED(g.swap->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void **>(&factory)))) {
 		factory->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
 		factory->Release();
 	}
 
-	ID3DBlob *vsBlob = nullptr, *psBlob = nullptr, *err = nullptr;
-	if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "VS", "vs_4_0", 0, 0, &vsBlob, &err)) ||
-		FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "PS", "ps_4_0", 0, 0, &psBlob, &err))) {
-		LogE("render", "error compiling shaders: %s", err ? static_cast<const char *>(err->GetBufferPointer()) : "?");
-		return false;
-	}
-	g.dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &g.vs);
-	g.dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &g.ps);
-	SafeRelease(vsBlob);
-	SafeRelease(psBlob);
+	const ShaderCode vs = VertexShader(Shader::kScreen), ps = PixelShader(Shader::kScreen);
+	HRESULT vsHr = g.dev->CreateVertexShader(vs.data, vs.size, nullptr, &g.vs);
+	HRESULT psHr = g.dev->CreatePixelShader(ps.data, ps.size, nullptr, &g.ps);
 
 	D3D11_SAMPLER_DESC smp = {};
 	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	g.dev->CreateSamplerState(&smp, &g.sampler);
+	HRESULT smpHr = g.dev->CreateSamplerState(&smp, &g.sampler);
 
 	D3D11_BUFFER_DESC cbd = {};
 	cbd.ByteWidth = 32;
 	cbd.Usage = D3D11_USAGE_DYNAMIC;
 	cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	g.dev->CreateBuffer(&cbd, nullptr, &g.cb);
+	HRESULT cbHr = g.dev->CreateBuffer(&cbd, nullptr, &g.cb);
+	if (FAILED(vsHr) || FAILED(psHr) || FAILED(smpHr) || FAILED(cbHr)) {
+		LogE("render", "the shaders or states could not be made (0x%08x 0x%08x 0x%08x 0x%08x); back to GDI", static_cast<unsigned>(vsHr),
+			static_cast<unsigned>(psHr), static_cast<unsigned>(smpHr), static_cast<unsigned>(cbHr));
+		ReleaseGpu(g);
+		return false;
+	}
 
 	LogI("render", "Direct3D 11 ready (backbuffer %dx%d)", g.bbW, g.bbH);
 	LogGpu(g.dev, featureLevel);
@@ -385,7 +436,9 @@ void FitBackBuffer(Gpu &g)
 
 void FitTexture(Gpu &g, int fw, int fh)
 {
+	g_upload.Fit(fw, fh);
 	if (fw == g.texW && fh == g.texH && g.tex) return;
+	g_upload.AddAll();
 	SafeRelease(g.srv);
 	SafeRelease(g.tex);
 	D3D11_TEXTURE2D_DESC td = {};
@@ -395,24 +448,22 @@ void FitTexture(Gpu &g, int fw, int fh)
 	td.ArraySize = 1;
 	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	td.SampleDesc.Count = 1;
-	td.Usage = D3D11_USAGE_DYNAMIC;
+	td.Usage = D3D11_USAGE_DEFAULT;
 	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-	g.dev->CreateTexture2D(&td, nullptr, &g.tex);
+	if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &g.tex)) || !g.tex) return;
 	g.dev->CreateShaderResourceView(g.tex, nullptr, &g.srv);
 	g.texW = fw;
 	g.texH = fh;
 }
 
-void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw, int fh)
+void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw)
 {
-	D3D11_MAPPED_SUBRESOURCE map;
-	if (FAILED(g.ctx->Map(g.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
-	for (int y = 0; y < fh; y++) {
-		memcpy(static_cast<uint8_t *>(map.pData) + static_cast<size_t>(y) * map.RowPitch,
-			&image[static_cast<size_t>(y) * fw], static_cast<size_t>(fw) * 4);
-	}
-	g.ctx->Unmap(g.tex, 0);
+	if (!g.tex) return;
+	g_upload.Runs([&](int left, int top, int right, int bottom) {
+		const D3D11_BOX box = {static_cast<UINT>(left), static_cast<UINT>(top), 0, static_cast<UINT>(right), static_cast<UINT>(bottom), 1};
+		g.ctx->UpdateSubresource(g.tex, 0, &box, &image[static_cast<size_t>(top) * fw + left], static_cast<UINT>(fw) * 4, 0);
+	});
+	g_upload.Clear();
 }
 
 // The cursor is mapped with the same scale and margins (displaymode.cpp), so the two must not differ.
@@ -435,11 +486,14 @@ void PlaceImage(Gpu &g, int fw, int fh)
 	g.ctx->Unmap(g.cb, 0);
 }
 
-void DrawImage(Gpu &g)
+void ClearTarget(Gpu &g)
 {
-	if (!g.rtv) return;
 	const float black[4] = {0, 0, 0, 1};
 	g.ctx->ClearRenderTargetView(g.rtv, black);
+}
+
+void DrawGameImage(Gpu &g, ID3D11PixelShader *ps)
+{
 	D3D11_VIEWPORT vp = {0, 0, static_cast<float>(g.bbW), static_cast<float>(g.bbH), 0, 1};
 	g.ctx->RSSetViewports(1, &vp);
 	g.ctx->OMSetRenderTargets(1, &g.rtv, nullptr);
@@ -447,34 +501,126 @@ void DrawImage(Gpu &g)
 	g.ctx->VSSetShader(g.vs, nullptr, 0);
 	g.ctx->VSSetConstantBuffers(0, 1, &g.cb);
 	g.ctx->PSSetConstantBuffers(0, 1, &g.cb);
-	g.ctx->PSSetShader(g.ps, nullptr, 0);
+	g.ctx->PSSetShader(ps, nullptr, 0);
 	g.ctx->PSSetShaderResources(0, 1, &g.srv);
 	g.ctx->PSSetSamplers(0, 1, &g.sampler);
 	g.ctx->Draw(4, 0);
 }
 
-// What is written on the game's own picture (timers, keys on its buttons) is in the interface's typeface, or Windows' without it.
+void DrawImage(Gpu &g)
+{
+	if (!g.rtv) return;
+	ClearTarget(g);
+	g.ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+	DrawGameImage(g, g.ps);
+}
+
+// The world of the continuous zoom (app/worldgpu.h) in the map view, then the game's picture over it with its key colour transparent. When
+// the world cannot be drawn the picture is drawn alone, as without it.
+bool DrawWorldImage(Gpu &g, int fw, int fh, const WorldFrame &frame, const WorldShown &shown, const WorldCamSample &cam)
+{
+	if (!g.rtv) return false;
+	ClearTarget(g);
+	const int scaling = GetConfig().imageScaling;
+	WorldGpuTarget t;
+	t.rtv = g.rtv;
+	t.bbW = g.bbW;
+	t.bbH = g.bbH;
+	t.fw = fw;
+	t.fh = fh;
+	t.scale = ImageScale(g.bbW, g.bbH, fw, fh, scaling);
+	t.marginX = static_cast<float>(ImageMargin(g.bbW, fw, t.scale));
+	t.marginY = static_cast<float>(ImageMargin(g.bbH, fh, t.scale));
+	t.brightness = GetConfig().brightness / 100.0f;
+	float box[4];
+	const bool drawn = WorldGpuDraw(g.dev, g.ctx, t, frame, shown, cam, WorldSelectionBox(box) ? box : nullptr);
+	if (!drawn) g.ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+	DrawGameImage(g, g.ps);
+	g.ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+	return drawn;
+}
+
+// Under the mod's own menus nothing the game paints in the map view is wanted (its dialog, and the black it leaves around it): there is
+// only the world.
+void ClearMapView(std::vector<uint32_t> &local, int fw, const RECT &map)
+{
+	for (int y = map.top; y < map.bottom; y++) {
+		const auto row = local.begin() + static_cast<ptrdiff_t>(y) * fw;
+		std::fill(row + map.left, row + map.right, 0u);
+	}
+}
+
+// What the mod painted (g_painted) over the game's picture in the map view (local against clean, or against nothing once it is cleared) is
+// opaque: painted over the key it would be as transparent as the key. What was blended over it keeps its own opacity.
+void OpaquePainted(std::vector<uint32_t> &local, const std::vector<uint32_t> &clean, int fw, const RECT &map, bool cleared)
+{
+	g_painted.Runs([&](int left, int top, int right, int bottom) {
+		const int x0 = std::max<int>(left, map.left), x1 = std::min<int>(right, map.right);
+		for (int y = std::max<int>(top, map.top); y < std::min<int>(bottom, map.bottom); y++) {
+			const size_t row = static_cast<size_t>(y) * fw;
+			for (int x = x0; x < x1; x++) {
+				const uint32_t was = cleared ? 0 : clean[row + x];
+				uint32_t &now = local[row + x];
+				if (now == was) continue;
+				if (!IsSeeThrough(now, was)) now |= 0xff000000u;
+			}
+		}
+	});
+}
+
+// What is written on the game's own picture (the keys on its buttons) is in the interface's typeface, or Windows' without it.
 const wchar_t *GameOverlayFace()
 {
 	return ui::LoadBrandFonts() ? ui::pal::kFontUi : ui::pal::kFontUiFallback;
 }
 
+void NotePainted(const RECT &r)
+{
+	g_painted.Add(r.left, r.top, r.right, r.bottom);
+	g_upload.Add(r.left, r.top, r.right, r.bottom);
+}
+
+void NotePaintedAll(int fw, int fh)
+{
+	g_painted.Fit(fw, fh);
+	g_upload.Fit(fw, fh);
+	g_painted.AddAll();
+	g_upload.AddAll();
+}
+
+// The image as the game left it, then what goes on the game's own picture. After SyncCleanLocked and outside the lock.
+void FreshImage(std::vector<uint32_t> &image, const SpectatorPovPicture &pov)
+{
+	const bool other = g_painted.Width() != g_cleanW || g_painted.Height() != g_cleanH;
+	g_painted.Fit(g_cleanW, g_cleanH);
+	g_upload.Fit(g_cleanW, g_cleanH);
+	if (other || image.size() != g_clean.size()) {
+		image = g_clean;
+		g_upload.AddAll();
+	}
+	else {
+		g_changed.Add(g_painted);
+		CopyTiles(image, g_clean, g_changed);
+		g_upload.Add(g_changed);
+	}
+	g_changed.Clear();
+	g_painted.Clear();
+	NotePainted(ControlsDrawBarKeys(image.data(), g_cleanW, g_cleanH, GameOverlayFace()));
+	if (pov.width == g_cleanW && pov.height == g_cleanH) NotePaintedAll(g_cleanW, g_cleanH);
+	SpectatorPovDraw(image.data(), g_cleanW, g_cleanH, pov);
+}
+
 void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 {
-	std::vector<ZoomMapTimer> timers;
-	std::vector<ZoomRoute> routes;
+	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		fw = g_frameW;
 		fh = g_frameH;
 		SyncCleanLocked();
-		timers = g_frameTimers;
-		routes = g_frameRoutes;
+		pov = g_framePov;
 	}
-	image = g_clean;
-	ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
-	ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
-	ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+	FreshImage(image, pov);
 }
 
 // A video frame, the game's image when it changed or a video just ended, or the same image again when the letters of the
@@ -486,19 +632,18 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 		if (!MediaTakeVideoFrame(image, vw, vh)) return false;
 		fw = vw;
 		fh = vh;
+		NotePaintedAll(vw, vh);
 		return true;
 	}
 	bool taken = false;
-	std::vector<ZoomMapTimer> timers;
-	std::vector<ZoomRoute> routes;
+	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		if (g_frameDirty || wasVideo) {
 			fw = g_frameW;
 			fh = g_frameH;
 			SyncCleanLocked();
-			timers = g_frameTimers;
-			routes = g_frameRoutes;
+			pov = g_framePov;
 			g_frameDirty = false;
 			taken = true;
 		}
@@ -509,17 +654,13 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			fw = g_frameW;
 			fh = g_frameH;
 			SyncCleanLocked();
-			timers = g_frameTimers;
-			routes = g_frameRoutes;
+			pov = g_framePov;
 			taken = true;
 		}
 	}
 	if (taken) {
 		// Outside the lock: only the changed part was copied under it, and the game thread doesn't wait for the whole image.
-		image = g_clean;
-		ZoomViewDrawRoutes(image.data(), fw, fh, routes, GetTickCount());
-		ZoomViewDrawTimers(image.data(), fw, fh, timers, GameOverlayFace());
-		ControlsDrawBarKeys(image.data(), fw, fh, GameOverlayFace());
+		FreshImage(image, pov);
 	}
 	return taken;
 }
@@ -571,7 +712,7 @@ UiNeeds QueryUiNeeds()
 	n.help = HelpUiNeedsDraw();
 	n.objectives = ObjectivesUiNeedsDraw();
 	n.mainMenu = MainMenuUiNeedsDraw();
-	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating());
+	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating()) || ((n.options || n.controls) && optionsui::PreviewMoving());
 	n.scrolling = n.mainMenu && MainMenuUiScrolling();
 	return n;
 }
@@ -591,18 +732,18 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.battles) BattlesUiDraw(buf, w, h);
 		MpUiDraw(buf, w, h);
 		SavesUiDraw(buf, w, h);
-		if (n.options) OptionsUiDraw(buf, w, h);
+		if (n.options && !(n.controls && ControlsUiInOptions())) OptionsUiDraw(buf, w, h);
 		if (n.diplomacy) DiplomacyUiDraw(buf, w, h);
 		if (n.drop) LeagueDropUiDraw(buf, w, h);
-		if (n.gameMenu) GameMenuUiDraw(buf, w, h);
+		if (n.gameMenu) GameMenuUiDraw(buf, w, h, g_cleanCoveredStats);
 		if (n.profile) ProfileUiDraw(buf, w, h);
 		if (n.credits) CreditsUiDraw(buf, w, h);
 		if (n.help) HelpUiDraw(buf, w, h);
 		if (n.objectives) ObjectivesUiDraw(buf, w, h);
 		ModUiDraw(buf, w, h);
-		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content too.
-		if (n.search) LeagueSearchUiDraw(buf, w, h);
 		ControlsUiDraw(buf, w, h);
+		// Over every screen but the game and the multiplayer ones, which show the search in their own header: Content and Controls too.
+		if (n.search) LeagueSearchUiDraw(buf, w, h);
 	});
 }
 
@@ -613,6 +754,7 @@ DWORD WINAPI RenderThread(LPVOID)
 		g_failed = true;
 		return 0;
 	}
+	WorldCamSetPresenterReady(gpu.featureLevel >= D3D_FEATURE_LEVEL_10_0);
 
 	// CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: Windows 10 1803 and later; older ones fall back to Sleep.
 	HANDLE paceTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS);
@@ -630,9 +772,20 @@ DWORD WINAPI RenderThread(LPVOID)
 	int64_t lastScrollDraw = 0;
 	bool movieBlack = false;
 	bool wasVideo = false;
-	bool coveredBefore = false, handingOver = false;
+	bool coveredBefore = false, handingOver = false, mapCleared = false;
 	DWORD handOverSince = 0;
 	int handOverFrames = 0;
+	const auto worldNow = [&](bool video, WorldCamSample &cam) {
+		cam = WorldCamAt(WorldCamNow());
+		std::shared_ptr<const WorldFrame> world = cam.on && !video ? WorldZoomLatest() : nullptr;
+		if (world && !WorldGpuFits(*world, fw, fh)) world.reset();
+		return world;
+	};
+	const auto drawPicture = [&](const WorldFrame *world, const WorldCamSample &cam) {
+		PlaceImage(gpu, fw, fh);
+		if (!world) DrawImage(gpu);
+		else if (DrawWorldImage(gpu, fw, fh, *world, WorldZoomShown(cam, WorldCamNow()), cam)) WorldZoomNoteWorldDrawn();
+	};
 	const auto loop = [&] {
 		while (g_running) {
 			const bool vsync = GetConfig().vsync;
@@ -661,6 +814,9 @@ DWORD WINAPI RenderThread(LPVOID)
 			}
 			movieBlack = false;
 			if (!video && LoadCurtainUp()) {
+				// The land drawn for the match goes to the card as it comes, so it does not pile up.
+				WorldGpuPump(gpu.dev, gpu.ctx);
+				gpu.ctx->Flush();
 				Sleep(5);
 				continue;
 			}
@@ -702,8 +858,9 @@ DWORD WINAPI RenderThread(LPVOID)
 				else {
 					// The texture keeps the last picture the mod drew.
 					FitBackBuffer(gpu);
-					PlaceImage(gpu, fw, fh);
-					DrawImage(gpu);
+					WorldCamSample cam;
+					const std::shared_ptr<const WorldFrame> world = worldNow(video, cam);
+					drawPicture(world.get(), cam);
 					if (gpu.swap->Present(vsync ? 1 : 0, 0) == DXGI_STATUS_OCCLUDED) Sleep(50);
 					if (!vsync) Sleep(5);
 					continue;
@@ -718,6 +875,15 @@ DWORD WINAPI RenderThread(LPVOID)
 			if (ui && (newFrame || needs.credits || needs.animating || scrollDue || now - lastUiDraw >= 33)) {
 				if (scrollDue) lastScrollDraw = scrollMs;
 				if (!newFrame) CopyGameFrame(local, fw, fh);
+				mapCleared = false;
+				NotePaintedAll(fw, fh);
+				if (covered || needs.gameMenu) {
+					WorldCamSample cam;
+					if (const std::shared_ptr<const WorldFrame> world = worldNow(video, cam)) {
+						ClearMapView(local, fw, world->map);
+						mapCleared = true;
+					}
+				}
 				DrawUi(needs, local.data(), fw, fh);
 				if (overlay) {
 					DrawPerfOverlay(local.data(), fw, fh, fps, gpu.bbW, gpu.bbH);
@@ -727,7 +893,7 @@ DWORD WINAPI RenderThread(LPVOID)
 			}
 			else if (!video && !ui && overlay && (newFrame || overlayTick || uiWasOn || OverlayNeedsRedraw())) {
 				if (!newFrame) CopyGameFrame(local, fw, fh);
-				DrawPerfOverlay(local.data(), fw, fh, fps, gpu.bbW, gpu.bbH);
+				NotePainted(DrawPerfOverlay(local.data(), fw, fh, fps, gpu.bbW, gpu.bbH));
 				newFrame = true;
 			}
 			else if (!video && !ui && ((!overlay && overlayWasOn) || uiWasOn)) {
@@ -737,11 +903,14 @@ DWORD WINAPI RenderThread(LPVOID)
 			overlayWasOn = overlay;
 			uiWasOn = ui;
 
+			if (WorldCamPresenterReady()) WorldGpuPump(gpu.dev, gpu.ctx);
+			WorldCamSample cam;
+			const std::shared_ptr<const WorldFrame> world = worldNow(video, cam);
 			FitBackBuffer(gpu);
 			FitTexture(gpu, fw, fh);
-			if (newFrame) UploadImage(gpu, local, fw, fh);
-			PlaceImage(gpu, fw, fh);
-			DrawImage(gpu);
+			if (newFrame && world && g_cleanW == fw && g_cleanH == fh && g_clean.size() == local.size()) OpaquePainted(local, g_clean, fw, world->map, ui && mapCleared);
+			if (newFrame) UploadImage(gpu, local, fw);
+			drawPicture(world.get(), cam);
 			// With vertical sync the monitor sets the pace and the limit is left out.
 			const int limit = vsync ? 0 : GetConfig().fpsLimit;
 			if (limit > 0) {
@@ -765,12 +934,13 @@ DWORD WINAPI RenderThread(LPVOID)
 void GameThreadTicks()
 {
 	AutosaveTick();
+	FormDirGameTick(BigMapShown());
 	MediaFrameTick();
 	TweaksFrameTick();
 	CheatsFrameTick();
 	MpUiGameThreadTick();
 	OptionsUiGameTick();
-	GameMenuUiGameTick();
+	GameMenuUiGameTick(g_running && !g_failed);
 	LeagueDropUiGameTick();
 	LeagueSearchUiGameTick();
 	MainMenuUiGameTick();
@@ -785,14 +955,18 @@ void GameThreadTicks()
 	ObjectivesUiGameTick();
 	RejoinGameThreadTick();
 	SpectatorGameThreadTick();
-	ZoomFogNoteImage();
 	LeagueGameThreadTick();
 }
 
 int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h, int xSrc, int ySrc,
 	UINT startScan, UINT cLines, const VOID *bits, const BITMAPINFO *bmi, UINT colorUse)
 {
-	Guard("game thread ticks", [] { GameThreadTicks(); });
+	// These pixels were drawn before any native controls are hidden or restored in this tick.
+	const StatisticsPaintArea coveredStats = CoveredStatistics();
+	Guard("game thread ticks", [] {
+		perf::SpanTimer span(perf::kSpanModTicks);
+		GameThreadTicks();
+	});
 	HWND hwnd = WindowFromDC(hdc);
 	const BITMAPINFOHEADER &hdr = bmi->bmiHeader;
 	bool usable = !g_failed && hwnd && hdr.biBitCount == 16 &&
@@ -803,24 +977,28 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	}
 
 	DisplayAttachWindow(hwnd);
-	// Read on the game thread, which drew the big map; outside the lock, as it takes the game's state.
-	std::vector<ZoomMapTimer> timers = ZoomViewTimers();
-	std::vector<ZoomRoute> routes = ZoomViewRoutes();
 	int cw = 0, ch = 0;
 	DisplayGetLogicalSize(hwnd, cw, ch);
+	SpectatorPovPicture pov = SpectatorPovPrepare(cw, ch);
 	{
+		const long long waitFrom = perf::QpcTicks();
 		std::lock_guard<std::mutex> lock(g_frameLock);
+		perf::SpanAdd(perf::kSpanFrameLock, perf::QpcTicks() - waitFrom);
 		if (cw > 0 && ch > 0 && (cw != g_frameW || ch != g_frameH)) {
 			g_frameW = cw;
 			g_frameH = ch;
 			g_frame.assign(static_cast<size_t>(cw) * ch, 0xff000000u);
-			AddFrameChange(RECT{0, 0, cw, ch});
+			g_frameCoveredStats = nullptr;
+			g_frameChanged.Fit(cw, ch);
+			g_frameChanged.AddAll();
 		}
 		const bool frozen = FrameFrozen();
 		if (!frozen) {
-			AddFrameChange(BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc));
-			g_frameTimers.swap(timers);
-			g_frameRoutes.swap(routes);
+			perf::SpanTimer span(perf::kSpanBlit);
+			const RECT changed = BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc);
+			g_frameCoveredStats = g_statsRepaint.Observe(coveredStats, changed, g_frameW, g_frameH);
+			g_frameChanged.Add(changed.left, changed.top, changed.right, changed.bottom);
+			g_framePov = std::move(pov);
 		}
 		g_frameDirty = true;
 	}

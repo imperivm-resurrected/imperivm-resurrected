@@ -6,11 +6,17 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "core/emojitext.h"
+#include "core/keypixel.h"
 #include "i18n/tr.h"
+#include "ui/gestures.h"
 #include "ui/keycaps.h"
 #include "ui/leagueui.h"
 #include "ui/ornaments.h"
@@ -39,7 +45,7 @@ struct Fonts {
 	unsigned generation = 0;
 };
 Fonts g_f;
-Canvas g_black, g_white, g_menuBlack, g_menuWhite, g_nameBlack, g_nameWhite;
+Canvas g_black, g_white, g_menuBlack, g_menuWhite, g_nameBlack, g_nameWhite, g_emojis;
 
 // The share of its square each icon really covers, so the gaps on both sides of it look the same whatever its shape.
 struct Extent {
@@ -70,8 +76,12 @@ Extent ExtentOf(Ornament ornament)
 }
 
 int PingOf(const Line &l) { return l.ping >= 0 ? l.ping : l.location && l.text.empty() ? kPingHere : -1; }
-COLORREF PingColor(int type) { return type == kPingAttack ? kAttack : type == kPingDanger ? kDanger : pal::text; }
-Ornament PingOrnament(int type) { return type == kPingAttack ? kOrnamentSwords : type == kPingDanger ? kOrnamentFlag : kOrnamentPin; }
+constexpr COLORREF kRegroup = RGB(0x7f, 0xb2, 0xe5);
+COLORREF PingColor(int type) { return type == kPingAttack ? kAttack : type == kPingDanger ? kDanger : type == kPingRegroup ? kRegroup : pal::text; }
+Ornament PingOrnament(int type)
+{
+	return type == kPingAttack ? kOrnamentSwords : type == kPingDanger ? kOrnamentFlag : type == kPingRegroup ? kOrnamentShields : kOrnamentPin;
+}
 std::string PingText(const Line &l)
 {
 	const int type = PingOf(l);
@@ -129,14 +139,14 @@ struct Row {
 	int line = 0;
 	bool first = false;
 	std::wstring text;
+	// A row with gestures is as tall as they are.
+	int h = kRowH;
 };
 
 int WidthOf(HDC dc, HFONT font, const std::wstring &t, float s)
 {
 	SelectObject(dc, font);
-	SIZE sz = {};
-	sz = ui::TextExtent(dc, t);
-	return static_cast<int>(sz.cx / s + 0.99f);
+	return static_cast<int>(ui::LineWidth(dc, t) / s + 0.99f);
 }
 
 Measured Measure(Painter &p, const Line &l)
@@ -153,16 +163,16 @@ Measured Measure(Painter &p, const Line &l)
 		m.indent = m.textX = kPad;
 		if (l.localKind == kLocalGame && !m.clock.empty()) {
 			m.clockX = kPad;
-			m.indent = m.textX = kPad + WidthOf(p.dc, g_f.meta, m.clock, p.s) + 6;
+			m.indent = m.textX = kPad + WidthOf(p.dc, g_f.text, m.clock, p.s) + 6;
 		}
 		return m;
 	}
 	int x = kPad;
 	m.clockX = x;
-	if (!m.clock.empty()) x += WidthOf(p.dc, g_f.meta, m.clock, p.s) + 6;
+	if (!m.clock.empty()) x += WidthOf(p.dc, g_f.text, m.clock, p.s) + 6;
 	m.indent = x;
 	m.tagX = x;
-	x += WidthOf(p.dc, g_f.meta, m.tag, p.s) + 6;
+	x += WidthOf(p.dc, g_f.name, m.tag, p.s) + 6;
 	if (l.patron != PatronTier::None) {
 		m.laurelX = x;
 		x += kLaurel + kLaurelGap;
@@ -194,10 +204,17 @@ bool g_outline = false;
 
 void ShadowLine(Painter &p, int x, int y, const std::wstring &t, COLORREF c)
 {
-	const RECT r = p.R(x, y, 400, kRowH);
+	RECT r = p.R(x, y, 400, kRowH);
+	const bool emojis = emojitext::Any(t);
+	// The letters keep their place: a gesture, taller, goes over them and under them (RowTall leaves the room).
+	if (emojis) OffsetRect(&r, 0, -(LineTall(p.dc, t) - LineTall(p.dc, std::wstring())) / 2);
 	const auto draw = [&](int dx, int dy, COLORREF color) {
 		RECT q = r;
 		OffsetRect(&q, dx, dy);
+		if (emojis) {
+			DrawLine(p.dc, q, t, color, dx || dy);
+			return;
+		}
 		SetTextColor(p.dc, color);
 		DrawTextW(p.dc, t.c_str(), static_cast<int>(t.size()), &q, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
 	};
@@ -218,12 +235,22 @@ void PaintPin(Painter &p, int x, int y, int size, COLORREF c, COLORREF rim = RGB
 	PaintOrnament(p, kOrnamentPin, x, y, size, size, c);
 }
 
+int RowTall(Painter &p, const std::wstring &t)
+{
+	const int letters = LineTall(p.dc, std::wstring()), tall = LineTall(p.dc, t);
+	if (tall <= letters) return kRowH;
+	const auto design = [&](int px) { return static_cast<int>(std::ceil(px / p.s)); };
+	return std::max(kRowH + design(tall - letters), design(tall)) + 1;
+}
+
 struct Layout {
 	int w = kWidth;
 	bool typing = false;
 	std::vector<Measured> measured;
 	std::vector<Row> rows;
 	int first = 0, shown = 0;
+	// Where each shown row starts, and the end of the last one.
+	std::vector<int> tops;
 	int rowsTop = 0, barY = 0, height = 0;
 	int maxScroll = 0, scroll = 0;
 };
@@ -245,23 +272,37 @@ Layout Plan(Painter &p, const View &v, int widthDesign, int heightDesign)
 		}
 		const std::string body = m.note ? PingText(l) : l.text;
 		const std::vector<std::wstring> wrapped = p.WrapLines(body, m.textX - m.indent, std::max(40, textRight - m.indent));
-		for (size_t k = 0; k < wrapped.size(); k++) L.rows.push_back({static_cast<int>(i), k == 0, wrapped[k]});
+		for (size_t k = 0; k < wrapped.size(); k++) L.rows.push_back({static_cast<int>(i), k == 0, wrapped[k], RowTall(p, wrapped[k])});
 	}
 	const int total = static_cast<int>(L.rows.size());
 	const int room = std::max(1, (heightDesign - kBarH - kGap - 2 * kPad - 40) / kRowH);
 	const int limit = std::min(v.typing ? kTypingRows : kIdleRows, room);
-	L.shown = std::min(total, limit);
-	L.maxScroll = v.typing ? std::max(0, total - L.shown) : 0;
+	const int tallest = limit * kRowH;
+	// How many rows fit from `at` on, down (step 1) or up (step -1).
+	const auto fit = [&](int at, int step) {
+		int n = 0;
+		for (int used = 0; at >= 0 && at < total; at += step, n++) {
+			used += L.rows[at].h;
+			if (used > tallest && n) break;
+		}
+		return n;
+	};
+	L.maxScroll = v.typing ? total - fit(0, 1) : 0;
 	L.scroll = std::max(0, std::min(v.scroll, L.maxScroll));
 	if (v.typing && v.topLine >= 0) {
 		for (int r = 0; r < total; r++) {
 			if (L.rows[r].line != v.topLine) continue;
-			L.scroll = std::max(0, std::min(L.maxScroll, total - L.shown - r));
+			L.scroll = std::max(0, std::min(L.maxScroll, total - fit(r, 1) - r));
 			break;
 		}
 	}
-	L.first = total - L.shown - L.scroll;
-	const int rowsH = L.shown * kRowH;
+	L.shown = fit(total - L.scroll - 1, -1);
+	L.first = total - L.scroll - L.shown;
+	int rowsH = 0;
+	for (int i = 0; i < L.shown; i++) rowsH += L.rows[L.first + i].h;
+	// The panel keeps its height while its history is scrolled.
+	const int above = L.maxScroll ? std::max(0, tallest - rowsH) : 0;
+	rowsH += above;
 	if (v.typing) {
 		L.rowsTop = kGripH + 2;
 		L.barY = L.rowsTop + rowsH + (L.shown ? kGap : 0);
@@ -272,6 +313,8 @@ Layout Plan(Painter &p, const View &v, int widthDesign, int heightDesign)
 		L.rowsTop = 0;
 		L.height = rowsH + kGap + kBarH + kPad;
 	}
+	L.tops.push_back(L.rowsTop + above);
+	for (int i = 0; i < L.shown; i++) L.tops.push_back(L.tops.back() + L.rows[L.first + i].h);
 	return L;
 }
 
@@ -331,8 +374,8 @@ void PaintLocalRow(Painter &p, const Line &l, const Row &row, const Measured &m,
 	}
 	case kLocalGame:
 		if (row.first && !m.clock.empty()) {
-			SelectObject(p.dc, g_f.meta);
-			ShadowLine(p, m.clockX, y + 3, m.clock, kClock);
+			SelectObject(p.dc, g_f.text);
+			ShadowLine(p, m.clockX, y, m.clock, kClock);
 		}
 		SelectObject(p.dc, g_f.text);
 		ShadowLine(p, row.first ? m.textX : m.indent, y, row.text, l.error ? kAttack : kGameLine);
@@ -344,6 +387,8 @@ void PaintLocalRow(Painter &p, const Line &l, const Row &row, const Measured &m,
 	}
 }
 
+int GestureClock() { return static_cast<int>(GetTickCount() & 0xffffff); }
+
 void PaintRow(Painter &p, const View &v, const Layout &L, int r, int y)
 {
 	const Row &row = L.rows[r];
@@ -353,14 +398,17 @@ void PaintRow(Painter &p, const View &v, const Layout &L, int r, int y)
 		PaintLocalRow(p, l, row, m, L.w, y);
 		return;
 	}
+	SetGestureLook(static_cast<uint32_t>(GetRValue(l.color)) << 16 | static_cast<uint32_t>(GetGValue(l.color)) << 8 | GetBValue(l.color), GestureClock());
 	if (!row.first) {
 		SelectObject(p.dc, g_f.text);
 		ShadowLine(p, m.indent, y, row.text, m.note ? (PingOf(l) == kPingHere ? kNote : PingColor(PingOf(l))) : kCream);
 		return;
 	}
-	SelectObject(p.dc, g_f.meta);
-	if (!m.clock.empty()) ShadowLine(p, m.clockX, y + 3, m.clock, kClock);
-	ShadowLine(p, m.tagX, y + 3, m.tag, TagColor(l.scope));
+	// As tall as the name and the text, so the whole line is level.
+	SelectObject(p.dc, g_f.text);
+	if (!m.clock.empty()) ShadowLine(p, m.clockX, y, m.clock, kClock);
+	SelectObject(p.dc, g_f.name);
+	ShadowLine(p, m.tagX, y, m.tag, TagColor(l.scope));
 	if (l.patron != PatronTier::None) DrawPatron(p, m.laurelX, y + (kRowH - kLaurel) / 2, kLaurel, m.laurelX, y, 0, 0, std::string(), l.patron, DT_LEFT);
 	SelectObject(p.dc, g_f.name);
 	const COLORREF nameColor = Readable(l.color);
@@ -416,6 +464,17 @@ void PaintPinButton(Painter &p, const View &v, int x, int y, int size)
 	p.AddHit(x, y, size, size, kActPin);
 }
 
+void PaintEmojiButton(Painter &p, const View &v, int x, int y, int size)
+{
+	const bool hot = p.Hover(x, y, size, size, v.mouseX, v.mouseY);
+	p.Fill(x, y, size, size, v.emojis.open ? pal::wellOn : hot ? pal::buttonHover : pal::button);
+	p.Frame(x, y, size, size, v.emojis.open || hot ? pal::edgeHot : pal::edge);
+	PaintEmojiButtonFace(p, x, y, size, size, size - 9);
+	p.AddHit(x, y, size, size, kActEmojiOpen);
+}
+
+int EmojiButtonX(const Layout &L) { return L.w - kPad - 2 * kBarH - 4; }
+
 void PaintBar(Painter &p, const View &v, const Layout &L)
 {
 	const int y = L.barY;
@@ -423,14 +482,16 @@ void PaintBar(Painter &p, const View &v, const Layout &L)
 	const std::string label = v.targetScope == kChatPrivate ? v.targetName : Tr(TagOf(v.targetScope));
 	const int chipW = std::min(150, std::max(64, p.TextWidth(label) + 26));
 	PaintChip(p, v, kPad, y, chipW, kBarH);
-	const int pinX = L.w - kPad - kBarH;
-	const int fieldX = kPad + chipW + 4, fieldW = pinX - 4 - fieldX;
+	const int pinX = L.w - kPad - kBarH, emojiX = EmojiButtonX(L);
+	const int fieldX = kPad + chipW + 4, fieldW = emojiX - 4 - fieldX;
+	SetGestureLook(v.ownRgb, GestureClock());
 	p.fonts[0] = g_f.text;
 	PaintEditField(p, fieldX, y, fieldW, kBarH, v.text, "", true, false, v.edit, kActField);
 	if (v.text.empty()) {
 		p.Font(0);
 		p.Text(fieldX + 12, y, fieldW - 16, kBarH, Tr("Type a message\xe2\x80\xa6"), pal::disabled, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
+	PaintEmojiButton(p, v, emojiX, y, kBarH);
 	PaintPinButton(p, v, pinX, y, kBarH);
 }
 
@@ -450,7 +511,7 @@ void PaintPass(Painter &p, const View &v, const Layout &L, int pw, int ph, bool 
 		p.Fill(L.w / 2 - 24, 4, 48, 3, hot ? pal::text : pal::edgeHot);
 		p.AddHit(0, 0, L.w, kGripH, kActGrip);
 	}
-	for (int i = 0; i < L.shown; i++) PaintRow(p, v, L, L.first + i, L.rowsTop + i * kRowH);
+	for (int i = 0; i < L.shown; i++) PaintRow(p, v, L, L.first + i, L.tops[i] + (L.rows[L.first + i].h - kRowH) / 2);
 	if (L.typing && L.maxScroll > 0) {
 		// The newest row is at the bottom, so the scroll counts up from the end of the track.
 		ScrollbarLook look;
@@ -458,7 +519,7 @@ void PaintPass(Painter &p, const View &v, const Layout &L, int pw, int ph, bool 
 		look.trackWidth = 2;
 		look.minThumb = 10;
 		look.grip = 3;
-		PaintScrollbar(p, kBarHistory, L.w - 7, L.rowsTop, L.shown * kRowH, {L.maxScroll - L.scroll, L.maxScroll, L.shown}, v.bar, v.mouseX, v.mouseY, look);
+		PaintScrollbar(p, kBarHistory, L.w - 7, L.rowsTop, L.tops.back() - L.rowsTop, {L.maxScroll - L.scroll, L.maxScroll, L.shown}, v.bar, v.mouseX, v.mouseY, look);
 	}
 	if (L.typing) PaintBar(p, v, L);
 }
@@ -481,13 +542,16 @@ void Composite(uint32_t *buf, int w, int h, int ox, int oy, const RECT &r, int a
 			if (A == 0 && B == 0xffffff) continue;
 			const uint32_t D = d[tx];
 			uint32_t out = 0;
+			int through = 255;
 			for (int sh = 0; sh <= 16; sh += 8) {
 				const int ac = (A >> sh) & 255, bc = std::max<int>(ac, (B >> sh) & 255), dc = (D >> sh) & 255;
+				through = std::min(through, bc - ac);
 				const int blended = ac + dc * (bc - ac) / 255;
 				const int c = dc + (blended - dc) * alpha / 255;
 				out |= static_cast<uint32_t>(std::max(0, std::min(255, c))) << sh;
 			}
-			d[tx] = 0xff000000u | out;
+			const int opacity = ((255 - through) * alpha + 254) / 255;
+			if (opacity > 0) d[tx] = OpacityOver(D, static_cast<unsigned>(opacity)) | out;
 		}
 	}
 }
@@ -502,13 +566,120 @@ void Darken(uint32_t *buf, int w, int h, int x0, int y0, int x1, int y1, int opa
 			const int r = (((c >> 16) & 255) * (255 - opacity) + pr * opacity) / 255;
 			const int g = (((c >> 8) & 255) * (255 - opacity) + pg * opacity) / 255;
 			const int b = ((c & 255) * (255 - opacity) + pb * opacity) / 255;
-			row[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+			row[x] = OpacityOver(c, static_cast<unsigned>(opacity)) | (r << 16) | (g << 8) | b;
 		}
 	}
 }
 
-constexpr int kMenuRadius = 50, kMenuButton = 21, kMenuSize = 2 * (kMenuRadius + kMenuButton) + 120;
-const char *const kMenuLabels[kPingTypes] = {"On my way", "Attack here", "Danger"};
+// Where the panel of emojis goes: over the bar, its right side on the button's; with no room over it, beside the chat.
+RECT EmojiPlace(const Layout &L, const RECT &chat, float s, int w, int h)
+{
+	const int pw = static_cast<int>(kEmojiPanelW * s + 0.5f), ph = static_cast<int>(kEmojiPanelH * s + 0.5f), gap = static_cast<int>(6 * s + 0.5f);
+	int x = chat.left + static_cast<int>((EmojiButtonX(L) + kBarH) * s + 0.5f) - pw;
+	int y = chat.top + static_cast<int>(L.barY * s + 0.5f) - gap - ph;
+	if (y < 4) {
+		x = chat.right + gap + pw <= w - 4 ? chat.right + gap : chat.left - gap - pw;
+		y = chat.bottom - ph;
+	}
+	x = std::max(4, std::min(x, w - 4 - pw));
+	y = std::max(4, std::min(y, h - 4 - ph));
+	return {x, y, x + pw, y + ph};
+}
+
+// A ring of a sector per ping round a hub that names the one under the mouse, which stands out by kRingHot.
+constexpr int kRingOuter = 92, kRingInner = 50, kRingHot = 6, kHub = 46, kMenuSize = 2 * (kRingOuter + kRingHot) + 8;
+const char *const kMenuLabels[kPingTypes] = {"On my way", "Attack here", "Danger", "Regroup"};
+constexpr double kPi = 3.14159265358979;
+
+// Over the pass's own ground, black or white, so that Composite lets the game through in the rest of the pixel.
+COLORREF Glass(COLORREF c, int alpha, bool white)
+{
+	const int ground = white ? 255 * (255 - alpha) : 0;
+	return RGB((GetRValue(c) * alpha + ground) / 255, (GetGValue(c) * alpha + ground) / 255, (GetBValue(c) * alpha + ground) / 255);
+}
+
+// Dark enough for the cream icon to read on it.
+COLORREF SectorFill(int type)
+{
+	return type == kPingAttack ? pal::red : type == kPingDanger ? RGB(0x9a, 0x72, 0x22) : type == kPingRegroup ? RGB(0x2c, 0x4a, 0x6b) : pal::edgeHot;
+}
+
+// Made once for each size: the menu repaints every frame it is open.
+HBITMAP PingIconBitmap(int type, int w, int h)
+{
+	static std::map<std::tuple<int, int, int>, HBITMAP> cache;
+	const auto key = std::make_tuple(type, w, h);
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	const PingIcon icon = type == kPingAttack ? kPingIconSwords : type == kPingDanger ? kPingIconVexillum : type == kPingRegroup ? kPingIconShields : kPingIconPin;
+	const std::vector<uint32_t> pixels = PingIconPixels(icon, w, h);
+	BITMAPINFO bi = {};
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biHeight = -h;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	void *bits = nullptr;
+	HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (!bmp || !bits || pixels.size() != static_cast<size_t>(w) * h) {
+		if (bmp) DeleteObject(bmp);
+		return nullptr;
+	}
+	memcpy(bits, pixels.data(), pixels.size() * sizeof(uint32_t));
+	if (cache.size() > 48) {
+		for (const auto &e : cache) DeleteObject(e.second);
+		cache.clear();
+	}
+	return cache[key] = bmp;
+}
+
+void PaintPingIcon(Painter &p, int type, int x, int y, int size)
+{
+	const RECT r = p.R(x, y, size, size);
+	const int w = r.right - r.left, h = r.bottom - r.top;
+	HBITMAP bmp = w > 0 && h > 0 ? PingIconBitmap(type, w, h) : nullptr;
+	if (!bmp) return;
+	HDC mem = CreateCompatibleDC(p.dc);
+	HGDIOBJ old = SelectObject(mem, bmp);
+	BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+	GdiAlphaBlend(p.dc, r.left, r.top, w, h, mem, 0, 0, w, h, blend);
+	SelectObject(mem, old);
+	DeleteDC(mem);
+}
+
+// A ping's share of the ring, centred `angle` degrees round (as ChatPingMenuOffset turns), over a box `box` pixels square centred on the
+// ring, half a gap in from each line it shares with a neighbour. The distance to its nearest edge changes by at most a pixel per
+// pixel, so only pixels that close to an edge are sampled. Kept, as it changes only with the scale and with standing out.
+std::vector<uint8_t> SectorMask(int angle, int box, float outer, float inner, float gap)
+{
+	static std::mutex lock;
+	static std::map<std::tuple<int, int, int, int, int>, std::vector<uint8_t>> cache;
+	std::lock_guard<std::mutex> guard(lock);
+	const auto key = std::make_tuple(angle, box, static_cast<int>(outer * 8), static_cast<int>(inner * 8), static_cast<int>(gap * 8));
+	const auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	if (cache.size() > 64) cache.clear();
+	const double half = 180.0 / kPingTypes, a1 = (angle - half) * kPi / 180, a2 = (angle + half) * kPi / 180;
+	const double s1 = std::sin(a1), c1 = std::cos(a1), s2 = std::sin(a2), c2 = std::cos(a2), mid = box / 2.0;
+	const auto depth = [&](double x, double y) {
+		const double r = std::sqrt(x * x + y * y);
+		return std::min(std::min(outer - r, r - inner), std::min(c1 * y - s1 * x, s2 * x - c2 * y) - gap / 2);
+	};
+	std::vector<uint8_t> mask(static_cast<size_t>(box) * box);
+	for (int y = 0; y < box; y++) {
+		for (int x = 0; x < box; x++) {
+			const double px = x + 0.5 - mid, py = y + 0.5 - mid, d = depth(px, py);
+			int share = d >= 0.75 ? 16 : 0;
+			if (d > -0.75 && d < 0.75) {
+				for (int sy = 0; sy < 4; sy++)
+					for (int sx = 0; sx < 4; sx++) share += depth(px + (sx - 1.5) / 4, py + (sy - 1.5) / 4) >= 0;
+			}
+			mask[static_cast<size_t>(y) * box + x] = static_cast<uint8_t>(share * 255 / 16);
+		}
+	}
+	return cache[key] = mask;
+}
 
 void PaintMenuPass(Painter &p, const PingMenuView &v, int size, bool white)
 {
@@ -517,29 +688,67 @@ void PaintMenuPass(Painter &p, const PingMenuView &v, int size, bool white)
 	FillRect(p.dc, &all, bg);
 	DeleteObject(bg);
 	g_outline = true;
-	const int c = size / 2;
+	const int c = size / 2, cp = p.S(c);
 	// The mark goes where the button went down, which the menu may have moved away from.
 	const int px = c + static_cast<int>((v.pressX - v.x) / p.s), py = c + static_cast<int>((v.pressY - v.y) / p.s);
 	for (int t = 0; t < kPingTypes; t++) {
 		int dx = 0, dy = 0;
-		ChatPingMenuOffset(t, kMenuRadius, dx, dy);
+		ChatPingMenuOffset(t, 1000, dx, dy);
+		const int angle = static_cast<int>(std::lround(std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180 / kPi));
 		const bool hot = v.hover == t;
-		const int x = c + dx, y = c + dy, r = kMenuButton + (hot ? 3 : 0);
-		p.Ellipse(x - r - 1, y - r - 1, 2 * r + 2, 2 * r + 2, RGB(0, 0, 0));
-		p.Ellipse(x - r, y - r, 2 * r, 2 * r, hot ? pal::text : pal::red);
-		p.Ellipse(x - r + 2, y - r + 2, 2 * r - 4, 2 * r - 4, hot ? pal::redPressed : pal::panel);
-		const int icon = hot ? 30 : 26;
-		PaintOrnament(p, PingOrnament(t), x - icon / 2, y - icon / 2, icon, icon, PingColor(t));
-		SelectObject(p.dc, g_f.chip);
-		const std::wstring label = W(Tr(kMenuLabels[t]));
-		const int lw = WidthOf(p.dc, g_f.chip, label, p.s);
-		const int ly = t == kPingHere ? y - r - 20 : y + r + 3;
-		ShadowLine(p, x - lw / 2, ly, label, pal::text);
+		const float outer = (kRingOuter + (hot ? kRingHot : 0)) * p.s, inner = kRingInner * p.s, gap = 4 * p.s, line = std::max(1.0f, p.s);
+		const int half = static_cast<int>(std::ceil(outer + line)) + 1;
+		const RECT r = {cp - half, cp - half, cp + half, cp + half};
+		BlendCoverage(p.dc, r, SectorMask(angle, 2 * half, outer + line, inner - line, gap - 2 * line), hot ? PingColor(t) : pal::lineStrong);
+		BlendCoverage(p.dc, r, SectorMask(angle, 2 * half, outer, inner, gap), Glass(hot ? SectorFill(t) : pal::panel, hot ? 235 : 215, white));
+		const int icon = hot ? 32 : 28;
+		ChatPingMenuOffset(t, (kRingInner + kRingOuter + (hot ? kRingHot : 0)) / 2, dx, dy);
+		PaintPingIcon(p, t, c + dx - icon / 2, c + dy - icon / 2, icon);
 	}
-	p.Diamond(px, py, 6, RGB(0, 0, 0));
-	p.Diamond(px, py, 5, pal::redText);
+	p.Ellipse(c - kHub - 1, c - kHub - 1, 2 * kHub + 2, 2 * kHub + 2, pal::lineStrong);
+	p.Ellipse(c - kHub, c - kHub, 2 * kHub, 2 * kHub, Glass(pal::bg, 230, white));
+	const bool picked = v.hover >= 0 && v.hover < kPingTypes;
+	if (picked) {
+		const int icon = 24;
+		PaintPingIcon(p, v.hover, c - icon / 2, c - 26, icon);
+		const std::wstring label = W(Tr(kMenuLabels[v.hover]));
+		const int lw = WidthOf(p.dc, g_f.meta, label, p.s);
+		ShadowLine(p, c - lw / 2, c + 1, label, PingColor(v.hover));
+	}
+	// In the hub the mark would cover the picked ping's icon; outside it, where the menu was moved from, it shows anyway.
+	if (!picked || (px - c) * (px - c) + (py - c) * (py - c) > kHub * kHub) {
+		p.Diamond(px, py, 6, RGB(0, 0, 0));
+		p.Diamond(px, py, 5, pal::redText);
+	}
 }
 
+}
+
+// Solid, so once on one ground is enough.
+void PaintEmojis(uint32_t *buf, int w, int h, const View &v, float s, Painted &out)
+{
+	const RECT &r = out.emojis;
+	const int pw = r.right - r.left, ph = r.bottom - r.top;
+	if (!g_emojis.Ensure(pw, ph)) return;
+	Painter p{g_emojis.dc, s, static_cast<int>(r.left), static_cast<int>(r.top), &out.hits};
+	p.raw = true;
+	p.fonts[0] = g_f.text;
+	p.panes = &out.panes;
+	p.Font(0);
+	SetBkMode(p.dc, TRANSPARENT);
+	EmojiPanelSpec spec;
+	spec.mx = v.mouseX;
+	spec.my = v.mouseY;
+	spec.scroll = v.emojiScroll;
+	spec.bar = v.bar;
+	spec.blankAction = kActEmojiBlank;
+	spec.tabAction = kActEmojiTab;
+	spec.pickAction = kActEmojiPick;
+	spec.forgetAction = kActEmojiForget;
+	SetGestureLook(v.ownRgb, GestureClock());
+	PaintEmojiPanel(p, v.emojis, spec);
+	GdiFlush();
+	Composite(buf, w, h, r.left, r.top, {0, 0, pw, ph}, 255, g_emojis, g_emojis);
 }
 
 float Scale(int, int h) { return std::max(0.85f, std::min(1.3f, h / 880.0f)); }
@@ -571,6 +780,17 @@ void PaintChat(uint32_t *buf, int w, int h, const View &v, Painted &out)
 	const int ph = std::min(maxPh, static_cast<int>(L.height * s + 0.5f));
 	const int oy = v.bottom - ph, ox = v.left;
 	FieldsBeginFrame();
+	View under;
+	const bool emojis = v.typing && v.emojis.open;
+	if (emojis) {
+		out.emojis = EmojiPlace(L, {ox, oy, ox + pw, oy + ph}, s, w, h);
+		if (PtInRect(&out.emojis, {v.mouseX, v.mouseY})) {
+			// Nothing of the chat lights up behind the panel.
+			under = v;
+			under.mouseX = under.mouseY = -10000;
+		}
+	}
+	const View &shown = under.typing ? under : v;
 	Painter first{g_black.dc, s, ox, oy, &out.hits};
 	first.raw = true;
 	first.fonts[0] = g_f.text;
@@ -579,18 +799,20 @@ void PaintChat(uint32_t *buf, int w, int h, const View &v, Painted &out)
 	second.raw = true;
 	second.fonts[0] = g_f.text;
 	// Under the history's scroll bar, which PaintPass puts in the hits after it.
-	if (L.typing && L.shown) first.AddHit(0, L.rowsTop, L.w, L.shown * kRowH, kActHistory);
-	PaintPass(first, v, L, pw, ph, false);
-	PaintPass(second, v, L, pw, ph, true);
+	if (L.typing && L.shown) first.AddHit(0, L.rowsTop, L.w, L.tops.back() - L.rowsTop, kActHistory);
+	if (L.typing) WarmEmojiPanel(first);
+	PaintPass(first, shown, L, pw, ph, false);
+	PaintPass(second, shown, L, pw, ph, true);
 	GdiFlush();
 	if (L.typing) {
 		out.panel = {ox, oy, ox + pw, oy + ph};
 		Darken(buf, w, h, ox, oy, ox + pw, oy + ph, 196);
 		Composite(buf, w, h, ox, oy, {0, 0, pw, ph}, 255);
+		if (emojis) PaintEmojis(buf, w, h, v, s, out);
 		return;
 	}
 	for (int i = 0; i < L.shown; i++) {
-		const RECT r = first.R(0, L.rowsTop + i * kRowH, L.w, kRowH);
+		const RECT r = first.R(0, L.tops[i], L.w, L.tops[i + 1] - L.tops[i]);
 		Composite(buf, w, h, ox, oy, r, v.lines[L.rows[L.first + i].line].alpha);
 	}
 }
@@ -601,12 +823,10 @@ int PingMenuDeadZone(int w, int h) { return static_cast<int>(16 * Scale(w, h) + 
 POINT PingMenuPlace(POINT at, const int *area, int w, int h)
 {
 	const float s = Scale(w, h);
-	// The buttons with their labels: "here" above with its label over it, the other two below at 30 degrees with labels under them.
-	const int side = static_cast<int>((kMenuRadius * 0.87f + kMenuButton + 3 + 46) * s), up = static_cast<int>((kMenuRadius + kMenuButton + 3 + 22) * s),
-			  down = static_cast<int>((kMenuRadius * 0.5f + kMenuButton + 3 + 22) * s);
+	const int reach = static_cast<int>((kRingOuter + kRingHot + 2) * s + 0.5f);
 	POINT c = at;
-	if (area[2] - area[0] > 2 * side) c.x = std::max<LONG>(area[0] + side, std::min<LONG>(c.x, area[2] - side));
-	if (area[3] - area[1] > up + down) c.y = std::max<LONG>(area[1] + up, std::min<LONG>(c.y, area[3] - down));
+	if (area[2] - area[0] > 2 * reach) c.x = std::max<LONG>(area[0] + reach, std::min<LONG>(c.x, area[2] - reach));
+	if (area[3] - area[1] > 2 * reach) c.y = std::max<LONG>(area[1] + reach, std::min<LONG>(c.y, area[3] - reach));
 	return c;
 }
 

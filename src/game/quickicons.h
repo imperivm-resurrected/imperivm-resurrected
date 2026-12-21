@@ -5,6 +5,3 @@
 
 void InstallQuickIcons(bool knownExe);
 void QuickIconsGameThreadTick();
-void QuickIconsDraw(void *surface, int originX, int originY);
-bool QuickIconsHit(int viewX, int viewY);
-bool QuickIconsMouse(int gameMessage, int viewX, int viewY);

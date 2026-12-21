@@ -10,7 +10,8 @@
 
 #include <cstdint>
 
-void DrawPerfOverlay(uint32_t *buf, int w, int h, int fps, int outW, int outH);
+// Returns what it painted over.
+RECT DrawPerfOverlay(uint32_t *buf, int w, int h, int fps, int outW, int outH);
 bool OverlayNeedsRedraw();
 void OverlayInstall(bool knownExe);
 void OverlayNoteFrame();

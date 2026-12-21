@@ -8,8 +8,8 @@
 
 #include <cstdint>
 
-// A ranked search followed from every screen of the menus but the multiplayer one (which has its own): a pill at the top centre while
-// searching, and a window to accept or decline when a match is found. Nothing during a game.
+// A ranked search, or the room the player went out of, followed from every screen of the menus but the multiplayer one (which has its
+// own): a pill at the top centre while searching or away, and a window to accept or decline when a match is found. Nothing during a game.
 void LeagueSearchUiGameTick();
 bool LeagueSearchUiNeedsDraw();
 void LeagueSearchUiDraw(uint32_t *buf, int w, int h);

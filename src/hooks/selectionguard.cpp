@@ -83,6 +83,12 @@ void __fastcall HookRebuildCommandList(char *manager)
 }
 }
 
+char *SelectionMapObject(unsigned short handle)
+{
+	char *object = reinterpret_cast<char **>(addr::kHandleTable)[handle];
+	return object && IsSelectedMapObject(object, handle) ? object : nullptr;
+}
+
 void DropStaleEffectiveSelection(void *manager)
 {
 	if (!manager) return;

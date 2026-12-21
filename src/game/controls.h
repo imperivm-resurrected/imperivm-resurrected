@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "core/mouseicon.h"
+
 struct HKL__;
 
 void InstallControls(bool knownExe);
@@ -28,15 +30,32 @@ enum ModKey {
 	kModKeyPing,
 	kModKeyPingAttack,
 	kModKeyPingDanger,
+	kModKeyPingRegroup,
 	kModKeyAllyColors,
 	kModKeyPerfCapture,
+	kModKeySpecFollow,
 };
 bool ControlsModKeyPressed(int id, unsigned vk);
+// The wheel turned, as two keys Windows has no use for; the buttons have their own.
+constexpr unsigned short kVkWheelUp = 0x9a, kVkWheelDown = 0x9b;
+bool ControlsIsMouse(unsigned short vk);
+// What an icon of the mouse says besides the part it fills: the number of a side button, the way the wheel turns.
+const char *ControlsMouseSign(unsigned short vk);
+MousePart ControlsMousePart(unsigned short vk);
+// What the wheel or the middle button does on the map with the modifiers held now.
+enum MouseUse { kMouseFree, kMouseKey, kMouseZoomIn, kMouseZoomOut, kMouseWholeMap, kMouseCamera };
+MouseUse ControlsMouseUse(unsigned short vk);
+// Which way the camera goes with it, when its use is kMouseCamera: -1, 0 or 1 in each axis.
+void ControlsMouseCamera(unsigned short vk, int &dx, int &dy);
+// A button of the mouse pressed or let go that has an action: true when it is to reach the game as the key `vk`.
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down);
 bool ControlsEatChar(unsigned msg, unsigned wp);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
 bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom);
+uint16_t ControlsPovCommandAt(int x, int y);
+bool ControlsPovCommandRect(uint16_t command, int &left, int &top, int &right, int &bottom);
+std::string ControlsPovCommandName(uint16_t command);
 
 enum : unsigned char { kKeyCtrl = 1, kKeyShift = 2, kKeyAlt = 4 };
 
@@ -51,6 +70,10 @@ ControlKey ControlsModKey(int id);
 enum KeyRule {
 	kRuleAny,
 	kRulePlain,
+	// Plain, and it lasts while the key is held.
+	kRuleHeld,
+	// The camera's: plain on the keyboard; a key of the mouse can have modifiers, and the wheel moves it a step.
+	kRuleCamera,
 	kRuleOrder,
 	kRuleShortcut,
 };
@@ -73,32 +96,34 @@ struct ControlInfo {
 	KeyRule rule = kRuleAny;
 	bool withOrders = false;
 	ControlKey key, def;
-	ControlKey key2;
+	ControlKey key2, def2;
 	std::vector<std::string> ids;
+	// What is done with the mouse instead of a key: only told, it cannot be changed.
+	std::string gesture;
 };
 
 std::vector<ControlInfo> ControlsList();
 void ControlsSetKey(const std::string &id, bool order, int slot, ControlKey key);
 void ControlsResetRow(const std::string &id, bool order);
 void ControlsResetAll();
+// What the wheel and Space do: true, the wheel zooms and Space goes through the heroes; false, as in the original game (the wheel goes
+// through the heroes, Space opens the whole map) and the wheel zooms with Ctrl.
+bool ControlsWheelZoom();
+void ControlsSetWheelZoom(bool on);
 bool ControlsGridMode();
 std::string ControlsSetGridMode(bool on);
 std::string ControlsGridKeys();
 std::string ControlsSnapshot();
 void ControlsRestore(const std::string &snapshot);
 void ControlsGameTick();
-// The key of each button of the bars, on a plate at its bottom centre, in the typeface `face`; on the render thread.
-void ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face);
+// The key of each button of the bars, on a plate at its bottom centre, in the typeface `face`; on the render thread. Returns what it
+// painted over.
+struct tagRECT ControlsDrawBarKeys(uint32_t *buf, int w, int h, const wchar_t *face);
 bool ControlsBarKeysChanged();
 bool ControlsBarLetters();
 void ControlsSetBarLetters(bool on);
-enum ZoomBoxMode { kZoomBoxCtrl, kZoomBoxAlt, kZoomBoxShift, kZoomBoxOff, kZoomBoxModes };
-int ControlsZoomBoxMode();
-void ControlsSetZoomBoxMode(int mode);
-unsigned ControlsZoomBoxVk();
-unsigned ControlsZoomBoxAddVk();
-// The click that marks a position for the allies. Ctrl and Shift mark only on the big map: on the battlefield they select.
-enum PingClickMode { kPingClickAlt, kPingClickCtrl, kPingClickShift, kPingClickOff, kPingClickModes };
+// The click that marks a position for the allies: with Alt, or none.
+enum PingClickMode { kPingClickAlt, kPingClickOff, kPingClickModes };
 int ControlsPingClickMode();
 void ControlsSetPingClickMode(int mode);
 unsigned ControlsPingClickVk();
