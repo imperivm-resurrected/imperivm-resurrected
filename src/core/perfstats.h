@@ -161,4 +161,18 @@ void EventsSince(double fromMs, std::vector<PerfEvent> &out);
 // QueryPerformanceCounter in milliseconds.
 double QpcMs();
 
+// Where the game's thread spends a frame, added up from any thread until the frame takes it (QueryPerformanceCounter ticks).
+enum Span { kSpanUpdate, kSpanModTicks, kSpanScene, kSpanLand, kSpanFog, kSpanObjects, kSpanFrameLock, kSpanBlit, kSpanCount };
+void SpanAdd(int kind, long long ticks);
+// The spans since the last take, in milliseconds, and back to zero.
+void SpanTake(double out[kSpanCount]);
+long long QpcTicks();
+// Times what is in its scope as `kind`.
+struct SpanTimer {
+	int kind;
+	long long start;
+	explicit SpanTimer(int k) : kind(k), start(QpcTicks()) {}
+	~SpanTimer() { SpanAdd(kind, QpcTicks() - start); }
+};
+
 }

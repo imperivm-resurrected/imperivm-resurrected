@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -18,8 +19,10 @@
 
 #include "core/log.h"
 #include "core/winpath.h"
+#include "game/controls.h"
 #include "game/viewprefs.h"
 #include "ui/gamesprites.h"
+#include "ui/keycaps.h"
 #include "ui/leagueui.h"
 
 using namespace ui;
@@ -29,7 +32,8 @@ namespace {
 
 enum ArtId {
 	kMyHero, kMySoldier, kAllyHero, kAllySoldier, kEnemyHero, kEnemySoldier,
-	kTown, kHouse, kCottage, kOak, kElm, kMaple, kBush, kShrub, kRock, kMushrooms, kSpring, kArtCount
+	kTown, kHouse, kCottage, kOak, kElm, kMaple, kBush, kShrub, kRock, kSpring, kMyWalker, kTree3, kTree4, kTree5, kBush1, kBush4,
+	kMushrooms, kTomb, kMossWall, kOldTree, kPond, kDeer, kDeerLeft, kStones, kPebbles, kStoneWall, kStumps, kLogs, kMessage, kArtCount
 };
 
 struct ArtFile {
@@ -56,8 +60,28 @@ const ArtFile kArtFiles[kArtCount] = {
 	{"MapObjects", {"Bush02\\Bush02_s"}, "Bush02\\Bush02_shadow"},
 	{"MapObjects", {"Bush03\\Bush03_s"}, "Bush03\\Bush03_shadow"},
 	{"MapObjects", {"Rocks2\\Rocks2"}},
-	{"MapObjects", {"ItemHolders\\Stone_pile"}},
 	{"MapObjects", {"ItemHolders\\Oak_stump"}},
+	// Walking to the right (-1: three quarters of its sheet's columns on).
+	{"Units", {"RHastatus\\walk"}, "RHastatus\\walk_shadow", -1},
+	{"MapObjects", {"Tr3\\S\\Tr3_st_s", "Tr3\\S\\Tr3_k_s"}, "Tr3\\S\\Tr3_shadow"},
+	{"MapObjects", {"Tr4\\S\\Tr4_st_s", "Tr4\\S\\Tr4_k_s"}, "Tr4\\S\\Tr4_shadow"},
+	{"MapObjects", {"Tr5\\S\\Tr5_st_s", "Tr5\\S\\Tr5_k_s"}, "Tr5\\S\\Tr5_shadow"},
+	{"MapObjects", {"Bush01\\Bush01_s"}, "Bush01\\Bush01_shadow"},
+	{"MapObjects", {"Bush04\\Bush04_s"}, "Bush04\\Bush04_shadow"},
+	{"MapObjects", {"ItemHolders\\Stone_pile"}},
+	{"MapObjects", {"ItemHolders\\Tombstone"}},
+	{"MapObjects", {"Ruin04\\layer1"}},
+	{"MapObjects", {"Ruins\\Ruins_s"}},
+	{"MapObjects", {"BlatoSmall01\\BlatoSmall01_s"}},
+	{"Units", {"Deer\\deer_idle"}, "Deer\\deer_idle_shadow", 7},
+	{"Units", {"Deer\\deer_idle"}, "Deer\\deer_idle_shadow", 1},
+	{"MapObjects", {"Kamanak\\Kamanak_asw"}},
+	{"MapObjects", {"Kamanak2\\Kamanak2_asw"}},
+	{"MapObjects", {"WallRuin\\layer1"}},
+	{"MapObjects", {"Patches\\Patch07"}},
+	{"MapObjects", {"Patches\\Patch02"}},
+	// The mark of a point on the map.
+	{"UI", {"Icons\\Notifications\\message"}},
 };
 
 struct Frame {
@@ -91,7 +115,10 @@ std::atomic<bool> g_asked{false};
 bool ReadFrames(const PakEntry *entry, int direction, GameFile &pak, GameFile &pixels, SpriteSheet &sheet, std::vector<Frame> &out)
 {
 	std::vector<uint8_t> file;
-	if (!entry || !pak.Read(entry->offset, entry->size, file) || !ParseSpriteSheet(file.data(), file.size(), sheet) || direction >= sheet.cols) return false;
+	if (!entry || !pak.Read(entry->offset, entry->size, file) || !ParseSpriteSheet(file.data(), file.size(), sheet)) return false;
+	// The game's first column faces the camera and the rest go clockwise (south, west, north, east): three quarters on, east.
+	if (direction < 0) direction = sheet.cols * 3 / 4;
+	if (direction >= sheet.cols) return false;
 	for (int row = 0; row < sheet.rows; row++) {
 		Frame f;
 		f.cell = sheet.cells[static_cast<size_t>(row) * sheet.cols + direction];
@@ -129,7 +156,7 @@ bool ReadGround(const PakEntry *entry, GameFile &pak, Ground &out)
 
 bool ReadArt(const ArtFile &f, const std::vector<PakEntry> &entries, GameFile &pak, GameFile &pixels, Art &a)
 {
-	const auto file = [&](const char *name) { return FindGameFile(entries, std::string(name) + ".rle.mmp"); };
+	const auto file = [&](const char *name) { return FindGameFile(entries, std::string(name) + (strcmp(f.pak, "UI") == 0 ? ".rle" : ".rle.mmp")); };
 	for (const char *name : f.pieces) {
 		if (!name) continue;
 		a.pieces.emplace_back();
@@ -161,7 +188,7 @@ void LoadArts()
 	const std::string packs = winpath::GameDir() + "\\Packs\\";
 	auto arts = std::make_shared<Arts>();
 	GameFile pixels(winpath::GameDir() + "\\rle.mmp");
-	for (const char *name : {"Terrain", "Units", "Buildings", "MapObjects"}) {
+	for (const char *name : {"Terrain", "Units", "Buildings", "MapObjects", "UI"}) {
 		std::vector<PakEntry> entries;
 		const std::string path = packs + name + ".pak";
 		GameFile pak(path);
@@ -428,7 +455,7 @@ void Land(Scene &s, const Values &v, bool outlines)
 	s.Stand(kRock, x(93), y(70));
 	s.Grow(kElm, x(96), y(99), 4);
 	s.Grow(kShrub, x(4), y(96), 1);
-	s.Light(0.55f);
+	s.Light(0.45f);
 }
 
 // Where each thing with a timer stands, in percent of the scene.
@@ -436,17 +463,52 @@ const struct Site {
 	ArtId id;
 	int x, y;
 	const char *time;
-} kSites[] = {{kMushrooms, 25, 76, "4:05"}, {kSpring, 67, 88, "1:30"}};
+} kSites[] = {{kMushrooms, 26, 58, "4:05"}, {kSpring, 63, 47, "1:30"}, {kTomb, 86, 80, "12:40"}};
 
+// An old holy place in the woods: ruins, a pond where the deer drink and a hero who comes up the path with their men.
 void Glade(Scene &s, int frame)
 {
-	s.Land([&](float x, float y) { return std::abs(y - s.h * 0.86f + (x - s.w * 0.5f) * 0.12f) / 40; });
-	s.Grow(kOak, s.w * 12 / 100, s.h * 34 / 100, frame);
-	s.Grow(kElm, s.w * 42 / 100, s.h * 28 / 100, frame);
-	s.Grow(kMaple, s.w * 97 / 100, s.h * 42 / 100, frame);
-	s.Grow(kShrub, s.w * 3 / 100, s.h * 82 / 100, frame);
-	for (const Site &site : kSites) s.Stand(site.id, s.w * site.x / 100, s.h * site.y / 100);
-	s.Light(0.6f);
+	const auto x = [&](int percent) { return s.w * percent / 100; };
+	const auto y = [&](int percent) { return s.h * percent / 100; };
+	// The ground is the same for every step of the leaves.
+	static std::vector<uint32_t> ground;
+	static int groundW = 0, groundH = 0;
+	if (groundW != s.w || groundH != s.h) {
+		s.Land([&](float px, float py) {
+			const float along = px / s.w, middle = s.h * (0.93f - 0.27f * Smooth(0.10f, 0.95f, along)) + 9 * std::sin(px / 60);
+			return std::abs(py - middle) / 27;
+		});
+		ground = s.px;
+		groundW = s.w;
+		groundH = s.h;
+	}
+	else {
+		s.px = ground;
+	}
+	// From the back to the front. The trees sway; the rest has one picture, or its own steps.
+	static const struct {
+		ArtId id;
+		int x, y;
+		bool tree;
+		uint32_t player;
+	} kThings[] = {
+		{kElm, 10, 12, true, 0}, {kOak, 33, 9, true, 0}, {kTree5, 56, 11, true, 0}, {kMaple, 80, 10, true, 0}, {kTree3, 99, 15, true, 0},
+		{kTree4, 0, 27, true, 0}, {kElm, 46, 19, true, 0}, {kBush4, 70, 23, true, 0}, {kBush1, 22, 25, true, 0},
+		{kMossWall, 36, 33, false, 0}, {kOldTree, 83, 41, false, 0}, {kPond, 45, 60, false, 0}, {kDeer, 37, 44, false, 0}, {kDeerLeft, 56, 58, false, 0},
+		{kStones, 8, 47, false, 0}, {kStoneWall, 13, 66, false, 0}, {kPebbles, 73, 55, false, 0}, {kStumps, 95, 58, false, 0},
+		{kShrub, 101, 98, true, 0}, {kLogs, 66, 93, false, 0}, {kBush, 1, 101, true, 0},
+	};
+	for (const auto &t : kThings) {
+		if (t.tree) s.Grow(t.id, x(t.x), y(t.y), frame);
+		else s.Stand(t.id, x(t.x), y(t.y), t.player, frame / 2);
+	}
+	for (const Site &site : kSites) s.Stand(site.id, x(site.x), y(site.y));
+	const int left = x(27), top = y(80);
+	for (int row = 0; row < 2; row++) {
+		for (int col = 0; col < 3; col++) s.Stand(kMySoldier, left + col * 32 + row * 10, top + row * 25, 0x2858e8, frame + col * 5 + row * 3);
+	}
+	s.Stand(kMyHero, left + 128, top + 12, 0x2858e8, frame);
+	s.Light(0.45f);
 }
 
 struct Box {
@@ -552,7 +614,7 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 	p.raw = raw;
 }
 
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel };
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kSpeed, kScroll, kZoomSteps, kTrap };
 
 Kind KindOf(int id)
 {
@@ -563,6 +625,10 @@ Kind KindOf(int id)
 	case kRespawnTimers: return kTimers;
 	case kChatBadges: return kBadges;
 	case kBrightness: return kLight;
+	case kGameSpeed: return kSpeed;
+	case kScrollSpeed: return kScroll;
+	case kZoomSpeed: return kZoomSteps;
+	case kTrapMouse: return kTrap;
 	case kShowPerf: case kShowNet: case kPanelCompact: case kPanelCorner: case kPanelScale: case kPanelOpacity: case kPerfWindow: return kPanel;
 	default: return kNone;
 	}
@@ -575,6 +641,7 @@ int SceneWidth(Kind kind, int dots)
 	int near1 = dots;
 	while (near1 >= 800) near1 /= 2;
 	near1 = std::max(near1, 430);
+	if (kind == kTimers) return near1 * 8 / 5;
 	return kind == kOutlines || kind == kPanel || kind == kBadges ? std::max(near1 * 5 / 2, 1100) : near1;
 }
 
@@ -640,9 +707,273 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, cons
 	last.px = shrink ? Shrink(s.px, w, h, dotsW, dotsH) : std::move(s.px);
 	return last;
 }
+
+// When a moving preview was last drawn, for the screen to be painted at its own pace meanwhile.
+std::atomic<DWORD> g_movedAt{0};
+
+// Seconds since the first call. The system's tick count goes in steps of 16 ms, which would show.
+double Seconds()
+{
+	static const auto start = std::chrono::steady_clock::now();
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// The land of the moving previews, drawn once: only the camera moves on it.
+const int kLandW = 1280, kLandH = 720;
+
+const std::vector<uint32_t> &BigLand(const Arts &arts)
+{
+	static std::vector<uint32_t> land;
+	if (land.empty()) {
+		Scene s(arts, kLandW, kLandH);
+		Land(s, Values(), false);
+		land = std::move(s.px);
+	}
+	return land;
+}
+
+// What the camera shows of the land in the box: around (cx, cy), in shares of the land, `share` of it across.
+void PaintCrop(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, float cx, float cy, float share)
+{
+	const int cw = std::clamp(static_cast<int>(kLandW * share), 16, kLandW), ch = std::clamp(cw * h / std::max(1, w), 9, kLandH);
+	const int left = std::clamp(static_cast<int>(cx * kLandW) - cw / 2, 0, kLandW - cw), top = std::clamp(static_cast<int>(cy * kLandH) - ch / 2, 0, kLandH - ch);
+	static std::vector<uint32_t> crop;
+	crop.resize(static_cast<size_t>(cw) * ch);
+	for (int row = 0; row < ch; row++) {
+		const uint32_t *from = land.data() + static_cast<size_t>(top + row) * kLandW + left;
+		std::copy(from, from + cw, crop.data() + static_cast<size_t>(row) * cw);
+	}
+	p.Image(x, y, w, h, crop.data(), cw, ch);
+}
+
+// What is pressed and what it does, if said, on a plate at the bottom left: the mouse's wheel (`vk` up or down), Space or Alt and click.
+void ActionPlate(Painter &p, int x, int y, int h, unsigned short vk, const std::string &action, bool pressed)
+{
+	const bool mouse = vk == kVkWheelUp || vk == kVkWheelDown;
+	const std::string cap = mouse ? ControlsKeyLabel({vk, 0}) : Tr(vk == VK_MENU ? "Alt + click" : "Space"), text = action.empty() ? action : Tr(action);
+	const bool raw = p.raw;
+	p.raw = true;
+	p.Font(4);
+	const int capH = 28, capW = mouse ? 40 : std::max(66, CapWidth(p, cap));
+	p.Font(3);
+	const int textW = p.TextWidth(text), plateH = capH + 10, plateW = 6 + capW + (text.empty() ? 6 : 10 + textW + 12), plateY = y + h - plateH - 8;
+	p.RoundBox(x + 8, plateY, plateW, plateH, 8, pal::edge, pal::bg);
+	p.Font(4);
+	DrawCap(p, x + 14, plateY + 5 + (pressed ? 1 : 0), capW, capH, cap, vk, pressed ? pal::redText : pal::edgeHot, pressed ? pal::redText : pal::text);
+	p.Font(3);
+	if (!text.empty()) p.Text(x + 14 + capW + 10, plateY, textW + 4, plateH, text, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	p.raw = raw;
+}
+
+// The mouse's arrow with its tip at (x, y), pointing up and to the left as Windows draws it.
+void Cursor(Painter &p, int x, int y)
+{
+	const POINT shape[] = {{0, 0}, {0, 17}, {4, 13}, {7, 20}, {10, 19}, {7, 12}, {12, 12}};
+	POINT at[std::size(shape)];
+	for (size_t i = 0; i < std::size(shape); i++) {
+		const RECT r = p.R(x + shape[i].x, y + shape[i].y, 1, 1);
+		at[i] = {r.left, r.top};
+	}
+	HPEN pen = CreatePen(PS_SOLID, std::max(1, static_cast<int>(p.s)), RGB(0, 0, 0));
+	HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
+	HGDIOBJ oldPen = SelectObject(p.dc, pen), oldBrush = SelectObject(p.dc, brush);
+	Polygon(p.dc, at, static_cast<int>(std::size(at)));
+	SelectObject(p.dc, oldPen);
+	SelectObject(p.dc, oldBrush);
+	DeleteObject(pen);
+	DeleteObject(brush);
+}
+
+// Where the camera looks at the two heroes of the land: the town and the army.
+const float kTownX = 0.27f, kTownY = 0.56f, kArmyX = 0.55f, kArmyY = 0.82f;
+
+// The game's pace: soldiers walking along a road, as fast as the slider makes the game.
+void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const int value = Number(v.scrolls, kGameSpeed, 50), percent = (value * 0x8fd / 100 + 700) / 10;
+	const int sw = 480, sh = std::max(120, sw * h / std::max(1, w));
+	static std::vector<uint32_t> ground;
+	static int groundH = 0;
+	if (groundH != sh) {
+		Scene s(arts, sw, sh);
+		s.Land([&](float, float py) { return std::abs(py - sh * 0.62f) / 34; });
+		s.Grow(kOak, sw * 10 / 100, sh * 30 / 100, 0);
+		s.Grow(kElm, sw * 70 / 100, sh * 26 / 100, 3);
+		s.Light(0.5f);
+		ground = std::move(s.px);
+		groundH = sh;
+	}
+	Scene s(arts, sw, sh);
+	s.px = ground;
+	// As a hastatus walks in a game at its normal pace: 60 pixels a second (its class), the 15 pictures of its walk for each 42 (its entity).
+	// The time goes on from where it was when the slider moves, so the soldiers only change pace.
+	static double t = 0;
+	static double last = Seconds();
+	const double now = Seconds();
+	t += std::min(now - last, 0.1) * percent / 100;
+	last = now;
+	const int frames = static_cast<int>(arts.art[kMyWalker].pieces[0].frames.size()), step = static_cast<int>(t * 60 * 15 / 42);
+	const int span = sw + 260, shift = static_cast<int>(std::fmod(t * 60, span));
+	for (int row = 0; row < 3; row++) {
+		for (int col = 0; col < 5; col++) {
+			const int ux = (shift + col * 34 + row * 12) % span - 200, uy = sh * 62 / 100 - 10 + row * 20;
+			s.Stand(kMyWalker, ux, uy, 0x2858e8, frames ? (step + col * 3 + row * 5) % frames : 0);
+		}
+	}
+	// In front of the road, over the soldiers.
+	s.Grow(kShrub, sw * 88 / 100, sh * 96 / 100, 1);
+	p.Image(x, y, w, h, s.px.data(), sw, sh);
+}
+
+// The map moving under the cursor at the edge, as fast as the slider says, to one side and back.
+void PaintScroll(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+{
+	const int value = Number(v.scrolls, kScrollSpeed, 50);
+	const float share = 0.5f, room = 1 - share, speed = 0.03f + 0.0012f * value;
+	// Where the camera is and which way it goes, kept when the slider moves so that only its pace changes.
+	static float along = 0;
+	static bool right = true;
+	static double last = Seconds();
+	const double now = Seconds();
+	along += (right ? 1 : -1) * speed * static_cast<float>(std::min(now - last, 0.1));
+	last = now;
+	if (along >= room) along = room, right = false;
+	if (along <= 0) along = 0, right = true;
+	const float cx = share / 2 + along;
+	PaintCrop(p, x, y, w, h, land, cx, 0.6f, share);
+	Cursor(p, right ? x + w - 13 : x + 1, y + h / 2 - 10);
+}
+
+// Steps of the wheel, as far each as the slider says: three in and three out.
+void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+{
+	const float factor = 1 + 0.25f * Number(v.scrolls, kZoomSpeed, 100) / 100.0f;
+	const float t = static_cast<float>(std::fmod(Seconds(), 4.8) / 0.8);
+	const int stepNo = static_cast<int>(t);
+	const float within = Smooth(0, 0.35f, t - stepNo);
+	const auto shareAt = [&](float steps) { return std::pow(factor, -steps); };
+	const float from = stepNo < 3 ? static_cast<float>(stepNo) : static_cast<float>(6 - stepNo), to = stepNo < 3 ? from + 1 : from - 1;
+	PaintCrop(p, x, y, w, h, land, kTownX, kTownY, 0.9f * shareAt(from + (to - from) * within));
+	ActionPlate(p, x, y, h, stepNo < 3 ? kVkWheelUp : kVkWheelDown, stepNo < 3 ? "Zoom in" : "Zoom out", within < 1);
+}
+
+// The game's screen and another beside it, the cursor going to the edge: kept in the game, or gone to the other.
+void PaintTrap(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+{
+	const bool trap = On(v, kTrapMouse);
+	const int gap = 14, screenW = (w - gap - 24) * 3 / 5, otherW = w - gap - 24 - screenW, screenH = std::min(h - 24, screenW * 9 / 16);
+	const int sy = y + (h - screenH) / 2, sx = x + 12, ox = sx + screenW + gap;
+	p.Fill(x, y, w, h, pal::bg);
+	PaintCrop(p, sx, sy, screenW, screenH, land, kTownX + 0.1f, kTownY, 0.6f);
+	p.Frame(sx - 1, sy - 1, screenW + 2, screenH + 2, pal::edgeHot);
+	p.Fill(ox, sy, otherW, screenH, pal::panel);
+	p.Frame(ox - 1, sy - 1, otherW + 2, screenH + 2, pal::edge);
+	const float t = static_cast<float>(std::fmod(Seconds(), 3.0) / 3), go = Smooth(0, 0.7f, t);
+	const int from = sx + screenW / 3, edge = sx + screenW - 13, other = ox + otherW / 2;
+	const int cx = trap ? from + static_cast<int>((edge - from) * go) : from + static_cast<int>((other - from) * go);
+	Cursor(p, cx, sy + screenH / 2 - 10);
+}
+
+// What the wheel and Space do in each way of the controls, on the land: six seconds, the wheel the first three and Space the rest.
+// `zoom`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space shows the whole map.
+void PaintWheelPreviewOn(Painter &p, int x, int y, int w, int h, bool zoom, const std::vector<uint32_t> &land)
+{
+	const float t = static_cast<float>(std::fmod(Seconds(), 6.0));
+	const bool wheel = t < 3;
+	float cx = kTownX, cy = kTownY, share = 0.5f;
+	const char *action = nullptr;
+	unsigned short vk = VK_SPACE;
+	if (zoom && wheel) {
+		share = 0.95f - 0.45f * std::sin(t / 3 * 3.14159265f);
+		vk = t < 1.5f ? kVkWheelUp : kVkWheelDown;
+		action = t < 1.5f ? "Zoom in" : "Zoom out";
+	}
+	else if (zoom) {
+		const float k = Smooth(3.2f, 3.9f, t);
+		cx = kTownX + (kArmyX - kTownX) * k;
+		cy = kTownY + (kArmyY - kTownY) * k;
+		action = "Next hero";
+	}
+	else if (wheel) {
+		if (static_cast<int>(t / 1.5f) % 2 == 1) {
+			cx = kArmyX;
+			cy = kArmyY;
+		}
+		vk = kVkWheelDown;
+		action = "Next hero";
+	}
+	else {
+		share = t < 3.3f ? 0.5f : 1.0f;
+		cx = 0.5f;
+		cy = 0.5f;
+		if (t < 3.3f) {
+			cx = kTownX;
+			cy = kTownY;
+		}
+		action = "Whole map";
+	}
+	PaintCrop(p, x, y, w, h, land, cx, cy, share);
+	ActionPlate(p, x, y, h, vk, action, wheel ? std::fmod(t, 1.5f) < 0.4f : t < 3.45f);
+}
+
+// Alt and a click on a point of the land: the game's own mark for the allies, with who sent it. Nothing comes out when it is off.
+void PaintPingPreviewOn(Painter &p, int x, int y, int w, int h, bool off, const Arts &arts)
+{
+	const int sw = 300, sh = std::max(100, sw * h / std::max(1, w)), px = sw * 58 / 100, py = sh * 56 / 100;
+	static std::vector<uint32_t> ground;
+	static int groundH = 0;
+	if (groundH != sh) {
+		Scene s(arts, sw, sh);
+		s.Land([&](float gx, float gy) { return std::abs(gy - sh * 0.9f + gx * 0.25f) / 26; });
+		s.Grow(kElm, sw * 90 / 100, sh * 52 / 100, 3);
+		s.Grow(kShrub, sw * 6 / 100, sh * 34 / 100, 1);
+		s.Light(0.35f);
+		ground = std::move(s.px);
+		groundH = sh;
+	}
+	const float t = static_cast<float>(std::fmod(Seconds(), 4.5)), click = 1.3f;
+	const bool marked = !off && t > click && t < 4.1f;
+	Scene s(arts, sw, sh);
+	s.px = ground;
+	s.Stand(kMyHero, sw * 27 / 100, sh * 58 / 100, 0x2858e8);
+	// Its pictures change every 100 ms, as in the game.
+	const int frames = static_cast<int>(arts.art[kMessage].pieces[0].frames.size());
+	if (marked && frames) s.Stand(kMessage, px, py, 0, static_cast<int>((t - click) * 10) % frames);
+	p.Image(x, y, w, h, s.px.data(), sw, sh);
+	if (marked) {
+		p.Font(4);
+		Label(p, x + w * px / sw - 60, y + (py + arts.art[kMessage].top) * h / sh - 20, 120, 18, Tr("You"));
+	}
+	const float go = Smooth(0.2f, 1.1f, t);
+	Cursor(p, x + w * 40 / 100 + static_cast<int>((w * px / sw - w * 40 / 100) * go), y + h * 86 / 100 + static_cast<int>((h * py / sh - h * 86 / 100) * go));
+	ActionPlate(p, x, y, h, VK_MENU, {}, t > click - 0.15f && t < click + 0.3f);
+}
+}
+
+void PaintPingPreview(Painter &p, int x, int y, int w, int h, bool off)
+{
+	if (w <= 0 || h <= 0) return;
+	g_movedAt = GetTickCount();
+	p.Fill(x, y, w, h, pal::bg);
+	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintPingPreviewOn(p, x, y, w, h, off, *arts);
+	p.Frame(x, y, w, h, pal::edge);
+}
+
+void PaintWheelPreview(Painter &p, int x, int y, int w, int h, bool zoom)
+{
+	if (w <= 0 || h <= 0) return;
+	g_movedAt = GetTickCount();
+	p.Fill(x, y, w, h, pal::bg);
+	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWheelPreviewOn(p, x, y, w, h, zoom, BigLand(*arts));
+	p.Frame(x, y, w, h, pal::edge);
+}
+
+namespace {
 }
 
 bool HasPreview(int id) { return KindOf(id) != kNone; }
+
+bool PreviewMoving() { return g_movedAt && GetTickCount() - g_movedAt < 100; }
 
 void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &v)
 {
@@ -651,7 +982,15 @@ void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &
 	p.Fill(x, y, w, h, pal::bg);
 	const std::shared_ptr<const Arts> arts = TakeArts();
 	const Box box = {x, y, w, h};
-	if (arts) {
+	if (arts && kind >= kSpeed) {
+		g_movedAt = GetTickCount();
+		const std::vector<uint32_t> &land = BigLand(*arts);
+		if (kind == kSpeed) PaintSpeed(p, x, y, w, h, *arts, v);
+		else if (kind == kScroll) PaintScroll(p, x, y, w, h, land, v);
+		else if (kind == kZoomSteps) PaintZoomSpeed(p, x, y, w, h, land, v);
+		else PaintTrap(p, x, y, w, h, land, v);
+	}
+	else if (arts) {
 		const RECT dots = p.R(x, y, w, h);
 		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), v);
 		p.Image(x, y, w, h, s.px.data(), s.w, s.h);

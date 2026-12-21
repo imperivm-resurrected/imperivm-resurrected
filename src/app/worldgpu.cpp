@@ -111,8 +111,10 @@ struct Resources {
 	// Whose things are: the settlements, and the soldiers with the texture of their shapes, as large as the back buffer.
 	ID3D11Buffer *zones = nullptr, *armies = nullptr;
 	UINT zoneRoom = 0, zoneCount = 0, armyRoom = 0, armyCount = 0;
-	ID3D11ShaderResourceView *shapesSrv = nullptr;
-	ID3D11RenderTargetView *shapesRtv = nullptr;
+	ID3D11ShaderResourceView *shapesSrv = nullptr, *outlineSrv = nullptr;
+	ID3D11RenderTargetView *shapesRtv = nullptr, *outlineRtv = nullptr;
+	ID3D11Buffer *outlines = nullptr;
+	UINT outlineRoom = 0, outlineCount = 0;
 	int shapesW = 0, shapesH = 0;
 	// The respawn timers' letters: the texts they are of, their height and where each is in their picture.
 	ID3D11ShaderResourceView *labelsSrv = nullptr;
@@ -195,6 +197,8 @@ void ReleaseShapes()
 {
 	SafeRelease(g.shapesRtv);
 	SafeRelease(g.shapesSrv);
+	SafeRelease(g.outlineRtv);
+	SafeRelease(g.outlineSrv);
 	g.shapesW = g.shapesH = 0;
 }
 
@@ -216,6 +220,8 @@ void ReleaseMatch()
 	ReleaseShapes();
 	SafeRelease(g.zones);
 	SafeRelease(g.armies);
+	SafeRelease(g.outlines);
+	g.outlineRoom = g.outlineCount = 0;
 	g.zoneRoom = g.zoneCount = g.armyRoom = g.armyCount = 0;
 	SafeRelease(g.nearSrv);
 	SafeRelease(g.nearLand);
@@ -903,7 +909,7 @@ void PrepareFrame(ID3D11DeviceContext *ctx, const WorldFrame &frame, const World
 		if (!FillInstances(ctx, g.landInstances, g.landRoom, frame.land.data(), frame.land.size(), sizeof(WorldLandStrip), g.landCount)) g.landCount = 0;
 	}
 	if (!scene) {
-		g.spriteCount = g.viewerCount = g.zoneCount = g.armyCount = 0;
+		g.spriteCount = g.viewerCount = g.zoneCount = g.armyCount = g.outlineCount = 0;
 		g.sceneSerial = 0;
 		return;
 	}
@@ -915,6 +921,8 @@ void PrepareFrame(ID3D11DeviceContext *ctx, const WorldFrame &frame, const World
 		g.viewerCount = 0;
 	if (!FillInstances(ctx, g.zones, g.zoneRoom, scene->zones.data(), scene->zones.size(), sizeof(WorldZone), g.zoneCount)) g.zoneCount = 0;
 	if (!FillInstances(ctx, g.armies, g.armyRoom, scene->armies.data(), scene->armies.size(), sizeof(WorldSprite), g.armyCount)) g.armyCount = 0;
+	if (!FillInstances(ctx, g.outlines, g.outlineRoom, scene->outlines.data(), scene->outlines.size(), sizeof(WorldSprite), g.outlineCount))
+		g.outlineCount = 0;
 	UpdateExplored(ctx, scene->explored.get(), frame.fogShaded);
 }
 
@@ -1088,7 +1096,7 @@ void DrawFog(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSa
 	ctx->Draw(4, 0);
 }
 
-// The texture of the shapes, as large as the back buffer.
+// The textures of the shapes (the soldiers' and the buildings'), as large as the back buffer.
 bool MakeShapes(int w, int h)
 {
 	if (g.shapesRtv && g.shapesW == w && g.shapesH == h) return true;
@@ -1106,30 +1114,48 @@ bool MakeShapes(int w, int h)
 	td.SampleDesc.Count = 1;
 	td.Usage = D3D11_USAGE_DEFAULT;
 	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-	ID3D11Texture2D *texture = nullptr;
-	const bool ok = SUCCEEDED(g.dev->CreateTexture2D(&td, nullptr, &texture)) && SUCCEEDED(g.dev->CreateShaderResourceView(texture, nullptr, &g.shapesSrv)) &&
-		SUCCEEDED(g.dev->CreateRenderTargetView(texture, nullptr, &g.shapesRtv));
-	SafeRelease(texture);
+	const auto make = [&](ID3D11ShaderResourceView *&srv, ID3D11RenderTargetView *&rtv) {
+		ID3D11Texture2D *texture = nullptr;
+		const bool made = SUCCEEDED(g.dev->CreateTexture2D(&td, nullptr, &texture)) && SUCCEEDED(g.dev->CreateShaderResourceView(texture, nullptr, &srv)) &&
+			SUCCEEDED(g.dev->CreateRenderTargetView(texture, nullptr, &rtv));
+		SafeRelease(texture);
+		return made;
+	};
+	const bool ok = make(g.shapesSrv, g.shapesRtv) && make(g.outlineSrv, g.outlineRtv);
 	if (!ok) {
 		SafeRelease(g.shapesRtv);
 		SafeRelease(g.shapesSrv);
+		SafeRelease(g.outlineRtv);
+		SafeRelease(g.outlineSrv);
 		LogE("render", "world: the texture of the armies' shapes (%d x %d) could not be made; whose they are is not drawn", w, h);
 	}
 	return ok;
 }
 
-// The soldiers' shapes, into their texture, with the viewport and the scissor already set. False when there is nothing to show.
-bool DrawShapes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, float back)
+// The soldiers' shapes and the buildings', each into its texture, with the viewport and the scissor already set: 1 when there are the
+// soldiers', 2 the buildings', both or none.
+int DrawShapes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, float back)
 {
-	const float shown = ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ);
-	if (!g.armyCount || shown <= 0 || !MakeShapes(t.bbW, t.bbH)) return false;
+	const float armies = g.armyCount ? ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
+	const float buildings = g.outlineCount ? ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
+	if ((armies <= 0 && buildings <= 0) || !MakeShapes(t.bbW, t.bbH)) return 0;
 	const float clear[4] = {0, 0, 0, 0};
 	ID3D11ShaderResourceView *none[2] = {};
 	ctx->PSSetShaderResources(0, 2, none);
-	ctx->ClearRenderTargetView(g.shapesRtv, clear);
-	ctx->OMSetRenderTargets(1, &g.shapesRtv, nullptr);
-	DrawInstances(ctx, t, cam, crisp, g.armies, g.armyCount, true, back, shown);
-	return true;
+	int drawn = 0;
+	if (armies > 0) {
+		ctx->ClearRenderTargetView(g.shapesRtv, clear);
+		ctx->OMSetRenderTargets(1, &g.shapesRtv, nullptr);
+		DrawInstances(ctx, t, cam, crisp, g.armies, g.armyCount, true, back, 1);
+		drawn |= 1;
+	}
+	if (buildings > 0) {
+		ctx->ClearRenderTargetView(g.outlineRtv, clear);
+		ctx->OMSetRenderTargets(1, &g.outlineRtv, nullptr);
+		DrawInstances(ctx, t, cam, crisp, g.outlines, g.outlineCount, true, back, 1);
+		drawn |= 2;
+	}
+	return drawn;
 }
 
 // The constants of the zones and the armies: a line so many logical pixels wide and so much of the tint.
@@ -1186,15 +1212,18 @@ void DrawZones(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCam
 	ctx->IASetInputLayout(nullptr);
 }
 
-void DrawArmies(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, bool fogged)
+// The line round the shapes of `srv`, and so much of their colour inside.
+void DrawArmies(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, bool fogged, ID3D11ShaderResourceView *srv, float line,
+	float tint, float shown)
 {
-	const OwnedConstants c = OwnedAt(t, cam, crisp, fogged, 1.1f, 0.6f);
+	OwnedConstants c = OwnedAt(t, cam, crisp, fogged, line, tint);
+	c.more[3] = shown;
 	if (!SetConstants(ctx, g.ownedCb, &c, sizeof(c))) return;
 	ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	ctx->VSSetShader(g.armyVs, nullptr, 0);
 	ctx->PSSetShader(g.armyPs, nullptr, 0);
 	ctx->PSSetConstantBuffers(0, 1, &g.ownedCb);
-	ID3D11ShaderResourceView *srvs[2] = {fogged ? g.exploredSrv : nullptr, g.shapesSrv};
+	ID3D11ShaderResourceView *srvs[2] = {fogged ? g.exploredSrv : nullptr, srv};
 	ctx->PSSetShaderResources(0, 2, srvs);
 	ctx->PSSetSamplers(0, 1, &g.linear);
 	ctx->OMSetBlendState(g.premultiplied, nullptr, 0xffffffffu);
@@ -1558,7 +1587,7 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 		std::min(static_cast<LONG>(t.bbW), static_cast<LONG>(std::ceil(t.marginX + frame.map.right * t.scale))),
 		std::min(static_cast<LONG>(t.bbH), static_cast<LONG>(std::ceil(t.marginY + frame.map.bottom * t.scale)))};
 	ctx->RSSetScissorRects(1, &scissor);
-	const bool shapes = scene && scene->epoch == g.epoch && DrawShapes(ctx, t, cam, crisp, shown.back);
+	const int shapes = scene && scene->epoch == g.epoch ? DrawShapes(ctx, t, cam, crisp, shown.back) : 0;
 	ctx->OMSetRenderTargets(1, &t.rtv, nullptr);
 
 	const WorldTerrainLayout &l = g.landLayout;
@@ -1593,7 +1622,9 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 		if (frame.fogShaded || seen) DrawFog(ctx, t, cam, crisp, seen);
 		const bool fogged = frame.fogShaded && FogReady();
 		if (scene && scene->epoch == g.epoch) DrawZones(ctx, t, cam, crisp, true, fogged);
-		if (shapes) DrawArmies(ctx, t, cam, crisp, fogged);
+		// The buildings with a line alone, as the options' preview draws them; the soldiers with their colour inside too.
+		if (shapes & 2) DrawArmies(ctx, t, cam, crisp, fogged, g.outlineSrv, 1.25f, 0, ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ));
+		if (shapes & 1) DrawArmies(ctx, t, cam, crisp, fogged, g.shapesSrv, 1.1f, 0.6f, ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ));
 		DrawMapEnd(ctx, t, cam, crisp, frame.bounds);
 		if (frame.scene && frame.scene->epoch == g.epoch) DrawPlacing(ctx, t, cam, crisp, *frame.scene, frame.placingFollows);
 		DrawRoutes(ctx, t, cam, frame.routes, false);

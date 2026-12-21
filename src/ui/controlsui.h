@@ -9,7 +9,11 @@
 void ControlsUiOpen();
 // The same screen as the options' last tab: their header and tabs, and their Back.
 void ControlsUiOpenInOptions();
+// Over the main menu, once: which way of the wheel and Space to play with.
+void ControlsUiOpenWheelChoice();
 bool ControlsUiNeedsDraw();
+// Open as the options' tab: it takes their place, so they are not drawn under it.
+bool ControlsUiInOptions();
 // Closes it as its Back does: as the options' last tab, with the options.
 void ControlsUiClose();
 void ControlsUiDraw(uint32_t *buf, int w, int h);

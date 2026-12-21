@@ -19,6 +19,7 @@
 #include "addr/world.h"
 #include "core/config.h"
 #include "core/log.h"
+#include "core/perfstats.h"
 #include "core/playout.h"
 #include "game/bigmap.h"
 #include "game/chat.h"
@@ -43,8 +44,9 @@ const ptrdiff_t kViewRect = 0x618, kMapBounds = 0x628;
 const ptrdiff_t kWindowRect = 0x10, kWindowFlags = 0x28;
 // The background work (the land, the explored ground and the decor) runs at most this often, on the outermost update only.
 const double kStepEveryMs = 15;
-// The land is drawn whole under the loading curtain, for this long at most; what is left then comes with the updates, this much with each.
-const double kLandLoadingMs = 4000, kLandStepMs = 6;
+// The land is drawn whole under the loading curtain, for this long at most; what is left then comes with the updates, this much with each:
+// with more, a match stuttered for its first 25 s.
+const double kLandLoadingMs = 4000, kLandStepMs = 2;
 // The scene is read again at most this often; the camera moves over it at the pace of the screen.
 const double kSceneEveryMs = 16;
 // Units are seen to jump when a scene comes later than this after the one before.
@@ -74,6 +76,9 @@ const double kPicturesWaitMs = 3000;
 const double kFollowFarEveryMs = 150;
 const float kPointerOff = 0.25f;
 const double kPointerStillMs = 150;
+// But a point out of the game's view brings it there while the mouse moves, at most this often: the game took the point at its view's
+// edge meanwhile, and its cursor and hover were of what was there, not under the cursor.
+const double kPointerOutEveryMs = 60;
 // A cave is under the cursor this near it at least, in logical pixels.
 const float kCaveReach = 14;
 // After the camera moves under a still cursor, the game is given a move of the mouse where it is (its hover, its box, its cursor and its
@@ -225,7 +230,7 @@ struct Camera {
 	int64_t wheelAt = 0, pressedAt = 0;
 	// The world point the game was last given with a mouse message; the game's view still has to come to it (it moved too recently).
 	float seenX = 0, seenY = 0;
-	bool seen = false, pointerWaits = false;
+	bool seen = false, pointerWaits = false, pointerOut = false;
 	int64_t postedAt = 0;
 	// Moves posted that the map view has not seen come back (the mouse is held by another window of the game): a few, then no more until
 	// the mouse's own comes.
@@ -596,8 +601,10 @@ void BringViewToPointer(const WorldCamSample &s, float wx, float wy, bool exact,
 		const float vw = static_cast<float>(r.view.right - r.view.left), vh = static_cast<float>(r.view.bottom - r.view.top);
 		const float vcx = (r.view.left + r.view.right) * 0.5f, vcy = (r.view.top + r.view.bottom) * 0.5f;
 		if ((exact && !outside) || (std::fabs(cx - vcx) <= vw * kPointerOff && std::fabs(cy - vcy) <= vh * kPointerOff)) return;
-		if (!exact && (MsSince(g_cam.mouseAt, now) < kPointerStillMs || MsSince(g_cam.followAt, now) < kPointerStillMs)) {
+		const double since = MsSince(g_cam.followAt, now);
+		if (!exact && (outside ? since < kPointerOutEveryMs : (MsSince(g_cam.mouseAt, now) < kPointerStillMs || since < kPointerStillMs))) {
 			g_cam.pointerWaits = true;
+			g_cam.pointerOut = outside;
 			return;
 		}
 	}
@@ -616,7 +623,8 @@ void PostPointerMove(int64_t now)
 	float wx = 0, wy = 0;
 	WorldCamToWorld(s, static_cast<float>(x), static_cast<float>(y), wx, wy);
 	const bool moved = !g_cam.seen || std::fabs(wx - g_cam.seenX) >= 0.5f || std::fabs(wy - g_cam.seenY) >= 0.5f;
-	const bool waits = g_cam.pointerWaits && MsSince(g_cam.mouseAt, now) >= kPointerStillMs && MsSince(g_cam.followAt, now) >= kPointerStillMs;
+	const bool waits = g_cam.pointerWaits && (g_cam.pointerOut ? MsSince(g_cam.followAt, now) >= kPointerOutEveryMs
+		: MsSince(g_cam.mouseAt, now) >= kPointerStillMs && MsSince(g_cam.followAt, now) >= kPointerStillMs);
 	if (!moved && !waits) return;
 	HWND hwnd = DisplayGameWindow();
 	if (!hwnd || !DisplayGameCursorClient(cx, cy)) return;
@@ -649,8 +657,15 @@ void StepBackground(double landMs)
 		cy = s.cy;
 	}
 	const int bounds[4] = {r.bounds.left, r.bounds.top, r.bounds.right, r.bounds.bottom};
-	WorldTerrainStep(bounds, cx, cy, landMs);
-	WorldFogStep(bounds, g_cam.on);
+	{
+		perf::SpanTimer span(perf::kSpanLand);
+		WorldTerrainStep(bounds, cx, cy, landMs);
+	}
+	{
+		perf::SpanTimer span(perf::kSpanFog);
+		WorldFogStep(bounds, g_cam.on);
+	}
+	perf::SpanTimer span(perf::kSpanObjects);
 	WorldObjectsStep();
 }
 
@@ -694,6 +709,7 @@ bool RefreshCaves()
 
 void Capture(bool now, float toZ)
 {
+	perf::SpanTimer span(perf::kSpanScene);
 	if (!g_cam.on) return;
 	const int64_t t0 = WorldCamNow();
 	const double every = std::clamp(kSceneShare * g_captureMs, kSceneEveryMs, kSceneAtLeastMs);

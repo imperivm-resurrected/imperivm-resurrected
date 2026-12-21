@@ -156,9 +156,9 @@ const Gesture kGestures[] = {
 	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
 };
 
-// What the wheel and Space do: as in the original game (the wheel goes through the heroes, Space opens the whole map, and the wheel zooms
-// with Ctrl), or the zoom on the wheel and the heroes on Space.
-bool g_wheelZoom = false;
+// What the wheel and Space do: the zoom on the wheel and the heroes on Space, as default; or as in the original game (the wheel goes through
+// the heroes, Space opens the whole map, and the wheel zooms with Ctrl).
+bool g_wheelZoom = true;
 // The keys that change with it: those of the original game's way. The table has the other's.
 struct ClassicKeys {
 	const char *id;
@@ -578,7 +578,7 @@ void LoadControls()
 		// Before the keys: their defaults go by it.
 		char wheel[16];
 		GetPrivateProfileStringA("General", "Wheel", "", wheel, sizeof(wheel), path.c_str());
-		g_wheelZoom = _stricmp(wheel, "zoom") == 0;
+		g_wheelZoom = _stricmp(wheel, "classic") != 0;
 	}
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
@@ -1167,8 +1167,8 @@ void SaveControls()
 		WritePrivateProfileStringA("General", "Layout", "grid", path.c_str());
 		count++;
 	}
-	if (g_wheelZoom) {
-		WritePrivateProfileStringA("General", "Wheel", "zoom", path.c_str());
+	if (!g_wheelZoom) {
+		WritePrivateProfileStringA("General", "Wheel", "classic", path.c_str());
 		count++;
 	}
 	if (!g_barLetters) {
@@ -1381,7 +1381,7 @@ void ControlsResetRow(const std::string &id, bool order)
 
 void ControlsResetAll()
 {
-	g_wheelZoom = false;
+	g_wheelZoom = true;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);

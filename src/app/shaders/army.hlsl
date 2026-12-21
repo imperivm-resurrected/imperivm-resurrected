@@ -2,7 +2,8 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 // Whose the soldiers are, over the fog: their shapes (WorldScene::armies, drawn before into a texture as large as the back buffer, in
-// their owner's colour) filled with most of that colour and a thin line of it round them. The constants are the zones'.
+// their owner's colour, whole) filled with most of that colour and a thin line of it round them, all of it as much as more.w: a shape
+// drawn faint would let the line's colour in over all of it. The constants are the zones'.
 cbuffer Owned : register(b0) { float4 cam; float4 grid; float4 opts; float4 more; };
 Texture2D<float> explored : register(t0);
 Texture2D shapes : register(t1);
@@ -30,5 +31,5 @@ float4 PS(float4 pos : SV_Position) : SV_Target {
 	Over(c, color, saturate(by * 1.5) * (1 - here.a));
 	Over(c, color, here.a * opts.y);
 	c.rgb *= opts.z;
-	return c * seen;
+	return c * seen * more.w;
 }

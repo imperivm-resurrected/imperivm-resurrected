@@ -1112,7 +1112,7 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 	std::stable_sort(seats.begin(), seats.end(), [](const Seat &a, const Seat &b) { return a.side < b.side; });
 	const bool versus = sides.size() == 2;
 	const int n = static_cast<int>(seats.size());
-	const int columns = versus || n > 4 ? 2 : 1, vsW = versus ? 48 : 0, gap = versus ? 0 : 20;
+	const int columns = versus || n > 4 ? 2 : 1, vsW = versus ? 40 : 0, gap = versus ? 0 : 20;
 	const int colW = (w - vsW - (columns - 1) * gap) / columns;
 	int rows = (n + columns - 1) / columns;
 	if (versus) {
@@ -1141,21 +1141,34 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 		const bool hidden = (g.rules & kRuleBlindPick) && !f.load && !s.local && !(g.host && s.type == 1);
 		std::string civ = hidden ? Tr("Hidden") : "";
 		if (!hidden && s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) && !(RaceSeparator(s.raceNames) && s.race == 9)) civ = s.raceNames[s.race];
-		const int tx = sx + static_cast<int>(dot * 2) + 12, tw = std::max(0, right - tx);
+		// The AI's level goes under its name, with the civilization: "AI Unpredictable (hard)" did not fit a column.
+		std::string name = SlotLabel(s), sub = civ;
+		if (s.type == 1 && s.nameSel >= 0 && s.nameSel < static_cast<int>(s.nameItems.size())) {
+			const std::string &item = s.nameItems[s.nameSel];
+			const size_t open = item.find('('), close = item.find(')', open == std::string::npos ? 0 : open);
+			if (open != std::string::npos && close != std::string::npos && open > 0) {
+				std::string base = item.substr(0, open);
+				while (!base.empty() && base.back() == ' ') base.pop_back();
+				std::string level = item.substr(open + 1, close - open - 1);
+				if (!level.empty()) level[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(level[0])));
+				name = Tr("AI ") + base;
+				sub = civ.empty() ? level : level + " \xC2\xB7 " + civ;
+			}
+		}
+		const int tx = sx + static_cast<int>(dot * 2) + 10, tw = std::max(0, right - tx);
 		p.raw = true;
 		if (rowH >= 40) {
 			p.Font(0);
-			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, SlotLabel(s), pal::text, line);
+			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, name, pal::text, line);
 			p.Font(3);
-			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, civ, pal::textDim, line);
+			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, sub, pal::textDim, line);
 		}
 		else {
 			p.Font(0);
-			const std::string name = SlotLabel(s);
-			const int nameW = std::min(p.TextWidth(name), civ.empty() ? tw : tw * 3 / 5);
+			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : tw * 3 / 5);
 			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
 			p.Font(3);
-			if (!civ.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, civ, pal::textDim, line);
+			if (!sub.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, sub, pal::textDim, line);
 		}
 		p.raw = false;
 	};

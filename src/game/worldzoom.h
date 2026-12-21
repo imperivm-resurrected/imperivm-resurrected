@@ -35,7 +35,7 @@
 constexpr float kWorldMarksFromZ = 0.78f;
 // A line in its owner's colour goes round each settlement below the first of these, whole at the second, and round each soldier below the
 // third, whole at the fourth.
-constexpr float kWorldZonesFromZ = 0.36f, kWorldZonesWholeZ = 0.2f, kWorldArmiesFromZ = 0.28f, kWorldArmiesWholeZ = 0.18f;
+constexpr float kWorldZonesFromZ = 0.38f, kWorldZonesWholeZ = 0.2f, kWorldArmiesFromZ = 0.38f, kWorldArmiesWholeZ = 0.3f;
 
 // The time until a site of the map has its item again (game/respawnsites.h), at its point of the projected space.
 struct WorldTimer {

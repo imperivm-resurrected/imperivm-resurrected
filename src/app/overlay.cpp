@@ -601,6 +601,7 @@ int __fastcall HookGameUpdate(void *game)
 	CrashLogLoadingEnd();
 	// A C++ exception must not unwind through the game's frames.
 	Guard("game update ticks", [] {
+		perf::SpanTimer span(perf::kSpanModTicks);
 		UnitArtPreload();
 		QuickIconsGameThreadTick();
 		HealthBarsGameTick();
@@ -622,6 +623,7 @@ int __fastcall HookGameUpdate(void *game)
 	if (!g_updateStack[d].nested) {
 		const long long ticks = b.QuadPart - g_updateStack[d].start.QuadPart;
 		g_updateTicks += ticks;
+		perf::SpanAdd(perf::kSpanUpdate, ticks);
 		g_updateLeafCalls++;
 		if (ticks > g_updateMaxTicks.load(std::memory_order_relaxed)) g_updateMaxTicks.store(ticks, std::memory_order_relaxed);
 	}
@@ -640,6 +642,65 @@ void OverlayInstall(bool knownExe)
 	else {
 		LogE("perf", "panel: could not hook CVXGame::Update (no update time)");
 	}
+}
+
+// Where the game's thread spent a frame much longer than the usual: in the log, at most twice a second, and every 30 s what a frame
+// took on average. Whatever is not named is the game's own drawing and what waits for it.
+namespace {
+
+void NoteSlowFrame(double now, bool continuous)
+{
+	static const char *const kNames[perf::kSpanCount] = {"the game's update", "the mod's ticks", "the scene", "the land", "the fog", "the objects",
+		"waiting for the frame", "copying the frame"};
+	static double last = 0, sumAt = 0, logged = 0, total[perf::kSpanCount] = {}, totalMs = 0;
+	static int frames = 0, slow = 0, lines = 0;
+	double span[perf::kSpanCount];
+	perf::SpanTake(span);
+	const double ms = last > 0 ? now - last : 0;
+	last = now;
+	if (!continuous || ms <= 0) {
+		frames = slow = 0;
+		totalMs = 0;
+		std::fill(total, total + perf::kSpanCount, 0.0);
+		sumAt = now;
+		return;
+	}
+	frames++;
+	totalMs += ms;
+	for (int i = 0; i < perf::kSpanCount; i++) total[i] += span[i];
+	const auto parts = [](const double *v, double whole) {
+		std::string s;
+		double named = 0;
+		char item[64];
+		for (int i = 0; i < perf::kSpanCount; i++) {
+			named += v[i];
+			if (v[i] < 0.5) continue;
+			sprintf_s(item, "%s%s %.1f", s.empty() ? "" : ", ", kNames[i], v[i]);
+			s += item;
+		}
+		sprintf_s(item, "%sthe rest %.1f", s.empty() ? "" : ", ", std::max(0.0, whole - named));
+		return s + item;
+	};
+	if (ms >= 60) {
+		slow++;
+		if (now - logged >= 500 && lines < 400) {
+			logged = now;
+			lines++;
+			LogI("perf", "a frame of %.0f ms: %s", ms, parts(span, ms).c_str());
+		}
+	}
+	if (now - sumAt >= 30000 && frames) {
+		double avg[perf::kSpanCount];
+		for (int i = 0; i < perf::kSpanCount; i++) avg[i] = total[i] / frames;
+		LogI("perf", "in %.0f s, %d frames (%.1f ms on average), %d of 60 ms or more; a frame on average: %s", (now - sumAt) / 1000.0, frames,
+			totalMs / frames, slow, parts(avg, totalMs / frames).c_str());
+		frames = slow = 0;
+		totalMs = 0;
+		std::fill(total, total + perf::kSpanCount, 0.0);
+		sumAt = now;
+	}
+}
+
 }
 
 void OverlayNoteFrame()
@@ -671,6 +732,7 @@ void OverlayNoteFrame()
 	state.paused = game && TweaksGamePaused(game);
 	state.continuous = state.match && !state.loading && !state.paused;
 	state.clock = game ? Field<uint32_t>(game, layout::kGameClock) : 0;
+	NoteSlowFrame(now, state.continuous);
 	std::lock_guard<std::mutex> lock(g_frameMx);
 	g_game = state;
 	if (g_tracker.AddFrame(now, state.continuous)) g_frames++;

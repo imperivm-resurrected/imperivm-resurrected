@@ -92,6 +92,9 @@ struct WorldScene {
 	// their owner's, or white while they are selected (the presenter draws a line of it round their shapes).
 	std::vector<WorldZone> zones;
 	std::vector<WorldSprite> armies;
+	// Only when asked for too: the pictures of the settlements' buildings (forts, altars, caves, ruins, towns), with `color` their owner's,
+	// grey for nobody's, or white while one of the settlement's is selected: a line of it goes round them, with nothing inside.
+	std::vector<WorldSprite> outlines;
 	std::vector<WorldViewer> viewers;
 	std::vector<WorldIcon> icons;
 	// The siege engine (or the mist) about to be placed, with the circle of its reach, and the projected point it was read at: the

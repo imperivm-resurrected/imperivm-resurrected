@@ -23,6 +23,7 @@
 #include "ui/controlsui.h"
 #include "core/guard.h"
 #include "core/log.h"
+#include "core/perfstats.h"
 #include "hooks/displaymode.h"
 #include "game/allycolors.h"
 #include "game/autosave.h"
@@ -60,6 +61,7 @@
 #include "game/worldhooks.h"
 #include "game/worldzoom.h"
 #include "app/render.h"
+#include "ui/optionpreview.h"
 #include "app/shaders.h"
 #include "app/worldgpu.h"
 #include "core/keypixel.h"
@@ -706,7 +708,7 @@ UiNeeds QueryUiNeeds()
 	n.help = HelpUiNeedsDraw();
 	n.objectives = ObjectivesUiNeedsDraw();
 	n.mainMenu = MainMenuUiNeedsDraw();
-	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating());
+	n.animating = (n.mainMenu && MainMenuUiAnimating()) || (n.conquest && ConquestUiAnimating()) || ((n.options || n.controls) && optionsui::PreviewMoving());
 	return n;
 }
 
@@ -723,7 +725,7 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 		if (n.battles) BattlesUiDraw(buf, w, h);
 		MpUiDraw(buf, w, h);
 		SavesUiDraw(buf, w, h);
-		if (n.options) OptionsUiDraw(buf, w, h);
+		if (n.options && !(n.controls && ControlsUiInOptions())) OptionsUiDraw(buf, w, h);
 		if (n.diplomacy) DiplomacyUiDraw(buf, w, h);
 		if (n.drop) LeagueDropUiDraw(buf, w, h);
 		if (n.gameMenu) GameMenuUiDraw(buf, w, h, g_cleanCoveredStats);
@@ -948,7 +950,10 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 {
 	// These pixels were drawn before any native controls are hidden or restored in this tick.
 	const StatisticsPaintArea coveredStats = CoveredStatistics();
-	Guard("game thread ticks", [] { GameThreadTicks(); });
+	Guard("game thread ticks", [] {
+		perf::SpanTimer span(perf::kSpanModTicks);
+		GameThreadTicks();
+	});
 	HWND hwnd = WindowFromDC(hdc);
 	const BITMAPINFOHEADER &hdr = bmi->bmiHeader;
 	bool usable = !g_failed && hwnd && hdr.biBitCount == 16 &&
@@ -963,7 +968,9 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	DisplayGetLogicalSize(hwnd, cw, ch);
 	SpectatorPovPicture pov = SpectatorPovPrepare(cw, ch);
 	{
+		const long long waitFrom = perf::QpcTicks();
 		std::lock_guard<std::mutex> lock(g_frameLock);
+		perf::SpanAdd(perf::kSpanFrameLock, perf::QpcTicks() - waitFrom);
 		if (cw > 0 && ch > 0 && (cw != g_frameW || ch != g_frameH)) {
 			g_frameW = cw;
 			g_frameH = ch;
@@ -974,6 +981,7 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 		}
 		const bool frozen = FrameFrozen();
 		if (!frozen) {
+			perf::SpanTimer span(perf::kSpanBlit);
 			const RECT changed = BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc);
 			g_frameCoveredStats = g_statsRepaint.Observe(coveredStats, changed, g_frameW, g_frameH);
 			g_frameChanged.Add(changed.left, changed.top, changed.right, changed.bottom);

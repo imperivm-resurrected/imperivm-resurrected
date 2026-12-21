@@ -475,6 +475,8 @@ void MainMenuUiShown(void *dlg)
 {
 	// Before the dialog's first frame, so the game's buttons never show.
 	if (dlg) Sync(dlg, true);
+	// Once, the first time: which way of the wheel and Space to play with.
+	if (!MpUiCupReturnPending()) ControlsUiOpenWheelChoice();
 	// The league account's standing, frame and title read ahead, so Statistics opens with them in place (at most once a minute).
 	LeagueMeRefresh();
 }

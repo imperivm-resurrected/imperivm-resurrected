@@ -124,6 +124,9 @@ SavedSize ConfigSavedSize(const Config &c, bool windowed);
 void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s);
 Config &MutableConfig();
 void SaveConfig();
+// The player chose a way of the wheel and Space on the screen shown once, or closed it: [Controls] WheelAsked of imperivm-mod.ini.
+bool ConfigWheelAsked();
+void ConfigSetWheelAsked();
 void SaveWindowClient(int width, int height);
 void LoadConfig();
 // Writes only the league account ([League] Token, SteamId and Name), or removes it when the token is empty.

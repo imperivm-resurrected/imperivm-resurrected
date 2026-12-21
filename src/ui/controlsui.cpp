@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <utility>
 #include <mutex>
@@ -16,10 +17,15 @@
 #include "game/controls.h"
 #include "ui/controlsui.h"
 #include "ui/optionsui.h"
+#include "ui/optionpreview.h"
 #include "ui/fullscreen.h"
 #include "ui/keycaps.h"
 #include "ui/screenkit.h"
+#include "core/config.h"
 #include "core/log.h"
+#include "core/winpath.h"
+#include "mods/pak.h"
+#include "ui/gamesprites.h"
 #include "ui/widgets.h"
 #include "i18n/tr.h"
 
@@ -28,6 +34,8 @@ using namespace ui;
 namespace {
 
 const int kW = 880, kH = 580;
+// As the options' tab over a running game: their window, so it takes its place and not one over it.
+const int kOptionsW = 1100, kOptionsH = 680, kOptionsMargin = 16;
 const COLORREF kSpecial = pal::text;
 const DWORD kUndoMs = 15000;
 
@@ -46,7 +54,7 @@ const Metrics &MetricsFor(bool full)
 	return full ? kScreenMetrics : kWindowMetrics;
 }
 
-// Where the parts go. Over a running game the screen stays the window of kW x kH; over the menus it fills the screen, in the units of
+// Where the parts go. Over a running game the screen stays a window, of kW x kH or the options' size; over the menus it fills the screen, in the units of
 // ScreenView, and its parts are glass cards (`pad` is how far a card reaches past its content).
 struct Layout {
 	bool full = false;
@@ -59,10 +67,31 @@ struct Layout {
 	int kbX = 16, kbW = kW - 32;
 };
 
-Layout LayoutFor(bool full, int w, int h)
+Layout LayoutFor(bool full, int w, int h, bool inOptions = false)
 {
 	Layout l;
-	if (!full) return l;
+	if (!full) {
+		l.w = w;
+		l.h = h;
+		l.listW = w - l.listX - 16;
+		l.listBottom = h - 60 - 8;
+		l.footerY = h - 60;
+		l.buttonY = h - 48;
+		l.kbW = w - 32;
+		// As the options' tab, their heading, content and foot (optionsui_view.cpp); their tabs take the heading's width, so the search goes
+		// over the pages.
+		if (inOptions) {
+			l.top = 100;
+			l.navTop = l.top + 44;
+			l.footerY = h - 58;
+			l.listBottom = l.footerY - 12;
+			l.buttonY = h - 48;
+			l.buttonH = 36;
+			l.navX = 24;
+			l.listW = w - l.listX - 24;
+		}
+		return l;
+	}
 	const ScreenLayout s = ScreenLayoutFor(w, h);
 	const int m = s.margin, contentW = w - 2 * m, navCardW = s.roomy ? 300 : 260, gap = 24;
 	l.full = true;
@@ -87,7 +116,7 @@ Layout LayoutFor(bool full, int w, int h)
 enum Action {
 	kNone = 0, kClose, kNav, kCell, kRowReset, kSearchField, kClearSearch, kSwap, kAssignAnyway,
 	kCancelPending, kModeLetter, kModePosition, kUndo, kViewList, kViewKeys, kKbKey, kKbLayer, kKbGo,
-	kBarLetters, kCopyConfig, kPasteConfig, kPingMode, kWheelMode, kResetAll, kResetAllYes, kOptionsTab,
+	kBarLetters, kCopyConfig, kPasteConfig, kPingMode, kWheelMode, kResetAll, kResetAllYes, kOptionsTab, kWheelPick, kWheelSkip,
 };
 // What the options do once the screen closed as their tab: nothing, Back, or the tab of that page.
 const int kNoAfter = -1, kAfterBack = -2;
@@ -99,12 +128,14 @@ struct Ref {
 
 struct State {
 	bool open = false;
+	// The screen of the wheel and Space shown once, before the rest.
+	bool choice = false;
 	std::vector<ControlInfo> rows;
 	std::vector<Ref> clash;
 	bool grid = false;
 	bool barLetters = true;
 	int pingMode = 0;
-	bool wheelZoom = false;
+	bool wheelZoom = true;
 	int page = kPageCamera;
 	ListState list;
 	ListGeom listGeom;
@@ -1098,6 +1129,25 @@ void ControlsUiOpenInOptions()
 	g_s.optionTabs = tabs;
 }
 
+void ControlsUiOpenWheelChoice()
+{
+	if (ConfigWheelAsked() || *reinterpret_cast<void **>(addr::kGame) != nullptr) return;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.open) return;
+	}
+	ControlsUiOpen();
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_s.choice = true;
+	LogI("controls", "the wheel's choice shown, the first time");
+}
+
+bool ControlsUiInOptions()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.open && g_s.inOptions;
+}
+
 bool ControlsUiNeedsDraw()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -1143,12 +1193,20 @@ void PaintHeader(Painter &p, const State &st, const Layout &l, int mx, int my)
 		PaintScreenTitle(p, sl, title, views, searchX - 16, mx, my);
 	}
 	else {
-		PaintWindowCard(p, kW, kH);
-		searchW = 280;
+		PaintWindowCard(p, l.w, l.h);
 		searchH = 30;
-		searchX = kW - 24 - searchW;
-		searchY = 22;
-		PaintWindowHeading(p, kW, title, std::string(), views, searchX - 12, mx, my, l.top - 6);
+		if (st.inOptions) {
+			searchW = l.navW;
+			searchX = l.navX;
+			searchY = l.top;
+			PaintWindowHeading(p, l.w, title, std::string(), views, 0, mx, my);
+		}
+		else {
+			searchW = 280;
+			searchX = l.w - 24 - searchW;
+			searchY = 22;
+			PaintWindowHeading(p, l.w, title, std::string(), views, searchX - 12, mx, my, l.top - 6);
+		}
 	}
 	PaintEditField(p, searchX, searchY, searchW, searchH, st.search, "Search action or key", st.searchFocus, false, st.edit, kSearchAction);
 	if (!st.search.empty()) {
@@ -1169,16 +1227,66 @@ struct Banner {
 const char *const kPingText = "Hold the key and click the map to mark that point for your allies.";
 const char *const kWheelClassicText = "As in the original game: the wheel goes through your heroes and Space opens the whole map. With Ctrl, the wheel zooms.";
 const char *const kWheelZoomText = "The wheel zooms in and out, and Space goes to the next hero. With Shift, the wheel goes through your heroes.";
-const char *const kLetterText = "Each command has its own letter (M move, A attack…): the game's or the one you set here. They change depending on the unit or building.";
-const char *const kPositionText = "The key follows the button's position: Q for the first, W for the second… The same for any unit or building.";
+const char *const kLetterText = "Each command goes with its own letter: M to move, A to attack… Wherever its button is on the bar, the letter is the same.";
+const char *const kPositionText = "Each key goes with a place on the bar: Q the first button, W the second… Whatever unit or building you have selected.";
 // The example keys at the right of the command banner, and the room its text leaves them.
-constexpr int kExampleKeyW = 36, kExampleKeyGap = 8, kExampleW = 5 * kExampleKeyW + 4 * kExampleKeyGap, kOrdersTextY = 46, kOrdersToggleH = 32;
+constexpr int kExampleKeyW = 44, kExampleKeyGap = 8, kExampleW = 5 * kExampleKeyW + 4 * kExampleKeyGap, kOrdersTextY = 46, kOrdersToggleH = 32;
+
+// The game's own icons of the commands in the example, at rest (UI.pak: a 16-bit picture of the button at rest, lit and pressed, side by
+// side), read once: stand ground, move, attack, patrol and detach, whose letters are S, M, A, P and D.
+struct CommandIcon {
+	std::vector<uint32_t> bgra;
+	int w = 0, h = 0;
+};
+
+const std::vector<CommandIcon> &ExampleIcons()
+{
+	static std::vector<CommandIcon> icons;
+	static bool tried = false;
+	if (tried) return icons;
+	tried = true;
+	static const char *const kFiles[5] = {"STAND GROUND.BMP", "MOVE.BMP", "ATTACK.BMP", "PATROL.BMP", "DETACH.BMP"};
+	const std::string path = winpath::GameDir() + "\\Packs\\UI.pak";
+	std::vector<PakEntry> entries;
+	if (!ReadPakIndex(path, entries)) {
+		LogW("ui", "controls: UI.pak cannot be read, so the example has no icons");
+		return icons;
+	}
+	GameFile pak(path);
+	icons.resize(std::size(kFiles));
+	for (size_t i = 0; i < std::size(kFiles); i++) {
+		const PakEntry *entry = FindGameFile(entries, std::string("UI\\CMDBAR\\ACTIONS\\") + kFiles[i]);
+		std::vector<uint8_t> b;
+		if (!entry || !pak.Read(entry->offset, entry->size, b) || b.size() < 54 || b[0] != 'B' || b[1] != 'M') continue;
+		const auto u16 = [&](size_t at) { return static_cast<uint32_t>(b[at] | b[at + 1] << 8); };
+		const auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+		const int w = static_cast<int>(u32(18)), h = static_cast<int>(u32(22)), side = std::min(w, h);
+		const size_t data = u32(10), stride = (static_cast<size_t>(w) * 2 + 3) & ~static_cast<size_t>(3);
+		if (u16(28) != 16 || u32(30) != 0 || side <= 0 || data + stride * h > b.size()) continue;
+		CommandIcon &icon = icons[i];
+		icon.w = icon.h = side;
+		icon.bgra.resize(static_cast<size_t>(side) * side);
+		for (int y = 0; y < side; y++) {
+			// From the bottom up.
+			const size_t row = data + stride * static_cast<size_t>(h - 1 - y);
+			for (int x = 0; x < side; x++) {
+				const uint32_t v = u16(row + 2 * static_cast<size_t>(x));
+				const auto c = [&](int shift) { const uint32_t k = (v >> shift) & 31; return (k << 3) | (k >> 2); };
+				icon.bgra[static_cast<size_t>(y) * side + x] = 0xff000000u | c(10) << 16 | c(5) << 8 | c(0);
+			}
+		}
+	}
+	return icons;
+}
+
+// The moving preview at the right of a banner with a choice, whose text leaves it the room.
+constexpr int kWheelPreviewW = 224, kWheelPreviewH = 126;
 
 int OrdersTextW(int bw) { return bw - 18 - kExampleW - 20 - 14; }
 
 // The banners grow with their text, which is longer in some languages and wraps more on a narrow screen.
 // `choice`: the text of a banner with a choice (PaintChoiceBanner), null for that of the commands.
-Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, const char *choice)
+Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st, const char *choice, bool preview = false)
 {
 	Banner b;
 	b.x = l.full ? l.listX - l.pad : l.listX + 8;
@@ -1188,16 +1296,19 @@ Banner BannerFor(Painter &p, const Layout &l, const Metrics &m, const State &st,
 	b.segY = 46;
 	b.textY = b.segY + m.controlH + 8;
 	p.Font(3);
-	if (choice) b.h = std::max(b.h, b.textY + p.Measure(b.w - 28, choice) + 8);
+	if (choice) b.h = std::max(b.h, b.textY + p.Measure(b.w - 28 - (preview ? kWheelPreviewW + 20 : 0), choice) + 8);
+	if (preview) b.h = std::max(b.h, kWheelPreviewH + 24);
 	else b.h = std::max(b.h, kOrdersTextY + p.Measure(OrdersTextW(b.w), st.grid ? kPositionText : kLetterText) + 6 + kOrdersToggleH);
 	b.textH = b.h - b.textY - 6;
 	b.stride = b.h + (l.full ? b.gap : 10);
 	return b;
 }
 
-// Two ways of something, one of them `chosen`: `action` with its number picks it.
+using ChoicePreview = void (*)(Painter &p, int x, int y, int w, int h, bool second);
+
+// Two ways of something, one of them `chosen`: `action` with its number picks it. `preview` shows the chosen one.
 void PaintChoiceBanner(Painter &p, const Layout &l, const Banner &b, const char *title, const char *const (&labels)[2], int action, int chosen,
-	const char *text, int mx, int my)
+	const char *text, int mx, int my, ChoicePreview preview)
 {
 	const Metrics &m = MetricsFor(l.full);
 	const int bx = b.x, bw = b.w, by = l.top, bh = b.h;
@@ -1209,21 +1320,23 @@ void PaintChoiceBanner(Painter &p, const Layout &l, const Banner &b, const char 
 	segW = std::min(segW, (bw - 28) / 2);
 	for (int i = 0; i < 2; i++) p.Button(bx + 14 + i * segW, by + b.segY, segW, m.controlH, labels[i], action, i, mx, my, true, chosen == i, 4);
 	p.Font(3);
-	p.TextWrapped(bx + 14, by + b.textY, bw - 28, b.textH, text, pal::textDim);
+	const int textW = bw - 28 - (preview ? kWheelPreviewW + 20 : 0);
+	p.TextWrapped(bx + 14, by + b.textY, textW, b.textH, text, pal::textDim);
+	if (preview) preview(p, bx + bw - 14 - kWheelPreviewW, by + (bh - kWheelPreviewH) / 2, kWheelPreviewW, kWheelPreviewH, chosen != 0);
 }
 
 void PaintPingBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
 {
 	static const char *const kLabels[kPingClickModes] = {"Alt + click", "Off"};
-	PaintChoiceBanner(p, l, b, "Mark position with the mouse", kLabels, kPingMode, st.pingMode, kPingText, mx, my);
+	PaintChoiceBanner(p, l, b, "Mark position with the mouse", kLabels, kPingMode, st.pingMode, kPingText, mx, my, optionsui::PaintPingPreview);
 }
 
 const char *WheelText(const State &st) { return st.wheelZoom ? kWheelZoomText : kWheelClassicText; }
 
 void PaintWheelBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
 {
-	static const char *const kLabels[2] = {"Classic", "Zoom on the wheel"};
-	PaintChoiceBanner(p, l, b, "Wheel and Space", kLabels, kWheelMode, st.wheelZoom, WheelText(st), mx, my);
+	static const char *const kLabels[2] = {"Classic", "Modern"};
+	PaintChoiceBanner(p, l, b, "Wheel and Space", kLabels, kWheelMode, st.wheelZoom, WheelText(st), mx, my, optionsui::PaintWheelPreview);
 }
 
 void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
@@ -1244,7 +1357,11 @@ void PaintOrdersBanner(Painter &p, const State &st, const Layout &l, const Banne
 		p.RoundBox(x, exY, bs, bs, 6, pal::lineStrong, pal::hairline);
 		// As in the game: the icon, and the key on a plate at the bottom centre of the button.
 		const int plateW = 16, plateH = 13, plateX = x + (bs - plateW) / 2, plateY = exY + bs - plateH;
-		p.Fill(x + 10, exY + 5, bs - 20, plateY - exY - 8, pal::lineStrong);
+		const std::vector<CommandIcon> &icons = ExampleIcons();
+		if (static_cast<size_t>(i) < icons.size() && !icons[i].bgra.empty()) p.Image(x + 2, exY + 2, bs - 4, bs - 4, icons[i].bgra.data(), icons[i].w, icons[i].h);
+		else p.Fill(x + 10, exY + 5, bs - 20, plateY - exY - 8, pal::lineStrong);
+		// Without the letters on the bar, none here either.
+		if (!st.barLetters) continue;
 		p.RoundBox(plateX, plateY, plateW, plateH, 5, pal::edgeHot, pal::bg);
 		SelectObject(p.dc, BrandFont(BrandFace::BodyBold, 10, p.s));
 		p.Text(plateX, plateY, plateW, plateH, std::string(1, letters[i]), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1316,7 +1433,7 @@ ListOut PaintListView(Painter &p, const State &st, const Layout &l, int mx, int 
 	const bool pingBanner = st.search.empty() && st.page == kPageMod;
 	const bool wheelBanner = st.search.empty() && st.page == kPageCamera;
 	const bool banner = ordersBanner || pingBanner || wheelBanner;
-	const Banner b = BannerFor(p, l, m, st, pingBanner ? kPingText : wheelBanner ? WheelText(st) : nullptr);
+	const Banner b = BannerFor(p, l, m, st, pingBanner ? kPingText : wheelBanner ? WheelText(st) : nullptr, pingBanner || wheelBanner);
 	if (wheelBanner) PaintWheelBanner(p, st, l, b, mx, my);
 	if (pingBanner) PaintPingBanner(p, st, l, b, mx, my);
 	if (ordersBanner) PaintOrdersBanner(p, st, l, b, mx, my);
@@ -1398,12 +1515,13 @@ void PaintFooter(Painter &p, const State &st, const Layout &l, int mx, int my)
 		if (canUndo) p.Button(right - bw, by, bw, bh, "Undo", kUndo, 0, mx, my);
 	}
 	else {
-		p.Fill(16, fy + 2, kW - 32, 1, pal::hairline);
+		if (st.inOptions) p.Fill(18, fy, l.w - 36, 1, pal::lineStrong);
+		else p.Fill(16, fy + 2, l.w - 32, 1, pal::hairline);
 		p.Button(24, by, 96, bh, "Export", kCopyConfig, 0, mx, my, true, false, 3);
 		p.Button(24 + 96 + 8, by, 96, bh, "Import", kPasteConfig, 0, mx, my, true, false, 3);
 		p.Button(24 + (96 + 8) * 2, by, p.ButtonWidth("Reset", 96, 3), bh, "Reset", kResetAll, 0, mx, my, true, false, 3);
-		p.Button(kW - 24 - 130, by, 130, bh, "Close", kClose, 0, mx, my, true, true);
-		int right = kW - 24 - 130 - 12;
+		p.Button(l.w - 24 - 130, by, 130, bh, "Close", kClose, 0, mx, my, true, true);
+		int right = l.w - 24 - 130 - 12;
 		if (st.inOptions) right = PaintViewSwitch(p, st, right, by, bh, 96, mx, my) - 12;
 		const int undoW = p.ButtonWidth("Undo", 110);
 		if (canUndo) p.Button(right - undoW, by, undoW, bh, "Undo", kUndo, 0, mx, my, true, false, 4);
@@ -1491,6 +1609,41 @@ void PaintCaptureTip(Painter &p, const Layout &l)
 
 }
 
+namespace {
+
+// The first time: the two ways of the wheel and Space side by side, each moving, the one in use lit; a click on one keeps it.
+constexpr int kChoiceW = 900, kChoiceH = 500, kChoicePad = 28, kChoiceGap = 20, kChoiceTop = 84, kChoiceFooterH = 64;
+const char *const kChoiceZoomLine = "The mouse wheel zooms the camera in and out, and Space takes you from one hero to the next.";
+const char *const kChoiceClassicLine = "As in the original game: the mouse wheel takes you from one hero to the next, and Space shows the whole map.";
+
+void DrawWheelChoice(PanelRender &r, const State &st)
+{
+	if (!BeginWindow(r, kChoiceW, kChoiceH)) return;
+	Painter &p = r.p;
+	const int mx = st.mx, my = st.my;
+	PaintWindowCard(p, kChoiceW, kChoiceH);
+	PaintWindowTitle(p, kChoicePad, 18, kChoiceW - 2 * kChoicePad, 50, "Wheel and Space");
+	const int cardW = (kChoiceW - 2 * kChoicePad - kChoiceGap) / 2, cardH = kChoiceH - kChoiceTop - kChoiceFooterH;
+	const int shotW = cardW - 24, shotH = shotW * 9 / 16;
+	for (int i = 0; i < 2; i++) {
+		const bool zoom = i == 0;
+		const int x = kChoicePad + i * (cardW + kChoiceGap), y = kChoiceTop;
+		const bool hover = p.Hover(x, y, cardW, cardH, mx, my), current = st.wheelZoom == zoom;
+		p.RoundBox(x, y, cardW, cardH, 8, hover ? pal::redText : current ? pal::red : pal::edge, hover ? pal::raised : pal::panel);
+		optionsui::PaintWheelPreview(p, x + 12, y + 12, shotW, shotH, zoom);
+		p.Font(1);
+		p.Text(x + 14, y + 12 + shotH + 10, cardW - 28, 28, zoom ? "Modern" : "Classic", current || hover ? pal::text : pal::textDim);
+		p.Font(3);
+		p.TextWrapped(x + 14, y + 12 + shotH + 40, cardW - 28, cardH - shotH - 56, zoom ? kChoiceZoomLine : kChoiceClassicLine, pal::textDim);
+		p.AddHit(x, y, cardW, cardH, kWheelPick, zoom ? 1 : 0);
+	}
+	// Leaves the wheel as it is, as Esc does.
+	const int skipW = p.ButtonWidth("Skip", 140);
+	p.Button(kChoiceW - kChoicePad - skipW, kChoiceH - kChoiceFooterH + 14, skipW, 38, "Skip", kWheelSkip, 0, mx, my, true, false, 4);
+}
+
+}
+
 void ControlsUiDraw(uint32_t *buf, int w, int h)
 {
 	State st;
@@ -1500,12 +1653,24 @@ void ControlsUiDraw(uint32_t *buf, int w, int h)
 		st = g_s;
 	}
 	PanelRender r(g_canvas, buf, w, h);
+	if (st.choice) {
+		DrawWheelChoice(r, st);
+		r.End();
+		std::lock_guard<std::mutex> lock(g_lock);
+		g_s.hits = std::move(r.hits);
+		g_s.panel = {r.ox, r.oy, r.ox + r.pw, r.oy + r.ph};
+		return;
+	}
 	// Over a running game the screen stays a window, so the map shows around it.
 	Layout l;
 	if (*reinterpret_cast<void **>(addr::kGame) == nullptr) {
 		const ScreenView view = ScreenViewFor(w, h);
 		if (!BeginFullScreen(r, view)) return;
 		l = LayoutFor(true, view.w, view.h);
+	}
+	else if (st.inOptions) {
+		if (!BeginWindow(r, kOptionsW, kOptionsH, kOptionsMargin)) return;
+		l = LayoutFor(false, kOptionsW, kOptionsH, true);
 	}
 	else if (!BeginWindow(r, kW, kH)) return;
 	st.full = l.full;
@@ -1871,6 +2036,52 @@ static bool HandleLocked(UINT msg, WPARAM wp, LPARAM lp)
 	std::lock_guard<std::mutex> lock(g_lock);
 	State &st = g_s;
 	if (!st.open) return false;
+	if (st.choice) {
+		// Nothing under it takes the mouse or the keys; Esc leaves the wheel as it is.
+		switch (msg) {
+		case WM_MOUSEMOVE: {
+			const POINT at = PointOf(lp);
+			st.mx = at.x;
+			st.my = at.y;
+			return false;
+		}
+		case WM_LBUTTONDOWN: {
+			int arg = 0;
+			const int hit = HitAt(st, PointOf(lp), arg);
+			if (hit == kWheelSkip) {
+				ConfigSetWheelAsked();
+				st.open = st.choice = false;
+				LogI("controls", "the wheel's choice skipped, the wheel as it was");
+				return true;
+			}
+			if (hit != kWheelPick) return true;
+			ControlsSetWheelZoom(arg != 0);
+			ConfigSetWheelAsked();
+			st.open = st.choice = false;
+			LogI("controls", "the wheel chosen at the start: %s", arg ? "zoom" : "classic");
+			return true;
+		}
+		case WM_KEYDOWN:
+			if (wp == VK_ESCAPE) {
+				ConfigSetWheelAsked();
+				st.open = st.choice = false;
+				LogI("controls", "the wheel's choice closed, the wheel as it was");
+			}
+			return true;
+		case WM_LBUTTONUP:
+		case WM_LBUTTONDBLCLK:
+		case WM_RBUTTONDOWN:
+		case WM_RBUTTONUP:
+		case WM_MBUTTONDOWN:
+		case WM_MBUTTONUP:
+		case WM_MOUSEWHEEL:
+		case WM_KEYUP:
+		case WM_CHAR:
+			return true;
+		default:
+			return false;
+		}
+	}
 	switch (msg) {
 	case WM_MOUSEMOVE: {
 		const POINT at = PointOf(lp);

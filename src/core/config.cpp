@@ -286,6 +286,16 @@ void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s)
 	(windowed ? c.windowScreenH : c.resolutionScreenH) = s.screenH;
 }
 
+bool ConfigWheelAsked()
+{
+	return GetPrivateProfileIntA("Controls", "WheelAsked", 0, IniPath().c_str()) != 0;
+}
+
+void ConfigSetWheelAsked()
+{
+	WritePrivateProfileStringA("Controls", "WheelAsked", "1", IniPath().c_str());
+}
+
 Config &MutableConfig()
 {
 	return g_config;

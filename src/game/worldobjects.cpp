@@ -2014,8 +2014,12 @@ std::unordered_map<const char *, Footprint> g_footprints;
 struct Zone {
 	WorldZone shape;
 	std::vector<const char *> buildings;
+	// Those with the line round them: the settlement's central building (a town's forum), or all without one.
+	std::vector<const char *> lined;
 };
 std::vector<Zone> g_zones;
+// The colour of the line round each building of a settlement (WorldScene::outlines).
+std::unordered_map<const char *, uint32_t> g_buildingColors;
 DWORD g_zonesAt = 0;
 
 struct Settlement {
@@ -2133,6 +2137,8 @@ void RefreshZones(const Context &c)
 		Zone with;
 		with.buildings.assign(s.buildings, s.buildings + s.count);
 		if (s.centre) with.buildings.push_back(s.centre);
+		if (centre) with.lined.push_back(s.centre);
+		else with.lined = with.buildings;
 		WorldZone &zone = with.shape;
 		zone.color = s.color || std::any_of(s.buildings, s.buildings + s.count, IsEngine) ? s.color : kNobodyZoneColor;
 		zone.grow = kZoneRound + RoundHull(hull);
@@ -2165,16 +2171,17 @@ int ReadSelected(const char **out, int most)
 	return n;
 }
 
-void AddZones(std::vector<WorldZone> &out)
+// The colour of each settlement's buildings: its owner's, grey for nobody's, white while one of them is selected.
+void ColorBuildings()
 {
+	g_buildingColors.clear();
 	const char *selected[16];
 	const int count = ReadSelected(selected, static_cast<int>(std::size(selected)));
 	for (const Zone &z : g_zones) {
 		const bool white = std::any_of(z.buildings.begin(), z.buildings.end(),
 			[&](const char *b) { return std::find(selected, selected + count, b) != selected + count; });
 		if (!white && !z.shape.color) continue;
-		out.push_back(z.shape);
-		if (white) out.back().color = kSelectedColor;
+		for (const char *b : z.lined) g_buildingColors[b] = white ? kSelectedColor : z.shape.color;
 	}
 }
 }
@@ -2276,7 +2283,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 
 	if (owned) {
 		RefreshZones(c);
-		AddZones(scene->zones);
+		ColorBuildings();
 	}
 
 	g_items.clear();
@@ -2414,6 +2421,18 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 				WorldSprite s = g_items[i];
 				s.color = o.ringColor != -1 ? kSelectedColor : o.ownerColor;
 				scene->armies.push_back(s);
+			}
+		}
+		// A building of a settlement: its pictures but the pad it stands on, for the line round them.
+		if (owned && (o.flags & kFlagBuilding)) {
+			const auto colored = g_buildingColors.find(o.ptr);
+			const size_t back = g_items.size() - first;
+			for (size_t i = first; colored != g_buildingColors.end() && i < shapes; i++) {
+				const uint64_t z = g_order[g_order.size() - back + (i - first)].first >> 48;
+				if (g_items[i].kind != kSpriteIndexed || z == static_cast<uint64_t>(kPadZ + 32768)) continue;
+				WorldSprite s = g_items[i];
+				s.color = colored->second;
+				scene->outlines.push_back(s);
 			}
 		}
 		if (o.onlyLine) {

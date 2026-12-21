@@ -32,13 +32,14 @@ float4 PS(VOut i) : SV_Target {
 	// Darker, or lighter where the colour is dark itself.
 	float3 shade = dot(i.color, float3(0.3, 0.59, 0.11)) < 0.2 ? lerp(i.color, 1, 0.5) : i.color * 0.4;
 	float4 c = 0;
-	float last = floor((stop - 5 - start) / 11);
+	// Small and far apart, and fainter than the head: many routes over the map were too much colour.
+	float last = floor((stop - 5 - start) / 16);
 	if (last >= 0) {
-		float n = clamp(round((i.p.x - start) / 11), 0, last), r = length(float2(i.p.x - (start + 11 * n), i.p.y));
+		float n = clamp(round((i.p.x - start) / 16), 0, last), r = length(float2(i.p.x - (start + 16 * n), i.p.y));
 		// By the pixel, not by the dot: it is seen going in by one side and out by the other.
-		float wave = 0.5 + 0.5 * cos(6.2831853 * ((i.p.x - start) / 33 - look.z));
-		Over(c, 0, 0.4 * Cover(3.9 - r));
-		Over(c, lerp(i.color, shade, wave * sqrt(wave)), Cover(3.2 - r));
+		float wave = 0.5 + 0.5 * cos(6.2831853 * ((i.p.x - start) / 48 - look.z));
+		Over(c, 0, 0.25 * Cover(2.9 - r));
+		Over(c, lerp(i.color, shade, wave * sqrt(wave)), 0.7 * Cover(2.2 - r));
 	}
 	Over(c, 0, 0.4 * Head(i.p, tip, 1.2));
 	Over(c, i.color, Head(i.p, tip, 0));
