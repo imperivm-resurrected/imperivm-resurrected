@@ -19,7 +19,8 @@ void SetActive(const std::vector<std::string> &folders, bool on)
 	for (const std::string &folder : folders) {
 		if (Pending(g_s, folder)) continue;
 		const bool active = std::find(mods.begin(), mods.end(), folder) != mods.end();
-		if (active == on || (on && !FindMod(folder))) continue;
+		const ModInfo *mod = FindMod(folder);
+		if (active == on || (on && (!mod || mod->campaign))) continue;
 		if (on) mods.push_back(folder);
 		else mods.erase(std::remove(mods.begin(), mods.end(), folder), mods.end());
 		changed.push_back(folder);

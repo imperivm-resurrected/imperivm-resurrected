@@ -38,6 +38,37 @@ bool IsArrow(unsigned short vk)
 	return vk == VK_LEFT || vk == VK_UP || vk == VK_RIGHT || vk == VK_DOWN;
 }
 
+int CapWidth(Painter &p, const std::string &text)
+{
+	return text.empty() ? 28 : std::max(28, p.TextWidth(text) + 16);
+}
+
+// A cap that is a key of the mouse, which shows its icon and not its name: not one of the modifiers before it.
+bool IsMouseCap(const std::string &text, unsigned short vk)
+{
+	return ControlsIsMouse(vk) && text == ControlsKeyLabel({vk, 0});
+}
+
+int WidthOf(Painter &p, const std::string &text, unsigned short vk)
+{
+	return IsMouseCap(text, vk) ? 34 : CapWidth(p, text);
+}
+
+void MouseIcon(Painter &p, int cx, int cy, int h, unsigned short vk, COLORREF c)
+{
+	bool (*shape)(double, double) = nullptr;
+	switch (ControlsMousePart(vk)) {
+	case MousePart::kLeft: shape = [](double x, double y) { return InMouseIcon(MousePart::kLeft, x, y); }; break;
+	case MousePart::kRight: shape = [](double x, double y) { return InMouseIcon(MousePart::kRight, x, y); }; break;
+	case MousePart::kWheel: shape = [](double x, double y) { return InMouseIcon(MousePart::kWheel, x, y); }; break;
+	default: shape = [](double x, double y) { return InMouseIcon(MousePart::kSide, x, y); }; break;
+	}
+	const std::string sign = ControlsMouseSign(vk);
+	const int w = static_cast<int>(h * kMouseIconW + 0.5), signW = sign.empty() ? 0 : p.TextWidth(sign) + 3, x = cx - (w + signW) / 2;
+	p.Shape(x, cy - h / 2, w, h, shape, c);
+	if (signW) p.Text(x + w + 3, cy - h, signW, 2 * h, sign, c, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
 std::vector<std::string> CapTexts(ControlKey k)
 {
 	std::vector<std::string> caps;
@@ -48,19 +79,14 @@ std::vector<std::string> CapTexts(ControlKey k)
 	return caps;
 }
 
-int CapWidth(Painter &p, const std::string &text)
-{
-	return text.empty() ? 28 : std::max(28, p.TextWidth(text) + 16);
-}
-
 void DrawCap(Painter &p, int x, int y, int w, int h, const std::string &text, unsigned short vk, COLORREF edge, COLORREF fg,
 	COLORREF face)
 {
 	p.RoundRect(x, y + 2, w, h - 2, 7, pal::bg);
-	p.RoundRect(x, y, w, h - 2, 7, edge);
-	p.RoundRect(x + 1, y + 1, w - 2, h - 4, 6, face);
+	p.RoundBox(x, y, w, h - 2, 7, edge, face);
 	p.Fill(x + 5, y + 2, w - 10, 1, pal::lineStrong);
 	if (text.empty() && IsArrow(vk)) ArrowGlyph(p, x + w / 2, y + (h - 2) / 2, vk, fg);
+	else if (IsMouseCap(text, vk)) MouseIcon(p, x + w / 2, y + (h - 2) / 2, h - 10, vk, fg);
 	else p.Text(x, y, w, h - 2, text, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -70,7 +96,7 @@ void DrawKey(Painter &p, int x, int y, int w, int h, ControlKey k, COLORREF edge
 	const std::vector<std::string> caps = CapTexts(k);
 	const int plusW = 12;
 	int total = 0;
-	for (size_t i = 0; i < caps.size(); i++) total += CapWidth(p, caps[i]) + (i ? plusW : 0);
+	for (size_t i = 0; i < caps.size(); i++) total += WidthOf(p, caps[i], k.vk) + (i ? plusW : 0);
 	const int capH = h - 6, cy = y + 3;
 	if (total > w - 8) {
 		DrawCap(p, x + 4, cy, w - 8, capH, ControlsKeyLabel(k), k.vk, edge, fg, face);
@@ -82,7 +108,7 @@ void DrawKey(Painter &p, int x, int y, int w, int h, ControlKey k, COLORREF edge
 			p.Text(cx, cy, plusW, capH, "+", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 			cx += plusW;
 		}
-		const int cw = CapWidth(p, caps[i]);
+		const int cw = WidthOf(p, caps[i], k.vk);
 		DrawCap(p, cx, cy, cw, capH, caps[i], k.vk, edge, fg, face);
 		cx += cw;
 	}
@@ -105,7 +131,7 @@ int KeysWidth(Painter &p, const std::vector<ControlKey> &keys)
 	for (size_t i = 0; i < keys.size(); i++) {
 		const std::vector<std::string> caps = CapTexts(keys[i]);
 		if (i) total += orW;
-		for (size_t c = 0; c < caps.size(); c++) total += CapWidth(p, caps[c]) + (c ? plusW : 0);
+		for (size_t c = 0; c < caps.size(); c++) total += WidthOf(p, caps[c], keys[i].vk) + (c ? plusW : 0);
 	}
 	return total;
 }
@@ -127,7 +153,7 @@ void DrawKeys(Painter &p, int x, int y, int h, const std::vector<ControlKey> &ke
 				p.Text(cx, y, plusW, h - 2, "+", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 				cx += plusW;
 			}
-			const int cw = CapWidth(p, caps[c]);
+			const int cw = WidthOf(p, caps[c], keys[i].vk);
 			DrawCap(p, cx, y, cw, h, caps[c], keys[i].vk, edge, fg);
 			cx += cw;
 		}

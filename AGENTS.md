@@ -58,7 +58,7 @@ Passing them doesn't prove the game works. If the change affects what the player
 
 ## Generated and protected files
 
-- `src/i18n/tr_data.cpp` is generated from `translations.json`. Don't edit it by hand.
+- `src/i18n/tr_data.cpp` is generated from `translations.json`, and `src/app/shaders.cpp` from `src/app/shaders/*.hlsl` with `node tools/gen-shaders.js`. Don't edit them by hand.
 - The SDK is English only and lives in `sdk/`. If a modder can do something new, add a line to `sdk/CHANGELOG.md`.
 - Don't add files from the game, and don't attach them to issues or PRs.
 - The Steamworks SDK and the signing keys (`*.pem`, `keys/`, `modio_key.h`) never go in the repo.

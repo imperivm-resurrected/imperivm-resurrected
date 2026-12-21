@@ -675,6 +675,11 @@ function aiScriptFixes(src, name) {
 	}
 	let s = join(tokens);
 	if (count) s = insertDeclarations(s, 'int i1ai_hidden;\n');
+	// Read back as GetRaceStr(race) + "UnitsEnabled", and Rome is RepublicanRome in gbr.exe (Imperivm II).
+	s = s.replace(/"RomeUnitsEnabled"/g, () => {
+		count++;
+		return '"RepublicanRomeUnitsEnabled"';
+	});
 	if (/^calcmaxtake\.vs$/i.test(name) && /^\/\/int, int idPlayer, GAIKA g[ \t]*(?=\r?$)/m.test(s)) {
 		// The line keeps its CR: the game reads the signature up to the end of the line as the file writes it.
 		s = s.replace(/^\/\/int, int idPlayer, GAIKA g[ \t]*(?=\r?$)/m, '//int, int idPlayer, GAIKA g, int *pOverneed');
@@ -705,6 +710,24 @@ function aiProfile(src, prefix) {
 		return parts.join(',');
 	});
 	return { src: r.src, count };
+}
+
+// Imperivm I's "siege gate" helper sends everyone into the town as soon as the gate is broken (22 % of its health), the crew of the
+// catapult too, and the arena's mission waits for both gates to fall to 200 of 5000: nobody was left to bring them down. The crew stays
+// at the catapult until then; the others go in as before. Returns {src, count}: 2 when the script is the one it knows.
+function siegeGateCrew(src) {
+	let count = 0;
+	let out = src.replace('Obj oTarget, o, oEnemy;', 'Obj oTarget, o, oEnemy, oGate;');
+	const at = out.lastIndexOf('oTarget = set.GetCentralBuilding;');
+	if (out === src || at < 0) return { src, count };
+	const eol = src.includes('\r\n') ? '\r\n' : '\n';
+	const tail = out.slice(at).replace(/if\(o\.AsUnit\.hero\.IsValid\)\s*continue;/g, (m) => {
+		count++;
+		return `${m}${eol}    if(o.AsUnit.InHolder && oGate.health * 25 > oGate.maxhealth)${eol}        continue;`;
+	});
+	if (count !== 2) return { src, count: 0 };
+	out = `${out.slice(0, at)}oGate = oTarget;${eol}  ${tail}`;
+	return { src: out, count };
 }
 
 // RunAIHelper(instance, helper, ...) with the older game's own helper, which the data mod holds as "<prefix> <helper>"
@@ -785,6 +808,7 @@ module.exports = {
 	aiScriptFixes,
 	aiProfile,
 	aiHelpers,
+	siegeGateCrew,
 	formationNames,
 	tokenize,
 	listCalls,

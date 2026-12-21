@@ -563,6 +563,15 @@ void PaintSide(Painter &p, int x, int y, int w, int h, uint64_t id, const std::s
 	p.Font(4);
 	const int cw = std::min(w / 2, std::max(96, p.CapsWidth(chip, 1) + 28));
 	Chip(p, x + w - 20 - cw, y + 20, cw, 26, chip, ok ? pal::ok : pal::textDim, ok ? RGB(0x2a, 0x36, 0x24) : pal::hairline);
+	if (card.hidden) {
+		// Not said who until everyone accepted: their rank, in the middle of the card.
+		DrawLeagueEmblem(p, x + (w - 136) / 2, y + 50, 136, tier);
+		Display(p, 46);
+		p.raw = true;
+		p.TextCaps(x + 20, y + 200, w - 40, 48, RankOrPlacement(tier, card.division), Ink(tier), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		p.raw = false;
+		return;
+	}
 	const int av = 88, tx = x + 24 + av + 18;
 	const LeagueFrame frame = id ? PlayerFrameOf(id) : LeagueFrame();
 	if (frame.Shown()) PaintFramedAvatar(p, x + 24, y + 24, av, id, name, frame);
@@ -1367,47 +1376,8 @@ void PaintSearch(Painter &p, const State &st)
 		PaintSide(p, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, otherAccepted ? "Accepted" : "Pending", otherAccepted, st.mouseX, st.mouseY);
 	}
 
-	// The countdown to answer, in the middle, on the server's clock.
-	const int64_t now = LeagueServerNowMs();
-	const int64_t acceptBy = v.found.acceptBy;
 	const int mid = dx + dw / 2;
-	SelectObject(p.dc, BrandFont(BrandFace::Display, 34, p.s));
-	p.TextCaps(mid - 148, cy + 8, 296, 34, "VS", pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
-	const int ringY = cy + 54 + 74;
-	PaintArc(p, mid, ringY, 66, 8, pal::hairline, 1.0f);
-	// While the room is played from the panel the ring is its start countdown, a spinner before.
-	const int left = live ? GameRoomCountdownLeftMs() : 0;
-	if (!live || left > 0) {
-		PaintArc(p, mid, ringY, 66, 8, live || !accepted ? pal::red : pal::ok,
-			live ? static_cast<float>(left) / kRoomCountdownMs : LeagueCountdownFraction(acceptBy, now));
-		SelectObject(p.dc, BrandFont(BrandFace::Display, 66, p.s));
-		p.raw = true;
-		p.Text(mid - 74, ringY - 40, 148, 66, std::to_string(live ? (left + 999) / 1000 : LeagueCountdownSeconds(acceptBy, now)), pal::text,
-			DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.raw = false;
-		p.Font(4);
-		p.TextCaps(mid - 74, ringY + 22, 148, 16, "seconds", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 2);
-	}
-	else if (live && (left == 0 || st.startingCover || st.inOnlineGame)) {
-		// The room's countdown ran out: the game is loading, not counting again.
-		p.Spinner(mid, ringY, 24, 6, GetTickCount());
-		p.Font(4);
-		p.TextCaps(mid - 74, ringY + 40, 148, 16, "Starting...", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 2);
-	}
-	else if (live && v.ticketLoaded && v.ticket.startBy) {
-		// In the room, before its start countdown: the minute the server gives to be ready.
-		const int64_t startLeft = std::max<int64_t>(0, v.ticket.startBy - now);
-		PaintArc(p, mid, ringY, 66, 8, startLeft < 15000 ? pal::red : pal::warn, static_cast<float>(startLeft) / 60000.0f);
-		SelectObject(p.dc, BrandFont(BrandFace::Display, 66, p.s));
-		p.raw = true;
-		p.Text(mid - 74, ringY - 33, 148, 66, std::to_string((startLeft + 999) / 1000), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.raw = false;
-	}
-	else p.Spinner(mid, ringY, 24, 6, GetTickCount());
-	PaintEvenness(p, v, false, mid - 140, cy + 200, 280);
-	p.Font(3);
-	// Once both accepted the panel shows no line under the ring: its number and the cards say it all.
-	if (!live && accepted) p.TextWrapped(mid - 140, cy + 230, 280, 44, TrFmt("Waiting for %s to accept", {otherName}), pal::caption);
+	PaintMatchClock(p, st, mid, cy, cardH);
 
 	// The map and the options of the season.
 	const int my2 = cy + cardH + 20, mw = dw - 64, mh = 128;
@@ -1440,9 +1410,8 @@ void PaintSearch(Painter &p, const State &st)
 	}
 	UseSharedFonts(p);
 	if (accepted) {
-		p.Spinner(mid - 150, by + 32, 11, 4, GetTickCount());
-		p.Font(1);
-		p.Text(mid - 128, by, 380, 64, TrFmt("Accepted. Waiting for %s...", {otherName}), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		// Accepted: the cards say who is still to; only the spinner where the buttons were.
+		p.Spinner(mid, by + 32, 11, 4, GetTickCount());
 	}
 	else {
 		SelectObject(p.dc, BrandFont(BrandFace::Display, 36, p.s));

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <cmath>
 
+#include "core/keypixel.h"
 #include "ui/modui_internal.h"
 
 using namespace modui_impl;
@@ -23,7 +24,7 @@ inline void BlendPx(uint32_t &dst, COLORREF c, float a)
 	const int r = static_cast<int>(dr + (GetRValue(c) - dr) * a + 0.5f);
 	const int g = static_cast<int>(dg + (GetGValue(c) - dg) * a + 0.5f);
 	const int b = static_cast<int>(db + (GetBValue(c) - db) * a + 0.5f);
-	dst = 0xff000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+	dst = OpacityOver(dst, static_cast<unsigned>(std::ceil(a * 255))) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
 }
 
 float RoundRectDist(float px, float py, float cx, float cy, float hw, float hh, float r)

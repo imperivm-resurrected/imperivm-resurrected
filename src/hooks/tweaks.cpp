@@ -456,15 +456,14 @@ void ApplySmoothScroll()
 	if (!g_scrollSaved) {
 		return;
 	}
-	const bool smooth = GetConfig().smoothScroll;
 	auto &align = *reinterpret_cast<unsigned *>(addr::kScrollStepAlign);
-	const unsigned wanted = smooth && g_scrollAlign0 > kSmoothAlign ? kSmoothAlign : g_scrollAlign0;
+	const unsigned wanted = g_scrollAlign0 > kSmoothAlign ? kSmoothAlign : g_scrollAlign0;
 	auto &refresh = *reinterpret_cast<int *>(addr::kScrollRefresh);
-	const int wantedRefresh = smooth && g_scrollRefresh0 > kSmoothRefreshMs ? kSmoothRefreshMs : g_scrollRefresh0;
+	const int wantedRefresh = g_scrollRefresh0 > kSmoothRefreshMs ? kSmoothRefreshMs : g_scrollRefresh0;
 	if (align != wanted || refresh != wantedRefresh) {
 		align = wanted;
 		refresh = wantedRefresh;
-		LogD("game", "scroll: steps of %u px and refresh every %d ms (%s)", wanted, wantedRefresh, smooth ? "smooth" : "original");
+		LogD("game", "scroll: steps of %u px and refresh every %d ms", wanted, wantedRefresh);
 	}
 }
 
@@ -890,11 +889,6 @@ void TweaksPreviewResolutions(const ResolutionChoice *choice)
 std::vector<ResSize> TweaksResolutionList()
 {
 	return ResolutionSizes();
-}
-
-void TweaksApplySmoothScroll()
-{
-	ApplySmoothScroll();
 }
 
 void TweaksModeSwitched()

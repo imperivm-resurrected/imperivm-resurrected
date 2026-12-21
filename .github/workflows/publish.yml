@@ -3,7 +3,7 @@ name: Publish
 # Pushing a tag v<version> publishes that version: winmm.dll and the installer are built here, version.json is signed here with the key
 # of the release environment (it waits for the maintainer's approval), and the release is created with the notes of
 # release-notes/<version>.md, the three files and the linker map. Then the Release workflow verifies it again, attaches the SDK zip and
-# the checksums, uploads the files to VirusTotal and announces the version on Discord; if the verification fails, the release goes back
+# the checksums and announces the version on Discord; if the verification fails, the release goes back
 # to draft. The tag must match IMPERIVM_VERSION_TEXT and point to a commit of main.
 
 on:

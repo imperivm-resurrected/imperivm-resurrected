@@ -13,6 +13,7 @@
 #include "game/scriptevents.h"
 #include "game/specials.h"
 #include "game/gamehook.h"
+#include "hooks/armygate.h"
 
 #include <mutex>
 #include <set>
@@ -278,6 +279,17 @@ int __cdecl Mod_ApiVersion(int *pSP)
 	return 0;
 }
 
+int __cdecl Mod_GateParts(int *pSP)
+{
+	unsigned unit, hero;
+	int offset;
+	PopObj(pSP, &hero, &offset);
+	PopObj(pSP, &unit, &offset);
+	void **table = reinterpret_cast<void **>(addr::kHandleTable);
+	PushBool(pSP, GateParts(table[unit & 0xffff], table[hero & 0xffff]));
+	return 0;
+}
+
 struct Native {
 	NativeFn fn;
 	const char *name;
@@ -302,6 +314,7 @@ const Native kNatives[] = {
 	{Mod_PlayerCiv, "Mod_PlayerCiv", "int, int player"},
 	{Mod_CanExecCmd, "Mod_CanExecCmd", "bool, Obj obj, str command"},
 	{Mod_OffersCmd, "Mod_OffersCmd", "bool, Obj obj, str command"},
+	{Mod_GateParts, "Mod_GateParts", "bool, Obj unit, Obj hero"},
 };
 
 int __cdecl RegisterModNatives(void *engine)

@@ -26,7 +26,6 @@ struct ResolutionChoice {
 void TweaksPreviewResolutions(const ResolutionChoice *choice);
 std::vector<ResSize> TweaksResolutionList();
 
-void TweaksApplySmoothScroll();
 // The window mode changed (Alt+Enter): on the game thread, at once or once the options close, the game takes the size saved for
 // the new mode.
 void TweaksModeSwitched();

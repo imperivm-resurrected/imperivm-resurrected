@@ -8,6 +8,12 @@
 
 typedef void (*VnetSendFn)(uint64_t peer, const void *data, int len);
 
+// Host byte order, as in the native game browser's list of servers.
+inline constexpr uint32_t VnetRoomAddress(int number)
+{
+	return (127u << 24) | (77u << 16) | static_cast<uint32_t>(number & 0xffff);
+}
+
 void VnetInstallHooks(bool knownExe);
 void VnetSetSender(VnetSendFn fn);
 void VnetSetPeers(int myK, const std::vector<std::pair<uint64_t, int>> &peers);

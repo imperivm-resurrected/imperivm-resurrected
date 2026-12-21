@@ -169,6 +169,18 @@ void PaintTeamCard(Painter &p, const State &st, int x, int y, int w, int h, cons
 {
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, you ? pal::edgeHot : pal::hairline);
+	if (c.hidden) {
+		// Not said who until everyone accepted: their rank and their answer.
+		const std::string answer = Tr(accepted ? "Accepted" : "Pending");
+		const int chipW = ChipWidth(p, answer, accepted ? 104 : 96), rx = x + 24 + 88 + 18;
+		DrawLeagueEmblem(p, x + 24, y + (h - 88) / 2, 88, c.tier);
+		Display(p, 36);
+		p.raw = true;
+		p.TextCaps(rx, y + (h - 40) / 2, x + w - 28 - chipW - rx, 40, RankOrPlacement(c.tier, c.division), Ink(c.tier), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		p.raw = false;
+		FitChip(p, x + w - 16 - chipW, y + (h - 26) / 2, chipW, 26, answer, accepted ? pal::ok : pal::textDim, accepted ? RGB(0x2a, 0x36, 0x24) : pal::hairline);
+		return;
+	}
 	const std::string name = !c.name.empty() ? c.name : Tr("Player");
 	const int av = 48;
 	PaintPlayerAvatar(p, x + 16, y + 14, av, IdOf(c.steamId), name);
@@ -403,7 +415,6 @@ void PaintSearchTeam(Painter &p, const State &st)
 	const int colW = (dw - 64 - 264) / 2, cardH = 128, gap = 14, cy = dy + 132;
 	FitCaps(p, dx + 32, cy - 30, colW, 22, Tr("Your team"), pal::redText);
 	FitCaps(p, dx + dw - 32 - colW, cy - 30, colW, 22, Tr("The other team"), pal::caption, DT_RIGHT);
-	int acceptedCount = 0, players = 0;
 	auto column = [&](const LeagueMatchTeam *t, int x) {
 		for (int i = 0; i < 2; i++) {
 			const int y = cy + i * (cardH + gap);
@@ -414,12 +425,10 @@ void PaintSearchTeam(Painter &p, const State &st)
 			}
 			LeaguePlayerCard c = t->players[i];
 			const bool you = c.steamId == own;
-			bool ok = you && accepted;
+			bool ok = (you && accepted) || c.accepted;
 			if (v.ticketLoaded) {
 				if (const LeaguePlayerCard *tc = LeagueTicketCard(v.ticket, c.steamId)) ok = ok || tc->accepted;
 			}
-			players++;
-			acceptedCount += ok ? 1 : 0;
 			if (live) {
 				const int in = RankedRoomStateOf(st, IdOf(c.steamId));
 				PaintTeamCard(p, st, x, y, colW, cardH, c, you, t == mine && !you, in > 0, in == 2 ? "Ready" : in == 1 ? "In the room" : "Not in the room yet");
@@ -430,48 +439,8 @@ void PaintSearchTeam(Painter &p, const State &st)
 	column(mine, dx + 32);
 	column(theirs, dx + dw - 32 - colW);
 
-	// The countdown to answer, on the server's clock, and how many accepted.
-	const int64_t now = LeagueServerNowMs();
-	const int64_t acceptBy = v.found.acceptBy;
 	const int mid = dx + dw / 2;
-	Display(p, 34);
-	p.TextCaps(mid - 132, cy - 4, 264, 34, "VS", pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
-	const int ringY = cy + 112;
-	PaintArc(p, mid, ringY, 62, 8, pal::hairline, 1.0f);
-	// While the room is played from the panel the ring is its start countdown, a spinner before.
-	const int left = live ? GameRoomCountdownLeftMs() : 0;
-	if (!live || left > 0) {
-		PaintArc(p, mid, ringY, 62, 8, live || !accepted ? pal::red : pal::ok,
-			live ? static_cast<float>(left) / kRoomCountdownMs : LeagueCountdownFraction(acceptBy, now));
-		Display(p, 62);
-		p.raw = true;
-		p.Text(mid - 70, ringY - 38, 140, 62, std::to_string(live ? (left + 999) / 1000 : LeagueCountdownSeconds(acceptBy, now)), pal::text,
-			DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.raw = false;
-		FitCaps(p, mid - 70, ringY + 22, 140, 16, Tr("seconds"), pal::caption, DT_CENTER);
-	}
-	else if (live && (left == 0 || st.startingCover || st.inOnlineGame)) {
-		// The room's countdown ran out: the game is loading, not counting again.
-		p.Spinner(mid, ringY, 22, 6, GetTickCount());
-		FitCaps(p, mid - 70, ringY + 38, 140, 16, Tr("Starting..."), pal::caption, DT_CENTER);
-	}
-	else if (live && v.ticketLoaded && v.ticket.startBy) {
-		// In the room, before its start countdown: the minute the server gives to be ready, as in the duel's panel.
-		const int64_t startLeft = std::max<int64_t>(0, v.ticket.startBy - now);
-		PaintArc(p, mid, ringY, 62, 8, startLeft < 15000 ? pal::red : pal::warn, static_cast<float>(startLeft) / 60000.0f);
-		Display(p, 62);
-		p.raw = true;
-		p.Text(mid - 70, ringY - 31, 140, 62, std::to_string((startLeft + 999) / 1000), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.raw = false;
-	}
-	else p.Spinner(mid, ringY, 22, 6, GetTickCount());
-	PaintEvenness(p, v, true, mid - 128, ringY + 82, 256);
-	p.Font(3);
-	// Once all accepted no line under the ring: its number and the cards say it all.
-	if (!live) {
-		RawText(p, mid - 128, ringY + 108, 256, 22, TrFmt("%s of %s accepted", {std::to_string(acceptedCount), std::to_string(std::max(4, players))}),
-			acceptedCount >= 4 ? pal::ok : pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
+	PaintMatchClock(p, st, mid, cy, 2 * cardH + gap);
 
 	// The map and the options of the season.
 	const int my2 = cy + 2 * cardH + gap + 20, mw = dw - 64, mh = 124;
@@ -502,9 +471,8 @@ void PaintSearchTeam(Painter &p, const State &st)
 	}
 	UseSharedFonts(p);
 	if (accepted) {
-		p.Spinner(mid - 170, by + 30, 11, 4, GetTickCount());
-		p.Font(1);
-		p.Text(mid - 148, by, 420, 60, "Accepted. Waiting for the other players...", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		// Accepted: the cards say who is still to; only the spinner where the buttons were.
+		p.Spinner(mid, by + 30, 11, 4, GetTickCount());
 	}
 	else {
 		p.fonts[5] = BrandFont(BrandFace::Display, 34, p.s);
