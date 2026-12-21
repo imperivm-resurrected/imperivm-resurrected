@@ -364,6 +364,8 @@ inline constexpr uintptr_t kDrawVisibleObjHealthBar = 0x0062ac80;
 inline constexpr uintptr_t kVisibleObjDraw = 0x0062b5b0;
 // CVXVisibleMgr::DrawHealthBars: thiscall(mgr, dc), from CVXHealthBars::Draw.
 inline constexpr uintptr_t kVisibleMgrDrawHealthBars = 0x0062b960;
+// LoadRLE (__cdecl stream, error out): one cell of a sprite sheet, read from its RLE2 block; the CRLE it returns has the width at +4 and the height at +8.
+inline constexpr uintptr_t kLoadRle = 0x0065b330;
 inline constexpr uintptr_t kReleaseCachedFile = 0x0067d2a0;
 inline constexpr uintptr_t kFindThread = 0x00687820;
 inline constexpr uintptr_t kGetNotificationMgr = 0x006b4a20;
