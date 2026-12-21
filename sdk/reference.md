@@ -251,6 +251,7 @@ It's in the game folder. It's read at startup.
 | `[Debug]` | `Dump` | comma-separated paths, or `*` | empty | Copies each file to `mod-dump\<path>` exactly as the game reads it (patches and mod texts already applied), the first time it opens it. Exact name, no wildcards except `*` (all) |
 | `[Debug]` | `DumpAtStartup` | comma-separated paths | empty | Copies those files to `mod-dump\` at startup, without waiting for the game to open them |
 | `[Mods]` | `Override` | `0` or `1` | `1` | Enables `<game>\mod\<path>` as a file replacement |
+| `[Mods]` | `LayerIndex` | `0` or `1` | `1` | Opening a game file asks the list of files each mounted package had when the game started before asking the disk, which makes loads with many packages much faster. A file you add to a package's folder while the game runs is seen after the next restart or ruleset switch; set `0` while you work on a package to see it at once |
 | `[Mods]` | `Profile` | profile name, `Original` or `No profile` | `Original` | Profile the game starts with (`No profile` is "My content" in the manager). The content manager changes it; a change applies on restart |
 
 ## 10. Limits
