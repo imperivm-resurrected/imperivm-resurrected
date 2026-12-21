@@ -70,6 +70,19 @@ void ToPlace()
 	}
 }
 
+// The whole map, asked for from any place: in the middle of the view, with as much around it on each side.
+void WholeMap()
+{
+	const float places[][2] = {{8000, 4000}, {900, 500}, {15100, 7500}};
+	for (const auto &p : places) {
+		const int64_t now = WorldCamNow();
+		Start(p[0], p[1], now);
+		WorldCamRestore((kBounds[0] + kBounds[2]) / 2, (kBounds[1] + kBounds[3]) / 2, kMin * 0.9f, now);
+		const WorldCamSample s = WorldCamAt(now);
+		CHECK(s.z == kMin && s.cx == 8000 && s.cy == 4000);
+	}
+}
+
 // Away from the edges the point under the cursor does not move while it zooms.
 void Anchor()
 {
@@ -173,6 +186,7 @@ int main()
 	WheelSpeed();
 	OutAndBack();
 	ToPlace();
+	WholeMap();
 	Anchor();
 	NewTurn();
 	AtOnce();

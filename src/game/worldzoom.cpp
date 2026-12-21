@@ -1189,7 +1189,7 @@ bool WorldZoomTakeBigMap()
 	Ours ours;
 	const int64_t now = WorldCamNow();
 	const WorldCamSample s = WorldCamAt(now);
-	// Out to the whole map at once; asked again while there, back in to z = 1 where the cursor is.
+	// Out to the whole map at once, in the middle of the view; asked again while there, back in to z = 1 where the cursor is.
 	if (WorldCamTarget() <= g_cam.zMin * 1.01f) {
 		int x = static_cast<int>(s.mcx), y = static_cast<int>(s.mcy);
 		if (!DisplayGameCursor(x, y) || !InsideMap(x, y)) {
@@ -1201,7 +1201,8 @@ bool WorldZoomTakeBigMap()
 	}
 	else {
 		Capture(true, g_cam.zMin);
-		WorldCamZoomNow(s.mcx, s.mcy, g_cam.zMin, WorldCamNow());
+		const RECT &b = g_cam.bounds;
+		WorldCamRestore(static_cast<float>(b.left + b.right) * 0.5f, static_cast<float>(b.top + b.bottom) * 0.5f, g_cam.zMin, WorldCamNow());
 	}
 	return true;
 }
