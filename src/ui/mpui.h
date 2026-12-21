@@ -16,6 +16,9 @@ void InstallMpUi(bool knownExe);
 enum class MpSection { Rooms, Ranked, Tournaments };
 void MpUiOpenSection(MpSection section);
 bool MpUiIsOpen();
+// The player is out of their room in the main menu, with how many are in it and how many fit.
+bool MpUiRoomAway(int &players, int &maxPlayers);
+void MpUiBackToRoom();
 // Opens the multiplayer screen on the league at the next tick, from the main menu; elsewhere it says to go back to the main menu.
 void MpUiOpenRanked();
 bool MpUiMainMenuVisible();

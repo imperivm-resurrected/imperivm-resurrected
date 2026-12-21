@@ -24,6 +24,7 @@ jobs:
         run: |
           node tools/gen-tr.js
           git diff --exit-code -- src/i18n/tr_data.cpp
+          node tools/gen-shaders.js --check
           node tools/check-addresses.js
           node tools/check-layering.js
           node tools/check-conventions.js

@@ -18,7 +18,6 @@
 #include "game/chatlog.h"
 #include "game/cheats.h"
 #include "game/controls.h"
-#include "game/zoomview.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/battlesui.h"
@@ -79,6 +78,8 @@ struct State {
 	uint32_t helpSerial = 0;
 	int wheelRest = 0;
 	ScrollDrag bar;
+	EmojiPanel emojis;
+	PaneScrolls emojiScroll;
 	// The league badges of the room's players by name, for the lines they write.
 	std::vector<std::pair<std::string, LeagueBadge>> badges;
 	// And the patrons among them, with their tier, for the laurel.
@@ -100,7 +101,7 @@ int g_frameW = 1280, g_frameH = 768;
 // The menu shows once the button has been held this long, or as soon as the mouse leaves the dead zone; a quick click sends the
 // default type without it ever appearing.
 const DWORD kMenuDelayMs = 180;
-const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger"};
+const char *const kTypeNames[kPingTypes] = {"here", "attack", "danger", "regroup"};
 
 bool OtherScreenOpen()
 {
@@ -136,7 +137,12 @@ void CloseLocked(State &s)
 	s.painted = Painted();
 	s.helpSerial = 0;
 	s.bar = ScrollDrag();
+	s.emojis = EmojiPanel();
+	s.emojiScroll.Reset();
 }
+
+// Over the chat or its panel of emojis. With the lock held.
+bool OverChat(const State &s, POINT at) { return s.open && (PtInRect(&s.painted.panel, at) || (s.emojis.open && PtInRect(&s.painted.emojis, at))); }
 
 void Choose(State &s)
 {
@@ -198,11 +204,11 @@ void ShowHelp()
 	HelpEntry(kLocalRow, Tr("close"), "", {{VK_ESCAPE, 0}});
 	HelpEntry(kLocalSection, Tr("Marks"));
 	const unsigned clickVk = ControlsPingClickVk();
-	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
+	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
 	const struct {
 		int id;
 		const char *what;
-	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}};
+	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}, {kModKeyPingRegroup, "regroup"}};
 	for (const auto &k : keys) {
 		const ControlKey key = ControlsModKey(k.id);
 		if (key.vk) HelpEntry(kLocalRow, Tr(k.what), "", {key});
@@ -382,6 +388,14 @@ void Close()
 	CloseLocked(g_s);
 }
 
+bool CloseEmojis()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	const bool was = g_s.emojis.open;
+	g_s.emojis.open = false;
+	return was;
+}
+
 int HitAt(const std::vector<Hit> &hits, POINT at)
 {
 	const Hit *hit = TopHitAt(hits, at);
@@ -400,6 +414,7 @@ bool HandleKeyDown(WPARAM wp)
 	case VK_ESCAPE:
 		// The game opens its menu when Esc comes up: that release is the bar's too.
 		g_swallowVk = VK_ESCAPE;
+		if (CloseEmojis()) return true;
 		Close();
 		return true;
 	default:
@@ -437,22 +452,43 @@ bool HandleKeyDown(WPARAM wp)
 bool HandleMouse(UINT msg, WPARAM wp, POINT at)
 {
 	std::vector<Hit> hits;
-	RECT panel;
+	bool inside = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		hits = g_s.painted.hits;
-		panel = g_s.painted.panel;
+		inside = OverChat(g_s, at);
 	}
-	const bool inside = PtInRect(&panel, at) != 0;
 	switch (msg) {
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK: {
-		if (!inside) return false;
+		if (!inside) {
+			CloseEmojis();
+			return false;
+		}
 		g_swallowLeftUp = true;
-		const int action = HitAt(hits, at);
+		const Hit *under = TopHitAt(hits, at);
+		const int action = under ? under->action : kActNone, arg = under ? under->arg : 0;
+		if (action == kActEmojiBlank || action == kActEmojiTab || action == kActEmojiPick || action == kActEmojiForget || action == kActEmojiOpen) {
+			std::lock_guard<std::mutex> lock(g_lock);
+			if (action == kActEmojiTab) {
+				g_s.emojis.tab = arg;
+				g_s.emojiScroll.Reset();
+			}
+			else if (action == kActEmojiPick) {
+				g_s.recall.Reset();
+				EmojiPanelPick(g_s.emojis, arg, g_s.text, g_s.edit, kChatMaxText);
+			}
+			else if (action == kActEmojiForget) EmojiPanelForget(g_s.emojis, arg);
+			else if (action == kActEmojiOpen) {
+				g_s.emojiScroll.Reset();
+				if (g_s.emojis.open) g_s.emojis.open = false;
+				else EmojiPanelOpen(g_s.emojis);
+			}
+			return true;
+		}
+		if (action != kActField) CloseEmojis();
 		if (action == kActGoTo) {
-			const Hit *hit = TopHitAt(hits, at);
-			if (hit) ChatCenterOn(hit->arg >> 16, hit->arg & 0xffff);
+			ChatCenterOn(arg >> 16, arg & 0xffff);
 			return true;
 		}
 		if (action == kActPin) {
@@ -510,6 +546,10 @@ bool HandleMouse(UINT msg, WPARAM wp, POINT at)
 	case WM_MOUSEWHEEL: {
 		if (!inside) return false;
 		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.emojis.open && PtInRect(&g_s.painted.emojis, at)) {
+			g_s.emojiScroll.Wheel(g_s.painted.panes, at, GET_WHEEL_DELTA_WPARAM(wp));
+			return true;
+		}
 		const int steps = WheelSteps(g_s.wheelRest, GET_WHEEL_DELTA_WPARAM(wp));
 		if (g_s.helpSerial) g_s.scroll = g_s.painted.scroll;
 		g_s.helpSerial = 0;
@@ -575,7 +615,7 @@ void Ping(int x, int y, bool haveMouse, const char *how, int type)
 
 bool TryPingKey(WPARAM wp, LPARAM lp)
 {
-	const int keys[kPingTypes] = {kModKeyPing, kModKeyPingAttack, kModKeyPingDanger};
+	const int keys[kPingTypes] = {kModKeyPing, kModKeyPingAttack, kModKeyPingDanger, kModKeyPingRegroup};
 	int type = -1;
 	for (int t = 0; t < kPingTypes && type < 0; t++) {
 		if (ControlsModKeyPressed(keys[t], static_cast<unsigned>(wp))) type = t;
@@ -590,29 +630,24 @@ bool TryPingKey(WPARAM wp, LPARAM lp)
 	return true;
 }
 
-const char *ClickName(unsigned vk) { return vk == VK_CONTROL ? "Ctrl + click" : vk == VK_SHIFT ? "Shift + click" : "Alt + click"; }
+const char kClickName[] = "Alt + click";
 
-// The modifier chosen in Controls + left click, as in other strategy games: the click marks the point and does not reach the
-// game, so nothing is selected. On the battlefield the game selects with Ctrl and Shift, so there only Alt marks.
+// Alt + left click, as in other strategy games: the click marks the point and does not reach the game, so nothing is selected.
 bool TryPingClick(POINT at)
 {
 	const unsigned vk = ControlsPingClickVk();
 	if (!vk || !(GetKeyState(static_cast<int>(vk)) & 0x8000)) return false;
-	const bool zoomMap = ZoomViewContains(at.x, at.y);
-	if (!zoomMap && vk != VK_MENU) return false;
-	// The same key as the box selection: the zoom map tells a click from a drag and calls back for the click.
-	if (zoomMap && ZoomViewBoxUses(vk)) return false;
-	LogD("ui", "chat: %s at %d,%d (%s): ping menu", ClickName(vk), static_cast<int>(at.x), static_cast<int>(at.y), zoomMap ? "zoom map" : "map view");
+	LogD("ui", "chat: %s at %d,%d: ping menu", kClickName, static_cast<int>(at.x), static_cast<int>(at.y));
 	// Only the map itself takes marks: not the bars, the game's windows or the mod's panels over it.
 	int area[4] = {};
 	const char *why = nullptr, *where = "not on the map";
 	if (ModUiCoversPoint(at.x, at.y)) why = "over the cheats panel";
 	else if (!ChatPointOnMap(at.x, at.y, area, where)) why = where;
 	if (why) {
-		LogD("ui", "chat: %s at %d,%d is not a mark: %s", ClickName(vk), static_cast<int>(at.x), static_cast<int>(at.y), why);
+		LogD("ui", "chat: %s at %d,%d is not a mark: %s", kClickName, static_cast<int>(at.x), static_cast<int>(at.y), why);
 		return false;
 	}
-	if (!CanPing(ClickName(vk))) return false;
+	if (!CanPing(kClickName)) return false;
 	if (!MayPing()) {
 		g_swallowLeftUp = true;
 		return true;
@@ -624,7 +659,7 @@ bool TryPingClick(POINT at)
 	g_s.menuCenter = center;
 	g_s.menuHover = -1;
 	g_s.menuSince = GetTickCount();
-	g_s.menuHow = ClickName(vk);
+	g_s.menuHow = kClickName;
 	return true;
 }
 
@@ -665,16 +700,6 @@ bool HandleMenu(UINT msg, WPARAM wp, LPARAM lp)
 	const int type = hover >= 0 ? hover : kPingHere;
 	LogD("ui", "chat: ping menu released on %s%s", kTypeNames[type], hover < 0 ? " (no type pointed at: the default)" : "");
 	Ping(at.x, at.y, true, how, type);
-	return true;
-}
-
-bool OnZoomClick(int x, int y)
-{
-	const unsigned vk = ControlsPingClickVk();
-	if (!vk || !ZoomViewBoxUses(vk)) return false;
-	LogD("ui", "chat: %s at %d,%d (zoom map, no drag)", ClickName(vk), x, y);
-	if (!CanPing(ClickName(vk))) return false;
-	Ping(x, y, true, ClickName(vk), kPingHere);
 	return true;
 }
 
@@ -758,7 +783,7 @@ Line LineOf(const ChatEntry &e, int alpha)
 	l.scope = e.scope;
 	l.name = e.name;
 	l.toName = e.toName;
-	l.text = e.text;
+	l.text = WithFewGestures(e.text);
 	l.color = ColorOf(e.rgb);
 	l.location = e.location;
 	l.ping = e.ping;
@@ -817,7 +842,6 @@ std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pai
 void ChatUiInstall()
 {
 	ChatSetOpenHandler(&OnOpen);
-	ZoomViewSetClickHook(&OnZoomClick);
 }
 
 void ChatUiGameTick()
@@ -962,6 +986,9 @@ void ChatUiDraw(uint32_t *buf, int w, int h)
 		v.bottom = at.bottom;
 		v.dragging = s.dragging;
 		v.bar = s.bar;
+		v.emojis = s.emojis;
+		v.emojiScroll = s.emojiScroll.Of(kPaneEmojis);
+		v.ownRgb = s.match.localRgb;
 		g_s.drawn = at;
 	}
 	v.mouseX = g_mouseX;
@@ -1002,6 +1029,7 @@ bool HandleHistoryBar(UINT msg, WPARAM wp, LPARAM lp)
 		g_s.helpSerial = 0;
 		g_s.scroll = std::max(0, std::min(g_s.painted.maxScroll, g_s.painted.maxScroll - to.pos));
 	}
+	g_s.emojiScroll.Apply(g_s.painted.panes, to);
 	if (!took || msg == WM_MOUSEMOVE) return false;
 	g_swallowLeftUp = msg != WM_LBUTTONUP;
 	return true;
@@ -1043,12 +1071,12 @@ bool ChatUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
 		const POINT at = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
-		RECT panel = {};
-		if (open) {
+		bool over = false;
+		{
 			std::lock_guard<std::mutex> lock(g_lock);
-			panel = g_s.painted.panel;
+			over = OverChat(g_s, at);
 		}
-		if (!PtInRect(&panel, at) && TryPingClick(at)) return true;
+		if (!over && TryPingClick(at)) return true;
 	}
 	if (!open) return (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && TryPingKey(wp, lp);
 	// Held down, the key that opened the bar repeats: Enter would send the empty bar at once.

@@ -293,9 +293,7 @@ inline void PaintEditField(Painter &p, int x, int y, int w, int h, const std::st
 	}
 	std::vector<int> edges(bytes.size(), 0);
 	if (!ws.empty()) {
-		std::vector<int> dx(ws.size());
-		SIZE sz = {};
-		GetTextExtentExPointW(p.dc, ws.c_str(), static_cast<int>(ws.size()), 0x7fffffff, nullptr, dx.data(), &sz);
+		const std::vector<int> dx = LineEdges(p.dc, ws);
 		for (size_t k = 1; k < edges.size(); k++) edges[k] = wlen[k] ? dx[wlen[k] - 1] : 0;
 	}
 	const int totalW = edges.back();
@@ -341,9 +339,8 @@ inline void PaintEditField(Painter &p, int x, int y, int w, int h, const std::st
 		p.Text(x + 8, y, w - 16, h, placeholder, pal::textDim);
 	}
 	else if (!ws.empty()) {
-		SetTextColor(p.dc, pal::text);
-		RECT tr = {origin, p.S(y), origin + totalW + p.S(40), p.S(y + h)};
-		DrawTextW(p.dc, ws.c_str(), static_cast<int>(ws.size()), &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		const LONG tall = LineTall(p.dc, ws), top = p.S(y) + (p.S(y + h) - p.S(y) - tall) / 2;
+		DrawLine(p.dc, {origin, top, origin + totalW + p.S(40), top + tall}, ws, pal::text);
 	}
 	if (focused && (GetTickCount() / 530) % 2 == 0 && es.caret == es.anchor) {
 		RECT cr = {origin + edges[indexOf(es.caret)], p.S(y + 5), origin + edges[indexOf(es.caret)] + std::max(1, p.S(1)), p.S(y + h - 5)};

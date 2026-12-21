@@ -31,6 +31,14 @@ inline float FitScale(int w, int h, int designW, int designH, int margin = 24)
 	return std::max(kMinScale, std::min(MaxWindowScale(w, h), fit));
 }
 
+inline int StatisticsViewportHeight(int screenW, int screenH, int panelW, int players)
+{
+	// The native scoreboard spans 360 pixels at the bottom right, with a Tahoma16b line per player and a heading.
+	if ((screenW - panelW) / 2 >= 360) return screenH;
+	const int rows = players > 0 ? std::min(players, 8) : 8;
+	return std::max(0, screenH - (10 + 19 * (rows + 1)));
+}
+
 // The screens that fill the whole screen are laid out in pixels of a 1920x1080 one: the scale follows the height, so a 4K screen shows
 // the 1080p layout twice as large, and never makes the design narrower than 1200 units.
 struct ScreenView {

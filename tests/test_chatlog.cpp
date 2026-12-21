@@ -185,7 +185,8 @@ static void TestPings()
 	CHECK_EQ(ChatPingMenuPick(40, 20, 12), static_cast<int>(kPingAttack));
 	CHECK_EQ(ChatPingMenuPick(-40, 20, 12), static_cast<int>(kPingDanger));
 	CHECK_EQ(ChatPingMenuPick(40, -10, 12), static_cast<int>(kPingAttack));
-	CHECK_EQ(ChatPingMenuPick(-30, -30, 12), static_cast<int>(kPingHere));
+	CHECK_EQ(ChatPingMenuPick(-20, -40, 12), static_cast<int>(kPingHere));
+	CHECK_EQ(ChatPingMenuPick(10, 40, 12), static_cast<int>(kPingRegroup));
 	for (int t = 0; t < kPingTypes; t++) {
 		int dx = 0, dy = 0;
 		ChatPingMenuOffset(t, 50, dx, dy);

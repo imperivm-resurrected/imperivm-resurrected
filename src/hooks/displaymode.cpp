@@ -882,15 +882,6 @@ bool InstallDisplayModeHooks(bool knownExe)
 	RealIfMissing("ClipCursor", &g_origClipCursor);
 	LogAt(ok ? kLogInfo : kLogError, "display", "hooks %s (FakeModeChange=%d, mode %s)", ok ? "installed" : "with errors",
 		GetConfig().fakeModeChange, GetConfig().windowed ? "windowed" : "full screen");
-	// The game's window shows a second or two later: the cursor goes to its monitor now (and into the window then, BringCursorToGame).
-	if (ok && Enabled()) {
-		const RECT target = TargetMonitor();
-		POINT at = {};
-		if (!IsRectEmpty(&target) && g_origGetCursorPos(&at) && !PtInRect(&target, at)) {
-			SetCursorPos((target.left + target.right) / 2, (target.top + target.bottom) / 2);
-			LogI("display", "the cursor, at %ld,%ld, to the middle of the game's monitor as it starts", at.x, at.y);
-		}
-	}
 	return ok;
 }
 
@@ -918,6 +909,31 @@ void DisplayAttachWindow(HWND hwnd)
 HWND DisplayGameWindow()
 {
 	return g_gameWnd;
+}
+
+bool DisplayGameCursor(int &x, int &y)
+{
+	if (!g_gameWnd || GetForegroundWindow() != g_gameWnd || g_steamOverlay || !g_origGetClientRect) return false;
+	POINT cursor = {};
+	if (!(g_origGetCursorPos ? g_origGetCursorPos(&cursor) : GetCursorPos(&cursor)) || WindowFromPoint(cursor) != g_gameWnd) return false;
+	const RECT picture = GameImageOnScreen();
+	if (!PtInRect(&picture, cursor) || !ScreenToClient(g_gameWnd, &cursor)) return false;
+	x = cursor.x;
+	y = cursor.y;
+	if (Scaling()) PhysToLog(x, y);
+	return true;
+}
+
+bool DisplayGameCursorClient(int &x, int &y)
+{
+	if (!g_gameWnd || GetForegroundWindow() != g_gameWnd || g_steamOverlay || !g_origGetClientRect) return false;
+	POINT cursor = {};
+	if (!(g_origGetCursorPos ? g_origGetCursorPos(&cursor) : GetCursorPos(&cursor)) || WindowFromPoint(cursor) != g_gameWnd) return false;
+	const RECT picture = GameImageOnScreen();
+	if (!PtInRect(&picture, cursor) || !ScreenToClient(g_gameWnd, &cursor)) return false;
+	x = cursor.x;
+	y = cursor.y;
+	return true;
 }
 
 void DisplayGetLogicalSize(HWND hwnd, int &w, int &h)
@@ -1009,6 +1025,8 @@ LRESULT DisplayForwardMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	return CallWindowProcA(g_gameWndProc, hwnd, msg, wp, lp);
 }
+
+bool DisplaySteamOverlayOpen() { return g_steamOverlay.load(); }
 
 void DisplaySetSteamOverlay(bool open)
 {

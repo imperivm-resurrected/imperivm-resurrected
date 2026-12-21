@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/keypixel.h"
 #include "core/log.h"
 #include "ui/fullscreen.h"
 #include "ui/modui.h"
@@ -267,7 +268,7 @@ void Paint(uint32_t *buf, int w, int h, int left, int top, const std::vector<uin
 			uint32_t &dst = buf[static_cast<size_t>(y) * w + x];
 			const uint32_t rb = ((color & 0xff00ff) * a + (dst & 0xff00ff) * (255 - a)) >> 8;
 			const uint32_t g = ((color & 0x00ff00) * a + (dst & 0x00ff00) * (255 - a)) >> 8;
-			dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
+			dst = OpacityOver(dst, a) | (rb & 0xff00ff) | (g & 0x00ff00);
 		}
 	}
 }

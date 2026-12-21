@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -792,4 +793,48 @@ void UiSoundPlay(int kind)
 	ma_sound_stop(&t.snd);
 	ma_sound_seek_to_pcm_frame(&t.snd, 0);
 	ma_sound_start(&t.snd);
+}
+
+namespace {
+// The samples of the volumes of Options: sounds of the game's files, kept while the game runs.
+struct Sample {
+	std::vector<uint8_t> wav;
+	ma_decoder dec;
+	ma_sound snd;
+	bool ready = false;
+	DWORD started = 0;
+};
+constexpr int kSamples = 6;
+Sample g_samples[kSamples];
+}
+
+void SoundSamplePlay(int key, const std::vector<uint8_t> &wav, float volume, int maxMs)
+{
+	if (key < 0 || key >= kSamples || wav.empty()) return;
+	std::lock_guard<std::mutex> lock(g_uiMx);
+	if (!g_engineReady) return;
+	Sample &s = g_samples[key];
+	if (!s.ready) {
+		s.wav = wav;
+		ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
+		if (ma_decoder_init_memory(s.wav.data(), s.wav.size(), &dc, &s.dec) != MA_SUCCESS) {
+			LogW("audio", "a sample of the options cannot be decoded");
+			return;
+		}
+		if (ma_sound_init_from_data_source(&g_engine, &s.dec, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &s.snd) != MA_SUCCESS) {
+			ma_decoder_uninit(&s.dec);
+			return;
+		}
+		s.ready = true;
+	}
+	ma_sound_set_volume(&s.snd, std::clamp(volume, 0.0f, 1.0f));
+	// While it sounds only its volume follows the slider; a short one starts again a moment after it ends.
+	const DWORD now = GetTickCount();
+	if (ma_sound_is_playing(&s.snd) || now - s.started < 160) return;
+	s.started = now;
+	ma_sound_seek_to_pcm_frame(&s.snd, 0);
+	ma_sound_set_fade_in_milliseconds(&s.snd, 1, 1, 0);
+	ma_sound_set_stop_time_in_milliseconds(&s.snd, ~static_cast<ma_uint64>(0));
+	if (maxMs > 0) ma_sound_set_stop_time_with_fade_in_milliseconds(&s.snd, ma_engine_get_time_in_milliseconds(&g_engine) + maxMs, 300);
+	ma_sound_start(&s.snd);
 }

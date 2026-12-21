@@ -19,8 +19,14 @@ enum Ornament {
 	kOrnamentMouse,  // a mouse seen from above, its left button solid and the right one outlined
 	kOrnamentSteam,  // the Steam logo: a disc with its piston cut out
 	kOrnamentBack,  // an arrow pointing left, drawn with a pen: meant for a square
+	kOrnamentShields,  // three shields side by side, the middle one in front
+	kOrnamentRecent,  // a clock whose rim is an arrow that turns back: meant for a square
 	kOrnamentCount
 };
+
+// The icons of the ping menu in their own colours: each pixel 0xAARRGGBB, its colour premultiplied, row by row.
+enum PingIcon { kPingIconPin, kPingIconSwords, kPingIconVexillum, kPingIconShields };
+std::vector<uint32_t> PingIconPixels(PingIcon icon, int width, int height);
 
 // How much of each pixel the ornament covers, 0 to 255, row by row.
 std::vector<uint8_t> OrnamentMask(Ornament ornament, int width, int height);

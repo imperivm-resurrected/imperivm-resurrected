@@ -8,3 +8,7 @@ void InstallMoveStart(bool knownExe);
 
 // True once every part of it is in: the match's simulation is not the original game's, and the rooms must say so.
 bool MoveStartActive();
+
+// The rule of the match being played: a walking unit given again the order it is following goes on, as in the original game, instead of
+// turning and looking for its way again. False only in the replay of a match of an earlier version, whose units turned.
+bool MoveStartKeepsRepeated();

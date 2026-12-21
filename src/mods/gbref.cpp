@@ -87,19 +87,27 @@ void GbKeyToJson(Json &o, uint64_t key)
 	o.Set(GbIsSound(key) ? kSoundsField : kModsField, Json::MakeNumber(static_cast<double>(GbRow(key))));
 }
 
-std::vector<std::string> GbCreditedAuthors(const Json &profile)
+std::vector<std::string> GbCreditedAuthors(const Json &submission)
 {
 	std::vector<std::string> names;
-	const Json *credits = profile.Get("_aCredits");
-	if (!credits || credits->type != Json::Array) return names;
+	const Json *credits = submission.Get("_aCredits");
+	if (!credits) return names;
+	const auto add = [&](const std::string &name) {
+		if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+	};
+	// The profile page: [{"_sGroupName": .., "_aAuthors": [{"_sName": ..}]}].
 	for (const Json &group : credits->arr) {
 		const Json *authors = group.Get("_aAuthors");
-		if (!authors || authors->type != Json::Array) continue;
-		for (const Json &a : authors->arr) {
-			const std::string name = a.GetString("_sName");
-			if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+		if (!authors) continue;
+		for (const Json &a : authors->arr) add(a.GetString("_sName"));
+		if (!names.empty()) return names;
+	}
+	// Several submissions at once: {"<group>": [["<name>", "<role>", <member>, "<link>"]]}.
+	for (const auto &group : credits->obj) {
+		for (const Json &a : group.second.arr) {
+			if (!a.arr.empty() && a.arr[0].type == Json::String) add(a.arr[0].str);
 		}
-		if (!names.empty()) break;
+		if (!names.empty()) return names;
 	}
 	return names;
 }

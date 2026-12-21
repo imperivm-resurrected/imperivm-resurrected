@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "game/bonuses.h"
+#include "mods/modoptions.h"
 
 const unsigned kSiteCaves = 0x2;
 const unsigned kSiteRuins = 0x10;
@@ -15,18 +16,21 @@ const unsigned kSiteItems = 0x200;
 const unsigned kSiteMask = kSiteCaves | kSiteRuins | kSiteStrongholds | kSiteItems;
 
 const unsigned kRuleBlindPick = 0x10000;
-const unsigned kRuleFreeAttach = 0x20000;
 const unsigned kRuleLockDiplomacy = 0x40000;
 const unsigned kRuleCheats = 0x8000000;
-// The respawn timers of the big map are not allowed (game/respawnsites.h); without it, as in rooms of older builds, they are.
+// The respawn timers of the map are not allowed (game/respawnsites.h); without it, as in rooms of older builds, they are.
 const unsigned kRuleNoTimers = 0x40000000;
-const unsigned kRuleBaseMask = kRuleBlindPick | kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | kRuleNoTimers;
+// Nobody can change the game speed during the game (game/options.h); without it, as in rooms of older builds, everybody can.
+const unsigned kRuleFixedSpeed = 0x80000000u;
+const unsigned kRuleBaseMask = kRuleBlindPick | kRuleFreeAttach | kRuleLockDiplomacy | kRuleCheats | kRuleNoTimers | kRuleFixedSpeed;
 unsigned GameRuleMask();
 #define kRuleMask (GameRuleMask())
 
 struct GameRoomSlot {
 	bool used = false;
 	bool local = false;
+	// On the host, the connection occupying this seat. Zero for local, AI and joining players.
+	uint64_t session = 0;
 	std::string name;
 	int type = 0;
 	int color = 0;
@@ -67,6 +71,7 @@ inline constexpr char kModOptionKeyPrefix[] = "mod:";
 
 struct GameRoomSnapshot {
 	bool active = false;
+	uint64_t roomEpoch = 0;
 	bool host = false;
 	bool online = false;
 	bool busy = false;
@@ -105,6 +110,8 @@ void GameRoomInstall(bool knownExe);
 void GameRoomTick();
 GameRoomSnapshot GameRoomGet();
 bool GameRoomActive();
+// The game's room dialog (CVXUIMultiplayerGame) while it exists; game thread.
+void *GameRoomDialog();
 // GamePlay/NormalSpeed of the game's data (1400 in the game's own): the pace of a game left at its normal speed.
 int GameRoomNormalSpeed();
 std::string GameRoomTakeReplacedScenario();
@@ -115,6 +122,8 @@ void GameRoomSetRace(int slot, int index);
 void GameRoomSetSlotItem(int slot, int index);
 void GameRoomSetSlotType(int slot, int type);
 void GameRoomKick(int slot);
+// Game thread only. Checks the current room, connection and ready flag immediately before removal.
+bool GameRoomKickUnreadyNow(uint64_t roomEpoch, uint64_t session);
 void GameRoomPlayerLeft(const std::string &name);
 void GameRoomSetSiteFlags(unsigned bits);
 void GameRoomSetRules(unsigned bits);
@@ -180,8 +189,14 @@ void GameRoomRename(const std::string &name);
 struct GameRoomChatLine {
 	std::string who, text;
 	int minute = 0;
+	// GetTickCount when it arrived.
+	uint32_t at = 0;
 };
 void GameRoomSendChat(const std::string &who, const std::string &text);
+// On the game thread, send the LAN warning before its 30 seconds start.
+bool GameRoomSendReadyWarningNow(uint64_t roomEpoch, const std::string &text);
+void GameRoomEndReadyWarningNow(uint64_t roomEpoch);
+int GameRoomLanReadyLeftMs(uint64_t roomEpoch);
 // The lines of the open room; `serial` grows with each new one.
 std::vector<GameRoomChatLine> GameRoomChat(uint32_t &serial);
 void GameRoomUseOnlineName(const std::string &name);

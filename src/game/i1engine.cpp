@@ -17,6 +17,7 @@
 #include "hooks/gamefiles.h"
 #include "hooks/gameload.h"
 #include "core/log.h"
+#include "game/campaignnames.h"
 #include "game/cmdcheck.h"
 #include "game/gamelayout.h"
 #include "game/i1engine.h"
@@ -161,7 +162,8 @@ struct Game {
 	Rules rules;
 };
 Game g_games[] = {{"", ""}, {"Imperivm I", "data/mod/imperivm1/stats.ini"}, {"Imperivm II", "data/mod/imperivm2/stats.ini"}};
-const int kGames = static_cast<int>(sizeof(g_games) / sizeof(g_games[0])), kImperivm1 = 1, kImperivm2 = 2;
+static_assert(sizeof(g_games) / sizeof(g_games[0]) == kCampaignGames, "one entry per campaign game");
+const int kGames = kCampaignGames, kImperivm1 = 1, kImperivm2 = 2;
 bool g_loaded = false;
 std::unordered_map<const void *, const Stats *> g_byClass;
 // CVXUnit: the handle of its hero (+0x170).
@@ -171,14 +173,35 @@ const unsigned kFlagHero = 0x1000000;
 // The game a class of a campaign comes from: "I1" or "I2" and a capital letter; 0 for the game's own classes.
 int GameOfId(const std::string &id)
 {
-	if (id.size() < 3 || id[0] != 'I' || id[2] < 'A' || id[2] > 'Z') return 0;
-	const int g = id[1] - '0';
-	return g > 0 && g < kGames ? g : 0;
+	return CampaignGameOfName(id.c_str());
+}
+
+// CVXScriptClass: the classes of a catapult's stone, its shadow, its fire and its explosion (std::string each), and the slope
+// (thousandths) and height it leaves with.
+const int kClassShot = 0x960, kClassShotShadow = 0x97c, kClassShotFire = 0x998, kClassShotExplosion = 0x9b4, kClassShotTan = 0xa08, kClassShotHeight = 0xa0c;
+
+// Imperivm I's engine has these in its code (Imperivm.exe 0059e340, 0059e710, 004dbc60) and Great Battles of Rome reads them
+// from the class: without them the first shot creates an object of no class and the game closes.
+void GiveCatapultShot(char *scriptClass)
+{
+	if (GameStringAt(scriptClass + kClassId) != "I1Catapult") return;
+	const std::pair<int, const char *> parts[] = {{kClassShot, "Gule"}, {kClassShotShadow, "Gule_shadow"}, {kClassShotFire, "Gule_fire"}, {kClassShotExplosion, "Gule_explosion"}};
+	for (const auto &[offset, name] : parts) {
+		layout::GameString &s = At<layout::GameString>(scriptClass, offset);
+		const size_t length = strlen(name);
+		if ((s.size && GameStringAt(reinterpret_cast<char *>(&s)) != "**Invalid**") || s.capacity != sizeof(s.buf) - 1 || length >= sizeof(s.buf)) return;
+		memcpy(s.buf, name, length + 1);
+		s.size = static_cast<uint32_t>(length);
+	}
+	At<int>(scriptClass, kClassShotTan) = 2000;
+	At<int>(scriptClass, kClassShotHeight) = 150;
+	LogI("game", "Imperivm I's catapult throws its own stone");
 }
 
 void *__fastcall HookResolveMethods(char *scriptClass)
 {
 	const bool fresh = scriptClass && At<int>(scriptClass, kClassResolved) == 0;
+	if (fresh) GiveCatapultShot(scriptClass);
 	const unsigned own = fresh ? At<unsigned>(scriptClass, kClassBehaviorCount) : 0;
 	void *result = g_origResolveMethods(scriptClass);
 	// A class appends the behaviours of its parent to its own (gbr.exe 005a5fd0), with no way to leave one out. An Imperivm I
@@ -861,8 +884,8 @@ bool Bloodlust()
 	return g_bloodlustUntil && GameNow() < g_bloodlustUntil;
 }
 
-// CVXUnit: its order (std::string +0x110); a hero's formation (CVXFormObj +0x2b0), whose class is at +0x18.
-const size_t kOrder = 0x110, kHeroFormation = 0x2b0, kFormationClass = 0x18;
+// CVXUnit: its order (a std::string at +0x10c, its text at +0x110 and capacity at +0x124: RecalcStats 005d9df0); a hero's formation (CVXFormObj +0x2b0), whose class is at +0x18.
+const size_t kOrder = 0x10c, kHeroFormation = 0x2b0, kFormationClass = 0x18;
 typedef const void *(__fastcall *FindFormationClass_t)(const void *db, void *edx, const char *name);
 
 const void *FormationDb()
@@ -907,6 +930,9 @@ FormationBonus FormationOf(const void *unit)
 
 // A hero of a campaign's class starts in its campaign's default formation (Imperivm I's Horse Wings) where gbr.exe gives
 // formations.xml's (Front): its CVXHero ctor and PostLoad build the formation with the table's default name.
+// CVXFormationDB: the default formation's name, a std::string at +4 (its text at +8, its capacity at +0x1c, as CVXHero's
+// ctor 0052ffd0 reads it).
+const size_t kFormationDbDefault = 4;
 typedef void *(__fastcall *FormObjCtor_t)(void *self, void *edx, void *hero, const char *name, int a, int b, int vbase);
 FormObjCtor_t g_origFormObjCtor = nullptr;
 
@@ -915,7 +941,7 @@ void *__fastcall HookFormObjCtor(void *self, void *edx, void *hero, const char *
 	LoadStats();
 	const int g = hero ? GameOf(hero) : 0;
 	const void *db = FormationDb();
-	if (g && name && db && !g_games[g].defaultFormation.empty() && GameStringAt(static_cast<const char *>(db) + 8) == name &&
+	if (g && name && db && !g_games[g].defaultFormation.empty() && GameStringAt(static_cast<const char *>(db) + kFormationDbDefault) == name &&
 		reinterpret_cast<FindFormationClass_t>(addr::kFormationFindClass)(db, nullptr, g_games[g].defaultFormation.c_str()))
 		name = g_games[g].defaultFormation.c_str();
 	return g_origFormObjCtor(self, edx, hero, name, a, b, vbase);
@@ -1075,6 +1101,11 @@ void NoteKill(void *attacker, void *defender, int dd, const Rules &rules)
 int I1EngineGame()
 {
 	return g_tableGame;
+}
+
+int CampaignGameOf(const void *obj)
+{
+	return GameOf(obj);
 }
 
 void InstallI1Engine(bool knownExe)

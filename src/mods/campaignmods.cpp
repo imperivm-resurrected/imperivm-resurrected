@@ -39,23 +39,16 @@ const CampaignModEntry *Find(const std::vector<CampaignModEntry> &installed, con
 
 }
 
-std::vector<std::string> CampaignForeignMods(const std::vector<std::string> &packIds, const std::vector<std::string> &mounted,
-	const std::vector<CampaignModEntry> &installed)
-{
-	std::vector<std::string> out;
-	for (const std::string &folder : mounted) {
-		const CampaignModEntry *m = Find(installed, folder);
-		if (!m || !m->gameplay || IsPack(packIds, m->id)) continue;
-		out.push_back(m->name.empty() ? m->folder : m->name);
-	}
-	return out;
-}
-
 bool CampaignProfileFolders(const std::vector<std::string> &packIds, const std::vector<std::string> &mounted,
 	const std::vector<CampaignModEntry> &installed, std::vector<std::string> &folders)
 {
 	folders.clear();
-	for (const std::string &id : packIds) {
+	const CampaignModEntry *whole = nullptr;
+	for (const CampaignModEntry &m : installed) {
+		if (m.whole && IsPack(packIds, m.id) && (!whole || CompareVersions(m.version, whole->version) > 0)) whole = &m;
+	}
+	if (whole) folders.push_back(whole->folder);
+	for (const std::string &id : whole ? std::vector<std::string>() : packIds) {
 		const CampaignModEntry *pick = nullptr;
 		for (const CampaignModEntry &m : installed) {
 			if (!Same(m.id, id)) continue;

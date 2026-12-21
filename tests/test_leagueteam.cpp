@@ -338,10 +338,70 @@ void Gone()
 	CHECK(LeagueVoteParse(three.c_str(), static_cast<unsigned>(three.size())) == LeagueVoteVerb::None);
 }
 
+LeaguePlayerCard Player(const char *id, int side, bool duo, bool accepted)
+{
+	LeaguePlayerCard c;
+	c.steamId = id;
+	c.name = std::string("name") + id;
+	c.tier = LeagueTier::Centurion;
+	c.division = 2;
+	c.standing = true;
+	c.glory = 700;
+	c.place = 4;
+	c.duo = duo;
+	c.team = side;
+	c.accepted = accepted;
+	return c;
+}
+
+// Nothing that tells who it is, but the rank and the answer.
+bool Anonymous(const LeaguePlayerCard &c)
+{
+	return c.hidden && c.steamId.empty() && c.name.empty() && !c.standing && !c.glory && !c.place && c.tier == LeagueTier::Centurion && c.division == 2;
+}
+
+// Who the others of a match found are is not in what the interface reads.
+void Hidden()
+{
+	LeagueQueueAnswer found;
+	LeagueMatchTicket ticket;
+	found.opponent = Player("2", 0, false, false);
+	LeagueHideRivals(found, ticket, "1");
+	CHECK(Anonymous(found.opponent));
+	ticket.host = "2";
+	ticket.opponent = Player("2", 0, false, false);
+	ticket.players = {Player("1", 0, false, false), Player("2", 0, false, true)};
+	LeagueHideRivals(found, ticket, "1");
+	CHECK(ticket.host.empty() && Anonymous(ticket.opponent) && Anonymous(ticket.players[1]) && ticket.players[1].accepted);
+	CHECK(!ticket.players[0].hidden && ticket.players[0].name == "name1");
+	// 2v2: the partner too, unless they came as a duo; a rivals' duo does not show.
+	for (const bool duo : {false, true}) {
+		found = LeagueQueueAnswer();
+		ticket = LeagueMatchTicket();
+		ticket.players = {Player("1", 1, duo, true), Player("2", 1, duo, false), Player("3", 2, true, true), Player("4", 2, true, false)};
+		for (LeaguePlayerCard c : ticket.players) {
+			c.accepted = false;
+			if (found.teams.size() < static_cast<size_t>(c.team)) found.teams.push_back({c.team, {}});
+			found.teams.back().players.push_back(c);
+		}
+		ticket.teams = found.teams;
+		LeagueHideRivals(found, ticket, "1");
+		for (const auto *teams : {&found.teams, &ticket.teams}) {
+			CHECK_EQ(LeagueSideOf(*teams, "1"), 1);
+			CHECK(!(*teams)[0].players[0].hidden);
+			CHECK_EQ((*teams)[0].players[1].hidden, !duo);
+			CHECK(Anonymous((*teams)[1].players[0]) && !(*teams)[1].players[0].duo && (*teams)[1].players[0].accepted);
+			CHECK(Anonymous((*teams)[1].players[1]) && !(*teams)[1].players[1].accepted);
+		}
+		CHECK(Anonymous(ticket.players[2]) && Anonymous(ticket.players[3]));
+	}
+}
+
 }
 
 int main()
 {
+	Hidden();
 	Queues();
 	Found();
 	Ticket();
