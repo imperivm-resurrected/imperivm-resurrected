@@ -6,40 +6,17 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <share.h>
 #include <string>
 
 #include "core/log.h"
 #include "core/logcore.h"
 #include "core/logfiles.h"
+#include "core/logwriter.h"
 #include "core/sysinfo.h"
 #include "core/version.h"
 #include "core/winpath.h"
 
 namespace {
-
-class FileSink : public LogSink {
-public:
-	bool Open(const std::string &path)
-	{
-		file_ = _fsopen(path.c_str(), "w", _SH_DENYWR);
-		return file_ != nullptr;
-	}
-	void Write(const char *data, size_t size) override
-	{
-		if (!file_) return;
-		fwrite(data, 1, size, file_);
-		fflush(file_);
-	}
-	void Close()
-	{
-		if (file_) fclose(file_);
-		file_ = nullptr;
-	}
-
-private:
-	FILE *file_ = nullptr;
-};
 
 LogTime Now()
 {
@@ -56,7 +33,7 @@ LogTime Now()
 	return t;
 }
 
-FileSink g_sink;
+LogWriter g_sink;
 LogCore *g_core = nullptr;
 LogPaths g_paths;
 std::string g_current;
@@ -125,6 +102,7 @@ void LogInit()
 	g_core->Configure(settings);
 	if (!state.otherInstance) g_ownsLock = WriteSessionLock(g_paths);
 	WriteHeader(state, settings);
+	g_sink.Start();
 }
 
 void LogShutdown()
@@ -155,6 +133,7 @@ void Log(const char *fmt, ...)
 		va_start(args, fmt);                             \
 		g_core->Write(level, channel, fmt, fmt, args);   \
 		va_end(args);                                    \
+		if (level >= kLogError) g_sink.Flush();          \
 	}
 
 void LogAt(LogLevel level, const char *channel, const char *fmt, ...)
@@ -164,6 +143,7 @@ void LogAt(LogLevel level, const char *channel, const char *fmt, ...)
 	va_start(args, fmt);
 	g_core->Write(level, channel, fmt, fmt, args);
 	va_end(args);
+	if (level >= kLogError) g_sink.Flush();
 }
 
 IMPERIVM_LOG_AT(LogD, kLogDebug)
@@ -188,7 +168,9 @@ void LogSetLevel(LogLevel level)
 
 void LogDumpContext(const char *reason)
 {
-	if (g_core) g_core->DumpContext(reason);
+	if (!g_core) return;
+	g_core->DumpContext(reason);
+	g_sink.Flush();
 }
 
 const char *LogGameDir()

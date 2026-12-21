@@ -143,6 +143,9 @@ struct ModInfo {
 	bool newSinceStart = false;
 	unsigned fileCount = 0;
 	bool noGameFiles = false;
+	// The campaign (Imperivm 1 or 2) it is the content of: it is in no profile (mods/mods_campaign.h).
+	int campaign = 0;
+	bool hasAdventure = false;
 	std::string hash;
 	// Of the package root only; each ruleset has its own in layers.
 	std::string gameplayHash;
@@ -484,6 +487,8 @@ void InstallModsHooks(bool knownExe);
 
 bool ModsAllowedFile(const std::string &relPath);
 std::string ModsFolderPath();
+// The rle.mmp the game reads its sprites' pixels from: the one extended by a content pack, or the game's own.
+std::string ModsRleMmpPath();
 
 std::vector<std::string> ModsLoadOrder(const std::vector<std::string> &folders);
 struct ModOrderEntry {

@@ -9,6 +9,15 @@ void InstallGameMenuHooks(bool knownExe);
 void *GameMenuVisible();
 void *EndMenuVisible();
 void *StatisticsOpen();
+void SetCoveredStatistics(void *dlg);
+struct StatisticsPaintArea {
+	void *dialog = nullptr;
+	int left = 0, top = 0, right = 0, bottom = 0;
+};
+StatisticsPaintArea CoveredStatistics();
+// A dialog of the game the mod draws its own window in place of: its frames and ornaments are no longer drawn, and its buttons and texts
+// neither unless `keepControls` (the end menu's are read by whether they are seen). NativeButtonClick still clicks what is hidden.
+void HideNativeDialog(void *dlg, bool keepControls);
 void *ConfirmOpen();
 std::string ConfirmText();
 

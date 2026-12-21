@@ -25,10 +25,6 @@ namespace {
 const size_t kVisibleScreenRect = 0x618;
 // CVXPersistArchive: its mode, in ints.
 const int kArchiveMode = 4, kArchiveLoading = 1;
-// The settlements and troops of nobody: players 14 and 15 are the independents, the neutral populations of the map, and a player
-// whose CVXPlayer+0x80 (layout::kPlayerControl) is 3 is the map's neutral one.
-const int kControlNeutral = 3, kFirstIndependent = 14;
-
 constexpr unsigned Rgb555(unsigned r, unsigned g, unsigned b)
 {
 	return (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
@@ -75,7 +71,7 @@ unsigned Wanted(const char *game, int index, const char *local, bool on)
 	if (!on || !local) return g_shown.real[index];
 	const char *player = layout::PlayerAt(game, index);
 	if (player == local) return PaletteColor(kSelf);
-	if (index >= kFirstIndependent || At<int>(player, layout::kPlayerControl) == kControlNeutral) return g_shown.real[index];
+	if (layout::IsNobody(player, index)) return g_shown.real[index];
 	const int ours = At<int>(local, layout::kPlayerId), theirs = At<int>(player, layout::kPlayerId);
 	if (ours < 0 || ours >= layout::kPlayerCount || theirs < 0 || theirs >= layout::kPlayerCount) return g_shown.real[index];
 	const bool peace = (At<unsigned>(local, layout::kPlayerDiplomacy + theirs * 4) & diplomacy::kCeasefire) != 0 &&

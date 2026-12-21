@@ -396,6 +396,13 @@ bool LocalReady(const GameRoomSnapshot &g)
 	return false;
 }
 
+bool IsReadyUltimatumRoom(const State &st)
+{
+	if (!st.game.active || !st.game.online || st.inOnlineGame || st.startingCover || st.changingHost || st.leftByUser) return false;
+	if (!st.room.id) return st.lan;
+	return !st.room.contentSync && !st.room.info.spectate && !st.room.info.playing && st.room.info.leagueTag.empty() && st.room.transfer.key.empty();
+}
+
 std::string RoomConfigKey(const OnlineLobby &l)
 {
 	std::string key = l.optionsText + "|" + std::to_string(l.rules) + "|" + l.map + "|" + l.mode + "|" + (l.teamColors ? "1" : "0") + "|" + l.civSets;
@@ -776,6 +783,20 @@ void LeaveGameRoom()
 	}
 }
 
+void LeaveRoomForGame()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.game.active || !g_s.game.online) return;
+	g_s.gameWasOnline = true;
+	g_s.leftByUser = true;
+	g_s.roomAway = false;
+	if (g_s.room.id) {
+		SteamLeaveLobby();
+		g_s.room = OnlineRoom();
+	}
+	ModUiToast("You left your room because you entered a game.");
+}
+
 bool SlotChangeBlocked(int slot, int newType)
 {
 	slot &= 7;
@@ -799,6 +820,7 @@ bool SlotChangeBlocked(int slot, int newType)
 
 void AbortJoin()
 {
+	CancelHostRoomReconnect(g_s);
 	VnetSetLanTarget(0);
 	g_autoJoin.active = false;
 	g_autoJoin.selected = 0;

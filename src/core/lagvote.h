@@ -2,19 +2,20 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace lagvote {
-constexpr std::size_t kMaxTicks = 16;
+constexpr int kHighPingMs = 250;
+// A witness needs two distinct one-second readings over 250 ms within 30 s, including a currently high reading less than 8 s old.
+constexpr uint64_t kPingPollMs = 1000, kPingWindowMs = 30000, kPingFreshMs = 8000;
 constexpr uint64_t kVotingMs = 20000;
+enum class PingState : unsigned { Clear, High, Repeated, Ambiguous };
 struct Observation {
-	uint64_t from = 0, target = 0;
-	uint32_t firstRecent = 0;
-	std::vector<uint32_t> ticks;
+	uint64_t from = 0, target = 0, sample = 0;
+	PingState state = PingState::Clear;
 };
 
 enum class Phase : char { Open = 'O', Passed = 'Y', NoMajority = 'N', Cancelled = 'C' };
@@ -37,7 +38,7 @@ bool ReadElection(const std::string &wire, uint64_t match, Election &out);
 std::string Encode(const Action &action);
 bool ReadAction(const std::string &wire, uint64_t match, Action &out);
 
-// The host must have observed the stall, and a different player must have seen the same target on the same turns.
+// The host and another observer must currently see repeated high Steam RTT to the same player.
 uint64_t Candidate(const std::vector<uint64_t> &roster, uint64_t host, const std::vector<Observation> &reports);
 bool ValidRoster(const std::vector<uint64_t> &roster);
 struct Ballots {

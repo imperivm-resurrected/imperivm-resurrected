@@ -15,6 +15,7 @@ if not defined HAVE_CL set "PATH=!VSDIR!\Common7\IDE\CommonExtensions\Microsoft\
 set OUT=build\tests
 node tools\gen-tr.js || exit /b 1
 node tools\gen-builtin.js || exit /b 1
+node tools\gen-shaders.js --check || exit /b 1
 node tools\check-addresses.js || exit /b 1
 node tools\check-layering.js || exit /b 1
 node tools\check-conventions.js || exit /b 1

@@ -66,11 +66,6 @@ void AllowSharedPort(SOCKET s)
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&on), sizeof(on));
 }
 
-uint32_t VirtualIp(int k)
-{
-	return (127u << 24) | (77u << 16) | static_cast<uint32_t>(k & 0xffff);
-}
-
 SOCKET OpenEndpoint(int k, uint16_t port)
 {
 	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -79,7 +74,7 @@ SOCKET OpenEndpoint(int k, uint16_t port)
 	sockaddr_in a = {};
 	a.sin_family = AF_INET;
 	a.sin_port = htons(port);
-	a.sin_addr.s_addr = htonl(VirtualIp(k));
+	a.sin_addr.s_addr = htonl(VnetRoomAddress(k));
 	if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0) {
 		static DWORD lastReport = 0;
 		if (GetTickCount() - lastReport > 10000) {
@@ -168,7 +163,7 @@ hostent *WSAAPI HookGethostbyname(const char *name)
 	thread_local char *list[17];
 	thread_local hostent h;
 	int n = 0;
-	addrs[n].s_addr = htonl(VirtualIp(myK));
+	addrs[n].s_addr = htonl(VnetRoomAddress(myK));
 	list[n] = reinterpret_cast<char *>(&addrs[n]);
 	n++;
 	for (int i = 0; r->h_addr_list[i] && n < 16; i++) {
@@ -216,7 +211,7 @@ int WSAAPI HookSendto(SOCKET s, const char *buf, int len, int flags, const socka
 		if (!peers.empty()) {
 			sockaddr_in a = *reinterpret_cast<const sockaddr_in *>(to);
 			for (int k : peers) {
-				a.sin_addr.s_addr = htonl(VirtualIp(k));
+				a.sin_addr.s_addr = htonl(VnetRoomAddress(k));
 				g_origSendto(s, buf, len, flags, reinterpret_cast<sockaddr *>(&a), sizeof(a));
 			}
 			return len;
@@ -237,11 +232,11 @@ int WSAAPI HookWSASendTo(SOCKET s, LPWSABUF bufs, DWORD count, LPDWORD sent, DWO
 			for (DWORD i = 0; i < count; i++) data.append(bufs[i].buf, bufs[i].len);
 			sockaddr_in a = *reinterpret_cast<const sockaddr_in *>(to);
 			for (size_t i = 1; i < peers.size(); i++) {
-				a.sin_addr.s_addr = htonl(VirtualIp(peers[i]));
+				a.sin_addr.s_addr = htonl(VnetRoomAddress(peers[i]));
 				g_origSendto(s, data.data(), static_cast<int>(data.size()), static_cast<int>(flags),
 					reinterpret_cast<sockaddr *>(&a), sizeof(a));
 			}
-			a.sin_addr.s_addr = htonl(VirtualIp(peers[0]));
+			a.sin_addr.s_addr = htonl(VnetRoomAddress(peers[0]));
 			return g_origWSASendTo(s, bufs, count, sent, flags, reinterpret_cast<sockaddr *>(&a), sizeof(a), ov, done);
 		}
 		sockaddr_in host;

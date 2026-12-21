@@ -45,6 +45,23 @@ std::set<std::string> g_noBase;
 std::map<std::string, std::vector<std::vector<PatchedValue>>> g_resolved;
 std::set<std::string> g_toasted;
 
+constexpr char kHeroTeleport[] = "data/subai/hero_teleport.vs";
+constexpr char kUnitEnter[] = "data/subai/unit_enter.vs";
+constexpr char kTeleportForceExit[] = "data/subai/teleport_force_exit.vs";
+
+// The cave fix (the army kept together, in hero_teleport.vs) counts on the soldiers' own cave scripts: the game's, or Community Mod 12's,
+// which only rewrite a condition of each.
+bool CaveScriptsMatch()
+{
+	std::string script;
+	if (!VfsReadUnpatched(kUnitEnter, script)) return false;
+	const std::string enter = HashString(script);
+	if (enter != "000706c8f427712e399fa64c68605e2fc5f32486c8a945f26991701c6746fee7" && enter != "3ac3dfac6ad3a7f20a8f7291ef04490a5b57d289d34808754969913dbe01152a") return false;
+	if (!VfsReadUnpatched(kTeleportForceExit, script)) return false;
+	const std::string exit = HashString(script);
+	return exit == "3bb4693988c6d48ca9588d6235f7008d8662d83d4be812e3664a01781ac84d0d" || exit == "b48c0325d0ca079c8926bcf23959016957db5367a90741dac02c826277e92216";
+}
+
 std::string HiddenFileUsedBy(const std::string &text)
 {
 	for (const char *attr : {"vs=\"", "verify=\""}) {
@@ -148,7 +165,11 @@ void PatchRebuild()
 		AddFound(*it + "\\patches", pack, addOnly, true, found);
 	}
 	AddFound(GameDir() + "\\imperivm-resurrected\\patches", "", false, false, found);
-	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
+	const bool patchCaves = !found.count(kHeroTeleport) && !found.count(kUnitEnter) && !found.count(kTeleportForceExit);
+	for (const BuiltinPatch &b : UsableBuiltinPatches(true)) {
+		if (b.path == kHeroTeleport && !patchCaves) continue;
+		found[b.path].insert(found[b.path].begin(), {"Imperivm Resurrected", "", b.text, b.gameFileSha256});
+	}
 	unsigned files = 0;
 	for (const auto &kv : found) files += static_cast<unsigned>(kv.second.size());
 	const size_t targets = found.size();
@@ -182,6 +203,10 @@ bool PatchApply(const std::string &rel, std::string &data)
 	for (const Source &s : sources) {
 		if (s.gameFileSha256.empty()) continue;
 		loadedSha256 = HashString(data);
+		if (std::none_of(sources.begin(), sources.end(), [&](const Source &variant) {
+				return variant.gameFileSha256 == loadedSha256 && !variant.gameFileSha256.empty();
+			}))
+			LogI("patch", "no built-in patch matches this version of %s", rel.c_str());
 		break;
 	}
 	if (isXml) {
@@ -192,8 +217,9 @@ bool PatchApply(const std::string &rel, std::string &data)
 	std::vector<PatchInput> inputs;
 	std::vector<const Source *> used;
 	for (const Source &s : sources) {
-		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) {
-			LogI("patch", "built-in fix of %s not applied: the loaded file is not the game's own (a content pack brings its own version)", rel.c_str());
+		if (!s.gameFileSha256.empty() && s.gameFileSha256 != loadedSha256) continue;
+		if (rel == kHeroTeleport && s.path.empty() && !CaveScriptsMatch()) {
+			LogI("patch", "cave fix skipped: the active cave scripts are neither the game's nor Community Mod 12's");
 			continue;
 		}
 		if (!isIni && !isXml && !isVs) {
@@ -207,6 +233,7 @@ bool PatchApply(const std::string &rel, std::string &data)
 			continue;
 		}
 		in.addOnly = s.addOnly;
+		in.versionedBuiltin = !s.gameFileSha256.empty();
 		inputs.push_back(in);
 		used.push_back(&s);
 	}

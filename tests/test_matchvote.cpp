@@ -6,17 +6,17 @@
 #include "core/uiport.h"
 #include "i18n/tr.h"
 #include "net/matchvote.h"
-#include "net/nettune.h"
+#include "net/peerdelay.h"
 #include "net/steamnet_vote.h"
 
 namespace {
 constexpr uint64_t kHost = 10, kWitness = 20, kTarget = 30;
 SteamVoteRoom room;
-std::vector<NetLagEvidence> measured;
+using lagvote::PingState;
+uint64_t serial = 100;
 uint64_t now = 1000;
 std::vector<uint64_t> removals;
 bool allowRemoval = true;
-bool localShared = false;
 
 SteamVotePeer &Member(uint64_t id)
 {
@@ -30,23 +30,37 @@ void Tick(uint64_t advance = 100)
 	MatchVoteTick(snapshot, now);
 }
 
-void Reset(int players = 3, uint64_t self = kHost)
+void Report(uint64_t from, PingState state = PingState::Clear, uint64_t target = 0)
+{
+	Member(from).observation = lagvote::Encode(room.match, {from, target, ++serial, state});
+}
+
+void PublishPeers()
+{
+	for (auto &p : room.peers) {
+		if (p.id == room.self) continue;
+		if (p.id == kHost || p.id == kWitness) Report(p.id, PingState::Repeated, kTarget);
+		else Report(p.id);
+	}
+}
+
+void Reset(int players = 3, uint64_t self = kHost, bool prime = true)
 {
 	MatchVoteTick({}, ++now);
 	room = {500, 600, kHost, self};
-	measured.clear();
 	removals.clear();
 	allowRemoval = true;
-	localShared = false;
 	for (int i = 1; i <= players; i++) {
 		const uint64_t id = i * 10;
-		room.peers.push_back({id, i, std::to_string(i), "R " + std::to_string(room.match)});
-		if (id == kHost || id == kWitness) {
-			Member(id).observation = lagvote::Encode(room.match, {id, kTarget, 52, {50, 52}});
-			if (id == self) measured.push_back({3, {50, 52}, 52});
-		}
+		room.peers.push_back({id, i, std::to_string(i)});
+		Member(id).pingMs = id == self ? -1 : id == kTarget ? 375 : 40;
 	}
+	PublishPeers();
 	Tick();
+	if (prime) {
+		PublishPeers();
+		Tick(lagvote::kPingPollMs);
+	}
 }
 
 void Ballot(uint64_t from, uint64_t election, lagvote::Act action)
@@ -71,6 +85,68 @@ uint64_t Propose()
 	CHECK(view.canVote);
 	CHECK(MatchVoteVisible());
 	return view.election;
+}
+
+void PingOnlyEligibility()
+{
+	Reset(3, kHost, false);
+	PublishPeers();
+	Tick(lagvote::kPingPollMs - 1);
+	CHECK(!MatchVoteCurrent().canPropose);
+	Tick(1);
+	CHECK(MatchVoteCurrent().canPropose);
+	CHECK(removals.empty());
+	// The transport is running on time for the entire vote.
+	PeerDelayWindow turns;
+	for (uint32_t tick = 1; tick <= 3; tick++) turns.CompleteTurn(now, tick, 120, 120);
+	CHECK(turns.Evidence(now, {2, 3}).empty());
+	const auto election = Propose();
+	Ballot(kHost, election, lagvote::Act::Yes);
+	Ballot(kWitness, election, lagvote::Act::Yes);
+	Tick();
+	ExpectPhase(lagvote::Phase::Passed);
+	CHECK(removals == (std::vector<uint64_t>{kTarget}));
+
+	Reset();
+	Member(kTarget).pingMs = 250;
+	for (uint32_t tick = 1; tick <= 2; tick++) {
+		turns.Note(now, tick, 127, 77, 0, 2, 10);
+		turns.Note(now, tick, 127, 77, 0, 3, 650);
+		turns.CompleteTurn(now, tick, 770, 120);
+		PublishPeers();
+		Tick(lagvote::kPingPollMs);
+	}
+	CHECK_EQ(turns.Evidence(now, {2, 3}).size(), 1u);
+	CHECK(!MatchVoteCurrent().canPropose);
+	Member(kTarget).pingMs = -1;
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+}
+
+void PingWindowAndRoster()
+{
+	Reset(3, kHost, false);
+	PublishPeers();
+	Tick(lagvote::kPingWindowMs);
+	CHECK(!MatchVoteCurrent().canPropose);
+	PublishPeers();
+	Tick(lagvote::kPingPollMs);
+	CHECK(MatchVoteCurrent().canPropose);
+	Member(kWitness).pingMs = -1;
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+	Member(kWitness).pingMs = 100;
+	Member(kTarget).pingMs = 80;
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+	const auto normal = Member(kHost).observation;
+	Tick(lagvote::kPingPollMs);
+	CHECK_EQ(Member(kHost).observation, normal);
+	Reset(4);
+	room.peers.pop_back();
+	PublishPeers();
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
 }
 
 void HostDecision()
@@ -113,7 +189,7 @@ void EligibilityAndTimeout()
 	Member(kWitness).observation.clear();
 	Tick();
 	CHECK(!MatchVotePropose(room.lobby, room.match, kTarget));
-	Member(kWitness).observation = lagvote::Encode(room.match, {kWitness, kTarget, 53, {52, 53}});
+	Report(kWitness, PingState::High, kTarget);
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
 
@@ -123,8 +199,7 @@ void EligibilityAndTimeout()
 	Ballot(kWitness, election, lagvote::Act::Yes);
 	Tick();
 	Ballot(kTarget, election, lagvote::Act::Yes);
-	measured = {{3, {150, 152}, 152}};
-	Member(kWitness).observation = lagvote::Encode(room.match, {kWitness, kTarget, 152, {150, 152}});
+	Report(kWitness, PingState::Repeated, kTarget);
 	Tick(lagvote::kVotingMs);
 	ExpectPhase(lagvote::Phase::NoMajority);
 	CHECK(removals.empty());
@@ -133,7 +208,7 @@ void EligibilityAndTimeout()
 	const auto unsupported = Propose();
 	Ballot(kHost, unsupported, lagvote::Act::Yes);
 	Ballot(kWitness, unsupported, lagvote::Act::Yes);
-	measured.clear();
+	Member(kTarget).pingMs = 250;
 	Tick();
 	ExpectPhase(lagvote::Phase::Cancelled);
 	CHECK(removals.empty());
@@ -190,27 +265,36 @@ void ParticipationAndFreshness()
 {
 	Reset(4);
 	auto &fourth = Member(40).observation;
+	fourth = "R " + std::to_string(room.match);
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+	fourth = "E " + std::to_string(room.match) + " 30 52 50 52";
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
 	fourth.clear();
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	fourth = "A " + std::to_string(room.match);
+	fourth = "I " + std::to_string(room.match) + " 30 52 50 52";
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	fourth = "R " + std::to_string(room.match);
-	Member(kTarget).observation = "A " + std::to_string(room.match);
+	Report(40, PingState::Ambiguous);
+	Tick();
+	CHECK(!MatchVoteCurrent().canPropose);
+	Report(40);
+	Report(kTarget, PingState::Ambiguous);
 	Tick();
 	CHECK(MatchVoteCurrent().canPropose);
-	Tick(8000);
+	Tick(lagvote::kPingFreshMs);
 	CHECK(!MatchVoteCurrent().canPropose);
-	measured = {{3, {150, 152}, 152}};
-	Member(kWitness).observation = lagvote::Encode(room.match, {kWitness, kTarget, 152, {150, 152}});
+	Report(kWitness, PingState::Repeated, kTarget);
 	Tick();
 	CHECK(MatchVoteCurrent().canPropose);
-	localShared = true;
-	measured.clear();
+	Member(kWitness).pingMs = 499;
 	Tick();
 	CHECK(!MatchVoteCurrent().canPropose);
-	CHECK_EQ(Member(kHost).observation, "A " + std::to_string(room.match));
+	lagvote::Observation local;
+	CHECK(lagvote::ReadObservation(Member(kHost).observation, room.match, kHost, local));
+	CHECK(local.state == PingState::Ambiguous);
 }
 
 lagvote::Election ClientVote()
@@ -266,15 +350,6 @@ void ClientCertificates()
 }
 }
 
-std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
-{
-	if (ambiguous) *ambiguous = localShared;
-	std::vector<int> expected;
-	for (const auto &p : room.peers) if (p.id != room.self) expected.push_back(p.number);
-	CHECK(remotePlayers == expected);
-	return measured;
-}
-
 bool SteamVoteSetElection(uint64_t lobby, uint64_t match, const std::string &wire)
 {
 	CHECK(lobby == room.lobby && match == room.match && room.self == room.owner);
@@ -307,6 +382,8 @@ void UiToast(const std::string &, bool) {}
 
 int main()
 {
+	PingOnlyEligibility();
+	PingWindowAndRoster();
 	HostDecision();
 	EligibilityAndTimeout();
 	RosterOrSessionChanges();

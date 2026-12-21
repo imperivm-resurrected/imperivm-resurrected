@@ -13,6 +13,16 @@ using namespace ui;
 
 static bool Near(float a, float b) { return a > b - 0.001f && a < b + 0.001f; }
 
+static void StatisticsLeaveTheScoreboardVisible()
+{
+	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 2), 533);
+	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 8), 419);
+	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 0), 419);
+	CHECK_EQ(StatisticsViewportHeight(1920, 1080, 1200, 8), 1080);
+	CHECK_EQ(StatisticsViewportHeight(1920, 1080, 1202, 8), 899);
+	CHECK_EQ(StatisticsViewportHeight(160, 90, 152, 8), 0);
+}
+
 static void ScreensFollowTheHeight()
 {
 	ScreenView v = ScreenViewFor(1920, 1080);
@@ -179,6 +189,7 @@ int main()
 	ScreensFollowTheHeight();
 	SmallScreensKeepTheTextReadable();
 	WindowsGrowWithTheScreen();
+	StatisticsLeaveTheScoreboardVisible();
 	HeadersTighten();
 	RowsShortenBeforeScrolling();
 	TheWheelScrollsThePaneUnderIt();

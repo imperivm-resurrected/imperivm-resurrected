@@ -8,3 +8,9 @@ bool LoadCurtainUp();
 void LoadCurtainLift(const char *why);
 // Called on the game thread each time the game makes the view of a match (CVXMapView), right after it is built.
 void LoadCurtainOnMatchView(void (*callback)());
+// Called on the game thread once the match is painted, right before the curtain lifts for it: the work its first picture needs whole.
+void LoadCurtainBeforeMatch(void (*callback)());
+// Called on the game thread as soon as the match there was is over: another one is created or loaded, or the menus are back.
+void LoadCurtainOnMatchEnd(void (*callback)());
+// Called on the game thread when the game is about to make the view of the match being played again (another resolution or window).
+void LoadCurtainOnViewAgain(void (*callback)());

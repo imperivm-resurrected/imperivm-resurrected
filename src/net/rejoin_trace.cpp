@@ -7,6 +7,7 @@
 #include "core/guard.h"
 #include "net/steamnet.h"
 #include "addr/net.h"
+#include "game/worldzoom.h"
 
 #include "net/rejoin_internal.h"
 
@@ -278,7 +279,10 @@ int __fastcall HookRandomRange(void *rng, void *edx, int lo, int hi)
 	const int r = g_orig.randomRange(rng, edx, lo, hi);
 	int tick;
 	char *game = static_cast<char *>(Game());
-	if (game && rng == game + 0x12a0) NoteLocalTimerTouch("drew from the shared random generator", _ReturnAddress());
+	if (game && rng == game + 0x12a0) {
+		NoteLocalTimerTouch("drew from the shared random generator", _ReturnAddress());
+		WorldZoomNoteRandomDraw(_ReturnAddress());
+	}
 	if (game && rng == game + 0x12a0 && Tracing(tick)) {
 		char *mgr = ThreadManager(0);
 		TracePush({tick, 'A', 0, mgr ? *reinterpret_cast<uint32_t *>(mgr) : 0, static_cast<uint32_t>(hi), static_cast<uint32_t>(r),

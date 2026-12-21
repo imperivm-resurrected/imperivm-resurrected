@@ -15,9 +15,12 @@
 
 #include "net/discord.h"
 #include "net/patrons.h"
+#include "net/steamnet.h"
 #include "core/guard.h"
+#include "core/keypixel.h"
 #include "core/log.h"
 #include "ui/fullscreen.h"
+#include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/patronui.h"
 #include "ui/report.h"
@@ -37,7 +40,7 @@ const char kGitHub[] = "https://github.com/THIONG";
 const char kLinkedIn[] = "https://www.linkedin.com/in/saulrodriguezg/";
 const char kDiscordUser[] = "thiong";
 
-enum Action { kNone = 0, kClose, kOpenLogs, kMakeReport, kWholeRoll, kTabSupport, kTabRoll, kCopyBase = 100, kOpenBase = 200 };
+enum Action { kNone = 0, kClose, kOpenLogs, kMakeReport, kWholeRoll, kTabSupport, kTabRoll, kCopyBase = 100, kOpenBase = 200, kProfileBase = 1000 };
 
 struct Row {
 	std::string label, value;
@@ -87,7 +90,7 @@ void BuildRows(std::vector<Row> &donate, std::vector<Row> &contact)
 }
 
 const int kPanelW = 640, kRowH = 58, kSectionH = 36, kProblemRows = 2;
-const int kTabRowY = 64, kContentY = 112, kPodiumMiniH = 78, kPodiumH = 168, kRollRowH = 38;
+const int kTabRowY = 64, kContentY = 112, kPodiumMiniH = 78, kPodiumH = 176, kRollRowH = 38, kSteamMark = 18;
 
 int PanelHeight(const std::vector<Row> &donate, const std::vector<Row> &contact)
 {
@@ -206,7 +209,7 @@ void DrawHeart(uint32_t *buf, int w, int h, int left, int top, int size, uint32_
 			uint32_t &dst = buf[static_cast<size_t>(y) * w + x];
 			const uint32_t rb = ((color & 0xff00ff) * a + (dst & 0xff00ff) * (255 - a)) >> 8;
 			const uint32_t g = ((color & 0x00ff00) * a + (dst & 0x00ff00) * (255 - a)) >> 8;
-			dst = 0xff000000u | (rb & 0xff00ff) | (g & 0x00ff00);
+			dst = OpacityOver(dst, a) | (rb & 0xff00ff) | (g & 0x00ff00);
 		}
 	}
 }
@@ -230,16 +233,17 @@ void SupportDrawCorner(uint32_t *buf, int w, int h, const RECT &d)
 namespace {
 
 // One card of the podium: laurel, place, name with its light and amount.
-void PodiumCard(Painter &p, int x, int y, int w, int h, const PatronRollEntry &e, int laurel, bool big)
+void PodiumCard(Painter &p, int x, int y, int w, int h, const PatronRollEntry &e, int laurel, bool big, bool hover = false)
 {
 	const PatronColors c = PatronColorsOf(e.tier);
-	p.Fill(x, y, w, h, PatronBlend(pal::panel, c.laurel, 12));
+	p.Fill(x, y, w, h, PatronBlend(pal::panel, c.laurel, hover ? 24 : 12));
 	p.Fill(x, y, w, 3, c.laurel);
 	const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	int cy = y + (big ? 14 : 8);
 	p.Font(big ? 2 : 1);
 	const std::string place = PatronRoman(e.place);
 	if (big) {
+		if (e.steamId) DrawSteamMark(p, x + w - kSteamMark - 10, y + 13, kSteamMark, hover ? pal::text : pal::caption);
 		DrawPatron(p, x + (w - laurel) / 2, cy, laurel, x, cy + laurel + 2, w, 30, place, e.tier, center);
 		cy += laurel + 34;
 	}
@@ -406,7 +410,9 @@ void SupportDrawPanel(uint32_t *buf, int w, int h)
 			for (int slot = 0; slot < 3; slot++) {
 				const int i = order[slot];
 				if (i >= static_cast<int>(roll.size())) continue;
-				PodiumCard(p, x + slot * (cw + gap), y + lift[slot], cw, kPodiumH - lift[slot], roll[i], i == 0 ? 54 : 44, true);
+				const int cx = x + slot * (cw + gap), cy = y + lift[slot], ch = kPodiumH - lift[slot];
+				PodiumCard(p, cx, cy, cw, ch, roll[i], i == 0 ? 54 : 44, true, roll[i].steamId && p.Hover(cx, cy, cw, ch, mx, my));
+				if (roll[i].steamId) p.AddHit(cx, cy, cw, ch, kProfileBase + i);
 			}
 			y += kPodiumH + 14;
 			// The rest in a list that scrolls with the wheel.
@@ -419,14 +425,23 @@ void SupportDrawPanel(uint32_t *buf, int w, int h)
 				const int ry = y + (i - 3) * kRollRowH - scroll;
 				if (ry + kRollRowH < y || ry > y + listH) continue;
 				const PatronRollEntry &e = roll[i];
-				if (i % 2) p.Fill(x, ry, w2, kRollRowH, pal::raised);
+				// What is in view of the row: a click on the rest of it is for what is there.
+				const int rowTop = std::max(ry, y), rowH = std::min(ry + kRollRowH, y + listH) - rowTop, rowW = w2 - (maxScroll ? 12 : 0);
+				const bool opens = e.steamId && rowH > 0, hover = opens && bar.id < 0 && p.Hover(x, rowTop, rowW, rowH, mx, my);
+				if (hover) p.Fill(x, ry, rowW, kRollRowH, pal::selected);
+				else if (i % 2) p.Fill(x, ry, w2, kRollRowH, pal::raised);
 				p.Font(1);
 				p.Text(x + 6, ry, 52, kRollRowH, PatronRoman(e.place), pal::textDim, fmt);
 				const std::string amount = e.hideAmount ? std::string() : Euros(e.amount);
 				p.Font(3);
 				const int amountW = amount.empty() ? 0 : p.TextWidth(amount) + 12;
 				p.Font(0);
-				DrawPatron(p, x + 60, ry + (kRollRowH - 22) / 2, 22, x + 90, ry, w2 - 90 - amountW - (maxScroll ? 12 : 0), kRollRowH, e.name, e.tier, fmt);
+				const int nameW = rowW - 90 - amountW - (opens ? kSteamMark + 16 : 0);
+				DrawPatron(p, x + 60, ry + (kRollRowH - 22) / 2, 22, x + 90, ry, nameW, kRollRowH, e.name, e.tier, fmt);
+				if (opens) {
+					DrawSteamMark(p, x + 90 + std::min(nameW, p.TextWidth(e.name)) + 10, ry + (kRollRowH - kSteamMark) / 2, kSteamMark, hover ? pal::text : pal::caption);
+					p.AddHit(x, rowTop, rowW, rowH, kProfileBase + i);
+				}
 				if (!amount.empty()) {
 					p.Font(3);
 					p.Text(x + w2 - amountW - (maxScroll ? 12 : 0), ry, amountW, kRollRowH, amount, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -513,6 +528,13 @@ bool SupportHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		}
 		if (action == kWholeRoll) {
 			OpenLink(Tr("https://imperivmresurrected.com/en/supporters.html"));
+			return;
+		}
+		if (action >= kProfileBase) {
+			int state = 0;
+			const std::vector<PatronRollEntry> roll = PatronsRoll(state);
+			const size_t index = static_cast<size_t>(action - kProfileBase);
+			if (index < roll.size()) SteamOpenProfile(roll[index].steamId);
 			return;
 		}
 		if (action >= kCopyBase) {

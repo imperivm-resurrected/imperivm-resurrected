@@ -20,9 +20,12 @@ typedef char *(__fastcall *IsKindOf_t)(char *object, void *unused, const char *c
 typedef int(__cdecl *Native_t)(int *sp);
 typedef char *(__fastcall *GetFirstUnit_t)(char *squad);
 typedef char *(__cdecl *GetSquad_t)(char *unit);
+typedef char *(__fastcall *GetCommand_t)(char *obj, void *unused, unsigned index);
 
 const unsigned kObjFlags = 0x2c;
 const uint32_t kIsHero = 0x1000000;
+// CVXScriptObj: how many orders its queue has.
+const unsigned kCommandCount = 0x98;
 
 struct Range {
 	uintptr_t begin = 0, end = 0;
@@ -37,13 +40,13 @@ void *g_mageMemberCont = nullptr, *g_mageMemberNext = nullptr;
 void *g_memberCont = nullptr, *g_memberNext = nullptr;
 
 enum Site { kSiteEvalAttach, kSiteHeroSkills, kSiteAddSquadUnits, kSiteFirstUnit, kSiteSquadize, kSiteThreadLook, kSiteCommandDef,
-	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteCount };
+	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteNoCommand, kSiteCount };
 const char *const kSiteNames[kSiteCount] = {"Squad.EvalAttach with a leader that is not a unit or has no squad",
 	"Hero.TSAdvHeroSkills on an object that is not a hero", "an army member that is not a unit while adding squads to a target",
 	"a squad whose first member is not a unit", "a unit that cannot join a squad while grouping units",
 	"a squad member that is not a unit while a squad looks around", "the command parameters of an object whose command queue is empty",
 	"Unit.HasFreedom on an object that is not a unit", "a squad member that is not a unit in GetPlayerUnits",
-	"moving a unit out of a building that is no longer there"};
+	"moving a unit out of a building that is no longer there", "the order of a unit without any (a food wagon destroyed on its way)"};
 volatile LONG g_rejected[kSiteCount] = {};
 
 void Rejected(Site site)
@@ -191,6 +194,17 @@ char *__fastcall FirstUnitChecked(char *squad)
 		return nullptr;
 	}
 	return unit;
+}
+
+// What dies keeps no order and starts no other, but its queue still points to the last one, already freed: a wagon destroyed on its way is
+// read like that by the AI that counts the food coming to its armies, which takes "no order" for an answer.
+char *__fastcall CommandChecked(char *obj, void *, unsigned index)
+{
+	if (index >= *reinterpret_cast<unsigned *>(obj + kCommandCount)) {
+		Rejected(kSiteNoCommand);
+		return nullptr;
+	}
+	return reinterpret_cast<GetCommand_t>(addr::kGetCommand)(obj, nullptr, index);
 }
 
 void __cdecl NoSquad()
@@ -365,6 +379,12 @@ void InstallHandleGuard(bool knownExe)
 		{"CollectPlayerUnits", HookInstall(addr::kCollectMember, reinterpret_cast<void *>(&HookMember), &g_memberCont)},
 		{"SquadizeObjList", HookInstall(addr::kSquadizeSquadRead, reinterpret_cast<void *>(&HookSquadize), &g_squadizeCont)},
 		{"GetCurrentScriptCommandDef", HookInstall(addr::kScriptCommandDefQueueRead, reinterpret_cast<void *>(&HookCommandDef), &g_commandDefCont)},
+		{"Squad.TakeNearbyItems", RedirectCall(addr::kTakeNearbyItemsCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
+		{"Squad.FoodComing", RedirectCall(addr::kFoodComingCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
+		{"Squad.SendFoodWagon", RedirectCall(addr::kSendFoodWagonCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
+		{"Squad.CalcGoAround", RedirectCall(addr::kCalcGoAroundCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
+		{"SquadList::Train", RedirectCall(addr::kTrainCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
+		{"the search of a ship", RedirectCall(addr::kFindTransportCommand, addr::kGetCommand, reinterpret_cast<void *>(&CommandChecked))},
 		{"AIHook_OnUnitRemoved", HookInstall(addr::kOnUnitRemoved, &HookOnUnitRemoved, &g_origOnUnitRemoved)},
 		{"CVXUnit::OnDeathFinish", HookInstall(addr::kUnitOnDeathFinish, &HookOnDeathFinish, &g_origOnDeathFinish)},
 		{"CVXUnit::SetPosition", HookInstall(addr::kUnitSetPosition, &HookSetPosition, &g_origSetPosition)},

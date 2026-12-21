@@ -11,6 +11,8 @@
 void InstallI1Engine(bool knownExe);
 // The campaign whose classes the game being played has: 1 Imperivm I, 2 Imperivm II, 0 none.
 int I1EngineGame();
+// The campaign game (1, 2) the class of an object comes from; 0 for Great Battles of Rome's own.
+int CampaignGameOf(const void *obj);
 
 // What the attacker was before the game's damage ran (that run clears a curse): taken just before it.
 struct I1AttackState {

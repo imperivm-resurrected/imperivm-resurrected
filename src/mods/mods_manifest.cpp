@@ -11,6 +11,7 @@
 #include "core/legacy.h"
 #include "core/guard.h"
 #include "i18n/tr.h"
+#include "mods/campaignpacks.h"
 #include "mods/fingerprint.h"
 #include "mods/gamefiles.h"
 #include "mods/gbref.h"
@@ -520,6 +521,8 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 		m.globalAll = RootGlobalFilesAllLanguages(rootLoose, rootByLanguage, GameFiles());
 	}
 	ScanRootPatches(m, files);
+	m.campaign = CampaignGameOfPack(m.id);
+	m.hasAdventure = std::any_of(m.paths.begin(), m.paths.end(), [](const std::string &p) { return StartsWith(p, "adventures/") && EndsWith(p, ".bfhp"); });
 	return m;
 }
 

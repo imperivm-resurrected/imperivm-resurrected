@@ -540,16 +540,20 @@ std::string GbFileVersion(const Json &file, const std::string &modVersion, size_
 	return DateVersion(static_cast<uint64_t>(file.GetNumber("_tsDateAdded")));
 }
 
+// The author is who the credits name, not who uploaded it, which may be someone sharing another's work.
+void GbTakeAuthors(GbMod &r, const Json &submission)
+{
+	const std::vector<std::string> credited = GbCreditedAuthors(submission);
+	if (credited.empty()) return;
+	r.author.clear();
+	for (const std::string &name : credited) r.author += (r.author.empty() ? "" : ", ") + name;
+	r.entry.authors = credited;
+}
+
 void GbFillDetails(GbMod &r, const Json &p, bool sound)
 {
 	GbFillSummary(r, p, sound);
-	// The author is who the credits name, not who uploaded it, which may be someone sharing another's work.
-	const std::vector<std::string> credited = GbCreditedAuthors(p);
-	if (!credited.empty()) {
-		r.author.clear();
-		for (const std::string &name : credited) r.author += (r.author.empty() ? "" : ", ") + name;
-		r.entry.authors = credited;
-	}
+	GbTakeAuthors(r, p);
 	r.summary = p.GetString("_sDescription");
 	r.descriptionHtml = p.GetString("_sText");
 	r.description = StripHtml(r.descriptionHtml);
@@ -603,8 +607,36 @@ std::string GbFetchMod(uint64_t id, GbMod &out, int64_t ttl = kDetailTtl)
 	return "";
 }
 
+// The credits of mods of one section, all in one request: the index only says who uploaded each.
+void GbReadCredits(std::vector<GbMod> &mods, bool sound)
+{
+	std::string rows;
+	for (const GbMod &m : mods) rows += (rows.empty() ? "" : ",") + std::to_string(GbRow(m.id));
+	Json j;
+	const std::string err = HttpGetJsonCached(std::string(GbApiBase()) + (sound ? "/Sound" : "/Mod") + "/Multi?_csvRowIds=" + rows +
+		"&_csvProperties=_idRow,_aCredits", kListTtl, j);
+	if (!err.empty() || j.type != Json::Array) {
+		LogW("download", "gamebanana: could not read the credits of %d mods (%s); a search finds them by who uploaded them", static_cast<int>(mods.size()),
+			err.empty() ? j.GetString("_sErrorCode", "unknown response").c_str() : err.c_str());
+		return;
+	}
+	for (const Json &credits : j.arr) {
+		const uint64_t row = static_cast<uint64_t>(credits.GetNumber("_idRow"));
+		for (GbMod &m : mods) {
+			if (GbRow(m.id) == row) GbTakeAuthors(m, credits);
+		}
+	}
+}
+
 std::string GbListSection(bool sound, std::vector<GbMod> &out, bool &net)
 {
+	// The credits of a page are read while the next page is.
+	std::deque<std::vector<GbMod>> pages;
+	std::vector<std::thread> readers;
+	const auto finish = [&] {
+		for (std::thread &t : readers) t.join();
+		for (const std::vector<GbMod> &mods : pages) out.insert(out.end(), mods.begin(), mods.end());
+	};
 	std::set<uint64_t> seen;
 	for (const GbMod &m : out) seen.insert(m.id);
 	for (int page = 1; page <= 40; page++) {
@@ -615,18 +647,30 @@ std::string GbListSection(bool sound, std::vector<GbMod> &out, bool &net)
 		bool usedNet = false;
 		const std::string err = HttpGetJsonCached(url, kListTtl, j, net, &usedNet);
 		if (usedNet) net = true;
-		if (!err.empty()) return err;
+		if (!err.empty()) {
+			finish();
+			return err;
+		}
 		const Json *recs = j.Get("_aRecords");
-		if (!recs) return j.GetString("_sErrorCode", "empty response");
+		if (!recs) {
+			finish();
+			return j.GetString("_sErrorCode", "empty response");
+		}
 		if (recs->arr.empty() && page == 1) GbCacheRemove(CacheRoot() + "\\api", url);
+		std::vector<GbMod> mods;
 		for (const Json &m : recs->arr) {
 			GbMod r;
 			GbFillSummary(r, m, sound);
-			if (r.id && seen.insert(r.id).second) out.push_back(r);
+			if (r.id && seen.insert(r.id).second) mods.push_back(r);
+		}
+		if (!mods.empty()) {
+			pages.push_back(std::move(mods));
+			readers.push_back(SafeThread([&read = pages.back(), sound] { GbReadCredits(read, sound); }));
 		}
 		const Json *meta = j.Get("_aMetadata");
 		if (recs->arr.empty() || (meta && meta->GetBool("_bIsComplete", false))) break;
 	}
+	finish();
 	return "";
 }
 
