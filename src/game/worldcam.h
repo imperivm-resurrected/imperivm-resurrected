@@ -47,6 +47,8 @@ void WorldCamZoomAt(float lx, float ly, float zTo, int64_t now);
 void WorldCamZoomNow(float lx, float ly, float zTo, int64_t now);
 // Glides the centre to the projected point (wx, wy), z going on to the z it glides to.
 void WorldCamGlideTo(float wx, float wy, int64_t now);
+// Glides the centre there and z to zTo, both at once.
+void WorldCamComeTo(float wx, float wy, float zTo, int64_t now);
 // Puts the centre on (wx, wy) at once.
 void WorldCamJump(float wx, float wy, int64_t now);
 // Moves the camera by (dx, dy) projected pixels at once.

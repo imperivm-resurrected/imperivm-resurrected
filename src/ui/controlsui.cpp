@@ -1131,7 +1131,11 @@ void ControlsUiOpenInOptions()
 
 void ControlsUiOpenWheelChoice()
 {
-	if (ConfigWheelAsked() || *reinterpret_cast<void **>(addr::kGame) != nullptr) return;
+	// The menu asks this on every tick: the file is read until it says yes.
+	static bool asked = false;
+	if (asked || *reinterpret_cast<void **>(addr::kGame) != nullptr) return;
+	asked = ConfigWheelAsked();
+	if (asked) return;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (g_s.open) return;
@@ -1140,6 +1144,20 @@ void ControlsUiOpenWheelChoice()
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.choice = true;
 	LogI("controls", "the wheel's choice shown, the first time");
+}
+
+bool ControlsUiWheelChoiceOpen()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.open && g_s.choice;
+}
+
+void ControlsUiLeaveWheelChoice()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (!g_s.open || !g_s.choice) return;
+	g_s.open = g_s.choice = false;
+	LogI("controls", "the wheel's choice put off: the menu was left");
 }
 
 bool ControlsUiInOptions()
@@ -1639,6 +1657,8 @@ void DrawWheelChoice(PanelRender &r, const State &st)
 	}
 	// Leaves the wheel as it is, as Esc does.
 	const int skipW = p.ButtonWidth("Skip", 140);
+	p.Font(3);
+	p.Text(kChoicePad, kChoiceH - kChoiceFooterH + 14, kChoiceW - 2 * kChoicePad - skipW - 20, 38, "You can change it whenever you want in Options > Controls.", pal::textDim);
 	p.Button(kChoiceW - kChoicePad - skipW, kChoiceH - kChoiceFooterH + 14, skipW, 38, "Skip", kWheelSkip, 0, mx, my, true, false, 4);
 }
 

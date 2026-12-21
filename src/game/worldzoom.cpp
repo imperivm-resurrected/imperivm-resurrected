@@ -26,6 +26,7 @@
 #include "game/controls.h"
 #include "game/gamelayout.h"
 #include "game/loadcurtain.h"
+#include "game/mapcursor.h"
 #include "game/povfog.h"
 #include "game/respawnsites.h"
 #include "game/supplyroutes.h"
@@ -72,18 +73,24 @@ const double kPicturesWaitMs = 3000;
 // the map view; while it is, the game's view follows the world point under the cursor instead, once that point is more than kPointerOff of
 // the view from the view's centre and the mouse has been still for kPointerStillMs (at once when the point is out of the view and a button
 // is down, goes down or comes up, so the game never takes a press, a box or a drag at a point other than the one under the cursor): each
-// time it moves costs the game some milliseconds, a hitch of the mouse if it came along with every sweep of it.
+// time it moves costs the game some milliseconds, a hitch of the mouse if it came along with every sweep of it. The cursor does not wait
+// for it (game/mapcursor.h).
 const double kFollowFarEveryMs = 150;
 const float kPointerOff = 0.25f;
 const double kPointerStillMs = 150;
-// But a point out of the game's view brings it there while the mouse moves, at most this often: the game took the point at its view's
-// edge meanwhile, and its cursor and hover were of what was there, not under the cursor.
-const double kPointerOutEveryMs = 60;
+// The whole of a small map counts as far below this z.
+const float kFarOnSmallMap = 0.8f;
 // A cave is under the cursor this near it at least, in logical pixels.
 const float kCaveReach = 14;
 // After the camera moves under a still cursor, the game is given a move of the mouse where it is (its hover, its box, its cursor and its
 // building's ghost follow the world point under the cursor), at most this often.
 const double kPointerPostEveryMs = 30;
+// What is under a still cursor is looked at again this often: a unit that comes under it changes the cursor without the mouse moving.
+const double kPointerPickEveryMs = 25;
+// While the mouse goes over bare land or along one object its cursor is looked at again this often.
+const double kCursorMovedEveryMs = 100;
+// CVXMapObj: its visual.
+const ptrdiff_t kObjVisual = 0x40;
 // Past z = 1 the camera's footprint may stick out of the game's view this much (SetViewRect rounds its left to 4).
 const float kFollowSlack = 4;
 // The strips of the land at 1:1 are drawn for up to this long in each scene.
@@ -230,8 +237,16 @@ struct Camera {
 	int64_t wheelAt = 0, pressedAt = 0;
 	// The world point the game was last given with a mouse message; the game's view still has to come to it (it moved too recently).
 	float seenX = 0, seenY = 0;
-	bool seen = false, pointerWaits = false, pointerOut = false;
+	bool seen = false, pointerWaits = false;
 	int64_t postedAt = 0;
+	// What was drawn under it then, when that was looked at last, and one the game made no visual of with its view there.
+	const char *under = nullptr, *noVisual = nullptr;
+	int64_t pickedAt = 0;
+	// What the cursor was last worked out with (RefreshCursor), and when.
+	const char *cursorUnder = nullptr, *cursorNoVisual = nullptr;
+	uint64_t cursorState = 0;
+	float cursorX = 0, cursorY = 0;
+	int64_t cursorAt = 0;
 	// Moves posted that the map view has not seen come back (the mouse is held by another window of the game): a few, then no more until
 	// the mouse's own comes.
 	int unseenPosts = 0;
@@ -357,6 +372,8 @@ struct Timing {
 	DWORD since = 0;
 	int late = 0;
 	double gapWorst = 0;
+	int picks = 0, brought = 0, inVain = 0;
+	int64_t pickTicks = 0, pickWorst = 0;
 };
 Timing g_timing;
 
@@ -373,9 +390,10 @@ void Report()
 		behind = g_playout.DelayMs();
 	}
 	LogD("game", "zoom: in %.1f s, %d scenes (%.2f ms on average, %.2f ms at most, %d not read; %d came over %.0f ms after the one before, %.0f ms at most; shown %.0f ms late), %d CenterOn of the game's view (%.2f ms on average, "
-		"%.2f ms at most), %d draws of the shared random generator",
+		"%.2f ms at most, %d for what was under the mouse, %d in vain), %d looks for that (%.3f ms on average, %.3f ms at most), %d draws of the shared random generator",
 		(now - t.since) / 1000.0, t.captures, t.captures ? ms(t.captureTicks) / t.captures : 0.0, ms(t.captureWorst), t.failed, t.late, kSceneLateMs, t.gapWorst, behind, t.centers,
-		t.centers ? ms(t.centerTicks) / t.centers : 0.0, ms(t.centerWorst), g_randomDraws.load());
+		t.centers ? ms(t.centerTicks) / t.centers : 0.0, ms(t.centerWorst), t.brought, t.inVain, t.picks, t.picks ? ms(t.pickTicks) / t.picks : 0.0,
+		ms(t.pickWorst), g_randomDraws.load());
 	t = Timing();
 	t.since = now;
 }
@@ -582,6 +600,34 @@ void ViewCentreFor(const Rects &r, float wx, float wy, float &cx, float &cy)
 	cy = axis(wy, static_cast<float>(r.bounds.top), static_cast<float>(r.bounds.bottom), (r.view.bottom - r.view.top) * 0.5f);
 }
 
+char *PickAt(float wx, float wy, float z)
+{
+	const int64_t t0 = WorldCamNow();
+	char *object = WorldObjectsPick(wx, wy, z);
+	const int64_t ticks = WorldCamNow() - t0;
+	g_timing.picks++;
+	g_timing.pickTicks += ticks;
+	g_timing.pickWorst = std::max(g_timing.pickWorst, ticks);
+	return object;
+}
+
+// What is drawn under the mouse has no visual while the game's view is elsewhere: the view goes there at once, once for each such object,
+// so the game takes the very object (its cursor, its hint, its order). True when it went.
+bool BringViewToObject(const WorldCamSample &s, float wx, float wy, int64_t now, Rects &r)
+{
+	const char *object = g_cam.under;
+	if (!object || object == g_cam.noVisual || s.z >= 0.999f || Field<const void *>(object, kObjVisual)) return false;
+	float cx = 0, cy = 0;
+	ViewCentreFor(r, wx, wy, cx, cy);
+	MoveView(cx, cy, now);
+	ReadRectsRaw(r);
+	g_cam.pointerWaits = false;
+	g_cam.noVisual = Field<const void *>(object, kObjVisual) ? nullptr : object;
+	g_timing.brought++;
+	if (g_cam.noVisual) g_timing.inVain++;
+	return true;
+}
+
 // The game's view brought where the game takes the mouse at (wx, wy) as it is: its hover and cursor, its press, its box, its drag. Past
 // z = 1 the camera's footprint lies in the game's view (Follow), so only a lag of it leaves the point out (a box held while the camera
 // scrolls), and the view goes back to the camera. Below, the view follows the point; with `exact` (a press, a release, a button held) it
@@ -602,9 +648,8 @@ void BringViewToPointer(const WorldCamSample &s, float wx, float wy, bool exact,
 		const float vcx = (r.view.left + r.view.right) * 0.5f, vcy = (r.view.top + r.view.bottom) * 0.5f;
 		if ((exact && !outside) || (std::fabs(cx - vcx) <= vw * kPointerOff && std::fabs(cy - vcy) <= vh * kPointerOff)) return;
 		const double since = MsSince(g_cam.followAt, now);
-		if (!exact && (outside ? since < kPointerOutEveryMs : (MsSince(g_cam.mouseAt, now) < kPointerStillMs || since < kPointerStillMs))) {
+		if (!exact && (MsSince(g_cam.mouseAt, now) < kPointerStillMs || since < kPointerStillMs)) {
 			g_cam.pointerWaits = true;
-			g_cam.pointerOut = outside;
 			return;
 		}
 	}
@@ -622,9 +667,15 @@ void PostPointerMove(int64_t now)
 	const WorldCamSample s = WorldCamAt(now);
 	float wx = 0, wy = 0;
 	WorldCamToWorld(s, static_cast<float>(x), static_cast<float>(y), wx, wy);
-	const bool moved = !g_cam.seen || std::fabs(wx - g_cam.seenX) >= 0.5f || std::fabs(wy - g_cam.seenY) >= 0.5f;
-	const bool waits = g_cam.pointerWaits && (g_cam.pointerOut ? MsSince(g_cam.followAt, now) >= kPointerOutEveryMs
-		: MsSince(g_cam.mouseAt, now) >= kPointerStillMs && MsSince(g_cam.followAt, now) >= kPointerStillMs);
+	bool moved = !g_cam.seen || std::fabs(wx - g_cam.seenX) >= 0.5f || std::fabs(wy - g_cam.seenY) >= 0.5f;
+	if (!moved && WorldSilenceOn() && MsSince(g_cam.pickedAt, now) >= kPointerPickEveryMs) {
+		g_cam.pickedAt = now;
+		const char *under = PickAt(wx, wy, s.z);
+		// Or its visual came later than the view.
+		moved = under != g_cam.under || (under && under == g_cam.noVisual && Field<const void *>(under, kObjVisual));
+		if (moved) g_cam.noVisual = nullptr;
+	}
+	const bool waits = g_cam.pointerWaits && MsSince(g_cam.mouseAt, now) >= kPointerStillMs && MsSince(g_cam.followAt, now) >= kPointerStillMs;
 	if (!moved && !waits) return;
 	HWND hwnd = DisplayGameWindow();
 	if (!hwnd || !DisplayGameCursorClient(cx, cy)) return;
@@ -636,6 +687,25 @@ void PostPointerMove(int64_t now)
 	if (!PostMessageA(hwnd, WM_MOUSEMOVE, keys, MAKELPARAM(cx, cy))) return;
 	g_cam.postedAt = now;
 	g_cam.unseenPosts++;
+}
+
+// The cursor, at once when what is under the mouse, the selection or the order that waits changes: the game's own looks are 400 ms apart.
+// Not with a button down: a box, a turn of the troops or an item that is dragged has its own.
+void RefreshCursor(int64_t now)
+{
+	int x = 0, y = 0;
+	if (!g_cam.seen || g_cam.drag || !WorldSilenceOn() || ButtonsDown() || !CursorOverMap(x, y)) return;
+	const uint64_t state = MapCursorState();
+	const bool changed = g_cam.under != g_cam.cursorUnder || g_cam.noVisual != g_cam.cursorNoVisual || state != g_cam.cursorState;
+	const bool moved = g_cam.seenX != g_cam.cursorX || g_cam.seenY != g_cam.cursorY;
+	if (!changed && !(moved && MsSince(g_cam.cursorAt, now) >= kCursorMovedEveryMs)) return;
+	g_cam.cursorUnder = g_cam.under;
+	g_cam.cursorNoVisual = g_cam.noVisual;
+	g_cam.cursorState = state;
+	g_cam.cursorX = g_cam.seenX;
+	g_cam.cursorY = g_cam.seenY;
+	g_cam.cursorAt = now;
+	MapCursorRefresh(MsSince(g_cam.mouseAt, now) >= kPointerStillMs);
 }
 
 // The background work of the world: its land, what the player has explored and the decor, from the start of the match, near the camera
@@ -1007,7 +1077,10 @@ void WorldZoomGameTick(bool outermost)
 		const bool drawing = drawn != 0 && MsSince(drawn, now) < kSilenceAfterMs;
 		if (g_cam.on) WorldSilenceSet(drawing && (WorldSilenceOn() || g_landReady));
 		Capture(false);
-		if (g_cam.on) PostPointerMove(now);
+		if (g_cam.on) {
+			PostPointerMove(now);
+			RefreshCursor(now);
+		}
 	}
 	WorldSelectionBoxRead();
 	Report();
@@ -1029,7 +1102,9 @@ void WorldZoomMousePoint(int msg, int sx, int sy, short local[2])
 	Rects r;
 	if (!ReadRectsRaw(r)) return;
 	if (MouseMessage(msg)) {
-		if (!ViewLocked() && !ViewFollowsObject()) {
+		g_cam.under = WorldSilenceOn() ? PickAt(wx, wy, s.z) : nullptr;
+		g_cam.pickedAt = now;
+		if (!ViewLocked() && !ViewFollowsObject() && !BringViewToObject(s, wx, wy, now, r)) {
 			const bool exact = PressMessage(msg) || ReleaseMessage(msg) || (!g_cam.drag && ButtonsDown());
 			BringViewToPointer(s, wx, wy, exact, now, r);
 		}
@@ -1053,6 +1128,16 @@ bool WorldZoomPointer(int point[2])
 	if (!g_cam.on || !g_cam.seen) return false;
 	point[0] = std::clamp(static_cast<int>(std::floor(g_cam.seenX)), static_cast<int>(g_cam.bounds.left), static_cast<int>(g_cam.bounds.right) - 1);
 	point[1] = std::clamp(static_cast<int>(std::floor(g_cam.seenY)), static_cast<int>(g_cam.bounds.top), static_cast<int>(g_cam.bounds.bottom) - 1);
+	return true;
+}
+
+bool WorldZoomPick(char **object)
+{
+	*object = nullptr;
+	if (!g_cam.on || !g_cam.seen || !WorldSilenceOn()) return false;
+	Ours ours;
+	char *under = PickAt(g_cam.seenX, g_cam.seenY, WorldCamAt(WorldCamNow()).z);
+	if (under && Field<const void *>(under, kObjVisual)) *object = under;
 	return true;
 }
 
@@ -1119,6 +1204,22 @@ bool WorldZoomTakeBigMap()
 		WorldCamZoomNow(s.mcx, s.mcy, g_cam.zMin, WorldCamNow());
 	}
 	return true;
+}
+
+bool WorldZoomFar()
+{
+	if (!g_cam.on || ViewLocked() || !WorldSilenceOn()) return false;
+	const float z = WorldCamTarget();
+	return z < kWorldArmiesFromZ || (z < kFarOnSmallMap && z <= g_cam.zMin * 1.01f);
+}
+
+void WorldZoomComeNear()
+{
+	int at[2];
+	if (!WorldZoomPointer(at)) return;
+	Ours ours;
+	WorldCamComeTo(static_cast<float>(at[0]), static_cast<float>(at[1]), 1.0f, WorldCamNow());
+	Capture(true);
 }
 
 void WorldZoomScrollBegin()

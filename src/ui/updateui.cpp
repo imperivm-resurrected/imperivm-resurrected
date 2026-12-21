@@ -12,6 +12,7 @@
 
 #include "core/keypixel.h"
 #include "core/log.h"
+#include "ui/controlsui.h"
 #include "ui/fullscreen.h"
 #include "ui/modui.h"
 #include "mods/updater.h"
@@ -326,15 +327,17 @@ void UpdateUiDrawCorner(uint32_t *buf, int w, int h, const RECT &heart)
 void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 {
 	const UpdaterInfo info = UpdaterGetInfo();
+	// It waits for the wheel's choice, which is drawn over it.
+	const bool wait = ControlsUiWheelChoiceOpen();
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_cornerTick = GetTickCount();
-		if (!g_open && info.state == UpdaterInfo::kAvailable && !g_prompted) {
+		if (!g_open && !wait && info.state == UpdaterInfo::kAvailable && !g_prompted) {
 			g_open = true;
 			g_prompted = true;
 			LogI("update", "new version window (%s)", info.newVersion.c_str());
 		}
-		if (!g_open && info.state == UpdaterInfo::kReady && !g_promptedReady) {
+		if (!g_open && !wait && info.state == UpdaterInfo::kReady && !g_promptedReady) {
 			g_open = true;
 			g_promptedReady = true;
 		}
@@ -492,6 +495,7 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 
 bool UpdateUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
+	if (ControlsUiWheelChoiceOpen()) return false;
 	std::unique_lock<std::mutex> lock(g_lock);
 	if (msg == WM_MOUSEMOVE) {
 		g_mx = static_cast<short>(LOWORD(lp));

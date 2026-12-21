@@ -11,6 +11,9 @@ void ControlsUiOpen();
 void ControlsUiOpenInOptions();
 // Over the main menu, once: which way of the wheel and Space to play with.
 void ControlsUiOpenWheelChoice();
+bool ControlsUiWheelChoiceOpen();
+// Something else took the menu's place (a room, a match): it goes, and is asked again the next time.
+void ControlsUiLeaveWheelChoice();
 bool ControlsUiNeedsDraw();
 // Open as the options' tab: it takes their place, so they are not drawn under it.
 bool ControlsUiInOptions();

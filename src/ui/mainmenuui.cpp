@@ -319,11 +319,11 @@ void Click(int id)
 	NativeButtonClick(dlg, id);
 }
 
-// After a restart for a campaign's content, or for the player's again: what was being opened.
-void Resume()
+// After a restart for a campaign's content, or for the player's again: what was being opened. False when nothing was.
+bool Resume()
 {
 	const CampaignResume resume = ModsTakeResume();
-	if (resume.Empty()) return;
+	if (resume.Empty()) return false;
 	LogI("ui", "main menu: going on after the restart (save \"%s\", tab %d, button %#x)", resume.save.c_str(), resume.tab, resume.menu);
 	if (!resume.save.empty()) SavesUiLoadSave(resume.save);
 	else if (resume.tab >= 0) {
@@ -331,6 +331,7 @@ void Resume()
 		Click(kIdGreatBattles);
 	}
 	else Click(resume.menu);
+	return true;
 }
 
 void OpenGroup(View &v, int group, bool focusFirst)
@@ -458,8 +459,16 @@ bool HandleClick(UINT msg, POINT at, int &clickId)
 
 }
 
+// Once, the first time: which way of the wheel and Space to play with. After whatever else the menu asks (a new version, a question of the
+// mod), never over it.
+void AskWheel()
+{
+	if (!MpUiCupReturnPending() && !OtherScreenOnTop()) ControlsUiOpenWheelChoice();
+}
+
 void MainMenuUiGameTick()
 {
+	if (!MpUiMainMenuVisible()) ControlsUiLeaveWheelChoice();
 	void *dlg = ShownDialog();
 	if (!dlg) {
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -468,15 +477,14 @@ void MainMenuUiGameTick()
 		return;
 	}
 	Sync(dlg, false);
-	if (!OtherScreenOnTop()) Resume();
+	if (!OtherScreenOnTop() && !Resume()) AskWheel();
 }
 
 void MainMenuUiShown(void *dlg)
 {
 	// Before the dialog's first frame, so the game's buttons never show.
 	if (dlg) Sync(dlg, true);
-	// Once, the first time: which way of the wheel and Space to play with.
-	if (!MpUiCupReturnPending()) ControlsUiOpenWheelChoice();
+	AskWheel();
 	// The league account's standing, frame and title read ahead, so Statistics opens with them in place (at most once a minute).
 	LeagueMeRefresh();
 }

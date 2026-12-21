@@ -114,5 +114,8 @@ void WorldObjectsStep();
 // camera may show before the next scene: left, top, right, bottom), or null when it cannot be read. `owned`: with its zones and its
 // armies.
 std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned);
+// Game thread: the object of the last scene the mouse picks at the projected point (x, y) with the camera at `z`, or null: as the game picks
+// (game/worldpick.h), but from what is drawn, wherever the game's own view is, so the object may have no visual yet.
+char *WorldObjectsPick(float x, float y, float z);
 // Game thread: the match is over.
 void WorldObjectsForget();

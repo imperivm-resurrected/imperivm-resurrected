@@ -89,7 +89,6 @@ const char *RoomOptionHelp(const char *label)
 		{"Allow cheats", "Players can open the cheats panel during the game."},
 		{"Fixed game speed", "Nobody can change the game speed during the game: it is played at the room's."},
 		{"Respawn timers", "Each player may see on the map when the mushrooms, healing water and ruins they have seen have their item again."},
-		{"Team colors", "Each team gets a family of colors: team 1 reds, team 2 blues, team 3 greens and team 4 yellows. While it is on, the colors follow the teams."},
 	};
 	for (const auto &h : kHelp) {
 		if (strcmp(h.label, label) == 0) return h.text;
@@ -408,9 +407,6 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		ruleRow(kRuleFixedSpeed, "Fixed game speed", true);
 		// Stored the other way round, so that rooms and saves of older builds allow them.
 		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers), nullptr);
-		if (!load && (!g.online || st.room.id)) {
-			grid.Toggle("Team colors", TeamColorsOn(st, g), canEdit, kGTeamColors, 0, nullptr);
-		}
 		{
 			const std::vector<ModOption> &mods = ModOptions();
 			for (size_t oi = 0; oi < mods.size(); oi++) {

@@ -589,10 +589,6 @@ void DoAction(int action, int arg)
 		g_s.detail.scroll = 0;
 		g_s.scrolls.pos.erase(kPaneLobbyRooms);
 		break;
-	case kGTeamColors:
-		g_s.teamColors = !g_s.teamColors;
-		LogI("room", "team colours %s", g_s.teamColors ? "on" : "off");
-		break;
 	case kGRuleToggle:
 		g_s.game.rules ^= static_cast<unsigned>(arg);
 		GameRoomSetRules(g_s.game.rules);

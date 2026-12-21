@@ -24,6 +24,7 @@
 #include "core/workers.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
+#include "game/worldpick.h"
 #include "game/worldsprites.h"
 
 namespace {
@@ -34,6 +35,10 @@ typedef unsigned(__fastcall *VectorToDir_t)(void *table, void *edx, unsigned cou
 typedef void *(__fastcall *GetEntity_t)(void *cls);
 typedef int(__fastcall *RingColour_t)(void *obj);
 typedef int(__fastcall *StartAnimation_t)(void *obj, void *edx, int anim, int fromX, int fromY, int toX, int toY, int delay, int duration);
+typedef int(__cdecl *PickFilter_t)(const char *obj);
+typedef int(__fastcall *MapObjIs_t)(const char *obj);
+typedef int(__fastcall *RleClear_t)(const void *rle, void *edx, int x, int y);
+typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
 typedef const char *(__fastcall *ImageForSize_t)(void *images, void *edx, int radius, unsigned second);
 
 // CVXGame: its CVXFog (+0xd4 set while units out of sight are hidden, +0xd8 while what is not explored is shaded).
@@ -173,6 +178,8 @@ const uint32_t kNobodyZoneColor = 0xb4b8c8d0u;
 const int kMaxRelief = 2048;
 // The objects of the scene are drawn up to this far out of it (their pictures reach that far from where they stand).
 const float kSceneMargin = 1024;
+// The game looks for what is under the mouse among the objects this near it.
+const int kPickFrom = 512;
 // One scene in this many finds the frame of the objects with a visual from their own fields too, to check that reading.
 const uint64_t kCheckEvery = 30;
 // A shot's visual is moved some milliseconds apart: its layers may be this far from where they are now.
@@ -421,8 +428,8 @@ int OwnZ(const Frame &f, int layer)
 // The layers of the frame, each with its cell, in `out` (at most kMaxLayers); -1 on a fault. As CVXRLEImage::DrawToDC 0060bd30 draws a
 // sheet: mode 3 and those past 6 not at all; only the palette modes (1, 2) with an opacity, which a layer with its owner's tint takes
 // from the visual (its percent times the visual's opacity, CVXVisibleEntity::Draw 00629a50) and one without it from kDefaultLayerTint; the
-// others opaque.
-int ResolveLayers(const Frame &f, const Context &k, Layer *out)
+// others opaque. With `undrawn`, those of mode 3 too: the mouse picks them all the same.
+int ResolveLayers(const Frame &f, const Context &k, Layer *out, bool undrawn = false)
 {
 	int n = 0;
 	++g_crashLogQuiet;
@@ -432,7 +439,7 @@ int ResolveLayers(const Frame &f, const Context &k, Layer *out)
 			Pick p;
 			CellPick c;
 			if (!FramePick(f, L, p) || !CellOf(p.image, p.col, p.row, c)) continue;
-			if (c.mode == kModeNotDrawn || c.mode < 0 || c.mode > kModeLast) continue;
+			if ((c.mode == kModeNotDrawn && !undrawn) || c.mode < 0 || c.mode > kModeLast) continue;
 			const char *l = f.entity + kEntityLayer0 + static_cast<ptrdiff_t>(L) * kLayerSize;
 			const int percent = Field<uint8_t>(l, kLayerPercent);
 			const int xray = Field<uint8_t>(l, kLayerXray) && k.xray ? 40 : 100;
@@ -2186,6 +2193,130 @@ void ColorBuildings()
 }
 }
 
+namespace {
+// What the last scene was read with.
+Context g_seen;
+
+// The objects the mouse may pick near the point; each one's place in g_objs and its layers, from `first` on in g_pickLayers.
+struct Picked {
+	int object = 0, first = 0, layers = 0;
+};
+std::vector<WorldPickable> g_pickable;
+std::vector<Picked> g_picked;
+std::vector<Layer> g_pickLayers;
+
+// CRLE's test of a pixel: its slot, and its measures.
+const int kSlotRleClear = 0x14 / 4;
+const ptrdiff_t kRleW = 4, kRleH = 8;
+const ptrdiff_t kObjHandle = 8;
+
+// Whether an object of the last scene is still there and the mouse may pick it; its frame, without what was of a visual that is gone.
+bool Pickable(const Obj &o, Frame &f)
+{
+	bool ok = false;
+	++g_crashLogQuiet;
+	__try {
+		if (reinterpret_cast<const char *const *>(addr::kHandleTable)[Field<uint16_t>(o.ptr, kObjHandle)] == o.ptr &&
+			reinterpret_cast<PickFilter_t>(addr::kPickFilterSelectable)(o.ptr)) {
+			const char *vis = Field<const char *>(o.ptr, kObjVisual);
+			f = o.frame;
+			if (f.offsets && (!vis || f.offsets != reinterpret_cast<const int *>(vis + kVisOffsets))) {
+				f.offsets = nullptr;
+				f.zs = nullptr;
+			}
+			ok = true;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		ok = false;
+	}
+	--g_crashLogQuiet;
+	return ok;
+}
+
+// Its rectangle and its place, with its pictures in `n` layers; its shadows do not count.
+bool ReadPickable(const Obj &o, const Layer *layers, int n, WorldPickable &out)
+{
+	bool ok = false;
+	++g_crashLogQuiet;
+	__try {
+		for (int i = 0; i < n; i++) {
+			if (layers[i].cell.mode == kModeShadow) continue;
+			const int x = layers[i].x, y = layers[i].y, right = x + Field<int>(layers[i].cell.key.rle, kRleW), bottom = y + Field<int>(layers[i].cell.key.rle, kRleH);
+			out.left = ok ? std::min(out.left, x) : x;
+			out.top = ok ? std::min(out.top, y) : y;
+			out.right = ok ? std::max(out.right, right) : right;
+			out.bottom = ok ? std::max(out.bottom, bottom) : bottom;
+			ok = true;
+		}
+		out.x = o.wx;
+		out.y = o.wy;
+		out.radius = (o.flags & kFlagUnit) ? Field<int>(o.cls, kClassBarHalf) : 0;
+		out.sentry = reinterpret_cast<MapObjIs_t>(addr::kIsSentry)(o.ptr) != 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		ok = false;
+	}
+	--g_crashLogQuiet;
+	return ok;
+}
+
+// The z of the topmost picture that covers the point.
+int HitLayers(const Layer *layers, int n, int x, int y)
+{
+	int z = kNoPick;
+	++g_crashLogQuiet;
+	__try {
+		for (int i = 0; i < n; i++) {
+			const Layer &l = layers[i];
+			if (l.cell.mode == kModeShadow || l.z <= z || x < l.x || y < l.y || x >= l.x + Field<int>(l.cell.key.rle, kRleW) ||
+				y >= l.y + Field<int>(l.cell.key.rle, kRleH))
+				continue;
+			const RleClear_t clear = (*reinterpret_cast<const RleClear_t *const *>(l.cell.key.rle))[kSlotRleClear];
+			if (!(clear(l.cell.key.rle, nullptr, x - l.x, y - l.y) & 0xff)) z = l.z;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		z = kNoPick;
+	}
+	--g_crashLogQuiet;
+	return z;
+}
+}
+
+char *WorldObjectsPick(float x, float y, float z)
+{
+	if (g_objs.empty() || g_looked.size() != g_objs.size()) return nullptr;
+	const int px = static_cast<int>(std::floor(x)), py = static_cast<int>(std::floor(y));
+	unsigned at[2] = {static_cast<unsigned>(std::max(px, 0)), static_cast<unsigned>(std::max(py, 0))}, map[2] = {};
+	reinterpret_cast<ScreenToMap_t>(addr::kScreenToMap)(map, at);
+	const int mx = static_cast<int>(map[0]), my = static_cast<int>(map[1]);
+	if (Explored(g_seen, mx, my) <= 0) return nullptr;
+	const int reach = static_cast<int>(std::ceil(WorldPickReach(z)));
+	g_pickable.clear();
+	g_picked.clear();
+	g_pickLayers.clear();
+	Layer room[kMaxLayers];
+	for (int k = 0; k < static_cast<int>(g_objs.size()); k++) {
+		const Obj &o = *g_objs[k];
+		if (g_looked[k].look != Look::kDrawn || !o.script || o.onlyLine || o.ptr == g_seen.placing) continue;
+		if (std::abs(o.frame.px - px) > kPickFrom + reach || std::abs(o.frame.py - py) > kPickFrom + reach) continue;
+		Frame f;
+		WorldPickable p;
+		if (!Pickable(o, f)) continue;
+		const int layers = ResolveLayers(f, g_seen, room, true);
+		if (layers <= 0 || !ReadPickable(o, room, layers, p)) continue;
+		if (!p.radius && (px < p.left - reach || px > p.right + reach || py < p.top - reach || py > p.bottom + reach)) continue;
+		g_pickable.push_back(p);
+		g_picked.push_back({k, static_cast<int>(g_pickLayers.size()), layers});
+		g_pickLayers.insert(g_pickLayers.end(), room, room + layers);
+	}
+	const int i = WorldPickAmong(g_pickable, px, py, mx, my, z, [&](int index, int hx, int hy) {
+		return HitLayers(g_pickLayers.data() + g_picked[index].first, g_picked[index].layers, hx, hy);
+	});
+	return i < 0 ? nullptr : g_objs[g_picked[i].object]->ptr;
+}
+
 std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned)
 {
 	const int64_t t0 = Now();
@@ -2198,6 +2329,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		return ReadContext(game, map, c);
 	};
 	if (!game || !map || !Quietly(read)) return nullptr;
+	g_seen = c;
 	const uint64_t serial = ++g_serial;
 	WorldSpritesBeginFrame(game);
 	g_walk.clear();
@@ -2216,6 +2348,8 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		if (r <= 0) part.objs.pop_back();
 		if (r < 0) part.faults++;
 	};
+	g_objs.clear();
+	g_looked.clear();
 	for (Part &part : g_parts) {
 		part.objs.clear();
 		part.later.clear();
@@ -2241,7 +2375,6 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 			take(g_parts[parts], obj, kind);
 		}
 	}
-	g_objs.clear();
 	for (Part &part : g_parts) {
 		g_report.faults += part.faults;
 		for (Obj &o : part.objs) g_objs.push_back(&o);
@@ -2524,6 +2657,7 @@ void WorldObjectsForget()
 	g_parts.clear();
 	g_objs.clear();
 	g_looked.clear();
+	g_seen = Context();
 	g_viewers.clear();
 	g_eyes = Eyes();
 	g_stored.clear();

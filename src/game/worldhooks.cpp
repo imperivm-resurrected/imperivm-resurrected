@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "addr/engine.h"
+#include "addr/script.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
@@ -23,6 +24,7 @@
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
 #include "game/loadcurtain.h"
+#include "game/mapcursor.h"
 #include "game/worldzoom.h"
 #include "hooks/codepatch.h"
 
@@ -40,6 +42,8 @@ typedef void *(__cdecl *GetUi_t)();
 typedef int(__fastcall *UiMouse_t)(void *ui, void *edx, int msg, short *local);
 typedef void(__fastcall *SelectionMessage_t)(void *selection, void *edx, int msg, uint32_t local, int extra);
 typedef void(__fastcall *BoxSelect_t)(void *selection, void *edx, int *rect);
+typedef void(__fastcall *SelectionAdd_t)(void *kept, void *edx, const uint16_t *handle);
+typedef void(__fastcall *SelectionApply_t)(void *selection, void *edx, int now, int always);
 typedef int(__fastcall *DropTarget_t)(void *target, void *edx, char *dragged);
 typedef void(__fastcall *Preview_t)(char *manager);
 typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
@@ -94,6 +98,9 @@ const ptrdiff_t kViewRect = 0x618;
 // CVXMapObj: its state (from kStandingStates on none of its animations has begun) and the animation it is given, -1 for none.
 const ptrdiff_t kObjState = 0x44, kObjAnim = 0x50;
 const int kStandingStates = 0x1c;
+// CVXMapObj: its flags, a unit, and one the selection leaves out.
+const ptrdiff_t kObjFlags = 0x2c;
+const unsigned kFlagUnit = 0x400000, kFlagInside = 0x8000000;
 // CVXMap: its terrain (+0xc4). CVXTerrain: its picture of the land in view (+0x1c) and that view (+0x20).
 const ptrdiff_t kMapTerrain = 0xc4, kLandPicture = 0x1c, kLandRect = 0x20;
 // CVXVisibleObj: the object it shows (+0x60c), whose visual is its +0x40.
@@ -104,12 +111,14 @@ const uintptr_t kMinimapFileBytes = 0x701;
 const uintptr_t kSelectSimilarBytes = 0x182;
 // The game's mouse messages (CSelectionManager::OnMessage 005ea4e0): 0x101 a move; 0x111 / 0x112 / 0x113 the left button down, up and
 // its double click, 0x121... the right one's, 0x131... the middle one's.
-const int kMouseMove = 0x101, kLeftUp = 0x112;
+const int kMouseMove = 0x101, kLeftDown = 0x111, kLeftUp = 0x112, kLeftDouble = 0x113;
 // CSelectionManager: +0x1c the projected point it saw last (its local point plus the view's corner), +0x2c where its box began
 // (projected), +0x54 set while the box is open (BeginBoxSelect to EndBoxSelect).
 const ptrdiff_t kManagerPoint = 0x1c, kManagerBoxStart = 0x2c, kManagerBoxOpen = 0x54;
 // The same point on the map, the ghost of what is about to be placed and the order that waits for its target.
-const ptrdiff_t kManagerMapPoint = 0x24, kManagerPlacing = 0x68, kManagerCommand = 0x120;
+const ptrdiff_t kManagerMapPoint = 0x24, kManagerPlacing = 0x68, kManagerArmed = 0x11c, kManagerCommand = 0x120;
+// The object under the mouse, the selection it keeps, and the head of the list (std::list of handles) of all that is selected.
+const ptrdiff_t kManagerHover = 0x3c, kManagerKept = 0x6c, kManagerSelected = 0x108;
 // ShowCommandHint's size.
 const uintptr_t kCommandHintBytes = 718;
 
@@ -270,6 +279,61 @@ void __fastcall HookDrawBars(void *mgr, void *edx, void *dc)
 	g_origDrawBars(mgr, edx, dc);
 }
 
+// A double click from afar brings the camera near, as a click on the strategic map did: on the land, with what was selected before its first
+// click (which selects nothing), or on a building. On a unit it is the game's, and so is any with a key held or that gave an order.
+struct FarClick {
+	bool ours = false;
+	DWORD at = 0;
+	std::vector<uint16_t> selected;
+};
+FarClick g_farClick;
+
+std::vector<uint16_t> Selected(const char *selection)
+{
+	struct Node {
+		Node *next, *prev;
+		uint16_t handle;
+	};
+	std::vector<uint16_t> out;
+	const Node *head = Field<const Node *>(selection, kManagerSelected);
+	for (const Node *n = head ? head->next : nullptr; n && n != head && out.size() < 0xffff; n = n->next) out.push_back(n->handle);
+	return out;
+}
+
+bool OverUnit(const char *selection)
+{
+	const char *object = Field<const char *>(selection, kManagerHover);
+	return object && (Field<unsigned>(object, kObjFlags) & kFlagUnit);
+}
+
+// Before the game has the first click.
+void FarClickBegins(const char *selection)
+{
+	const auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
+	g_farClick.ours = WorldZoomFar() && !Field<int>(selection, kManagerArmed) && !Field<int>(selection, kManagerPlacing) && !held(VK_SHIFT) &&
+		!held(VK_CONTROL) && !held(VK_MENU);
+	if (!g_farClick.ours) return;
+	g_farClick.at = GetTickCount();
+	g_farClick.selected = Selected(selection);
+}
+
+// After the game had the second one.
+void FarDoubleClick(char *selection)
+{
+	const FarClick click = std::move(g_farClick);
+	g_farClick = FarClick();
+	if (!click.ours || GetTickCount() - click.at > 2 * GetDoubleClickTime() || OverUnit(selection) || !WorldZoomFar()) return;
+	if (!click.selected.empty() && Selected(selection).empty()) {
+		void *const *objects = reinterpret_cast<void *const *>(addr::kHandleTable);
+		for (uint16_t handle : click.selected) {
+			const char *object = static_cast<const char *>(objects[handle]);
+			if (object && !(Field<unsigned>(object, kObjFlags) & kFlagInside)) reinterpret_cast<SelectionAdd_t>(addr::kSelectionAdd)(selection + kManagerKept, nullptr, &handle);
+		}
+		reinterpret_cast<SelectionApply_t>(addr::kApplySelection)(selection, nullptr, 1, 0);
+	}
+	WorldZoomComeNear();
+}
+
 // As CVXMapView::OnMouse: its icons and notices first with the point as it is, then the selection manager with the point the camera says.
 void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 {
@@ -281,6 +345,7 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 	memcpy(screen, point, sizeof(screen));
 	const short *rect = reinterpret_cast<const short *>(static_cast<char *>(view) + kWindowRect);
 	short local[2] = {static_cast<short>(screen[0] - rect[0]), static_cast<short>(screen[1] - rect[1])};
+	if (msg == kLeftDown) g_farClick.ours = false;
 	if (*reinterpret_cast<const int *>(addr::kViewLocked) == 0) {
 		if (reinterpret_cast<GetUi_t>(addr::kGetQuickIconBar)()) {
 			short at[2] = {local[0], local[1]};
@@ -307,7 +372,10 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 					   Field<int>(selection, kManagerPoint + 4) != game[1] + Field<short>(mgr, kViewRect + 4)))
 			handle(selection, nullptr, kMouseMove, packed, 0);
 	}
+	if (msg == kLeftDown) FarClickBegins(selection);
 	handle(selection, nullptr, msg, packed, 0);
+	if (msg == kLeftDown && OverUnit(selection)) g_farClick.ours = false;
+	else if (msg == kLeftDouble) FarDoubleClick(selection);
 	WorldZoomMarksMoved(false);
 	WorldSelectionBoxRead();
 }
@@ -666,6 +734,7 @@ void InstallWorldHooks(bool knownExe)
 	ok = Hook(addr::kPauseMenuBackground, &HookPauseBackground, &g_origPauseBackground, "CVXUIPauseMenu::DrawBackground") && ok;
 	Hook(addr::kWorldDropTargetOnDrop, &HookItemDrop, &g_origItemDrop, "CVXWorldDropTarget::OnDrop");
 	Hook(addr::kWorldDropTargetOnDragOver, &HookItemOver, &g_origItemOver, "CVXWorldDropTarget::OnDragOver");
+	InstallMapCursor();
 	Hook(addr::kShowRolloverText, &HookRolloverText, &g_origRolloverText, "ShowRolloverText");
 	Hook(addr::kUpdatePlacementPreview, &HookPreview, &g_origPreview, "CSelectionManager::UpdatePlacementPreview");
 	Hook(addr::kFeedbackSetPosition, &HookFeedbackSetPosition, &g_origFeedbackSetPosition, "CVXFeedback::SetPosition");

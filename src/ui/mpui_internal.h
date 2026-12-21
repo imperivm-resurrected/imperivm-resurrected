@@ -59,8 +59,6 @@ enum Action {
 	kFieldTeamName, kFieldTeamSearch, kFieldCupTime,
 	kLinkOfferYes, kLinkOfferNo,
 	kFieldRanked,
-	// "Team colours" of the room, turned on or off by the host.
-	kGTeamColors,
 	// The colour menu's own colour: open the wheel, drag on it or on its brightness, take it, go back to the twelve.
 	kGColorCustom, kGColorWheel, kGColorValue, kGColorUse, kGColorBack,
 	// The list's filter tabs: the filter is the argument.
@@ -295,7 +293,6 @@ struct RoomSetup {
 	std::vector<RoomSetupOption> options;
 	unsigned rules = 0, sites = 0;
 	int speed = kRoomSpeedProfile;
-	bool teamColors = false;
 };
 
 // A setup being put in the room (StepRoomSetup).
@@ -472,7 +469,8 @@ struct State {
 	int saveColors[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 	int saveColorTries[8] = {};
 	std::string saveColorWho[8];
-	// "Team colours": the host's choice, and the colour each slot is being given with the tries made (TeamColorsStep).
+	// "Team colours", of the rooms of a cup that has them: whether they are on, and the colour each
+	// slot is being given with the tries made (TeamColorsStep).
 	bool teamColors = false;
 	int teamColorWant[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 	// The colours picked outside the game's twelve, per slot (0xRRGGBB, 0 for none): the host's and an offline room's own table.

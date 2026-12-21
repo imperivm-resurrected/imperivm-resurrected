@@ -99,6 +99,9 @@ void WorldZoomMousePoint(int msg, int sx, int sy, short local[2]);
 // Game thread: the point of the map (projected) the game was last given the mouse at, whether its view has come there or not. False while the
 // camera is off or without one.
 bool WorldZoomPointer(int point[2]);
+// Game thread: what is drawn under the mouse, as the game picks it, in `object` (null: nothing). An object without a visual, which the game
+// cannot take, is none. False while the camera is off or the world is not drawn in place of the game's: the game's own pick stays.
+bool WorldZoomPick(char **object);
 // Game thread: a projected point where the camera shows it, in the game's logical pixels. False while the camera is off.
 bool WorldZoomToScreen(float px, float py, float &sx, float &sy);
 // Game thread: what is about to be placed changed, or the mouse moved over the map: the scene is read again if what it marks is another.
@@ -110,6 +113,11 @@ bool WorldZoomFootprint(int rect[4]);
 bool WorldZoomFollowView(int x, int y, int zoom);
 // Game thread: the big map was asked for; true when the camera took it (it goes out to the whole map).
 bool WorldZoomTakeBigMap();
+// Game thread: the camera is far enough for a double click to bring it near (below the z where the lines round the settlements begin, or
+// on the whole of a small map).
+bool WorldZoomFar();
+// Game thread: the camera glides to z = 1 on the point the mouse was last at.
+void WorldZoomComeNear();
 // Game thread: a step of the game's scroll is running; SetViewRect asks whether to take its rectangle (true: the camera pans by it and
 // the game's view stays).
 void WorldZoomScrollBegin();

@@ -53,6 +53,27 @@ void OutAndBack()
 	}
 }
 
+// From the whole map to a place: z = 1 with the place in the middle, or as near as the map's edge lets it, and on the way it only nears.
+void ComeTo()
+{
+	const float places[][4] = {{5000, 3000, 5000, 3000}, {100, 50, 800, 450}, {15900, 7900, 15200, 7550}};
+	for (const auto &p : places) {
+		const int64_t now = WorldCamNow();
+		Start(8000, 4000, now);
+		WorldCamZoomNow(800, 450, kMin, now);
+		WorldCamComeTo(p[0], p[1], 1, now);
+		CHECK(std::fabs(WorldCamAt(now).z - kMin) < 1e-4f && WorldCamTarget() == 1);
+		float z = kMin;
+		for (int ms = 10; ms <= 1500; ms += 10) {
+			const WorldCamSample s = WorldCamAt(now + Ms(ms));
+			CHECK(s.z >= z);
+			z = s.z;
+		}
+		const WorldCamSample s = WorldCamAt(now + Ms(1500));
+		CHECK(s.z == 1 && std::fabs(s.cx - p[2]) < 0.5f && std::fabs(s.cy - p[3]) < 0.5f);
+	}
+}
+
 // Away from the edges the point under the cursor does not move while it zooms.
 void Anchor()
 {
@@ -155,6 +176,7 @@ int main()
 {
 	WheelSpeed();
 	OutAndBack();
+	ComeTo();
 	Anchor();
 	NewTurn();
 	AtOnce();

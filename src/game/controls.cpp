@@ -152,6 +152,7 @@ struct Gesture {
 	const char *after, *id, *name, *hint, *how;
 };
 const Gesture kGestures[] = {
+	{"minimap", "go_near", "Go to a place on the map", "with the camera far away, on the land or a building", "Double click"},
 	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag"},
 	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
 };

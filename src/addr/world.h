@@ -147,6 +147,8 @@ inline constexpr uintptr_t kGetHeightAt = 0x0053eaa0;
 inline constexpr uintptr_t kSetPosition = 0x0053f000;
 inline constexpr uintptr_t kHasProjectileClass = 0x0053f5b0;
 inline constexpr uintptr_t kMapDtor = 0x0053fc70;
+// CVXMapObj::IsSentry (__fastcall object).
+inline constexpr uintptr_t kIsSentry = 0x005400c0;
 // CVXMapObj::IsMilitary (__fastcall obj).
 inline constexpr uintptr_t kIsMilitary = 0x00540130;
 inline constexpr uintptr_t kStartVictoryScripts = 0x00541020;
@@ -250,6 +252,11 @@ inline constexpr uintptr_t kUnitBonusesFind = 0x005e0530;
 inline constexpr uintptr_t kInfobarSwitch = 0x005e18f0;
 inline constexpr uintptr_t kPostCloseGameMenu = 0x005e19b0;
 inline constexpr uintptr_t kToggleGameMenu = 0x005e1a20;
+// PickFilter_IsSelectable (__cdecl object): whether the mouse may pick it. PickScriptObjAt (__cdecl point) and
+// CSelectionManager::UpdateHoverObject (__thiscall manager, point): the object at a projected point; the second keeps it in the manager.
+inline constexpr uintptr_t kPickFilterSelectable = 0x005e1b80;
+inline constexpr uintptr_t kPickScriptObjAt = 0x005e1cd0;
+inline constexpr uintptr_t kUpdateHoverObject = 0x005e1d30;
 // CSelectionManager::ShowCommandHint: what the order would do, written by its target in the game's view.
 inline constexpr uintptr_t kShowCommandHint = 0x005e1df0;
 inline constexpr uintptr_t kLoadCornerImages = 0x005e2120;
@@ -259,6 +266,8 @@ inline constexpr uintptr_t kBoxSelect = 0x005e32d0;
 // CSelectionManager::SelectSimilarOrArmy (__fastcall manager), 386 bytes: a double click's selection, the hero's army or what is like the
 // object under the mouse in a BoxSelect of the game's view.
 inline constexpr uintptr_t kSelectSimilarOrArmy = 0x005e4370;
+// CSelectionManager::UpdateCursorAtMouse (__thiscall manager, rect by value, ctrl): the cursor and the hint of what a click would do.
+inline constexpr uintptr_t kUpdateCursorAtMouse = 0x005e4ff0;
 // CSelectionManager::SendSelectionDelta (__thiscall manager): tells the other players the selection before an order.
 inline constexpr uintptr_t kSendSelectionDelta = 0x005e5cf0;
 // CSelectionManager::UpdatePlacementPreview (__fastcall manager): the ghost of the siege engine or the mist to be placed, at the manager's point.
@@ -271,6 +280,8 @@ inline constexpr uintptr_t kSetPlacementFlag = 0x005e7070;
 inline constexpr uintptr_t kClearSelection = 0x005e7e50;
 inline constexpr uintptr_t kInitForPlayer = 0x005e80c0;
 inline constexpr uintptr_t kCycleHero = 0x005e88e0;
+// CSelectionManager::OnMessage (__thiscall manager, message, point, wheel).
+inline constexpr uintptr_t kSelectionOnMessage = 0x005ea4e0;
 // CSelectionManager::OnMessage, the start of a right-button drag that turns a hero's troops: `cmp ecx, [eax+70h]; jne` (the selected
 // hero's owner against the local player), and where the jne goes when it is not.
 inline constexpr uintptr_t kFormDirOwnerCheck = 0x005ea874;
