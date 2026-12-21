@@ -34,6 +34,15 @@ struct Backdrop {
 	bool haveKey = false;
 	BackdropKey key;
 	BackdropReport report;
+	// Counts the pictures `map` has been (a changed theme or file), so what was made from one is made again for the next.
+	unsigned generation = 0;
+	// The top rows of the picture with the header's scrim in them (ScrimHeader), and what they were made for: a frame copies them, it does not shade again.
+	struct Band {
+		std::vector<uint32_t> px;
+		int w = -1, h = -1, solid = -1, fade = -1;
+		unsigned generation = 0;
+		uint32_t shade = 0;
+	} band;
 };
 Backdrop g_backdrop;
 
@@ -247,6 +256,7 @@ const std::vector<uint32_t> *PrepareBackdrop(int w, int h)
 	if (decided) {
 		b.map = source == BackdropSource::kFlat ? Picture() : std::move(next);
 		b.scaled.Clear();
+		b.generation++;
 		if (source != BackdropSource::kFlat) LogI("ui", "screen backdrop %dx%d", b.map.w, b.map.h);
 	}
 	if (source == BackdropSource::kFlat || w <= 0 || h <= 0) return nullptr;
@@ -293,18 +303,32 @@ bool ThemeBackdropSize(int &w, int &h)
 }
 
 // The header (title, tabs, caption line) is text straight on the backdrop, not on a card: over a theme's picture, which may be light, it stands on the
-// scrim (ui/scrim.h) from the top of the screen to the bottom of the caption line, fading out below. The brand's own backdrop is dark and gets none.
+// scrim (ui/scrim.h) from the top of the screen to the bottom of the caption line, fading out below, as strong at each column as the picture there needs
+// for the text to read (none where it is dark). The brand's own backdrop is dark and gets none. The shaded rows are made once for the picture and the
+// size (from the scaled picture already in memory) and a frame copies them over the canvas, which is less work than shading them again.
 static void ScrimHeader(Canvas &c, const ScreenView &view)
 {
 	const ScreenLayout l = ScreenLayoutFor(view.w, view.h);
 	const int solid = static_cast<int>((l.infoY + l.infoH) * view.s + 0.5f), fade = static_cast<int>(kScrimFadeHeader * view.s + 0.5f);
+	const int rows = std::min(c.h, solid + fade);
+	const std::vector<uint32_t> *map = PrepareBackdrop(c.w, c.h);
+	if (!map || rows <= 0 || map->size() != static_cast<size_t>(c.w) * c.h) return;
+	Backdrop::Band &b = g_backdrop.band;
 	const uint32_t shade = PixelOf(pal::bg);
-	GdiFlush();
-	for (int y = 0; y < std::min(c.h, solid + fade); y++) {
-		const int strength = ScrimStrength(y, solid, fade);
-		uint32_t *row = c.bits + static_cast<size_t>(y) * c.w;
-		for (int x = 0; x < c.w; x++) row[x] = ScrimPixel(row[x], shade, strength);
+	if (b.w != c.w || b.h != c.h || b.solid != solid || b.fade != fade || b.generation != g_backdrop.generation || b.shade != shade) {
+		b.px.assign(map->begin(), map->begin() + static_cast<size_t>(rows) * c.w);
+		std::vector<int> needs = ScrimNeeds(map->data(), c.w, 0, 0, c.w, std::min(c.h, solid), ScrimScaled(kScrimCell, view.s), shade);
+		ScrimSmooth(needs, ScrimScaled(kScrimSmooth, view.s));
+		ScrimShadeBand(b.px.data(), c.w, c.w, rows, needs, solid, fade, shade);
+		b.w = c.w;
+		b.h = c.h;
+		b.solid = solid;
+		b.fade = fade;
+		b.generation = g_backdrop.generation;
+		b.shade = shade;
 	}
+	GdiFlush();
+	std::copy(b.px.begin(), b.px.end(), c.bits);
 }
 
 bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen)

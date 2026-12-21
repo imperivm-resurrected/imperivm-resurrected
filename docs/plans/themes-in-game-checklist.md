@@ -36,7 +36,7 @@ The main menu screen is always the game's, and a theme is the only way a mod sho
 3. Pick **Caesar** in **Options > Game > Interface > Theme**: the main menu shows what the theme defines: its backdrop (dimmed toward the list so the letters read), its logo or its name under the tagline, the palette. Pick **Default** again and it is the default look again. **Tinted logo (#102):** with Caesar's own `logo.png`/`isotype.png` taken out of the package (or a theme with only an `accent`), the isotype and the logotype on the main menu and the isotype on the full screens must be bronze, not red, with the bust and the white letters untouched; with the files back in, the theme's own show; with **Default**, the red logo is exactly as before. The Options screen has the bronze accents and the backdrop.
 4. The other menus still get the mod's patches as before: *Options*, *Load game*, the multiplayer pages and the rooms look as they did with the mod (Caesar's buttons and frames), and the buttons of the main menu all work (single player, multiplayer, load, additional content, quit).
 5. Contrast with Caesar's theme: on **Options** (and *Load game*, *Multiplayer*, *Additional content*), the title, the tabs (DISPLAY, SOUND...) and the caption line under it read over the light marble: they stand on a dark band at the top that fades out under the caption line. The disabled rows (*Palette*, *Colors*) stay dim on purpose. With the **default** look and the brand's dark backdrop the top of the screens is exactly as before (no band).
-6. `kThemeMenuBackdrop` is on: with Caesar picked, the list reads over the theme's backdrop (the scrim is solid over the menu's column and fades out about 160 px (1080p) to its right). Tell the maintainer if any letter is hard to read.
+6. `kThemeMenuBackdrop` is on: with Caesar picked, the list reads over the theme's backdrop (the scrim is as strong over the menu's column as the picture needs, none where it is dark, and fades out over about 320 px (1080p) to its right; see *The scrim follows the picture* below). Tell the maintainer if any letter is hard to read.
 7. **A mod that ships its own whole main menu (fix/menu-art-leak):** profile with **AsvrMod VII** (`DATA\INTERFACE\MENU\MAINMENU.INI` and `MENUBACK.INI` loose, with `CurrentLang\GENERALS.bmp` and `titulo3.bmp`), then the same with **Greek 1.8** and **CGWAR**; **Theme: Default**, restart. The main menu is the same as with no mod: no panorama of generals, no *AsvrMod VII: Ancient Generals* caption, no green Tips box, no green *Imperivm League* button on the right. Look at the first frames after starting the game and after **Options > Game > Interface > Theme** (the hot switch), and when coming back from a sub screen (Options, Load game, Credits, Help): none of the mod's art at any moment. The log has no `main menu: the game's dialog showed the control 0x1053`; it has one `main menu: a content pack's mods/asvrmod-vii-civs/data/interface/menu/mainmenu.ini is not used, the game's is` per file. The other menus keep the mod's buttons and frames (*Options*, *Load game*: Asvr's `menures\button.bmp`, `frame.bmp`).
 
 ## What a broken theme looks like
@@ -70,7 +70,25 @@ Both are one constant in `src/ui/mainmenuui_view.cpp`, `kThemeLogo`:
 - `kReplace` (default): the theme's logo is fitted in the box of the brand's logotype, its isotype in the box of the brand's isotype. The list and the tagline do not move whatever the proportions of the pictures. The brand's name disappears from the menu while a theme with a logo is chosen.
 - `kBeside`: the brand's art stays, and the theme's logo (or isotype) stands to the right of the logotype, 360 wide. The menu's painted region grows by 416 units of the 1080p layout.
 
-And `kThemeMenuBackdrop` (on): the theme's backdrop replaces the game's own menu picture, with the scrim of `src/ui/scrim.h` over the menu's column (86 % of the page colour, fading out over 160 px of the 1080p layout to the right of it).
+And `kThemeMenuBackdrop` (on): the theme's backdrop replaces the game's own menu picture, with the scrim of `src/ui/scrim.h` over the menu's column (as strong as the picture needs, up to 86 % of the page colour, fading out over 320 px of the 1080p layout to the right of it).
+
+## The scrim follows the picture
+
+Nothing here is proved without the game: the unit tests (`tests/test_scrim.cpp`) prove the contrast of the text over any picture, not how the fade looks. At 4K and at 1080p:
+
+| Case | What must be seen |
+|---|---|
+| **CGWAR, main menu** | The picture is light on the left (the lit wall) and dark on the right. The scrim is on the left, under the list and the logo, and thins out toward the dark right with **no visible vertical edge** (before: a dark column with a visible side). The list, the tagline and the logo read. |
+| **Asvr, main menu** (the strip moves) | The scrim stays the same while the panorama moves (it does not pulse or step as a bright general passes), and has no visible edge on the right of the column nor at the frame of the strip's `rect`. The list reads over every general. |
+| **Caesar, main menu** (light marble) | As strong as before (about the 86 %): the list reads as it did. The edge to the right of the column is softer than before: a gradient, not a line. |
+| **Options of CGWAR, Asvr and Caesar** | The title, the tabs and the caption line read; below the caption line the band fades with **no visible lower edge**; where the picture is dark at the top (CGWAR's right) there is no band to see. |
+| **A white-ish test theme** (a `backdrop.jpg` of light grey or white, no other change) | Main menu and Options: still readable, at the old 86 %; the dimmest text (the tagline, the caption line) reads. |
+| **A black test theme** | No scrim at all: the picture is as it is, with no darker column. |
+| **A bright spot** (a small white patch of a test picture behind one menu item) | The text over the patch still reads; the scrim is stronger around it and no stronger far away. |
+| **Hot switch** (Options > Game > Interface > Theme: CGWAR, Caesar, Default, Asvr, back) | Each menu and header has the scrim of its picture at once; no frame with the previous theme's scrim over the new picture; Default has none. |
+| **Resize and full screen** (drag the window, Alt+Enter, 1080p, 1440p, 4K) | The scrim is the same in share at every size (about the same part of the screen) and has no edge; no stutter while dragging (the picture is measured again from memory for each size: a few ms). |
+| **The menu's submenu opening and closing** | The scrim does not change while it opens (it is measured for the widest the column gets). |
+| **Minimised and back, a screen over the main menu (Asvr strip)** | The still frame of the strip has the same scrim as the moving one. |
 
 ## Backdrop consistency
 

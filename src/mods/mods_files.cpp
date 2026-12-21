@@ -13,7 +13,7 @@ using namespace mods_impl;
 namespace mods_impl {
 std::map<std::string, std::vector<ScanFile>> g_scanFiles;
 
-void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth)
+void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile> &out, int depth, bool *linked)
 {
 	if (depth > 24) return;
 	WIN32_FIND_DATAA fd;
@@ -29,9 +29,11 @@ void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile>
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 			if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
 				LogW("content", "link %s%s ignored (links are not followed)", rel.c_str(), name.c_str());
+				// The disk still serves what is behind it, so the list of files is not the whole folder (the layer index is not made for it).
+				if (linked) *linked = true;
 				continue;
 			}
-			Walk(base, rel + name + "\\", out, depth + 1);
+			Walk(base, rel + name + "\\", out, depth + 1, linked);
 			continue;
 		}
 		ScanFile f;
@@ -41,5 +43,19 @@ void Walk(const std::string &base, const std::string &rel, std::vector<ScanFile>
 		out.push_back(f);
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
+}
+
+bool ModsFolderFiles(const std::string &folder, const std::string &sub, std::vector<std::string> &out)
+{
+	const std::string strip = NormPath(sub);
+	std::lock_guard<std::mutex> lock(g_lock);
+	for (const auto &scanned : g_scanFiles) {
+		if (_stricmp(scanned.first.c_str(), folder.c_str()) != 0) continue;
+		for (const ScanFile &f : scanned.second) {
+			if (f.rel.compare(0, strip.size(), strip) == 0) out.push_back(f.rel.substr(strip.size()));
+		}
+		return true;
+	}
+	return false;
 }
 }

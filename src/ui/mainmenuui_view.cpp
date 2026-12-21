@@ -68,12 +68,24 @@ ScaledPicture g_tintIsoScaled, g_tintLogoScaled;
 std::vector<uint32_t> g_themeBackdrop;
 int g_themeBackdropW = 0, g_themeBackdropH = 0, g_themeBackdropSolid = 0;
 unsigned g_themeBackdropSerial = 0;
+uint32_t g_themeBackdropShade = 0;
+// What the still backdrop needs of the scrim (ui/scrim.h ScrimNeeds), per column of the menu's solid part, and what it was made for.
+struct StillNeeds {
+	std::vector<int> needs;
+	int w = -1, h = -1, solid = -1;
+	unsigned serial = 0;
+	uint32_t shade = 0;
+} g_stillNeeds;
 
 // The theme's scrolling strip (theme.json "scroll", core/scroll.h), decoded when theme::Serial changes, and the painter's state: a ring of the strip's
 // viewport (the window, or the part of it the theme's "rect" covers) holding the columns in view, scaled from the strip as they come in (a whole scaled
 // strip would be 200 MB at 4K in a 32-bit game). Render thread only.
 Picture g_strip;
 double g_stripSpeed = 0;
+// What the whole strip needs of the scrim (ScrimNeed over all of it, made once when it is first painted, and again only if the shade changes): the strip moves
+// under the column, so any part of it may be there. -1 until made.
+int g_stripNeed = -1;
+uint32_t g_stripNeedShade = 0;
 // theme.json "scroll"."rect": the part of the backdrop picture the strip moves in, when the theme has one.
 bool g_stripHasRect = false;
 scroll::Rect g_stripRect;
@@ -90,14 +102,17 @@ struct Scroller {
 	// The strip's own clock: milliseconds it has run, and the monotonic millisecond of the last step. A strip that does not run (a screen over the menu, a
 	// minimised window) loses no time and jumps nowhere when it runs again.
 	double elapsed = 0, last = 0, startFrac = 0;
-	// The scrim of the menu's column, per column: for the column width and fade it was made at.
-	std::vector<int> scrim;
-	int scrimSolid = -1, scrimFade = -1, scrimW = -1;
+	// What each column keeps of the picture under the scrim of the menu's column (ScrimKeeps), and what it was made for. `scrimGen` counts the times it was made.
+	std::vector<int> keeps;
+	int scrimSolid = -1, scrimFade = -1, scrimW = -1, scrimH = -1, scrimNeed = -1, scrimVx = -1, scrimVw = -1;
+	unsigned scrimSerial = 0, scrimGen = 0;
+	uint32_t scrimShade = 0;
+	bool scrimStill = false;
 	// The last frame painted while the strip stood still (a screen over the menu, a minimised window, speed 0), with what made it: it is copied as a still
 	// backdrop is, and the strip is not composed again until it moves.
 	std::vector<uint32_t> still;
 	int64_t stillU = 0;
-	int stillSolid = -1, stillFade = -1;
+	unsigned stillGen = 0;
 } g_scroll;
 
 // Only the render thread touches these.
@@ -220,6 +235,7 @@ void RefreshThemeArt()
 	g_tintIso = g_tintLogo = Picture();
 	g_strip = Picture();
 	g_stripSpeed = 0;
+	g_stripNeed = -1;
 	g_stripHasRect = false;
 	g_scroll = Scroller();
 	double speed = 0;
@@ -255,27 +271,40 @@ void RefreshThemeArt()
 	}
 }
 
-// Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture. The scrim is
-// solid over the menu's column (`solid` pixels, the widest it gets with its submenu) and fades out to its right, so no picture can put text on a light patch.
-void PaintThemeBackdrop(uint32_t *buf, int w, int h, int solid, int fade)
+// What `map` (the still backdrop scaled to w x h) needs of the scrim over the menu's solid columns, one per column (unsmoothed): worked out again only when
+// the size, the column width, the theme or the shade changes, from the picture already decoded and scaled (never from disk).
+const std::vector<int> &StillScrimNeeds(const std::vector<uint32_t> &map, int w, int h, int solid, float s, uint32_t shade)
+{
+	StillNeeds &n = g_stillNeeds;
+	if (n.w != w || n.h != h || n.solid != solid || n.serial != g_themeSerial || n.shade != shade) {
+		n.needs = ScrimNeeds(map.data(), w, 0, 0, solid, h, ScrimScaled(kScrimCell, s), shade);
+		n.w = w;
+		n.h = h;
+		n.solid = solid;
+		n.serial = g_themeSerial;
+		n.shade = shade;
+	}
+	return n.needs;
+}
+
+// Replaces the frame with the theme's backdrop, when the theme has one: the menu is painted over it as over the game's own picture. The scrim is over
+// the menu's column (`solid` pixels, the widest it gets with its submenu) as strong as the picture there needs for the text to read (ui/scrim.h), none
+// where it is dark, and fades out to its right, so no picture can put text on a light patch. It is made into the copy kept here, once: a frame costs a copy.
+void PaintThemeBackdrop(uint32_t *buf, int w, int h, int solid, int fade, float s)
 {
 	const std::vector<uint32_t> *map = ThemeBackdropPixels(w, h);
 	if (!map || map->size() != static_cast<size_t>(w) * h) return;
-	if (g_themeBackdropW != w || g_themeBackdropH != h || g_themeBackdropSolid != solid || g_themeBackdropSerial != g_themeSerial) {
+	const uint32_t shade = PixelOf(pal::bg);
+	if (g_themeBackdropW != w || g_themeBackdropH != h || g_themeBackdropSolid != solid || g_themeBackdropSerial != g_themeSerial || g_themeBackdropShade != shade) {
 		g_themeBackdrop = *map;
-		const uint32_t shade = PixelOf(pal::bg);
-		for (int x = 0; x < w; x++) {
-			const int strength = ScrimStrength(x, solid, fade);
-			if (!strength) break;
-			for (int y = 0; y < h; y++) {
-				uint32_t &px = g_themeBackdrop[static_cast<size_t>(y) * w + x];
-				px = ScrimPixel(px, shade, strength);
-			}
-		}
+		std::vector<int> needs = StillScrimNeeds(*map, w, h, solid, s, shade);
+		ScrimSmooth(needs, ScrimScaled(kScrimSmooth, s));
+		ScrimShadeColumns(g_themeBackdrop.data(), w, h, ScrimKeeps(needs, w, solid, fade), shade);
 		g_themeBackdropW = w;
 		g_themeBackdropH = h;
 		g_themeBackdropSolid = solid;
 		g_themeBackdropSerial = g_themeSerial;
+		g_themeBackdropShade = shade;
 	}
 	for (int y = 0; y < h; y++) memcpy(buf + static_cast<size_t>(y) * w, &g_themeBackdrop[static_cast<size_t>(y) * w], static_cast<size_t>(w) * sizeof(uint32_t));
 }
@@ -339,8 +368,9 @@ bool ScrollViewport(int w, int h, scroll::Viewport &vp, const std::vector<uint32
 
 // Paints the strip as it is now in its viewport (the whole frame, or the theme's rect over the still backdrop), with the scrim of the menu's column on it (the
 // same as on a still backdrop), and moves it on when `runs`. False when the theme has none (or it did not read, or its rect is outside the frame): the caller
-// paints the still backdrop.
-bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool runs)
+// paints the still backdrop. The strip's scrim is as strong as the worst part of the whole strip needs (made once, never per frame): any part may be under
+// the column. Where the still backdrop shows too (a theme's rect), the column needs the most of the two, smoothed together so the strip's frame is no step.
+bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, float s0, bool runs)
 {
 	if (g_strip.w <= 0 || g_strip.h <= 0 || w <= 0 || h <= 0) return false;
 	Scroller &s = g_scroll;
@@ -372,7 +402,32 @@ bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool 
 	s.u = u;
 	s.col = col;
 	s.valid = true;
-	if (!runs && s.still.size() == static_cast<size_t>(w) * h && s.stillU == u && s.stillSolid == solid && s.stillFade == fade) {
+	const uint32_t shade = PixelOf(pal::bg);
+	if (g_stripNeed < 0 || g_stripNeedShade != shade) {
+		g_stripNeed = ScrimNeed(g_strip.px.data(), g_strip.w, 0, 0, g_strip.w, g_strip.h, std::max(1, (g_strip.h * kScrimCell + 540) / 1080), shade);
+		g_stripNeedShade = shade;
+		LogI("ui", "main menu: the scrolling backdrop needs a scrim of %d/256", g_stripNeed);
+	}
+	if (s.scrimSolid != solid || s.scrimFade != fade || s.scrimW != w || s.scrimH != h || s.scrimNeed != g_stripNeed || s.scrimVx != vp.x || s.scrimVw != vp.w ||
+		s.scrimSerial != g_themeSerial || s.scrimShade != shade || s.scrimStill != (under != nullptr)) {
+		std::vector<int> needs(static_cast<size_t>(std::max(0, solid)), 0);
+		if (under) needs = StillScrimNeeds(*under, w, h, solid, s0, shade);
+		for (int x = std::max(0, vp.x); x < std::min(solid, vp.x + vp.w); x++) needs[x] = std::max(needs[x], g_stripNeed);
+		ScrimSmooth(needs, ScrimScaled(kScrimSmooth, s0));
+		s.keeps = ScrimKeeps(needs, w, solid, fade);
+		s.scrimSolid = solid;
+		s.scrimFade = fade;
+		s.scrimW = w;
+		s.scrimH = h;
+		s.scrimNeed = g_stripNeed;
+		s.scrimVx = vp.x;
+		s.scrimVw = vp.w;
+		s.scrimSerial = g_themeSerial;
+		s.scrimShade = shade;
+		s.scrimStill = under != nullptr;
+		s.scrimGen++;
+	}
+	if (!runs && s.still.size() == static_cast<size_t>(w) * h && s.stillU == u && s.stillGen == s.scrimGen) {
 		memcpy(buf, s.still.data(), s.still.size() * sizeof(uint32_t));
 		return true;
 	}
@@ -385,28 +440,14 @@ bool PaintScrollBackdrop(uint32_t *buf, int w, int h, int solid, int fade, bool 
 		memcpy(to, row + cut, (s.w - cut) * sizeof(uint32_t));
 		memcpy(to + (s.w - cut), row, cut * sizeof(uint32_t));
 	}
-	if (s.scrimSolid != solid || s.scrimFade != fade || s.scrimW != w) {
-		s.scrim.assign(w, 0);
-		for (int x = 0; x < w; x++) s.scrim[x] = ScrimStrength(x, solid, fade);
-		s.scrimSolid = solid;
-		s.scrimFade = fade;
-		s.scrimW = w;
-	}
-	const uint32_t shade = PixelOf(pal::bg);
-	int shaded = 0;
-	while (shaded < w && s.scrim[shaded] > 0) shaded++;
-	for (int y = 0; y < h; y++) {
-		uint32_t *to = buf + static_cast<size_t>(y) * w;
-		for (int x = 0; x < shaded; x++) to[x] = ScrimPixel(to[x], shade, s.scrim[x]);
-	}
+	ScrimShadeColumns(buf, w, h, s.keeps, shade);
 	if (runs) {
 		std::vector<uint32_t>().swap(s.still);
 	}
 	else {
 		s.still.assign(buf, buf + static_cast<size_t>(w) * h);
 		s.stillU = u;
-		s.stillSolid = solid;
-		s.stillFade = fade;
+		s.stillGen = s.scrimGen;
 	}
 	return true;
 }
@@ -664,7 +705,7 @@ void Paint(uint32_t *buf, int w, int h, const View &v, std::vector<Hit> &hits)
 	const int regionW = std::min(w, static_cast<int>(l.regionW * s + 0.5f));
 	if (kThemeMenuBackdrop) {
 		const int fade = static_cast<int>(kScrimFadeMenu * s + 0.5f);
-		if (!PaintScrollBackdrop(buf, w, h, regionW, fade, ScrollMoves(v.interactive))) PaintThemeBackdrop(buf, w, h, regionW, fade);
+		if (!PaintScrollBackdrop(buf, w, h, regionW, fade, s, ScrollMoves(v.interactive))) PaintThemeBackdrop(buf, w, h, regionW, fade, s);
 	}
 	if (regionW <= 0 || !g_canvas.Ensure(regionW, h)) return;
 	for (int y = 0; y < h; y++) memcpy(g_canvas.bits + static_cast<size_t>(y) * regionW, buf + static_cast<size_t>(y) * w, regionW * sizeof(uint32_t));
