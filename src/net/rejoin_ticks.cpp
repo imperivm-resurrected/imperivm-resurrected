@@ -218,6 +218,7 @@ void __fastcall HookMsgExecute(void *cmd)
 		RaiseQuitTimeouts();
 		if (g_session.role == kNoRole) {
 			g_session.role = kOther;
+			g_session.host = RoomOwner();
 			g_session.slot = slot;
 			g_session.deadline = GetTickCount() + 180000;
 			UiToast("A player is rejoining the game: it pauses for a few seconds while they join.");

@@ -7,11 +7,13 @@
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
+#include "game/mapfog.h"
 #include "game/quickicons.h"
 #include "game/unitpreload.h"
 #include "game/noteicons.h"
 #include "game/respawnsites.h"
 #include "game/worldzoom.h"
+#include "game/zoomview.h"
 #include "core/crashlog.h"
 #include "core/gpumeter.h"
 #include "core/guard.h"
@@ -603,9 +605,11 @@ int __fastcall HookGameUpdate(void *game)
 	Guard("game update ticks", [] {
 		perf::SpanTimer span(perf::kSpanModTicks);
 		UnitArtPreload();
+		g_updateTicks += ZoomFogGameThreadTick();
 		QuickIconsGameThreadTick();
 		HealthBarsGameTick();
 		NoteIconsGameTick();
+		ZoomViewGameTick();
 		WorldZoomGameTick(g_updateDepth == 0);
 		RespawnSitesGameTick();
 		ControlsGameTick();

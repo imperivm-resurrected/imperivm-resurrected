@@ -1089,7 +1089,7 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 
 // The players as they will meet, filling the room it has: two sides face to face with VS between them (two teams, or two players without
 // one), else everyone in one or two columns. Online a mark says who is ready.
-void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
+void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 {
 	const GameRoomSnapshot &g = st.game;
 	struct Seat {
@@ -1138,38 +1138,21 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 			else PaintRing(p, mx, cy, 9, 1.5f, pal::edge);
 			right -= 30;
 		}
-		const bool hidden = (g.rules & kRuleBlindPick) && !f.load && !s.local && !(g.host && s.type == 1);
-		std::string civ = hidden ? Tr("Hidden") : "";
-		if (!hidden && s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) && !(RaceSeparator(s.raceNames) && s.race == 9)) civ = s.raceNames[s.race];
-		// The AI's level goes under its name, with the civilization: "AI Unpredictable (hard)" did not fit a column.
-		std::string name = SlotLabel(s), sub = civ;
+		// Only who plays: the table of players has the AI's level and the civilization.
+		std::string name = SlotLabel(s);
 		if (s.type == 1 && s.nameSel >= 0 && s.nameSel < static_cast<int>(s.nameItems.size())) {
 			const std::string &item = s.nameItems[s.nameSel];
-			const size_t open = item.find('('), close = item.find(')', open == std::string::npos ? 0 : open);
-			if (open != std::string::npos && close != std::string::npos && open > 0) {
+			const size_t open = item.find('(');
+			if (open != std::string::npos && open > 0) {
 				std::string base = item.substr(0, open);
 				while (!base.empty() && base.back() == ' ') base.pop_back();
-				std::string level = item.substr(open + 1, close - open - 1);
-				if (!level.empty()) level[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(level[0])));
 				name = Tr("AI ") + base;
-				sub = civ.empty() ? level : level + " \xC2\xB7 " + civ;
 			}
 		}
-		const int tx = sx + static_cast<int>(dot * 2) + 10, tw = std::max(0, right - tx);
+		const int tx = sx + static_cast<int>(dot * 2) + 10;
 		p.raw = true;
-		if (rowH >= 40) {
-			p.Font(0);
-			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, name, pal::text, line);
-			p.Font(3);
-			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, sub, pal::textDim, line);
-		}
-		else {
-			p.Font(0);
-			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : tw * 3 / 5);
-			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
-			p.Font(3);
-			if (!sub.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, sub, pal::textDim, line);
-		}
+		p.Font(0);
+		p.Text(tx, sy, std::max(0, right - tx), rowH, name, pal::text, line);
 		p.raw = false;
 	};
 	if (versus) {
@@ -1235,7 +1218,7 @@ void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int
 		listBottom -= noteH + 8;
 		p.TextWrapped(ix, listBottom + 4, iw, noteH, f.block.label, pal::caption);
 	}
-	PaintLineup(p, st, f, ix, y + 52, iw, listBottom - (y + 52));
+	PaintLineup(p, st, ix, y + 52, iw, listBottom - (y + 52));
 
 	const bool enabled = look != kWait;
 	const bool hot = enabled && p.Hover(ix, btnY, iw, btnH, mx, my);

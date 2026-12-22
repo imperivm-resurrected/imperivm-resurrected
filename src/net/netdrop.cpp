@@ -343,13 +343,15 @@ bool NetDropAiReturnable(int player)
 void NetDropAiRelease(int player)
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
-	if (!game || player < 0 || player >= 16 || !TeamRules(reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0)) return;
+	if (!game || player < 0 || player >= 16) return;
 	{
+		// With any rules: the next drop is a new one, and is told.
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_dropAi.erase(player);
 		g_dropped.erase(player);
 		g_dropClock.erase(player);
 	}
+	if (!TeamRules(reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0)) return;
 	char *slot = game + player * 800 + 0x12cc;
 	void **ai = reinterpret_cast<void **>(slot + 0x88);
 	if (!*ai) return;

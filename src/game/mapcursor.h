@@ -10,7 +10,8 @@
 //   - the point is the one under the mouse too, though the game's own view is elsewhere (it cuts the point to that view);
 //   - when nothing can be done there the cursor goes back to the plain one: the game left the last one it had put. One put by something
 //     else (an item that is dragged, a wait) stays;
-//   - a selected building is not a place to send its own resources to.
+//   - a selected building is not a place to send its own resources to;
+//   - an object that died since is under the mouse no more (a double click on it crashed the game).
 // The game works it out only every 400 ms, whatever the mouse does; game/worldzoom.cpp has it done (MapCursorRefresh) as soon as what is
 // under the mouse or MapCursorState changes.
 

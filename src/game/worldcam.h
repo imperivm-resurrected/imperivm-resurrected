@@ -13,8 +13,8 @@
 // step keeps the point under the cursor there (A_start = A_end); a move the game asks for brings that point to Mc. A pan shifts W, so it
 // moves the camera at once whatever glide is under way. It is a function of the time alone, so the game thread, which moves it, and the
 // render thread, which draws it, agree without passing ticks.
-// The centre is kept so the map's bounds fill the map view while the camera's footprint fits in them, and so the whole map stays in the
-// map view while it does not (its margin is shown black).
+// The centre is kept so the map's bounds fill the map view while the camera's footprint fits in them, and in the middle of the map, still, along
+// an axis where it does not (its margin is shown black).
 // The game thread writes, both threads read; nothing here touches the game.
 
 struct WorldCamSample {

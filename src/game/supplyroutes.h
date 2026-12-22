@@ -6,11 +6,22 @@
 #include <vector>
 
 // A supply route (the mules a village sends to its stronghold): from the settlement that sends to the one supplied, as points of the
-// game's projected space, in the colour of the sender's owner (0xRRGGBB).
+// game's projected space, in the colour of the sender's owner (0xRRGGBB). `flows`: mules are leaving (game/supplyflow.h); else it is set and
+// nothing is sent.
 struct SupplyRoute {
 	int ax = 0, ay = 0, bx = 0, by = 0;
 	uint32_t rgb = 0;
+	bool flows = true;
+	// The local player's own.
+	bool own = false;
 };
+
+// Notes each mule a settlement sends. Without it no route is shown as sending nothing.
+void InstallSupplyRoutes(bool knownExe);
+// The match is over, or another begins.
+void SupplyRoutesForget();
+// Whether the settlement whose supply this is (its CVXWarehouse) is sending mules to the one it supplies now. Game thread, as the next one.
+bool SupplyIsFlowing(const char *supply);
 
 // The routes the local player may see. Game thread; a fault in the game's memory is the caller's to catch.
 void ReadSupplyRoutes(std::vector<SupplyRoute> &routes);

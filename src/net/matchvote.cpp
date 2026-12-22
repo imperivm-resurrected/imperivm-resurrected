@@ -4,6 +4,7 @@
 #include "net/matchvote.h"
 #include "net/steamnet_vote.h"
 #include "core/lagvote.h"
+#include "core/log.h"
 #include "core/uiport.h"
 #include "i18n/tr.h"
 #include <windows.h>
@@ -33,8 +34,8 @@ struct Request {
 struct VoteSession {
 	uint64_t lobby = 0, match = 0, owner = 0;
 	uint64_t opened = 0, ended = 0, announced = 0, sentVote = 0, lastProposalAt = 0;
-	uint64_t certifiedId = 0, certifiedAt = 0;
-	uint64_t resultAt = 0;
+	// When the result of the vote under way was first heard, and the last vote that is over here.
+	uint64_t resultAt = 0, doneId = 0;
 	std::set<uint64_t> approved;
 	std::vector<uint64_t> roster;
 	std::string observation;
@@ -142,49 +143,56 @@ void Announce(const Election &vote, const SteamVoteRoom &room)
 	else UiToast(TrFmt("The vote to remove %s was cancelled.", {peer->name}));
 }
 
-void ReceiveElection(const SteamVoteRoom &room, const std::vector<uint64_t> &roster, uint64_t candidate, uint64_t now)
+// Whoever left since the vote began does not stop it; the player voted on has to be there, and nobody new.
+bool StillOn(const Election &vote, const std::vector<uint64_t> &roster)
+{
+	return std::binary_search(roster.begin(), roster.end(), vote.target) && std::includes(vote.roster.begin(), vote.roster.end(), roster.begin(), roster.end());
+}
+
+// The host says when a vote opens and how it ends. A removal is taken from the ballots, which every player writes in their own data and are
+// the same on every computer, and never from what this one sees of the lag: with some removing the player and some not, the game would split.
+void ReceiveElection(const SteamVoteRoom &room, const std::vector<uint64_t> &roster, uint64_t now)
 {
 	Election vote;
-	if (!lagvote::ReadElection(room.election, room.match, vote) || vote.target == room.owner) {
+	if (!lagvote::ReadElection(room.election, room.match, vote) || vote.target == room.owner || vote.id == g_session.doneId || !StillOn(vote, roster)) {
 		g_session.election = {};
 		return;
 	}
-	if (!Open(vote)) {
-		if (g_session.election.id == vote.id && g_session.election.roster == vote.roster && g_session.election.target == vote.target) {
-			if (!g_session.resultAt) g_session.resultAt = now;
-			if (vote.phase == Phase::Passed && vote.roster == roster && candidate == vote.target &&
-				now - g_session.opened < lagvote::kVotingMs) {
-				for (const auto &p : room.peers) {
-					Action a;
-					if (lagvote::ReadAction(p.ballot, room.match, a)) g_session.ballots.Record(g_session.election, p.id, a);
-				}
-				if (g_session.ballots.Result(vote, true, 0) == Phase::Passed) {
-					g_session.certifiedId = vote.id;
-					g_session.certifiedAt = now;
-				}
-			}
-			if (vote.phase != Phase::Passed || (vote.roster == roster && candidate == vote.target &&
-				g_session.certifiedId == vote.id && now - g_session.certifiedAt < 3000)) {
-				if (vote.phase == Phase::Passed) g_session.approved.insert(vote.target);
-				Announce(vote, room);
-				g_session.ended = now;
-			}
-			else if (now - g_session.resultAt < 3000) return;
-		}
-		g_session.election = {};
-		return;
+	Election &mine = g_session.election;
+	const bool known = mine.id == vote.id && mine.roster == vote.roster && mine.target == vote.target;
+	const auto done = [&] {
+		g_session.doneId = vote.id;
+		g_session.ended = now;
+		mine = {};
+	};
+	if (vote.phase != Phase::Open && vote.phase != Phase::Passed) {
+		if (known) Announce(vote, room);
+		return done();
 	}
-	if (vote.roster != roster) {
-		g_session.election = {};
-		return;
-	}
-	if (vote.id != g_session.election.id) {
+	if (!known) {
+		if (vote.id == mine.id) return;
+		mine = vote;
+		mine.phase = Phase::Open;
 		g_session.opened = now;
 		g_session.resultAt = 0;
 		g_session.ballots = {};
 	}
-	else if (vote.roster != g_session.election.roster || vote.target != g_session.election.target) return;
-	g_session.election = std::move(vote);
+	if (vote.phase == Phase::Open) return;
+	if (!g_session.resultAt) g_session.resultAt = now;
+	for (const auto &p : room.peers) {
+		Action a;
+		if (lagvote::ReadAction(p.ballot, room.match, a)) g_session.ballots.Record(mine, p.id, a);
+	}
+	if (g_session.ballots.Result(vote, true, 0) == Phase::Passed) {
+		g_session.approved.insert(vote.target);
+		Announce(vote, room);
+		done();
+	}
+	else if (now - g_session.resultAt >= lagvote::kResultMs) {
+		LogW("steam", "lag vote: the host says the vote on %llu passed, but the ballots seen here do not (%d yes); not removed",
+			static_cast<unsigned long long>(vote.target), g_session.ballots.Yes());
+		done();
+	}
 }
 
 bool NewSession(const SteamVoteRoom &r)
@@ -267,13 +275,15 @@ void MatchVoteTick(const SteamVoteRoom &room, uint64_t now)
 	}
 	g_session.roster = roster;
 	const uint64_t candidate = UpdateEvidence(room, roster, now);
-	if (!host) ReceiveElection(room, roster, candidate, now);
+	if (!host) ReceiveElection(room, roster, now);
 	Election &vote = g_session.election;
 	std::string ownBallot = Peer(room, room.self)->ballot;
-	if (!fresh && !rosterChanged && candidate && request.lobby == room.lobby && request.action.match == room.match && request.action.target == candidate) {
+	if (!fresh && !rosterChanged && request.lobby == room.lobby && request.action.match == room.match) {
 		Action a = request.action;
 		const bool proposing = a.kind == Act::Propose;
-		const bool permitted = proposing ? !Open(vote) : Open(vote) && !g_session.resultAt && vote.id == a.id && g_session.sentVote != a.id;
+		// A vote under way is everybody's, also of who sees no lag: only opening one takes seeing it.
+		const bool permitted = proposing ? !Open(vote) && candidate && a.target == candidate :
+			Open(vote) && !g_session.resultAt && vote.id == a.id && a.target == vote.target && vote.target != room.self && g_session.sentVote != a.id;
 		if (permitted) {
 			if (proposing) {
 				a.id = NextId(now);
@@ -321,25 +331,20 @@ void MatchVoteTick(const SteamVoteRoom &room, uint64_t now)
 			g_session.opened = now;
 		}
 	}
-	if (!host && Open(vote) && vote.roster == roster && candidate == vote.target &&
-		now - g_session.opened < lagvote::kVotingMs && g_session.ballots.Result(vote, true, 0) == Phase::Passed) {
-		g_session.certifiedId = vote.id;
-		g_session.certifiedAt = now;
-	}
 	// Retry the final lobby update without executing the removal again.
 	if (host && vote.id && !Open(vote) && room.election != lagvote::Encode(vote)) SteamVoteSetElection(room.lobby, room.match, lagvote::Encode(vote));
 
 	MatchVoteView view;
 	view.lobby = room.lobby;
 	view.match = room.match;
-	const bool voting = Open(vote) && !g_session.resultAt && vote.target == candidate && vote.roster == roster && now - g_session.opened < lagvote::kVotingMs;
+	const bool voting = Open(vote) && !g_session.resultAt && vote.roster == roster && now - g_session.opened < lagvote::kVotingMs;
 	view.candidate = voting ? vote.target : candidate;
 	if (const auto *p = Peer(room, view.candidate)) view.name = p->name;
 	if (voting) {
 		view.election = vote.id;
-		view.needed = static_cast<int>(roster.size() / 2 + 1);
+		view.needed = lagvote::Needed(roster);
 		view.yes = g_session.ballots.Yes();
-		view.canVote = !g_session.ballots.cast.count(room.self) && g_session.sentVote != vote.id;
+		view.canVote = vote.target != room.self && !g_session.ballots.cast.count(room.self) && g_session.sentVote != vote.id;
 	}
 	else view.canPropose = !Open(vote) && candidate && (!g_session.ended || now - g_session.ended >= lagvote::kVotingMs) &&
 		(!g_session.lastProposalAt || now - g_session.lastProposalAt >= 3000);

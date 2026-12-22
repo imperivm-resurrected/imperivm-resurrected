@@ -14,6 +14,7 @@
 #include "game/loadcurtain.h"
 #include "game/playerpov_capture.h"
 #include "game/worldzoom.h"
+#include "game/zoomview.h"
 #include "hooks/audio.h"
 #include "hooks/displaymode.h"
 #include "hooks/tweaks.h"
@@ -65,6 +66,9 @@ void RunGameQueue()
 
 bool InterfaceTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+	// WindowFromPoint asks the game's own window with this message, at once and inside whoever called it: a screen that looks up the cursor
+	// with its lock taken (the view sent to the spectators) would find that lock taken by itself. No screen answers it.
+	if (msg == WM_NCHITTEST) return false;
 	bool uiHandled = false;
 	Guard("interface message", [&] {
 		uiHandled = LeagueSearchUiHandleMessage(msg, wp, lp) || ChatUiHandleMessage(msg, wp, lp) || UpdateUiHandleMessage(msg, wp, lp) || ControlsUiHandleMessage(msg, wp, lp) || SupportHandleMessage(msg, wp, lp) || HelpUiHandleMessage(msg, wp, lp) || ObjectivesUiHandleMessage(msg, wp, lp) ||
@@ -86,13 +90,16 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 {
 	result = 0;
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
-		bool worldHandled = false;
+		bool bigMapHandled = false, worldHandled = false;
+		Guard("big map", [&] { bigMapHandled = ZoomViewHandleMouse(hwnd, msg, wp, lp); });
+		if (bigMapHandled) return true;
 		Guard("continuous zoom", [&] { worldHandled = WorldZoomHandleMouse(hwnd, msg, wp, lp); });
 		if (worldHandled) return true;
 	}
 	if (SpectatorHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
 	if (CheatsHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
 	if (AllyColorsHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
+	if (WorldZoomHandleKey(msg, wp, lp)) return true;
 	if (OverlayHandleKey(msg, wp, lp)) return true;
 	unsigned vk;
 	bool down;

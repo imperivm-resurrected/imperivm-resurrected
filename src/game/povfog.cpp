@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
+#include "game/mapfog.h"
 #include "game/povfog.h"
 #include "game/worldhooks.h"
 
@@ -98,6 +99,7 @@ void PovFogFollow(const void *game, int player)
 	if (!g_ready) return;
 	if (!game || static_cast<unsigned>(player) >= layout::kSettingsEntryCount) player = -1;
 	if (game == g_game && player == g_player) return;
+	if (player >= 0 || g_player >= 0) ZoomFogViewerChanged();
 	const bool redraw = player >= 0 || (g_player >= 0 && game == g_game);
 	g_game = game;
 	g_player = player;

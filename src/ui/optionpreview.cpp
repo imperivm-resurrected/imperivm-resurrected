@@ -19,8 +19,13 @@
 
 #include "core/log.h"
 #include "core/winpath.h"
+#include "game/chatlog.h"
 #include "game/controls.h"
+#include "game/minimap.h"
 #include "game/viewprefs.h"
+#include "game/worldzoom.h"
+#include "ui/chatui_view.h"
+#include "ui/desktopart.h"
 #include "ui/gamesprites.h"
 #include "ui/keycaps.h"
 #include "ui/leagueui.h"
@@ -269,8 +274,9 @@ struct Scene {
 	const Arts &arts;
 	int w, h;
 	std::vector<uint32_t> px;
-	// What the last objects drawn since ClearMask cover, for their outline.
-	std::vector<uint8_t> mask;
+	// Where the objects drawn meanwhile leave their shape, whole and in `shapeColor`, for the line round them.
+	std::vector<uint32_t> *shape = nullptr;
+	uint32_t shapeColor = 0;
 
 	Scene(const Arts &a, int width, int height) : arts(a), w(width), h(height), px(static_cast<size_t>(width) * height) {}
 	uint32_t *At(int x, int y) { return x < 0 || y < 0 || x >= w || y >= h ? nullptr : &px[static_cast<size_t>(y) * w + x]; }
@@ -327,7 +333,7 @@ struct Scene {
 		for (const Piece &p : a.pieces) {
 			Each(p.frames[step % p.frames.size()], ox, oy, [&](uint32_t &c, int index, size_t where) {
 				c = SpriteColor(p.sheet, index, player);
-				if (!mask.empty()) mask[where] = 1;
+				if (shape) (*shape)[where] = 0xff000000u | shapeColor;
 			});
 		}
 	}
@@ -336,22 +342,6 @@ struct Scene {
 	{
 		const int rows = static_cast<int>(arts.art[id].pieces.back().frames.size()), turn = std::max(1, rows * 2 - 2), at = (frame / 2 + x) % turn;
 		Stand(id, x, y, 0, at < rows ? at : turn - at);
-	}
-	void StartMask() { mask.assign(px.size(), 0); }
-	void Outline(int width, uint32_t color)
-	{
-		const auto covered = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && mask[static_cast<size_t>(y) * w + x]; };
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) {
-				if (!covered(x, y) || (covered(x - 1, y) && covered(x + 1, y) && covered(x, y - 1) && covered(x, y + 1))) continue;
-				for (int dy = -width; dy <= width; dy++) {
-					for (int dx = -width; dx <= width; dx++) {
-						if (dx * dx + dy * dy <= width * width && !covered(x + dx, y + dy)) Fill(x + dx, y + dy, x + dx, y + dy, color);
-					}
-				}
-			}
-		}
-		mask.clear();
 	}
 	// As the game's, over the object with its feet at (x, y).
 	void Bar(ArtId id, int x, int y, int percent)
@@ -456,34 +446,55 @@ template <size_t N> float FromRoad(const Spot (&spots)[N], float x, float y)
 	return std::sqrt(best);
 }
 
+const Spot kRoad[] = {{620, 560}, {760, 655}, {900, 725}, {1080, 745}, {1260, 705}, {1390, 610}, {1440, 520}, {1400, 420}};
+const Spot kLane[] = {{800, 680}, {690, 770}, {610, 850}, {480, 930}, {300, 1010}, {-60, 1090}};
+
 // The ground of the land: the road from one fort to the other, the lane to the village and the trodden earth around them.
 void Field(Scene &s)
 {
-	static const Spot kRoad[] = {{620, 560}, {760, 655}, {900, 725}, {1080, 745}, {1260, 705}, {1390, 610}, {1440, 520}, {1400, 420}};
-	static const Spot kLane[] = {{800, 680}, {690, 770}, {610, 850}, {480, 930}, {300, 1010}, {-60, 1090}};
 	s.Land([](float x, float y) {
 		const auto yard = [&](float cx, float cy, float across) { return std::hypot(x - cx, (y - cy) * 1.5f) / across; };
 		return std::min({FromRoad(kRoad, x, y) / 34, FromRoad(kLane, x, y) / 24, yard(400, 460, 340), yard(1300, 330, 300), yard(320, 930, 230)});
 	});
 }
 
-// A valley with a fort of the player's, the village and the fields that feed it, and their column on the road to an enemy's fort.
-void Land(Scene &s, const Values &v, bool outlines)
-{
-	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3);
-	const auto own = [&](uint32_t color, auto &&paint) {
-		if (outlines) s.StartMask();
-		paint();
-		if (outlines) s.Outline(6, color);
-	};
-	// Four abreast and as many deep, a little out of line as men on the march are.
-	const auto troop = [&](ArtId id, int x, int y, int deep, uint32_t color) {
+// The shapes of what is somebody's, in their owner's colour.
+struct Shapes {
+	std::vector<uint32_t> buildings, soldiers;
+};
+
+// A troop, four abreast and as many deep, a little out of line as men on the march are: `stand` gets where each man is and his step.
+struct Troop {
+	int x, y, deep;
+	template <class F> void Each(F &&stand) const
+	{
 		for (int row = 0; row < 4; row++) {
 			for (int col = 0; col < deep; col++) {
 				const int k = col * 7 + row * 5;
-				s.Stand(id, x + col * 36 + row * 13 + k % 5 - 2, y + row * 24 + k % 3 - 1, color, k);
+				stand(x + col * 36 + row * 13 + k % 5 - 2, y + row * 24 + k % 3 - 1, k);
 			}
 		}
+	}
+};
+const Troop kMyTroop = {880, 680, 7}, kTheirTroop = {1420, 610, 5};
+const Spot kRider = {1190, 725};
+
+// A valley with a fort of the player's, the village and the fields that feed it, and their column on the road to an enemy's fort.
+void Land(Scene &s, const Values &v, Shapes *shapes = nullptr)
+{
+	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3);
+	if (shapes) {
+		shapes->buildings.assign(s.px.size(), 0);
+		shapes->soldiers.assign(s.px.size(), 0);
+	}
+	const auto own = [&](std::vector<uint32_t> Shapes::*kind, uint32_t color, auto &&paint) {
+		s.shape = shapes ? &(shapes->*kind) : nullptr;
+		s.shapeColor = color;
+		paint();
+		s.shape = nullptr;
+	};
+	const auto troop = [&](ArtId id, const Troop &t, uint32_t color) {
+		t.Each([&](int x, int y, int step) { s.Stand(id, x, y, color, step); });
 	};
 	struct Tree {
 		ArtId id;
@@ -500,26 +511,26 @@ void Land(Scene &s, const Values &v, bool outlines)
 	};
 	for (const Tree &t : kBehind) s.Grow(t.id, t.x, t.y, t.x / 9);
 	s.Stand(kRock, 900, 330);
-	own(hostile, [&] { s.Stand(kTheirFort, 1300, 330, hostile); });
-	own(mine, [&] {
-		s.Stand(kFort, 400, 430, mine);
+	own(&Shapes::buildings, hostile, [&] { s.Stand(kTheirFort, 1300, 330, hostile); });
+	own(&Shapes::buildings, mine, [&] { s.Stand(kFort, 400, 430, mine); });
+	own(&Shapes::soldiers, mine, [&] {
 		s.Stand(kMySoldier, 402, 352, mine, 4);
 		s.Stand(kMySoldier, 474, 372, mine, 9);
 		s.Stand(kMyHero, 436, 378, mine);
 	});
 	s.Grow(kShrub, 850, 560, 4);
 	s.Stand(kStones, 1130, 610);
-	own(hostile, [&] { troop(kEnemySoldier, 1420, 610, 5, hostile); });
-	own(mine, [&] {
-		troop(kMyWalker, 880, 680, 7, mine);
-		s.Stand(kMyRider, 1190, 725, mine, 3);
+	own(&Shapes::soldiers, hostile, [&] { troop(kEnemySoldier, kTheirTroop, hostile); });
+	own(&Shapes::soldiers, mine, [&] {
+		troop(kMyWalker, kMyTroop, mine);
+		s.Stand(kMyRider, static_cast<int>(kRider.x), static_cast<int>(kRider.y), mine, 3);
 	});
 	s.Stand(kStubble, 790, 875);
 	s.Stand(kWheat, 640, 975);
 	s.Stand(kCorn, 940, 975);
 	s.Stand(kWheat, 790, 1075);
 	s.Stand(kHay, 1040, 900);
-	own(mine, [&] { s.Stand(kVillage, 310, 890, mine); });
+	own(&Shapes::buildings, mine, [&] { s.Stand(kVillage, 310, 890, mine); });
 	for (const Tree &t : kBefore) s.Grow(t.id, t.x, t.y, t.x / 9);
 }
 
@@ -609,38 +620,6 @@ void Names(Painter &p, const Box &b, const std::vector<Group> &groups, const Val
 	}
 }
 
-void Chat(Painter &p, const Box &b, bool badges)
-{
-	const struct { const char *name, *text; COLORREF color; LeagueTier tier; } kLines[] = {
-		{"Maximus", "gg", RGB(0x7a, 0xa8, 0xff), LeagueTier::Centurion},
-		{"Hannibal", "gg wp", RGB(0xf0, 0xd0, 0x50), LeagueTier::Imperator},
-	};
-	const int lineH = 30, x = b.x + 16;
-	int y = b.y + b.h - 14 - 2 * lineH;
-	PaintTint(p, b.x + 8, y - 4, b.w * 2 / 3, 2 * lineH + 8, pal::bg, 190);
-	p.Font(1);
-	const bool raw = p.raw;
-	p.raw = true;
-	for (const auto &line : kLines) {
-		int cx = x;
-		const int nameW = p.TextWidth(line.name);
-		p.Text(cx, y, nameW + 4, lineH, line.name, line.color, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		cx += nameW;
-		if (badges) {
-			LeagueBadge badge;
-			badge.kind = LeagueBadgeKind::Rank;
-			badge.tier = line.tier;
-			badge.division = 1;
-			DrawLeagueBadge(p, cx + kLeagueBadgeGap, y + (lineH - kLeagueBadgeSize) / 2, kLeagueBadgeSize, badge);
-			cx += kLeagueBadgeGap + kLeagueBadgeSize;
-		}
-		const std::string said = std::string(": ") + line.text;
-		p.Text(cx + 1, y, p.TextWidth(said) + 4, lineH, said, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		y += lineH;
-	}
-	p.raw = raw;
-}
-
 // The screen in small, with the panel where and how it is set.
 void PerfPanel(Painter &p, const Box &b, const Values &v)
 {
@@ -679,7 +658,7 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 	p.raw = raw;
 }
 
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kSpeed, kScroll, kZoomSteps, kTrap };
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kSpeed, kScroll, kZoomSteps, kTrap };
 
 Kind KindOf(int id)
 {
@@ -687,6 +666,7 @@ Kind KindOf(int id)
 	case kHealthBars: case kHealthBarHeroes: return kBars;
 	case kAllyColors: case kAllyPalette: case kAllySelf: case kAllyAllies: case kAllyEnemies: return kColors;
 	case kOwnerOutlines: return kOutlines;
+	case kMinimap: return kCorner;
 	case kRespawnTimers: return kTimers;
 	case kChatBadges: return kBadges;
 	case kBrightness: return kLight;
@@ -721,17 +701,18 @@ std::vector<uint32_t> Shrink(const std::vector<uint32_t> &px, int w, int h, int 
 		const int y0 = y * h / toH, y1 = std::max(y0 + 1, (y + 1) * h / toH);
 		for (int x = 0; x < toW; x++) {
 			const int x0 = x * w / toW, x1 = std::max(x0 + 1, (x + 1) * w / toW);
-			uint32_t r = 0, g = 0, b = 0;
+			uint32_t a = 0, r = 0, g = 0, b = 0;
 			for (int sy = y0; sy < y1; sy++) {
 				for (int sx = x0; sx < x1; sx++) {
 					const uint32_t c = px[static_cast<size_t>(sy) * w + sx];
+					a += c >> 24;
 					r += c >> 16 & 255;
 					g += c >> 8 & 255;
 					b += c & 255;
 				}
 			}
 			const uint32_t n = static_cast<uint32_t>((y1 - y0) * (x1 - x0));
-			out[static_cast<size_t>(y) * toW + x] = (r / n) << 16 | (g / n) << 8 | b / n;
+			out[static_cast<size_t>(y) * toW + x] = (a / n) << 24 | (r / n) << 16 | (g / n) << 8 | b / n;
 		}
 	}
 	return out;
@@ -748,6 +729,232 @@ std::vector<uint32_t> Middle(const std::vector<uint32_t> &px, int &w, int &h, in
 	return out;
 }
 
+// What of the land shows with the minimap in its corner: the player's column with the enemy before it, both clear of the minimap.
+const RECT kCornerView = {740, 400, 1580, 960};
+// The map that land is a part of, in the same pixels: what the minimap shows.
+const float kMapX = -1000, kMapY = -680, kMapW = 3600, kMapH = 2400;
+
+// The map's land alone, as the minimap has it: an island, with the roads of the land in it.
+uint32_t MapLand(float x, float y)
+{
+	const float coast = std::pow(std::abs(x - 820) / 1640, 3.0f) + std::pow(std::abs(y - 520) / 1060, 3.0f) + 0.55f * (Noise(x / 420 + 40, y / 420 + 40) - 0.5f) + 0.2f * (Noise(x / 130 + 9, y / 130 + 9) - 0.5f);
+	const uint32_t sea = Mix(0x2f7f70, 0x1f5f55, Smooth(1.0f, 1.12f, coast));
+	uint32_t c = Mix(0x6b8a30, 0x456a20, Smooth(0.35f, 0.75f, Noise(x / 260 + 5, y / 200 + 5)));
+	c = Mix(c, 0xa8965a, 0.75f * Smooth(0.5f, 0.85f, Noise(x / 330 + 70, y / 210 + 30)));
+	c = Mix(c, 0x2c4214, 0.4f * Noise(x / 55, y / 45));
+	const float road = std::min(FromRoad(kRoad, x, y), FromRoad(kLane, x, y));
+	c = Mix(c, 0xc0aa72, 0.8f * (1 - Smooth(20, 46, road)));
+	c = Mix(c, 0xb09a62, Smooth(0.9f, 0.96f, coast));
+	return Mix(c, sea, Smooth(0.96f, 1.0f, coast));
+}
+
+// The minimap over a picture of w x h: the whole map with its marks, as in the game, and the frame of what the picture shows of it.
+void PutMinimap(std::vector<uint32_t> &px, int w, int h, const Values &v)
+{
+	const int mw = w * 36 / 100, mh = static_cast<int>(static_cast<float>(mw) * kMapH / kMapW), gap = std::max(4, w / 60), x0 = w - gap - mw, y0 = h - gap - mh;
+	if (mw < 40 || x0 < 4 || y0 < 4) return;
+	const auto fill = [&](int l, int t, int r, int b, uint32_t color) {
+		for (int y = std::max(t, 0); y < std::min(b, h); y++) std::fill_n(px.begin() + static_cast<ptrdiff_t>(y) * w + std::max(l, 0), std::max(0, std::min(r, w) - std::max(l, 0)), color);
+	};
+	fill(x0 - 4, y0 - 4, x0 + mw + 4, y0 + mh + 4, 0);
+	fill(x0 - 3, y0 - 3, x0 + mw + 3, y0 + mh + 3, 0xa4804a);
+	fill(x0 - 1, y0 - 1, x0 + mw + 1, y0 + mh + 1, 0);
+	const float each = kMapW / static_cast<float>(mw), unit = std::max(1.0f, static_cast<float>(mw) / 190);
+	for (int y = 0; y < mh; y++) {
+		for (int x = 0; x < mw; x++) px[static_cast<size_t>(y0 + y) * w + x0 + x] = MapLand(kMapX + (static_cast<float>(x) + 0.5f) * each, kMapY + (static_cast<float>(y) + 0.5f) * each);
+	}
+	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3), nobodys = 0xb4b4b4;
+	const auto atX = [&](float x) { return std::round((x - kMapX) / each); };
+	const auto atY = [&](float y) { return std::round((y - kMapY) / each); };
+	std::vector<uint32_t> places(static_cast<size_t>(mw) * mh);
+	const auto lay = [&] {
+		for (int y = 0; y < mh; y++) {
+			for (int x = 0; x < mw; x++) {
+				uint32_t &c = places[static_cast<size_t>(y) * mw + x];
+				if (!c) continue;
+				uint32_t &p = px[static_cast<size_t>(y0 + y) * w + x0 + x];
+				uint32_t out = 0;
+				for (int k = 0; k < 24; k += 8) out |= std::min(255u, (c >> k & 255) + (p >> k & 255) * (255 - (c >> 24)) / 255) << k;
+				p = out;
+				c = 0;
+			}
+		}
+	};
+	static const struct {
+		float x, y;
+		uint8_t kind;
+		int whose;
+	} kPlaces[] = {
+		{-140, 40, kDotVillage, 0}, {860, -180, kDotFort, 0}, {1500, 1230, kDotVillage, 0}, {700, 1290, kDotFort, 0}, {1900, 420, kDotVillage, 0},
+		{310, 880, kDotVillage, 1}, {400, 420, kDotFort, 1}, {-420, 640, kDotCity, 1}, {1300, 320, kDotFort, 2}, {2060, 860, kDotCity, 2}, {1760, -60, kDotVillage, 2},
+	};
+	const auto route = [&](int from, int to, uint32_t color) {
+		PutMinimapRoute(places, mw, mh, atX(kPlaces[from].x), atY(kPlaces[from].y), atX(kPlaces[to].x), atY(kPlaces[to].y), unit, color);
+	};
+	route(5, 6, mine);
+	route(6, 7, mine);
+	route(10, 9, hostile);
+	for (const auto &p : kPlaces) PutMinimapMark(places, mw, mh, atX(p.x), atY(p.y), p.kind, unit, p.whose == 1 ? mine : p.whose == 2 ? hostile : nobodys, !p.whose);
+	lay();
+	// The men: all their rims under all of them.
+	const int side = std::max(1, static_cast<int>(std::lround(1.6f * unit)));
+	for (int rim = 1; rim >= 0; rim--) {
+		const auto man = [&](uint32_t color) {
+			return [&, color](int x, int y, int) {
+				const int l = x0 + static_cast<int>(atX(static_cast<float>(x))), t = y0 + static_cast<int>(atY(static_cast<float>(y)));
+				fill(l - rim, t - rim, l + side + rim, t + side + rim, rim ? 0 : color);
+			};
+		};
+		kMyTroop.Each(man(mine));
+		kTheirTroop.Each(man(hostile));
+	}
+	PutMinimapMark(places, mw, mh, atX(kRider.x), atY(kRider.y), kDotHero, unit, mine);
+	lay();
+	const auto sides = [&](int out, uint32_t color) {
+		const int l = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.left))) - out, t = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.top))) - out;
+		const int r = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.right))) + out, b = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.bottom))) + out;
+		fill(l, t, r, t + 1, color);
+		fill(l, b - 1, r, b, color);
+		fill(l, t, l + 1, b, color);
+		fill(r - 1, t, r, b, color);
+	};
+	sides(1, 0);
+	sides(-1, 0);
+	sides(0, 0xffffff);
+}
+
+// `shapes` with their gaps closed, up to twice `reach` wide: grown and shrunk again, as app/shaders/close.hlsl does it in the match.
+std::vector<uint32_t> Closed(const std::vector<uint32_t> &shapes, int w, int h, float reach)
+{
+	const auto at = [w](int x, int y) { return static_cast<size_t>(y) * w + x; };
+	std::vector<uint32_t> grown(shapes.size(), 0), out = shapes;
+	for (size_t i = 0; i < shapes.size(); i++) grown[i] = shapes[i] >> 24 >= 128 ? 0xff000000u | shapes[i] : 0;
+	// `put` over what is within `far` of the edge of the pixels of `from` that are set (or not).
+	const auto spread = [&](const std::vector<uint32_t> &from, bool set, float far_, auto &&put) {
+		const int n = static_cast<int>(far_);
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				const auto is = [&](int ox, int oy) { return ox < 0 || oy < 0 || ox >= w || oy >= h || (from[at(ox, oy)] != 0) == set; };
+				if (!is(x, y) || (is(x - 1, y) && is(x + 1, y) && is(x, y - 1) && is(x, y + 1))) continue;
+				for (int dy = -n; dy <= n; dy++) {
+					for (int dx = -n; dx <= n; dx++) {
+						if (static_cast<float>(dx * dx + dy * dy) <= far_ * far_ && x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) put(at(x + dx, y + dy), from[at(x, y)]);
+					}
+				}
+			}
+		}
+	};
+	const std::vector<uint32_t> first = grown;
+	spread(first, true, reach, [&](size_t i, uint32_t color) { if (!grown[i]) grown[i] = color; });
+	std::vector<uint32_t> whole = grown;
+	spread(grown, false, reach + 0.5f, [&](size_t i, uint32_t) { whole[i] = 0; });
+	for (size_t i = 0; i < out.size(); i++) {
+		if (whole[i]) out[i] = whole[i];
+	}
+	return out;
+}
+
+// The line round `shapes` and so much of their colour inside, as app/shaders/army.hlsl draws them in the match: `line` in dots.
+void PutShapes(std::vector<uint32_t> &px, int w, int h, const std::vector<uint32_t> &shapes, float line, float tint)
+{
+	struct Dot {
+		float c[3], a;
+	};
+	const auto sample = [&](float x, float y) {
+		const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+		const float fx = x - x0, fy = y - y0;
+		Dot d = {};
+		for (int k = 0; k < 4; k++) {
+			const int sx = std::clamp(x0 + (k & 1), 0, w - 1), sy = std::clamp(y0 + (k >> 1), 0, h - 1);
+			const float share = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy) / 255;
+			const uint32_t c = shapes[static_cast<size_t>(sy) * w + sx];
+			if (!c) continue;
+			for (int i = 0; i < 3; i++) d.c[i] += (c >> (16 - 8 * i) & 255) * share;
+			d.a += (c >> 24) * share;
+		}
+		return d;
+	};
+	const auto over = [](float (&d)[4], const float (&c)[3], float a) {
+		for (int i = 0; i < 3; i++) d[i] = c[i] * a + d[i] * (1 - a);
+		d[3] = a + d[3] * (1 - a);
+	};
+	// Only the dots a shape can reach are worked out.
+	const int reach = static_cast<int>(std::ceil(line * 1.9f)) + 1;
+	std::vector<uint8_t> across(shapes.size(), 0), close(shapes.size(), 0);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (shapes[static_cast<size_t>(y) * w + x]) std::fill_n(&across[static_cast<size_t>(y) * w + std::max(0, x - reach)], std::min(w - 1, x + reach) - std::max(0, x - reach) + 1, uint8_t{1});
+		}
+	}
+	for (int y = 0; y < h; y++) {
+		for (int from = std::max(0, y - reach); from <= std::min(h - 1, y + reach); from++) {
+			for (int x = 0; x < w; x++) close[static_cast<size_t>(y) * w + x] |= across[static_cast<size_t>(from) * w + x];
+		}
+	}
+	float way[8][2];
+	for (int i = 0; i < 8; i++) {
+		way[i][0] = std::cos(i * 0.7853982f) * line;
+		way[i][1] = std::sin(i * 0.7853982f) * line;
+	}
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (!close[static_cast<size_t>(y) * w + x]) continue;
+			const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+			const Dot here = sample(fx, fy);
+			Dot sum = here;
+			float by = here.a, beyond = 0;
+			for (int i = 0; i < 8; i++) {
+				const float wayX = way[i][0], wayY = way[i][1];
+				const Dot a = sample(fx + wayX, fy + wayY);
+				for (int k = 0; k < 3; k++) sum.c[k] += a.c[k];
+				sum.a += a.a;
+				by = std::max(by, a.a);
+				beyond = std::max(beyond, sample(fx + wayX * 1.9f, fy + wayY * 1.9f).a);
+			}
+			if (by <= 0 && beyond <= 0) continue;
+			const float whole = std::max(sum.a, 0.001f), color[3] = {sum.c[0] / whole, sum.c[1] / whole, sum.c[2] / whole}, black[3] = {};
+			float d[4] = {};
+			over(d, black, 0.3f * std::min(1.0f, beyond * 1.5f) * (1 - by));
+			over(d, color, std::min(1.0f, by * 1.5f) * (1 - here.a));
+			over(d, color, here.a * tint);
+			uint32_t &to = px[static_cast<size_t>(y) * w + x], out = 0;
+			for (int i = 0; i < 3; i++) out |= static_cast<uint32_t>(std::clamp(d[i] * 255 + (to >> (16 - 8 * i) & 255) * (1 - d[3]), 0.0f, 255.0f)) << (16 - 8 * i);
+			to = out;
+		}
+	}
+}
+
+// The match's chat, by the hand that draws it there: the lines just said, over the land.
+void PutChat(std::vector<uint32_t> &px, int w, int h, float scale, const Values &v)
+{
+	const struct { uint32_t atMs; const char *name, *text; uint32_t color; LeagueTier tier; } kSaid[] = {
+		{4000, "Maximus", "gl hf", ColorOf(v, kMine, 0), LeagueTier::Centurion},
+		{7000, "Hannibal", "gl hf", ColorOf(v, kHostile, 3), LeagueTier::Imperator},
+		{1874000, "Hannibal", "gg", ColorOf(v, kHostile, 3), LeagueTier::Imperator},
+		{1876000, "Maximus", "gg wp", ColorOf(v, kMine, 0), LeagueTier::Centurion},
+	};
+	chatui::View chat;
+	for (const auto &said : kSaid) {
+		chatui::Line l;
+		l.clock = ChatClock(said.atMs);
+		l.name = said.name;
+		l.text = said.text;
+		l.color = RGB(said.color >> 16 & 255, said.color >> 8 & 255, said.color & 255);
+		if (On(v, kChatBadges)) {
+			l.badge.kind = LeagueBadgeKind::Rank;
+			l.badge.tier = said.tier;
+			l.badge.division = 1;
+		}
+		chat.lines.push_back(l);
+	}
+	chat.scale = scale;
+	chat.left = static_cast<int>(6 * scale);
+	// The room it leaves for the bar to type in falls outside.
+	chat.bottom = h + static_cast<int>((chatui::IdleRoom() - 10) * scale);
+	chatui::Painted painted;
+	chatui::PaintChat(px.data(), w, h, chat, painted);
+}
+
 struct Picture {
 	std::vector<int> made;
 	int w = 0, h = 0;
@@ -757,24 +964,38 @@ struct Picture {
 };
 
 // The scene of that kind, drawn again only when an option of it or the step of its units changes: the screen is painted every frame.
-const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, const Values &v)
+const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, float scale, const Values &v)
 {
 	static Picture last;
-	const bool afar = kind == kOutlines || kind == kPanel || kind == kBadges;
+	const bool afar = kind == kOutlines || kind == kPanel || kind == kBadges || kind == kCorner;
 	int w = afar ? kLandW : SceneWidth(kind, dotsW), h = afar ? kLandH : std::max(1, w * dotsH / dotsW);
 	const bool moving = kind == kBars || kind == kLight || kind == kColors || kind == kTimers;
 	const int frame = moving ? static_cast<int>(GetTickCount() / 110) : 0;
-	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kAllyColors),
+	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kMinimap), On(v, kChatBadges), On(v, kAllyColors),
 		Number(v.combos, kAllySelf, 0), Number(v.combos, kAllyAllies, 0), Number(v.combos, kAllyEnemies, 0)};
 	if (last.made == made) return last;
 	Scene s(arts, w, h);
 	const int foot = std::max(40, 40 * w / dotsW);
+	std::vector<uint32_t> whole;
+	Shapes shapes;
+	const bool outlined = kind == kOutlines && On(v, kOwnerOutlines);
+	const int wholeW = w, wholeH = h;
 	switch (kind) {
 	case kBars: case kLight: Armies(s, v, kThree, kind == kBars, foot, frame); break;
 	case kColors: Armies(s, v, kFour, false, foot, frame); break;
 	case kOutlines: case kPanel: case kBadges:
 		s.px = arts.field;
-		Land(s, v, kind == kOutlines && On(v, kOwnerOutlines));
+		Land(s, v, outlined ? &shapes : nullptr);
+		s.px = Middle(s.px, w, h, dotsW, dotsH);
+		break;
+	case kCorner:
+		s.px = arts.field;
+		Land(s, v);
+		whole = s.px;
+		w = kCornerView.right - kCornerView.left;
+		h = kCornerView.bottom - kCornerView.top;
+		s.px.resize(static_cast<size_t>(w) * h);
+		for (int y = 0; y < h; y++) std::copy_n(whole.data() + static_cast<size_t>(kCornerView.top + y) * kLandW + kCornerView.left, w, s.px.data() + static_cast<size_t>(y) * w);
 		s.px = Middle(s.px, w, h, dotsW, dotsH);
 		break;
 	case kTimers: Glade(s, frame); break;
@@ -786,6 +1007,21 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, cons
 	last.w = shrink ? dotsW : w;
 	last.h = shrink ? dotsH : h;
 	last.px = shrink ? Shrink(s.px, w, h, dotsW, dotsH) : std::move(s.px);
+	const float dots = scale * last.w / dotsW;
+	const auto put = [&](const std::vector<uint32_t> &of, float line, float tint) {
+		int cw = wholeW, ch = wholeH;
+		std::vector<uint32_t> cut = Middle(of, cw, ch, dotsW, dotsH);
+		if (shrink) cut = Shrink(cut, cw, ch, dotsW, dotsH);
+		// Only the buildings have none of their colour inside.
+		if (tint <= 0) cut = Closed(cut, last.w, last.h, std::max(1.5f, kWorldCloseGaps * last.w / w));
+		PutShapes(last.px, last.w, last.h, cut, line * std::max(dots, 0.75f), tint);
+	};
+	if (outlined) {
+		put(shapes.buildings, kWorldBuildingLine, 0);
+		put(shapes.soldiers, kWorldArmyLine, kWorldArmyTint);
+	}
+	if (kind == kBadges) PutChat(last.px, last.w, last.h, dots, v);
+	if (kind == kCorner && On(v, kMinimap)) PutMinimap(last.px, last.w, last.h, v);
 	return last;
 }
 
@@ -804,7 +1040,7 @@ void MakeLand(Arts &arts)
 	Scene s(arts, kLandW, kLandH);
 	Field(s);
 	arts.field = s.px;
-	Land(s, Values(), false);
+	Land(s, Values());
 	arts.land.push_back({std::move(s.px), kLandW, kLandH});
 	while (arts.land.back().w > 400) {
 		const Level &last = arts.land.back();
@@ -872,13 +1108,11 @@ void ActionLine(Painter &p, int x, int y, int w, int h, unsigned short vk, const
 	p.raw = raw;
 }
 
-// The game's own arrow with its tip at (x, y), as large as the game shows it beside the rest of the screen.
-void Cursor(Painter &p, int x, int y)
+// The game's own arrow with its tip at (x, y), as large as the game shows it beside the rest of the screen; or the system's, out of the game.
+void Cursor(Painter &p, int x, int y, bool outside = false)
 {
-	static const HCURSOR arrow = [] {
-		const HCURSOR own = LoadCursorA(GetModuleHandleA(nullptr), "IDC_DEFAULT");
-		return own ? own : LoadCursor(nullptr, IDC_ARROW);
-	}();
+	static const HCURSOR system = LoadCursor(nullptr, IDC_ARROW), own = LoadCursorA(GetModuleHandleA(nullptr), "IDC_DEFAULT");
+	const HCURSOR arrow = own && !outside ? own : system;
 	const RECT r = p.R(x, y, 32, 32);
 	DrawIconEx(p.dc, r.left, r.top, arrow, r.right - r.left, r.bottom - r.top, 0, nullptr, DI_NORMAL);
 }
@@ -960,38 +1194,51 @@ void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, co
 	ActionLine(p, x, y, w, h, stepNo < 3 ? kVkWheelUp : kVkWheelDown, stepNo < 3 ? "Zoom in" : "Zoom out", within < 1);
 }
 
-// The game's screen and another beside it, the cursor going to the edge: kept in the game, or gone to the other.
+// The game's screen and another beside it with the desktop, the cursor going to the edge: kept in the game, or gone to the other.
 void PaintTrap(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
 {
 	const bool trap = On(v, kTrapMouse);
-	const int gap = 14, screenW = (w - gap - 24) * 3 / 5, otherW = w - gap - 24 - screenW, screenH = std::min(h - 24, screenW * 9 / 16);
-	const int sy = y + (h - screenH) / 2, sx = x + 12, ox = sx + screenW + gap;
+	const int gap = 14, rim = 3, stand = 16, screenW = (w - gap - 24) / 2, screenH = std::min(h - 24 - stand, screenW * 9 / 16);
+	const int sy = y + (h - screenH - stand) / 2, sx = x + 12, ox = sx + screenW + gap;
 	p.Fill(x, y, w, h, pal::bg);
+	const COLORREF body = RGB(58, 54, 50);
+	for (const int left : {sx, ox}) {
+		p.Fill(left - rim, sy - rim, screenW + 2 * rim, screenH + 2 * rim, body);
+		p.Fill(left + screenW / 2 - 7, sy + screenH + rim, 14, stand - rim - 3, body);
+		p.Fill(left + screenW / 2 - 26, sy + screenH + stand - 3, 52, 3, body);
+	}
 	PaintCrop(p, sx, sy, screenW, screenH, arts, kFortX + 0.1f, kFortY, 0.6f);
-	p.Frame(sx - 1, sy - 1, screenW + 2, screenH + 2, pal::edgeHot);
-	p.Fill(ox, sy, otherW, screenH, pal::panel);
-	p.Frame(ox - 1, sy - 1, otherW + 2, screenH + 2, pal::edge);
+	const RECT dots = p.R(ox, sy, screenW, screenH);
+	const int dw = std::max(1, static_cast<int>(dots.right - dots.left)), dh = std::max(1, static_cast<int>(dots.bottom - dots.top));
+	static std::vector<uint32_t> desktop;
+	static int desktopW = 0, desktopH = 0;
+	if (desktopW != dw || desktopH != dh) {
+		desktop = DesktopPicture(dw, dh);
+		desktopW = dw;
+		desktopH = dh;
+	}
+	p.Image(ox, sy, screenW, screenH, desktop.data(), dw, dh);
 	const float t = static_cast<float>(std::fmod(Seconds(), 3.0) / 3), go = Smooth(0, 0.7f, t);
-	const int from = sx + screenW / 3, edge = sx + screenW - 22, other = ox + otherW / 2;
+	const int from = sx + screenW / 3, edge = sx + screenW - 22, other = ox + screenW * 2 / 5;
 	const int cx = trap ? from + static_cast<int>((edge - from) * go) : from + static_cast<int>((other - from) * go);
-	Cursor(p, cx, sy + screenH / 2 - 10);
+	Cursor(p, cx, sy + screenH / 2 - 10, cx >= sx + screenW);
 }
 
 // What the wheel and Space do in each way of the controls, on the land: six seconds, the wheel the first three and Space the rest.
-// `zoom`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space shows the whole map.
-void PaintWheelPreviewOn(Painter &p, int x, int y, int w, int h, bool zoom, const Arts &arts)
+// `modern`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space opens the strategic map.
+void PaintWayPreviewOn(Painter &p, int x, int y, int w, int h, bool modern, const Arts &arts)
 {
 	const float t = static_cast<float>(std::fmod(Seconds(), 6.0));
 	const bool wheel = t < 3;
 	float cx = kFortX, cy = kFortY, share = 0.5f;
 	const char *action = nullptr;
 	unsigned short vk = VK_SPACE;
-	if (zoom && wheel) {
+	if (modern && wheel) {
 		share = 0.95f - 0.45f * std::sin(t / 3 * 3.14159265f);
 		vk = t < 1.5f ? kVkWheelUp : kVkWheelDown;
 		action = t < 1.5f ? "Zoom in" : "Zoom out";
 	}
-	else if (zoom) {
+	else if (modern) {
 		const float k = Smooth(3.2f, 3.9f, t);
 		cx = kFortX + (kArmyX - kFortX) * k;
 		cy = kFortY + (kArmyY - kFortY) * k;
@@ -1013,7 +1260,7 @@ void PaintWheelPreviewOn(Painter &p, int x, int y, int w, int h, bool zoom, cons
 			cx = kFortX;
 			cy = kFortY;
 		}
-		action = "Whole map";
+		action = "Strategic map";
 	}
 	PaintCrop(p, x, y, w, h - kActionH, arts, cx, cy, share);
 	ActionLine(p, x, y, w, h, vk, action, wheel ? std::fmod(t, 1.5f) < 0.4f : t < 3.45f);
@@ -1063,12 +1310,12 @@ void PaintPingPreview(Painter &p, int x, int y, int w, int h, bool off)
 	p.Frame(x, y, w, h, pal::edge);
 }
 
-void PaintWheelPreview(Painter &p, int x, int y, int w, int h, bool zoom)
+void PaintWayPreview(Painter &p, int x, int y, int w, int h, bool modern)
 {
 	if (w <= 0 || h <= 0) return;
 	g_movedAt = GetTickCount();
 	p.Fill(x, y, w, h, pal::bg);
-	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWheelPreviewOn(p, x, y, w, h, zoom, *arts);
+	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWayPreviewOn(p, x, y, w, h, modern, *arts);
 	p.Frame(x, y, w, h, pal::edge);
 }
 
@@ -1095,11 +1342,10 @@ void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &
 	}
 	else if (arts) {
 		const RECT dots = p.R(x, y, w, h);
-		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), v);
+		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), p.s, v);
 		p.Image(x, y, w, h, s.px.data(), s.w, s.h);
 		if (kind == kBars) Names(p, box, kThree, v);
 		else if (kind == kColors) Names(p, box, kFour, v);
-		else if (kind == kBadges) Chat(p, box, On(v, kChatBadges));
 		else if (kind == kPanel) PerfPanel(p, box, v);
 		else if (kind == kTimers && On(v, kRespawnTimers)) {
 			p.Font(1);

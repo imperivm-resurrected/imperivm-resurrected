@@ -137,6 +137,7 @@ Workers &g_workers = *new Workers(std::clamp(static_cast<int>(std::thread::hardw
 struct NearSlot {
 	int tile = -1;
 	uint64_t used = 0;
+	int64_t made = 0;
 };
 struct Near {
 	uint64_t build = 0;
@@ -1079,9 +1080,10 @@ int NearSlotFor(uint64_t serial)
 }
 }
 
-bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std::vector<WorldNearRef> &out)
+bool WorldTerrainNear(const float view[4], const float shown[4], uint64_t serial, double budgetMs, std::vector<WorldNearRef> &out, WorldNearCount &count)
 {
 	out.clear();
+	count = WorldNearCount();
 	Build &b = g_build;
 	if (!b.id || b.off || b.cols <= 0 || b.rows <= 0) return false;
 	if (g_nearMade.exchange(false) || g_near.build != b.id) {
@@ -1137,7 +1139,10 @@ bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std
 				if (indices.empty()) break;
 				const bool drawn = DrawNearShared(indices, slots, terrain, serial);
 				for (size_t i = 0; i < indices.size(); i++) {
-					if (drawn) g_near.slotOf[indices[i]] = slots[i];
+					if (drawn) {
+						g_near.slotOf[indices[i]] = slots[i];
+						g_near.slots[slots[i]].made = Now();
+					}
 					else g_near.slots[slots[i]] = NearSlot();
 				}
 				if (!drawn) {
@@ -1169,6 +1174,7 @@ bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std
 				g_near.drawn++;
 				s.tile = missing[k];
 				s.used = serial;
+				s.made = Now();
 				g_near.slotOf[missing[k]] = slot;
 			}
 		}
@@ -1181,14 +1187,19 @@ bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std
 	for (int r = r0; r <= r1; r++) {
 		for (int c = c0; c <= c1; c++) {
 			const int slot = g_near.slotOf[r * b.cols + c];
+			const float x = static_cast<float>(b.originX + c * kTileW), y = static_cast<float>(b.originY + r * kTileH);
+			const bool in = x < shown[2] && x + kTileW > shown[0] && y < shown[3] && y + kTileH > shown[1];
+			count.needed += in;
+			count.there += in && slot >= 0;
 			if (slot < 0) {
 				whole = false;
 				continue;
 			}
 			WorldNearRef ref;
 			ref.slot = slot;
-			ref.x = static_cast<float>(b.originX + c * kTileW);
-			ref.y = static_cast<float>(b.originY + r * kTileH);
+			ref.x = x;
+			ref.y = y;
+			ref.made = g_near.slots[slot].made;
 			out.push_back(ref);
 		}
 	}

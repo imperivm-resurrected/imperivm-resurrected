@@ -459,16 +459,16 @@ bool HandleClick(UINT msg, POINT at, int &clickId)
 
 }
 
-// Once, the first time: which way of the wheel and Space to play with. After whatever else the menu asks (a new version, a question of the
+// Once, the first time: which way of playing (ControlsModern). After whatever else the menu asks (a new version, a question of the
 // mod), never over it.
 void AskWheel()
 {
-	if (!MpUiCupReturnPending() && !OtherScreenOnTop()) ControlsUiOpenWheelChoice();
+	if (!MpUiCupReturnPending() && !OtherScreenOnTop()) ControlsUiOpenWayChoice();
 }
 
 void MainMenuUiGameTick()
 {
-	if (!MpUiMainMenuVisible()) ControlsUiLeaveWheelChoice();
+	if (!MpUiMainMenuVisible()) ControlsUiLeaveWayChoice();
 	void *dlg = ShownDialog();
 	if (!dlg) {
 		std::lock_guard<std::mutex> lock(g_lock);

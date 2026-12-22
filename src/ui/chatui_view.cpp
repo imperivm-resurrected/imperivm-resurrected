@@ -748,6 +748,8 @@ void PaintEmojis(uint32_t *buf, int w, int h, const View &v, float s, Painted &o
 	Composite(buf, w, h, r.left, r.top, {0, 0, pw, ph}, 255, g_emojis, g_emojis);
 }
 
+int IdleRoom() { return kGap + kBarH + kPad; }
+
 float Scale(int, int h) { return std::max(0.85f, std::min(1.3f, h / 880.0f)); }
 
 int ChatWidth(int w, int h, int maxWidth)
@@ -761,7 +763,7 @@ void PaintChat(uint32_t *buf, int w, int h, const View &v, Painted &out)
 {
 	out = Painted();
 	if (!v.typing && v.lines.empty()) return;
-	const float s = Scale(w, h);
+	const float s = v.scale > 0 ? v.scale : Scale(w, h);
 	EnsureChatFonts(s);
 	const int widthDesign = std::max(220, std::min(kWidth, static_cast<int>((v.maxWidth > 0 ? v.maxWidth : w) / s)));
 	const int pw = static_cast<int>(widthDesign * s + 0.5f);

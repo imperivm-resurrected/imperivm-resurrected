@@ -141,7 +141,7 @@ const char *TipOf(const Row &r)
 	case kMonitor: return "The screen the game opens on, if you have more than one.";
 	case kWindowed: return "Full screen fills the whole monitor. In a window you can move the game and see your other programs.";
 	case kResolution: return "How many pixels the game is drawn with. Your monitor's own looks the sharpest; a lower one makes everything bigger.";
-	case kTrapMouse: return "The cursor can't leave the game, so moving the map from the edge never ends up on another screen. Alt+Tab still lets you out.";
+	case kTrapMouse: return "The cursor can't leave the game, so moving the map from the edge never ends up on another screen.";
 	case kBrightness: return "Lightens or darkens the picture of the game. 100 % is the original.";
 	case kVSync: return "The picture waits for the monitor, so it never shows cut in two. Without it the mouse may answer a little sooner.";
 	case kFpsLimit: return "The most pictures a second the game draws. A limit saves work, heat and noise.";
@@ -182,6 +182,7 @@ const char *TipOf(const Row &r)
 	case kAlertFront: return "When a match is found, or the countdown of your room starts, the game comes over the other windows.";
 	case kRespawnTimers: return "Marks on the map how long until the mushrooms, healing water and ruins you have seen have their item again.";
 	case kOwnerOutlines: return "From afar, each settlement and each army on the map carries an outline in its player's color, so you see whose it is.";
+	case kMinimap: return "The whole map, small, in the corner. Click it, or drag over it, to look somewhere else; the right button sends the troops there. Drag it with Ctrl to put it in another place; the key that makes it larger is in Controls.";
 	case kModVersion: return "The version of Imperivm Resurrected you have installed.";
 	case kUpdates: return "What the mod does when a new version comes out.";
 	case kCheckUpdates: return "Looks right now for a newer version of the mod.";
@@ -502,8 +503,10 @@ Page GamePage(const Values &v)
 	Row speed = Slider(v, "Game speed", kGameSpeed, 1, 100);
 	speed.shown = GameSpeedPercent(speed.value);
 	page.cards.push_back({"Pace", {speed, Toggle(v, "Pause in the background", kPauseInBackground)}});
-	page.cards.push_back({"Camera and mouse", {Slider(v, "Scroll speed", kScrollSpeed, 1, 100), Slider(v, "Zoom speed", kZoomSpeed, 50, 200),
-		Toggle(v, "Trap the mouse", kTrapMouse)}});
+	std::vector<Row> camera = {Slider(v, "Scroll speed", kScrollSpeed, 1, 100)};
+	if (v.modern) camera.push_back(Slider(v, "Zoom speed", kZoomSpeed, 50, 200));
+	camera.push_back(Toggle(v, "Trap the mouse", kTrapMouse));
+	page.cards.push_back({"Camera and mouse", camera});
 	std::vector<Row> saves = {Toggle(v, "Autosave", kAutosave)};
 	if (Check(v, kAutosave)) AddSub(saves, {Combo(v, "Every", kAutosaveEvery), Combo(v, "Copies", kAutosaveCopies)});
 	saves.push_back(Toggle(v, "Save when leaving the game", kSaveOnExit));
@@ -527,7 +530,10 @@ Page InterfacePage(const Values &v)
 		AddSub(units, {palette, Colors(v, "Colors", {{kAllySelf, "You"}, {kAllyAllies, "Allies"}, {kAllyEnemies, "Enemies"}})});
 	}
 	page.cards.push_back({"Units", units});
-	page.cards.push_back({"Map", {Toggle(v, "Settlement and army outlines", kOwnerOutlines), Toggle(v, "Respawn timers", kRespawnTimers)}});
+	std::vector<Row> map;
+	if (v.modern) map = {Toggle(v, "Minimap", kMinimap), Toggle(v, "Settlement and army outlines", kOwnerOutlines)};
+	map.push_back(Toggle(v, "Respawn timers", kRespawnTimers));
+	page.cards.push_back({"Map", map});
 	Row chat = ActionRow("Chat position", kResetChatPlace, "Reset");
 	chat.enabled = !Disabled(v, kResetChatPlace);
 	page.cards.push_back({"Language and chat", {Combo(v, "Language", kLanguage), Toggle(v, "Show badges in the chat", kChatBadges), chat}});

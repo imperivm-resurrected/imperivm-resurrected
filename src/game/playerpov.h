@@ -38,6 +38,8 @@ struct PlayerPovView {
 	uint32_t clock = 0;
 	PovPoint cursor, dragStart;
 	bool strategicMap = false;
+	// The spectator without the continuous zoom looks at the strategic map: the player has it open, or a camera as far out.
+	bool wholeMap = false;
 	std::vector<PlayerPovClick> clicks;
 	std::vector<uint16_t> selection;
 };

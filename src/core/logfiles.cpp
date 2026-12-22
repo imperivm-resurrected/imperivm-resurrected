@@ -196,16 +196,17 @@ LogFilesState PrepareLogFiles(const LogPaths &p, int keep)
 	MoveIfFree(p.gameDir + "\\imperivm-mod.anterior.log", p.Numbered(2));
 
 	if (Exists(p.current)) {
-		if (state.previousUnclean) {
-			Move(p.current, p.crashed);
-		}
-		else {
+		// The log of an earlier crash goes with the numbered ones: who crashes and opens the game again often has it end badly once more,
+		// and the first log is the one that tells why.
+		const std::string &last = state.previousUnclean ? p.crashed : p.current;
+		if (Exists(last)) {
 			DeleteFileA(p.Numbered(keep - 1).c_str());
 			for (int n = keep - 2; n >= 1; n--) {
 				if (Exists(p.Numbered(n))) Move(p.Numbered(n), p.Numbered(n + 1));
 			}
-			Move(p.current, p.Numbered(1));
+			Move(last, p.Numbered(1));
 		}
+		if (state.previousUnclean) Move(p.current, p.crashed);
 	}
 	if (state.previousUnclean && Exists(p.crashed)) state.previousLog = p.crashed;
 	else if (Exists(p.Numbered(1))) state.previousLog = p.Numbered(1);

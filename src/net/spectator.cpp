@@ -706,6 +706,7 @@ struct Follow {
 	uint32_t rgb = 0;
 	bool hasPov = false;
 	PlayerPovView pov;
+	spectatorpov::FollowZoom zoom;
 };
 Follow g_follow;
 std::mutex g_followMx;
@@ -1693,7 +1694,7 @@ void FollowTick()
 	uint8_t *game = Game();
 	const bool broadcast = game && IsDemo() && g_ctl.active && g_ctl.broadcast;
 	std::lock_guard<std::mutex> lock(g_followMx);
-	// A player with the game's big map open (a version without the zoom in matches with others) is followed from the whole map.
+	// A player with the strategic map open (the classic way of playing) is followed from the whole map.
 	const bool bigMap = g_follow.hasPov && g_follow.pov.strategicMap;
 	g_follow.hasPov = false;
 	if (g_sk.reloading && g_sk.wasBroadcast) {
@@ -1713,20 +1714,22 @@ void FollowTick()
 	const uint32_t clock = At<uint32_t>(game, layout::kGameClock);
 	int x = 0, y = 0, zoom = 0, cx = 0, cy = 0, cz = 0;
 	if (!FollowedCamera(g_follow.player, clock, x, y, zoom) || !GetCamera(cx, cy, &cz)) return;
-	if (bigMap) zoom = 1;
+	const bool wholeMap = g_follow.zoom.WholeMap(bigMap, zoom);
 	// The spectator moved the camera: the follow waits until the button is pressed again.
 	const bool zoomed = cz && g_follow.lastZoom && std::abs(cz - g_follow.lastZoom) > g_follow.lastZoom / 50 + 1;
 	if (g_follow.placed && (zoomed || std::abs(cx - g_follow.lastX) > 48 || std::abs(cy - g_follow.lastY) > 48)) {
 		g_follow.paused = true;
+		g_follow.zoom = {};
 		LogI("spectator", "following player %d's view: paused, the camera was moved", g_follow.player);
 		return;
 	}
-	if (!WorldZoomFollowView(x, y, zoom) && (std::abs(x - cx) > 2 || std::abs(y - cy) > 2)) SetCamera(x, y);
+	if (!WorldZoomFollowView(x, y, g_follow.zoom.Camera(bigMap, zoom, cz)) && (std::abs(x - cx) > 2 || std::abs(y - cy) > 2)) SetCamera(x, y);
 	GetCamera(g_follow.lastX, g_follow.lastY, &g_follow.lastZoom);
 	g_follow.placed = true;
 	if (!g_covering && !g_sk.ffActive && static_cast<unsigned>(g_follow.player) < spectatorpov::kPlayers) {
 		g_follow.hasPov = g_viewPov[g_follow.player].View(clock, g_follow.pov);
 		g_follow.pov.player = g_follow.player;
+		g_follow.pov.wholeMap = g_follow.pov.strategicMap || wholeMap;
 	}
 }
 }
@@ -1835,7 +1838,7 @@ void SpectatorGameThreadTick()
 	FollowTick();
 	PovFogFollow(Game(), g_ctl.broadcast && !g_sk.reloading ? g_follow.player : -1);
 	// The camera goes to the whole map by itself.
-	if (PovZoomFollow(Game(), g_follow.hasPov && !WorldZoomCameraOn() ? g_follow.player : -1, g_follow.hasPov && g_follow.pov.strategicMap)) {
+	if (PovZoomFollow(Game(), g_follow.hasPov && !WorldZoomCameraOn() ? g_follow.player : -1, g_follow.hasPov && g_follow.pov.wholeMap)) {
 		std::lock_guard<std::mutex> lock(g_followMx);
 		g_follow.paused = true;
 		g_follow.hasPov = false;

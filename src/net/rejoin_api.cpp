@@ -185,6 +185,9 @@ void RejoinGameThreadTickInner()
 			else if (g_session.role == kHost && m.peer == g_session.peer) {
 				HostCancel(Tr("the player canceled (") + m.data + ")");
 			}
+			else if ((g_session.role == kOther || g_session.role == kNoRole) && !FromRoomHost(m.peer)) {
+				LogI("rejoin", "%llu cancels their own return, not the one of the room's host; ignored", static_cast<unsigned long long>(m.peer));
+			}
 			else if (g_session.role == kOther) {
 				Unfreeze();
 				ResetRole();
@@ -262,7 +265,7 @@ void RejoinGameThreadTickInner()
 				UiToast("You have rejoined the game.");
 				LogI("rejoin", "inside; continuing");
 			}
-			else if (g_session.role == kOther) {
+			else if (g_session.role == kOther && FromRoomHost(m.peer)) {
 				ApplyGo(atoi(m.data.c_str()));
 				ResetRole();
 			}

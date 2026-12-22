@@ -126,9 +126,11 @@ uint64_t Candidate(const std::vector<uint64_t> &roster, uint64_t host, const std
 	return agreed ? primary->target : 0;
 }
 
+int Needed(const std::vector<uint64_t> &roster) { return roster.empty() ? 0 : static_cast<int>((roster.size() - 1) / 2 + 1); }
+
 void Ballots::Record(const Election &v, uint64_t voter, const Action &a)
 {
-	if (v.phase == Phase::Open && a.match == v.match && a.id == v.id && a.target == v.target && Member(v.roster, voter) &&
+	if (v.phase == Phase::Open && a.match == v.match && a.id == v.id && a.target == v.target && voter != v.target && Member(v.roster, voter) &&
 		(a.kind == Act::Yes || a.kind == Act::No)) cast.emplace(voter, a.kind == Act::Yes);
 }
 
@@ -140,10 +142,10 @@ int Ballots::Yes() const
 Phase Ballots::Result(const Election &v, bool stillEligible, uint64_t elapsedMs) const
 {
 	if (!stillEligible) return Phase::Cancelled;
-	const int needed = static_cast<int>(v.roster.size() / 2 + 1);
+	const int needed = Needed(v.roster);
 	const int yes = Yes();
 	if (yes >= needed) return Phase::Passed;
-	const int remaining = static_cast<int>(v.roster.size() - cast.size());
+	const int remaining = static_cast<int>(v.roster.size() - 1 - cast.size());
 	if (elapsedMs >= kVotingMs || yes + remaining < needed) return Phase::NoMajority;
 	return Phase::Open;
 }

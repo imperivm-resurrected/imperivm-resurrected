@@ -25,6 +25,7 @@
 #include "game/gamelayout.h"
 #include "game/loadcurtain.h"
 #include "game/mapcursor.h"
+#include "game/routedots.h"
 #include "game/worldzoom.h"
 #include "hooks/codepatch.h"
 
@@ -59,6 +60,9 @@ typedef void(__fastcall *NoticeRect_t)(void *notice);
 typedef void(__fastcall *NoticeDraw_t)(void *notice, void *edx, void *dc, int x, int y);
 typedef void(__fastcall *SetRect_t)(void *visual, void *edx, int *rect);
 typedef int(__fastcall *Count_t)(void *object);
+typedef void(__fastcall *ScoreLayout_t)(char *score);
+typedef void(__stdcall *Reposition_t)(char *entry);
+typedef void(__cdecl *RefreshScores_t)();
 typedef void *(__fastcall *DcBitmap_t)(void *dc);
 typedef uint16_t *(__fastcall *PixelPtr_t)(void *bitmap, void *edx, int x, int y);
 typedef int(__cdecl *MemLock_t)(unsigned handle);
@@ -77,6 +81,7 @@ FeedbackSetPosition_t g_origFeedbackSetPosition = nullptr;
 MapDtor_t g_origMapDtor = nullptr;
 NoticeRect_t g_origNoticeRect = nullptr;
 NoticeDraw_t g_origNoticeDraw = nullptr;
+ScoreLayout_t g_origScoreLayout = nullptr;
 DrawCache_t g_origDrawCache = nullptr;
 RenderLand_t g_origRenderLand = nullptr;
 EntryDraw_t g_origEntityDraw = nullptr, g_origObjDraw = nullptr;
@@ -89,8 +94,8 @@ bool g_ready = false;
 const int kSlotFillRect = 15;
 // CDC slot 23: the bitmap it draws on. CBitmap slot 4: the address of a pixel.
 const int kSlotDcBitmap = 0x5c / 4, kSlotPixelPtr = 0x10 / 4;
-// CMemoryDC: its clip (in pixels of the bitmap, inclusive) and the place of its origin in the bitmap.
-const ptrdiff_t kDcClip = 4, kDcOrigin = 0x24;
+// CMemoryDC: its clip and the most it may be (in pixels of the bitmap, inclusive) and the place of its origin in the bitmap.
+const ptrdiff_t kDcClip = 4, kDcLimit = 0x14, kDcOrigin = 0x24;
 // The window's rectangle (inclusive shorts) in CWindow +0x10.
 const ptrdiff_t kWindowRect = 0x10;
 // CVXVisibleMgr: the view (+0x618).
@@ -111,7 +116,13 @@ const uintptr_t kMinimapFileBytes = 0x701;
 const uintptr_t kSelectSimilarBytes = 0x182;
 // The game's mouse messages (CSelectionManager::OnMessage 005ea4e0): 0x101 a move; 0x111 / 0x112 / 0x113 the left button down, up and
 // its double click, 0x121... the right one's, 0x131... the middle one's.
-const int kMouseMove = 0x101, kLeftDown = 0x111, kLeftUp = 0x112, kLeftDouble = 0x113;
+const int kMouseMove = 0x101, kLeftDown = 0x111, kLeftUp = 0x112, kLeftDouble = 0x113, kRightDown = 0x121, kRightUp = 0x122;
+// And the mouse coming to the map view and leaving it.
+const int kMouseEnters = 1, kMouseLeaves = 2;
+// CSelectionManager: set while the mouse is on the map view.
+const ptrdiff_t kManagerMouseIn = 0x14;
+// CVXScoreVisible: where its text goes (+0x34), its entry among those drawn (+0xf0) and the place of that (+0x104), each an x and a y.
+const ptrdiff_t kScoreText = 0x34, kScoreEntry = 0xf0, kScoreEntryPlace = 0x104;
 // CSelectionManager: +0x1c the projected point it saw last (its local point plus the view's corner), +0x2c where its box began
 // (projected), +0x54 set while the box is open (BeginBoxSelect to EndBoxSelect).
 const ptrdiff_t kManagerPoint = 0x1c, kManagerBoxStart = 0x2c, kManagerBoxOpen = 0x54;
@@ -179,10 +190,16 @@ void Report()
 
 bool FromMinimapFile(uintptr_t ret) { return ret >= addr::kRenderMapToBitmapFile && ret < addr::kRenderMapToBitmapFile + kMinimapFileBytes; }
 
+void PaintClassicRoutes(void *dc, const int *rect);
+
 int __fastcall HookRenderToDC(void *mgr, void *edx, void *dc, void *a, void *b)
 {
-	const bool silence = g_silence && !FromMinimapFile(reinterpret_cast<uintptr_t>(_ReturnAddress()));
-	if (!silence) return g_origRenderToDC(mgr, edx, dc, a, b);
+	const bool minimap = FromMinimapFile(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+	if (!g_silence || minimap) {
+		const int r = g_origRenderToDC(mgr, edx, dc, a, b);
+		if (!minimap && ClassicRoutesShown()) PaintClassicRoutes(dc, static_cast<const int *>(a));
+		return r;
+	}
 	++g_painting;
 	int r = 0;
 	__try {
@@ -334,6 +351,38 @@ void FarDoubleClick(char *selection)
 	WorldZoomComeNear();
 }
 
+// The minimap (game/minimap.h) lies over the map view with no window of its own: over it the mouse has left the map for the game, so its cursor
+// is the plain one and nothing under it is pointed at. A right click there is one on the bare land of that point, from its press to its
+// release wherever that is. What began on the map goes on over it.
+struct MinimapOrder {
+	bool on = false;
+	short at[2] = {};
+};
+MinimapOrder g_minimapOrder;
+bool g_leftForMinimap = false;
+
+// True when the message was the minimap's.
+bool MinimapTakes(char *selection, SelectionMessage_t handle, int msg, const short screen[2])
+{
+	const int dragging = *reinterpret_cast<const int *>(addr::kFormDirDragActive);
+	// The game ends by itself a press whose release it never saw (game/formdir.h), and takes none from who only watches.
+	if (!dragging) g_minimapOrder.on = false;
+	const bool ours = g_minimapOrder.on;
+	if (!ours && (msg == kLeftUp || dragging || Field<int>(selection, kManagerBoxOpen) || !WorldZoomOverMinimap(screen[0], screen[1]))) return false;
+	if (!g_leftForMinimap || Field<int>(selection, kManagerMouseIn)) handle(selection, nullptr, kMouseLeaves, 0, 0);
+	g_leftForMinimap = true;
+	const bool press = !ours && msg == kRightDown, release = ours && msg == kRightUp;
+	if (!press && !release) return true;
+	if (press) memcpy(g_minimapOrder.at, screen, sizeof(g_minimapOrder.at));
+	short game[2];
+	uint32_t packed = 0;
+	if (!WorldZoomMinimapOrder(g_minimapOrder.at[0], g_minimapOrder.at[1], game)) return true;
+	memcpy(&packed, game, sizeof(packed));
+	handle(selection, nullptr, msg, packed, 0);
+	g_minimapOrder.on = press;
+	return true;
+}
+
 // As CVXMapView::OnMouse: its icons and notices first with the point as it is, then the selection manager with the point the camera says.
 void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 {
@@ -358,11 +407,16 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 	}
 	char *selection = *reinterpret_cast<char **>(addr::kSelectionManager);
 	if (!selection) return;
+	const SelectionMessage_t handle = reinterpret_cast<SelectionMessage_t>((*reinterpret_cast<void ***>(selection))[2]);
+	if (MinimapTakes(selection, handle, msg, screen)) return;
 	short game[2] = {local[0], local[1]};
 	WorldZoomMousePoint(msg, screen[0], screen[1], game);
 	uint32_t packed = 0;
 	memcpy(&packed, game, sizeof(packed));
-	const SelectionMessage_t handle = reinterpret_cast<SelectionMessage_t>((*reinterpret_cast<void ***>(selection))[2]);
+	if (g_leftForMinimap) {
+		g_leftForMinimap = false;
+		handle(selection, nullptr, kMouseEnters, packed, 0);
+	}
 	// The release of the left button does not take the box to where it ends (only a move does): when the game's last point is not the
 	// release's (the cursor stood still while the camera moved, or the game's view had to come there), a move there goes first, as the
 	// mouse's own would have.
@@ -453,17 +507,10 @@ void __cdecl HookRolloverText(int left, int top, int right, int bottom, int x, i
 
 typedef void(__fastcall *CycleHero_t)(void *manager, void *edx, int steps);
 
-// Wherever the cursor is, the wheel goes through the heroes with Shift, and without it when it is not the zoom's (ControlsWheelZoom); with
-// Ctrl it is always the zoom's.
-bool WheelPicksHero()
-{
-	if (GetKeyState(VK_SHIFT) & 0x8000) return true;
-	return !ControlsWheelZoom() && !(GetKeyState(VK_CONTROL) & 0x8000);
-}
-
+// With the zoom on the wheel, it goes through the heroes with Shift, wherever the cursor is.
 void __fastcall HookWheelHero(void *manager, void *edx, int steps)
 {
-	if (WorldZoomCameraOn() && (!steps || !WheelPicksHero())) return;
+	if (WorldZoomCameraOn() && (!steps || !(GetKeyState(VK_SHIFT) & 0x8000))) return;
 	reinterpret_cast<CycleHero_t>(addr::kCycleHero)(manager, edx, steps);
 }
 
@@ -518,11 +565,11 @@ struct Darkened {
 	int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
 };
 
-// The part of a DC's bitmap (16 bits) a rectangle of the DC (inclusive) is on, while the key may be there.
-Darkened DarkenedPart(void *dc, int x0, int y0, int x1, int y1)
+// The part of a DC's bitmap (16 bits) a rectangle of the DC (inclusive) is on.
+Darkened PartOf(void *dc, int x0, int y0, int x1, int y1)
 {
 	Darkened d;
-	if (!g_silence || !(g_key.load() & kWorldKeyShade) || !dc || *static_cast<uintptr_t *>(dc) != addr::kMemoryDcVtable) return d;
+	if (!dc || *static_cast<uintptr_t *>(dc) != addr::kMemoryDcVtable) return d;
 	char *bitmap = static_cast<char *>(reinterpret_cast<DcBitmap_t>((*static_cast<void ***>(dc))[kSlotDcBitmap])(dc));
 	// CBitmap: its size at +8 and its bits a pixel at +0x10.
 	if (!bitmap || Field<short>(bitmap, 0x10) != 16) return d;
@@ -536,6 +583,13 @@ Darkened DarkenedPart(void *dc, int x0, int y0, int x1, int y1)
 	return d;
 }
 
+// The same while the key may be there.
+Darkened DarkenedPart(void *dc, int x0, int y0, int x1, int y1)
+{
+	if (!g_silence || !(g_key.load() & kWorldKeyShade)) return Darkened();
+	return PartOf(dc, x0, y0, x1, y1);
+}
+
 template <class Work> void EachRow(const Darkened &d, const Work &work)
 {
 	const unsigned handle = Field<unsigned>(static_cast<const char *>(d.bitmap), 4);
@@ -544,6 +598,27 @@ template <class Work> void EachRow(const Darkened &d, const Work &work)
 	for (int y = d.y0; y <= d.y1; y++) {
 		if (uint16_t *row = pixel(d.bitmap, nullptr, 0, y)) work(row, y);
 	}
+	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(handle);
+}
+
+// The dots of the classic way of playing, over what the game has just painted of the map view: rect is in projected pixels.
+void PaintClassicRoutes(void *dc, const int *rect)
+{
+	if (!rect || !ClassicRoutesIn(rect[0], rect[1], rect[2], rect[3])) return;
+	Darkened d = PartOf(dc, rect[0], rect[1], rect[2], rect[3]);
+	const char *c = static_cast<const char *>(dc);
+	d.x0 = std::max(d.x0, Field<int>(c, kDcLimit));
+	d.y0 = std::max(d.y0, Field<int>(c, kDcLimit + 4));
+	d.x1 = std::min(d.x1, Field<int>(c, kDcLimit + 8));
+	d.y1 = std::min(d.y1, Field<int>(c, kDcLimit + 12));
+	if (!d.bitmap || d.x0 > d.x1 || d.y0 > d.y1) return;
+	const unsigned handle = Field<unsigned>(static_cast<const char *>(d.bitmap), 4);
+	const PixelPtr_t pixel = reinterpret_cast<PixelPtr_t>((*static_cast<void ***>(d.bitmap))[kSlotPixelPtr]);
+	static std::vector<uint16_t *> rows;
+	rows.clear();
+	reinterpret_cast<MemLock_t>(addr::kMemLock)(handle);
+	for (int y = d.y0; y <= d.y1; y++) rows.push_back(pixel(d.bitmap, nullptr, 0, y));
+	ClassicRoutesPaint(rows, d.x0, d.y0, d.x1, d.y1, Field<int>(c, kDcOrigin), Field<int>(c, kDcOrigin + 4));
 	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(handle);
 }
 
@@ -694,6 +769,24 @@ void __fastcall HookNoticeDraw(void *notice, void *edx, void *dc, int x, int y)
 	});
 }
 
+// The scoreboard of F4 goes to the bottom right corner of the view, where the minimap is until it is moved: it goes over it.
+void __fastcall HookScoreLayout(char *score)
+{
+	g_origScoreLayout(score);
+	int rect[4];
+	memcpy(rect, score + kVisualDrawn, sizeof(rect));
+	const int up = WorldZoomCornerTaken(rect[2] - rect[0], rect[3] - rect[1]);
+	// Without its place in the games that have none.
+	if (up <= 0 || rect[2] <= rect[0]) return;
+	rect[1] -= up;
+	rect[3] -= up;
+	memcpy(score + kScoreText + 4, &rect[1], sizeof(int));
+	memcpy(score + kScoreEntryPlace + 4, &rect[1], sizeof(int));
+	reinterpret_cast<SetRect_t>(addr::kVisibleSetRect)(score, nullptr, rect);
+	memcpy(score + kVisualDrawn, rect, sizeof(rect));
+	reinterpret_cast<Reposition_t>(addr::kZEntryReposition)(score + kScoreEntry);
+}
+
 std::mutex g_boxLock;
 bool g_boxOn = false;
 int g_box[4] = {};
@@ -740,6 +833,7 @@ void InstallWorldHooks(bool knownExe)
 	Hook(addr::kFeedbackSetPosition, &HookFeedbackSetPosition, &g_origFeedbackSetPosition, "CVXFeedback::SetPosition");
 	Hook(addr::kNotificationMsgUpdateRect, &HookNoticeRect, &g_origNoticeRect, "CNotificationMsg::UpdateRect");
 	Hook(addr::kNotificationMsgDrawAt, &HookNoticeDraw, &g_origNoticeDraw, "CNotificationMsg::DrawAt");
+	Hook(addr::kScoreVisibleRelayout, &HookScoreLayout, &g_origScoreLayout, "CVXScoreVisible::Relayout");
 	ok = Hook(addr::kMapDtor, &HookMapDtor, &g_origMapDtor, "CVXMap::~CVXMap") && ok;
 	g_ready = ok;
 	if (ok) {
@@ -749,6 +843,18 @@ void InstallWorldHooks(bool knownExe)
 		LoadCurtainOnViewAgain(&WorldZoomViewAgain);
 	}
 	LogAt(ok ? kLogInfo : kLogError, "render", "continuous zoom: the game's world %s", ok ? "can be silenced" : "can NOT be silenced; the zoom stays off");
+}
+
+void WorldScoreboardPlace()
+{
+	__try {
+		reinterpret_cast<RefreshScores_t>(addr::kRefreshTeamStatus)();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		static bool warned = false;
+		if (!warned) LogE("render", "world: ERROR placing the scoreboard again; it goes to its place with its next change");
+		warned = true;
+	}
 }
 
 const short *WorldItemDropPoint()

@@ -239,6 +239,10 @@ void LoadConfig()
 	g_config.zoomExtras = ini.Flag("Map", "ZoomExtras", true);
 	g_config.zoomSpeed = ini.Clamped("Map", "ZoomSpeed", 100, 50, 200);
 	g_config.ownerOutlines = ini.Flag("Map", "OwnerOutlines", true);
+	g_config.minimap = ini.Flag("Map", "Minimap", true);
+	g_config.minimapSize = ini.Clamped("Map", "MinimapSize", 0, 0, 2);
+	g_config.minimapX = ini.Clamped("Map", "MinimapX", 10000, 0, 10000);
+	g_config.minimapY = ini.Clamped("Map", "MinimapY", 10000, 0, 10000);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
 	if (!ParseLogLevel(ini.Text("Debug", "LogLevel", "info", kShortText), g_config.logLevel)) g_config.logLevel = kLogInfo;
@@ -286,14 +290,14 @@ void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s)
 	(windowed ? c.windowScreenH : c.resolutionScreenH) = s.screenH;
 }
 
-bool ConfigWheelAsked()
+bool ConfigWayAsked()
 {
-	return GetPrivateProfileIntA("Controls", "WheelAsked", 0, IniPath().c_str()) != 0;
+	return GetPrivateProfileIntA("Controls", "WayAsked", 0, IniPath().c_str()) != 0;
 }
 
-void ConfigSetWheelAsked()
+void ConfigSetWayAsked()
 {
-	WritePrivateProfileStringA("Controls", "WheelAsked", "1", IniPath().c_str());
+	WritePrivateProfileStringA("Controls", "WayAsked", "1", IniPath().c_str());
 }
 
 Config &MutableConfig()
@@ -352,6 +356,10 @@ void SaveConfig()
 	ini.WriteFlag("Game", "RespawnTimers", g_config.respawnTimers);
 	ini.WriteNumber("Map", "ZoomSpeed", g_config.zoomSpeed);
 	ini.WriteFlag("Map", "OwnerOutlines", g_config.ownerOutlines);
+	ini.WriteFlag("Map", "Minimap", g_config.minimap);
+	ini.WriteNumber("Map", "MinimapSize", g_config.minimapSize);
+	ini.WriteNumber("Map", "MinimapX", g_config.minimapX);
+	ini.WriteNumber("Map", "MinimapY", g_config.minimapY);
 	ini.WriteFlag("Game", "CrashFix", g_config.crashFix);
 	ini.WriteFlag("Mods", "Override", g_config.modOverrides);
 	ini.WriteFlag("Display", "ShowPerformance", g_config.showPerf);

@@ -54,12 +54,22 @@ int main()
 	b.Record(vote, 11, {Act::Yes, match, 123, 44});
 	b.Record(vote, 55, yes);
 	CHECK_EQ(b.Yes(), 1);
+	// The player voted on has no say, for nor against.
 	b.Record(vote, 22, yes);
-	CHECK_EQ(b.Yes(), 2);
+	CHECK_EQ(b.Yes(), 1);
+	CHECK_EQ(Needed({1, 2, 3}), 2);
+	CHECK_EQ(Needed(roster), 2);
+	CHECK_EQ(Needed({1, 2, 3, 4, 5}), 3);
+	CHECK_EQ(Needed({1, 2, 3, 4, 5, 6, 7, 8}), 4);
 	CHECK(b.Result(vote, true, 1000) == Phase::Open);
 	CHECK(b.Result(vote, true, kVotingMs) == Phase::NoMajority);
 	b.Record(vote, 44, yes);
 	CHECK(b.Result(vote, true, 5000) == Phase::Passed);
 	CHECK(b.Result(vote, false, 5000) == Phase::Cancelled);
+	Ballots against;
+	against.Record(vote, 11, no);
+	CHECK(against.Result(vote, true, 1000) == Phase::Open);
+	against.Record(vote, 33, no);
+	CHECK(against.Result(vote, true, 1000) == Phase::NoMajority);
 	return test::Summary("lagvote");
 }

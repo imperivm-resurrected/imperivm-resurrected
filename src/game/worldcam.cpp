@@ -61,12 +61,12 @@ double Remaining(const Glide &g, int64_t now)
 	return k < kSettled ? 0.0 : k;
 }
 
-// The centre along one axis kept so the bounds [lo, hi) fill a footprint of `half` each side while they can, and stay whole in it while
-// they cannot.
+// The centre along one axis kept so the bounds [lo, hi) fill a footprint of `half` each side while they can, and stay in its middle while they
+// cannot: with all of it in view there is nowhere to go.
 float Keep(float c, float half, float lo, float hi)
 {
 	const float a = lo + half, b = hi - half;
-	return a <= b ? std::clamp(c, a, b) : std::clamp(c, b, a);
+	return a <= b ? std::clamp(c, a, b) : (lo + hi) * 0.5f;
 }
 
 struct Raw {

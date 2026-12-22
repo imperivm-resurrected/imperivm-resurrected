@@ -3,15 +3,23 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "game/supplyroutes.h"
 
+#define NOMINMAX
+#include <windows.h>
+
 #include <algorithm>
 #include <cstddef>
+#include <unordered_map>
 
 #include "addr/engine.h"
 #include "addr/script.h"
 #include "addr/state.h"
 #include "addr/world.h"
+#include "core/log.h"
 #include "game/diplomacyrules.h"
+#include "game/gamehook.h"
 #include "game/gamelayout.h"
+#include "game/respawnsites.h"
+#include "game/supplyflow.h"
 
 namespace {
 typedef int *(__fastcall *ObjectPos_t)(void *object, void *edx, int *out);
@@ -28,6 +36,31 @@ const size_t kTeleportTo = 0x208, kTeleportSeen = 0x214, kPlayerBit = 0x18;
 // CSelectionManager: the list of handles selected, each node's at +8.
 const size_t kSelectedList = 0xf0 + 0x18, kSelectedHandle = 8;
 const uint32_t kCaveColor = 0xe8dcc0;
+// CVXWarehouse: its handle, its gold and food, and the handle of the one it supplies. CVXWagon: its handle and its load.
+const size_t kSupplyHandle = 8, kSupplyGold = 0x18, kSupplyFood = 0x1c, kSupplyTo = 0x38, kWagonHandle = 8, kWagonLoad = 0x1cc;
+
+typedef char *(__fastcall *CreateTransport_t)(char *supply, void *edx, int amount, int resource, int byShip);
+CreateTransport_t g_createTransport = nullptr;
+
+// The last mule each settlement sent, by the handle of its supply.
+struct Sent {
+	uint16_t to = 0, wagon = 0;
+	uintptr_t wagonClass = 0;
+	unsigned at = 0;
+};
+std::unordered_map<uint16_t, Sent> g_sent;
+bool g_seen = false;
+unsigned g_seenAt = 0;
+
+char *__fastcall HookCreateTransport(char *supply, void *edx, int amount, int resource, int byShip)
+{
+	char *wagon = g_createTransport(supply, edx, amount, resource, byShip);
+	if (wagon) {
+		g_sent[Field<uint16_t>(supply, kSupplyHandle)] = {Field<uint16_t>(supply, kSupplyTo), Field<uint16_t>(wagon, kWagonHandle),
+			Field<uintptr_t>(wagon, 0), RespawnClock()};
+	}
+	return wagon;
+}
 
 char *AsTeleport(char *object)
 {
@@ -46,6 +79,42 @@ bool Selected(const char *object)
 	}
 	return false;
 }
+}
+
+void InstallSupplyRoutes(bool knownExe)
+{
+	if (!knownExe) return;
+	if (!HookFunction(addr::kCreateTransport, &HookCreateTransport, &g_createTransport)) {
+		g_createTransport = nullptr;
+		LogE("game", "supply routes: could not follow the mules; every route is shown as if it were sending");
+	}
+}
+
+void SupplyRoutesForget()
+{
+	g_sent.clear();
+	g_seen = false;
+}
+
+bool SupplyIsFlowing(const char *supply)
+{
+	if (!g_createTransport) return true;
+	const unsigned now = RespawnClock();
+	if (!g_seen || now < g_seenAt) {
+		g_seen = true;
+		g_seenAt = now;
+	}
+	SupplyFlow f;
+	f.sinceSeen = now - g_seenAt;
+	f.stock = std::max(Field<int>(supply, kSupplyGold), Field<int>(supply, kSupplyFood));
+	const auto last = g_sent.find(Field<uint16_t>(supply, kSupplyHandle));
+	if (last != g_sent.end() && last->second.to == Field<uint16_t>(supply, kSupplyTo) && last->second.at <= now) {
+		const char *wagon = reinterpret_cast<const char *const *>(addr::kHandleTable)[last->second.wagon];
+		f.sent = true;
+		f.sinceSent = now - last->second.at;
+		f.onRoad = wagon && Field<uintptr_t>(wagon, 0) == last->second.wagonClass && Field<int>(wagon, kWagonLoad) > 0;
+	}
+	return SupplyFlows(f);
 }
 
 // Its slot 0x3c, as the game's own route drawing asks it, called only when its table and the function are the game's.
@@ -106,6 +175,8 @@ void ReadSupplyRoutes(std::vector<SupplyRoute> &routes)
 		MapProject(map, ax, ay, r.ax, r.ay);
 		MapProject(map, bx, by, r.bx, r.by);
 		r.rgb = Rgb555ToRgb(Field<unsigned>(owner, layout::kPlayerColor) & 0x7fff);
+		r.flows = SupplyIsFlowing(supply);
+		r.own = owner == local;
 		routes.push_back(r);
 	}
 }

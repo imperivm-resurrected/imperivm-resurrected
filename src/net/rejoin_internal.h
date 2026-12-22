@@ -162,6 +162,10 @@ void RaiseQuitTimeouts();
 void Unfreeze();
 void ResetRole();
 std::vector<uint64_t> OtherMembers();
+uint64_t RoomOwner();
+// `peer` is who can bring a player back into this game: the one who stopped it, or who holds the room. Anybody can ask to return and cancel it,
+// and that says nothing of the return under way.
+bool FromRoomHost(uint64_t peer);
 bool InOnlineGame();
 int SlotOfNumber(int k);
 void EnsureLogDir();
@@ -322,6 +326,8 @@ struct RejoinSession {
 	int role = kNoRole;
 	int phase = 0;
 	uint64_t peer = 0;
+	// While another player's return holds this game (kOther): who held the room when it stopped, the one bringing them in.
+	uint64_t host = 0;
 	std::string peerName;
 	std::vector<std::pair<uint64_t, std::string>> candidates;
 	DWORD ignoreFreezeUntil = 0;

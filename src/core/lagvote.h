@@ -12,6 +12,8 @@ constexpr int kHighPingMs = 250;
 // A witness needs two distinct one-second readings over 250 ms within 30 s, including a currently high reading less than 8 s old.
 constexpr uint64_t kPingPollMs = 1000, kPingWindowMs = 30000, kPingFreshMs = 8000;
 constexpr uint64_t kVotingMs = 20000;
+// How long a computer that hears of a passed vote waits for the ballots that prove it: Steam brings each player's on its own.
+constexpr uint64_t kResultMs = 8000;
 enum class PingState : unsigned { Clear, High, Repeated, Ambiguous };
 struct Observation {
 	uint64_t from = 0, target = 0, sample = 0;
@@ -41,6 +43,8 @@ bool ReadAction(const std::string &wire, uint64_t match, Action &out);
 // The host and another observer must currently see repeated high Steam RTT to the same player.
 uint64_t Candidate(const std::vector<uint64_t> &roster, uint64_t host, const std::vector<Observation> &reports);
 bool ValidRoster(const std::vector<uint64_t> &roster);
+// The yes votes a removal takes: more than half of the others. The player voted on does not count, nor does their ballot.
+int Needed(const std::vector<uint64_t> &roster);
 struct Ballots {
 	std::map<uint64_t, bool> cast;
 	void Record(const Election &vote, uint64_t voter, const Action &action);

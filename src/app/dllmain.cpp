@@ -74,10 +74,13 @@
 #include "hooks/orderdelay.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
-#include "game/bigmap.h"
+#include "game/mapfog.h"
 #include "game/povfog.h"
 #include "game/herokeys.h"
 #include "game/quickicons.h"
+#include "game/zoomoutlines.h"
+#include "game/zoomsharp.h"
+#include "game/zoomview.h"
 #include "game/noteicons.h"
 #include "game/objectives.h"
 #include "game/respawnsites.h"
@@ -86,6 +89,7 @@
 #include "game/unitpreload.h"
 #include "game/groupselect.h"
 #include "game/orderstats.h"
+#include "game/supplyroutes.h"
 #include "game/unitroutes.h"
 #include "game/simlists.h"
 #include "game/viewgrid.h"
@@ -279,11 +283,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSpectator(knownExe);
 		InstallChat(knownExe);
 		ChatUiInstall();
-		InstallBigMap(knownExe);
+		InstallZoomFog(knownExe);
 		InstallPovFog(knownExe);
 		InstallQuickIcons(knownExe);
 		InstallNoteIcons(knownExe);
 		InstallObjectives(knownExe);
+		InstallZoomView(knownExe);
+		InstallZoomOutlines(knownExe);
+		InstallZoomSharp(knownExe);
 		InstallFormDir(knownExe);
 		InstallTerrainFix(knownExe);
 		InstallRespawnSites(knownExe);
@@ -291,6 +298,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallGroupSelect(knownExe);
 		InstallOrderStats(knownExe);
 		InstallUnitRoutes(knownExe);
+		InstallSupplyRoutes(knownExe);
 		InstallPathSearch(knownExe);
 		InstallGateBlocks(knownExe);
 		InstallUnitPreload(knownExe);

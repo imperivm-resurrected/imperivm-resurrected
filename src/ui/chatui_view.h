@@ -67,6 +67,8 @@ struct View {
 	bool withLocation = false;
 	// Bottom-left corner of the input bar and the width there is for it, in game pixels.
 	int left = 0, bottom = 0, maxWidth = 0;
+	// Its scale, or 0 for the one the screen's height asks for.
+	float scale = 0;
 	int mouseX = -10000, mouseY = -10000;
 	bool dragging = false;
 	ui::ScrollDrag bar;
@@ -95,6 +97,8 @@ struct Painted {
 };
 
 float Scale(int w, int h);
+// What an idle chat leaves free under its lines, where the bar goes, at scale 1.
+int IdleRoom();
 void PaintChat(uint32_t *buf, int w, int h, const View &v, Painted &out);
 // The width the chat takes at this screen size, in game pixels, to keep it inside the screen.
 int ChatWidth(int w, int h, int maxWidth);

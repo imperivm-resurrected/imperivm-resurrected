@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/optionsui.h"
+#include "ui/controlsui.h"
 #include "ui/chatui.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include "core/log.h"
 #include "core/winpath.h"
 #include "core/uiport.h"
+#include "game/controls.h"
 #include "game/options.h"
 #include "hooks/audio.h"
 #include "hooks/dmshim.h"
@@ -227,6 +229,7 @@ void SetExtras(Values &v, const Config &c)
 	v.checks[kHealthBarHeroes] = c.healthBarHeroesOnly;
 	v.checks[kRespawnTimers] = c.respawnTimers;
 	v.checks[kOwnerOutlines] = c.ownerOutlines;
+	v.checks[kMinimap] = c.minimap;
 	v.checks[kPauseInBackground] = c.pauseInBackground;
 	v.checks[kChatBadges] = c.chatBadges;
 	v.checks[kMatchFoundSound] = c.matchFoundSound;
@@ -286,7 +289,7 @@ void SetUpdateStatus(Values &v)
 void CopyExtras(Values &to, const Values &from)
 {
 	CopySystemExtras(to, from);
-	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines}) CopyId(to.checks, from.checks, id);
+	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines, kMinimap}) CopyId(to.checks, from.checks, id);
 	CopyId(to.combos, from.combos, kHealthBars);
 	CopyId(to.combos, from.combos, kAllyPalette);
 	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
@@ -463,6 +466,7 @@ void Refresh(bool setBaseline = false)
 	if (!dlg) return;
 	Values fresh = ReadNative();
 	SetUpdateStatus(fresh);
+	fresh.modern = ControlsModern();
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (g_s.dlg != dlg) {
 		g_s = State();
@@ -517,6 +521,7 @@ void CommitExtras(const Values &v)
 	c.healthBarHeroesOnly = CheckOr(v, kHealthBarHeroes, c.healthBarHeroesOnly);
 	c.respawnTimers = CheckOr(v, kRespawnTimers, c.respawnTimers);
 	c.ownerOutlines = CheckOr(v, kOwnerOutlines, c.ownerOutlines);
+	c.minimap = CheckOr(v, kMinimap, c.minimap);
 	c.zoomSpeed = std::clamp(ScrollOr(v, kZoomSpeed, c.zoomSpeed), 50, 200);
 	c.pauseInBackground = CheckOr(v, kPauseInBackground, c.pauseInBackground);
 	c.chatBadges = CheckOr(v, kChatBadges, c.chatBadges);
@@ -695,6 +700,7 @@ void Execute(const Command &cmd)
 	case kActApply: {
 		CommitSystemExtras(cmd.values);
 		CommitExtras(cmd.values);
+		ControlsUiKeep();
 		OptionsClick(kNativeApply);
 		Refresh(true);
 		break;
@@ -702,6 +708,7 @@ void Execute(const Command &cmd)
 	case kActOk: {
 		CommitSystemExtras(cmd.values);
 		CommitExtras(cmd.values);
+		ControlsUiKeep();
 		{
 			std::lock_guard<std::mutex> lock(g_lock);
 			g_s.closedAt = GetTickCount();
@@ -719,6 +726,7 @@ void Execute(const Command &cmd)
 		}
 		ApplyDisplayLive(baseline);
 		ApplySoundLive(baseline);
+		ControlsUiDiscard();
 		OptionsClick(kNativeCancel);
 		break;
 	}
@@ -851,6 +859,8 @@ void OptionsUiGameTick()
 {
 	void *dlg = OptionsDialogOpen();
 	bool due = false;
+	// Closed by something else than its buttons: as Back.
+	if (!dlg) ControlsUiDiscard();
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (!dlg) {
@@ -878,15 +888,26 @@ void OptionsUiShowPage(int page)
 	g_s.view.scroll.Reset();
 }
 
-void OptionsUiBack()
+static void Press(int action)
 {
+	Command cmd;
+	cmd.action = action;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (!g_s.dlg || g_s.closedAt) return;
+		cmd.values = g_s.view.values;
 	}
-	Command cmd;
-	cmd.action = kActCancel;
 	Execute(cmd);
+}
+
+void OptionsUiBack() { Press(kActCancel); }
+void OptionsUiApply() { Press(kActApply); }
+void OptionsUiAccept() { Press(kActOk); }
+
+bool OptionsUiChanged()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.dlg && g_s.view.dirty;
 }
 
 bool OptionsUiNeedsDraw()
@@ -919,7 +940,10 @@ void OptionsUiDraw(uint32_t *buf, int w, int h)
 			}
 			return;
 		}
+		// Chosen in the controls, over this screen: read here, its options are the new ones from the first picture.
+		g_s.view.values.modern = ControlsModern();
 		view = g_s.view;
+		view.dirty = view.dirty || ControlsUiChanged();
 		previous = g_s.hits;
 		mouseDown = g_s.mouseDown;
 	}

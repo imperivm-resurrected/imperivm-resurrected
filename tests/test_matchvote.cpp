@@ -171,13 +171,14 @@ void HostDecision()
 
 	Reset(4);
 	const auto fourPlayerVote = Propose();
-	CHECK_EQ(MatchVoteCurrent().needed, 3);
+	CHECK_EQ(MatchVoteCurrent().needed, 2);
 	Ballot(kHost, fourPlayerVote, lagvote::Act::Yes);
-	Ballot(kWitness, fourPlayerVote, lagvote::Act::Yes);
-	Tick();
-	CHECK_EQ(MatchVoteCurrent().yes, 2);
-	CHECK(removals.empty());
 	Ballot(kTarget, fourPlayerVote, lagvote::Act::Yes);
+	Tick();
+	CHECK_EQ(MatchVoteCurrent().yes, 1);
+	CHECK(removals.empty());
+	Ballot(40, fourPlayerVote, lagvote::Act::No);
+	Ballot(kWitness, fourPlayerVote, lagvote::Act::Yes);
 	Tick();
 	ExpectPhase(lagvote::Phase::Passed);
 	CHECK(removals == (std::vector<uint64_t>{kTarget}));
@@ -196,9 +197,9 @@ void EligibilityAndTimeout()
 	Reset(4);
 	const auto election = Propose();
 	Ballot(kHost, election, lagvote::Act::Yes);
-	Ballot(kWitness, election, lagvote::Act::Yes);
-	Tick();
 	Ballot(kTarget, election, lagvote::Act::Yes);
+	Tick();
+	Ballot(kWitness, election, lagvote::Act::Yes);
 	Report(kWitness, PingState::Repeated, kTarget);
 	Tick(lagvote::kVotingMs);
 	ExpectPhase(lagvote::Phase::NoMajority);
@@ -297,56 +298,116 @@ void ParticipationAndFreshness()
 	CHECK(local.state == PingState::Ambiguous);
 }
 
-lagvote::Election ClientVote()
+lagvote::Election ClientVote(uint64_t self, int players = 3)
 {
-	Reset(3, kTarget);
-	lagvote::Election v{room.match, 888, kTarget, {kHost, kWitness, kTarget}};
+	Reset(players, self);
+	lagvote::Election v{room.match, 888, kTarget, {}};
+	for (const auto &p : room.peers) v.roster.push_back(p.id);
 	room.election = lagvote::Encode(v);
 	Tick();
-	CHECK(MatchVoteCurrent().canVote);
+	CHECK_EQ(MatchVoteCurrent().election, v.id);
+	CHECK(MatchVoteCurrent().canVote == (self != kTarget));
 	return v;
 }
 
+void Announce(lagvote::Election vote, lagvote::Phase phase)
+{
+	vote.phase = phase;
+	room.election = lagvote::Encode(vote);
+}
+
+bool Removed() { return MatchVoteApproved(room.lobby, room.match, kTarget); }
+
 void ClientCertificates()
 {
-	auto vote = ClientVote();
+	auto vote = ClientVote(kWitness);
 	CHECK(MatchVoteCast(room.lobby, room.match, vote.id, false));
 	Tick();
 	lagvote::Action a;
-	CHECK(lagvote::ReadAction(Member(kTarget).ballot, room.match, a));
+	CHECK(lagvote::ReadAction(Member(kWitness).ballot, room.match, a));
 	CHECK(a.kind == lagvote::Act::No);
+
+	// The host's word alone removes nobody; the ballots, however late they come, do.
+	vote = ClientVote(kTarget);
+	CHECK(!MatchVoteCast(room.lobby, room.match, vote.id, false));
 	Ballot(kHost, vote.id, lagvote::Act::Yes);
-	vote.phase = lagvote::Phase::Passed;
-	room.election = lagvote::Encode(vote);
+	Announce(vote, lagvote::Phase::Passed);
 	Tick();
-	CHECK(!MatchVoteApproved(room.lobby, room.match, kTarget));
+	CHECK(!Removed());
 	CHECK(!MatchVoteCurrent().canVote);
 	Ballot(kWitness, vote.id, lagvote::Act::Yes);
-	Tick();
-	CHECK(MatchVoteApproved(room.lobby, room.match, kTarget));
+	Tick(lagvote::kResultMs - 200);
+	CHECK(Removed());
 	CHECK(!MatchVoteApproved(room.lobby, room.match + 1, kTarget));
 	CHECK(!MatchVoteApproved(room.lobby, room.match, kWitness));
 	CHECK(removals.empty());
 
-	vote = ClientVote();
-	vote.phase = lagvote::Phase::Passed;
-	room.election = lagvote::Encode(vote);
+	vote = ClientVote(kTarget);
+	Announce(vote, lagvote::Phase::Passed);
 	Ballot(kHost, vote.id, lagvote::Act::Yes);
 	Tick();
-	Tick(3100);
-	CHECK(!MatchVoteApproved(room.lobby, room.match, kTarget));
+	Tick(lagvote::kResultMs);
 	Ballot(kWitness, vote.id, lagvote::Act::Yes);
 	Tick();
-	CHECK(!MatchVoteApproved(room.lobby, room.match, kTarget));
+	CHECK(!Removed());
 
-	vote = ClientVote();
-	Member(kWitness).observation.clear();
+	// The host cancelled it, whatever the ballots say.
+	vote = ClientVote(kWitness);
 	Ballot(kHost, vote.id, lagvote::Act::Yes);
 	Ballot(kWitness, vote.id, lagvote::Act::Yes);
-	vote.phase = lagvote::Phase::Passed;
-	room.election = lagvote::Encode(vote);
+	Announce(vote, lagvote::Phase::Cancelled);
 	Tick();
-	CHECK(!MatchVoteApproved(room.lobby, room.match, kTarget));
+	CHECK(!Removed());
+}
+
+// Every computer takes the same result, whatever it sees of the lag by then.
+void SameForAll()
+{
+	for (uint64_t self : {kWitness, kTarget, uint64_t{40}, uint64_t{50}}) {
+		// Nobody's reports are fresh here any more, and this one's own pings are good.
+		auto vote = ClientVote(self, 5);
+		for (auto &p : room.peers) {
+			if (p.id != self) p.pingMs = 40;
+			p.observation.clear();
+		}
+		Tick(lagvote::kPingFreshMs);
+		CHECK_EQ(MatchVoteCurrent().election, vote.id);
+		CHECK(!MatchVoteCurrent().canPropose);
+		// Still able to vote on what the others see.
+		if (self == 40) {
+			CHECK(MatchVoteCast(room.lobby, room.match, vote.id, true));
+			Tick();
+			lagvote::Action a;
+			CHECK(lagvote::ReadAction(Member(40).ballot, room.match, a) && a.kind == lagvote::Act::Yes);
+		}
+		Ballot(kHost, vote.id, lagvote::Act::Yes);
+		Ballot(kWitness, vote.id, lagvote::Act::Yes);
+		Ballot(40, vote.id, lagvote::Act::Yes);
+		Announce(vote, lagvote::Phase::Passed);
+		// The last yes came as the vote ran out.
+		Tick(lagvote::kVotingMs);
+		CHECK(Removed());
+
+		// Without having seen it open: this one's game was not being read then.
+		vote = ClientVote(self, 5);
+		MatchVoteTick({}, ++now);
+		Ballot(kHost, vote.id, lagvote::Act::Yes);
+		Ballot(kWitness, vote.id, lagvote::Act::Yes);
+		Ballot(40, vote.id, lagvote::Act::Yes);
+		Announce(vote, lagvote::Phase::Passed);
+		Tick();
+		CHECK(Removed());
+	}
+	// Somebody else left meanwhile.
+	const auto vote = ClientVote(kWitness, 5);
+	Ballot(kHost, vote.id, lagvote::Act::Yes);
+	Ballot(kWitness, vote.id, lagvote::Act::Yes);
+	Ballot(40, vote.id, lagvote::Act::Yes);
+	room.peers.pop_back();
+	Tick();
+	Announce(vote, lagvote::Phase::Passed);
+	Tick();
+	CHECK(Removed());
 }
 }
 
@@ -389,5 +450,6 @@ int main()
 	RosterOrSessionChanges();
 	ParticipationAndFreshness();
 	ClientCertificates();
+	SameForAll();
 	return test::Summary("matchvote");
 }

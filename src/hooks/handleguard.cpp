@@ -38,15 +38,18 @@ void *g_squadizeCont = nullptr, *g_squadizeNext = nullptr;
 void *g_commandDefCont = nullptr, *g_commandDefNone = nullptr;
 void *g_mageMemberCont = nullptr, *g_mageMemberNext = nullptr;
 void *g_memberCont = nullptr, *g_memberNext = nullptr;
+void *g_distLeaderCont = nullptr, *g_distNext = nullptr;
+void *g_presenceLeaderCont = nullptr, *g_presenceNone = nullptr;
 
 enum Site { kSiteEvalAttach, kSiteHeroSkills, kSiteAddSquadUnits, kSiteFirstUnit, kSiteSquadize, kSiteThreadLook, kSiteCommandDef,
-	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteNoCommand, kSiteCount };
+	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteNoCommand, kSiteNoLeader, kSiteCount };
 const char *const kSiteNames[kSiteCount] = {"Squad.EvalAttach with a leader that is not a unit or has no squad",
 	"Hero.TSAdvHeroSkills on an object that is not a hero", "an army member that is not a unit while adding squads to a target",
 	"a squad whose first member is not a unit", "a unit that cannot join a squad while grouping units",
 	"a squad member that is not a unit while a squad looks around", "the command parameters of an object whose command queue is empty",
 	"Unit.HasFreedom on an object that is not a unit", "a squad member that is not a unit in GetPlayerUnits",
-	"moving a unit out of a building that is no longer there", "the order of a unit without any (a food wagon destroyed on its way)"};
+	"moving a unit out of a building that is no longer there", "the order of a unit without any (a food wagon destroyed on its way)",
+	"an army whose first unit is gone while the AI looks at where the armies are"};
 volatile LONG g_rejected[kSiteCount] = {};
 
 void Rejected(Site site)
@@ -249,6 +252,45 @@ __declspec(naked) void HookCommandDef()
 	}
 }
 
+void __cdecl NoLeader()
+{
+	Rejected(kSiteNoLeader);
+}
+
+// An army whose first unit is gone has no place: it is far from everything, and it is coming nowhere.
+__declspec(naked) void HookDistLeader()
+{
+	__asm {
+		test eax, eax
+		jz none
+		jmp dword ptr [g_distLeaderCont]
+	none:
+		call NoLeader
+		jmp dword ptr [g_distNext]
+	}
+}
+
+__declspec(naked) void HookPresenceLeader()
+{
+	__asm {
+		test eax, eax
+		jz none
+		jmp dword ptr [g_presenceLeaderCont]
+	none:
+		call NoLeader
+		jmp dword ptr [g_presenceNone]
+	}
+}
+
+// The caller reads right away what the unit is inside of: one that is gone is not outside.
+char *__fastcall FirstUnitOrInside(char *squad)
+{
+	static uint32_t inside[(kUnitHolder + 4) / 4] = {};
+	if (char *unit = FirstUnitChecked(squad)) return unit;
+	NoLeader();
+	return reinterpret_cast<char *>(inside);
+}
+
 __declspec(naked) void HookMageMember()
 {
 	__asm {
@@ -362,6 +404,8 @@ void InstallHandleGuard(bool knownExe)
 	g_commandDefNone = reinterpret_cast<void *>(addr::kScriptCommandDefNone);
 	g_mageMemberNext = reinterpret_cast<void *>(addr::kCollectMageNextMember);
 	g_memberNext = reinterpret_cast<void *>(addr::kCollectNextMember);
+	g_distNext = reinterpret_cast<void *>(addr::kDistToArmiesNext);
+	g_presenceNone = reinterpret_cast<void *>(addr::kPresenceNone);
 	struct Entry {
 		const char *what;
 		bool ok;
@@ -373,6 +417,11 @@ void InstallHandleGuard(bool knownExe)
 		{"TVXSquad::ThreadLook", CallInsteadOfIsDead(addr::kThreadLookIsDead, reinterpret_cast<void *>(&ThreadLookIsDead))},
 		{"Unit::BestProtPos", RedirectCall(addr::kBestProtPosFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
 			RedirectCall(addr::kBestProtPosFirstUnitAgain, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked))},
+		{"GAIKA.GetDistToArmies", RedirectCall(addr::kDistToArmiesFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
+			HookInstall(addr::kDistToArmiesLeader, reinterpret_cast<void *>(&HookDistLeader), &g_distLeaderCont)},
+		{"the armies the AI sees coming", RedirectCall(addr::kPresenceFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
+			HookInstall(addr::kPresenceLeader, reinterpret_cast<void *>(&HookPresenceLeader), &g_presenceLeaderCont)},
+		{"GAIKA.AllEnemiesInHolder", RedirectCall(addr::kOutsideHolderFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitOrInside))},
 		{"CollectPlayerUnits (heroes)", RedirectCall(addr::kCollectHeroFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked))},
 		{"CollectPlayerUnits (mages)", RedirectCall(addr::kCollectMageFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
 			HookInstall(addr::kCollectMageMember, reinterpret_cast<void *>(&HookMageMember), &g_mageMemberCont)},

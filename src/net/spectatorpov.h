@@ -173,6 +173,35 @@ inline bool ReadBatch(const std::string &wire, unsigned &player, std::vector<Pla
 	return true;
 }
 
+// A player and the spectator who follows them may play in different ways: the classic one has no zoom but the strategic map, and the modern one
+// no strategic map but a camera that goes as far. Zooms in thousandths, 0 without the camera.
+class FollowZoom {
+public:
+	// The zoom for a spectator with the camera at `mine`: the player's; the whole map while the player has the strategic map open, and the one
+	// the spectator had before when a player without zoom closes it. 0 leaves it as it is.
+	int Camera(bool strategic, int theirs, int mine)
+	{
+		if (strategic) {
+			if (!whole) before = mine;
+			whole = true;
+			return 1;
+		}
+		const int back = whole && !theirs ? before : theirs;
+		whole = false;
+		return back;
+	}
+	// Whether a spectator without the camera looks at the strategic map. It opens further out than it closes, not to come and go.
+	bool WholeMap(bool strategic, int theirs)
+	{
+		map = strategic || (theirs && theirs < (map ? 550 : 450));
+		return map;
+	}
+
+private:
+	bool whole = false, map = false;
+	int before = 0;
+};
+
 inline uint32_t VisibleClock(uint32_t batchClock, bool finishing, bool decided, uint32_t delayed)
 {
 	// A host can leave a match other players are still playing. Only a native victory unlocks the delayed POV tail.

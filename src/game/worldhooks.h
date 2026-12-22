@@ -17,7 +17,8 @@
 // The mouse over the map view (CVXMapView::OnMouse): its icons and notices get the point as it is; the selection manager gets the point of
 // the game's view that shows the world point under the cursor (WorldZoomMousePoint). A double click selects what is like the object in what
 // the camera shows (CSelectionManager::BoxSelect from SelectSimilarOrArmy, with the camera's footprint). An item dragged from a hero's bag
-// goes to what the camera shows under the cursor (CVXWorldDropTarget). The big map does not open while the camera is on (CVXZoomMap::Show): the camera goes out to the whole map instead.
+// goes to what the camera shows under the cursor (CVXWorldDropTarget). Over the minimap the mouse has left the map for the game, and a right
+// click there is one on the land it shows. The big map does not open while the camera is on (CVXZoomMap::Show): the camera goes out to the whole map instead.
 
 void InstallWorldHooks(bool knownExe);
 // All of them are in: the continuous zoom may draw the world.
@@ -40,6 +41,8 @@ uint16_t WorldSilenceKey();
 // mouse message of the map and each update), and its projected rectangle (inclusive) for the presenter, from any thread.
 void WorldSelectionBoxRead();
 bool WorldSelectionBox(float out[4]);
+// Game thread: the scoreboard of F4 in its place again: over the minimap while there is one (WorldZoomCornerTaken).
+void WorldScoreboardPlace();
 // Game thread: inside the drop of an item on the map, its point in the map view, which the game gives its icons there as one of the
 // screen; else null.
 const short *WorldItemDropPoint();

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "game/minimap.h"
 #include "game/supplyroutes.h"
 #include "game/unitroutes.h"
 #include "game/worldcam.h"
@@ -36,6 +37,12 @@ constexpr float kWorldMarksFromZ = 0.78f;
 // A line in its owner's colour goes round each settlement below the first of these, whole at the second, and round each soldier below the
 // third, whole at the fourth.
 constexpr float kWorldZonesFromZ = 0.38f, kWorldZonesWholeZ = 0.2f, kWorldArmiesFromZ = 0.38f, kWorldArmiesWholeZ = 0.3f;
+// The line round the buildings and the soldiers, in logical pixels, and how much of their owner's colour the soldiers wear. The options'
+// preview draws them alike.
+constexpr float kWorldBuildingLine = 1.25f, kWorldArmyLine = 1.1f, kWorldArmyTint = 0.6f;
+// The gaps of a building up to twice this wide (projected pixels) are closed, for the line to go round all of it and not round each of its
+// pictures.
+constexpr float kWorldCloseGaps = 14;
 
 // The time until a site of the map has its item again (game/respawnsites.h), at its point of the projected space.
 struct WorldTimer {
@@ -53,6 +60,7 @@ struct WorldFrame {
 	std::shared_ptr<const WorldScene> scene;
 	// The strips of land at 1:1, as instances of the presenter's array of them.
 	std::vector<WorldLandStrip> land;
+	int64_t landAt = 0;
 	WorldWaterNow water;
 	std::vector<SupplyRoute> routes;
 	std::vector<WorldTimer> timers;
@@ -64,10 +72,16 @@ struct WorldFrame {
 	std::shared_ptr<const std::vector<UnitRoute>> unitRoutes;
 	// The match shades what the local player has not explored (game/worldfog.h): without an explored grid nothing of the world shows.
 	bool fogShaded = true;
+	// The minimap, on while it shows.
+	MinimapPlace minimap;
+	// The supply routes of the local player that send something, for it.
+	std::vector<SupplyRoute> minimapRoutes;
 };
 
 // On the window's thread, before the game: true when the message was taken (the wheel and the middle button over the map view).
 bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+// The same with a key: the minimap's size.
+bool WorldZoomHandleKey(UINT msg, WPARAM wp, LPARAM lp);
 // A key zooms as `steps` of the wheel, in when positive: on the point under the cursor, or on the middle of the map view when it is elsewhere.
 void WorldZoomStep(int steps);
 // The cursor is over the map of a match, with nothing of the interface under it.
@@ -104,6 +118,15 @@ bool WorldZoomPointer(int point[2]);
 bool WorldZoomPick(char **object);
 // Game thread: a projected point where the camera shows it, in the game's logical pixels. False while the camera is off.
 bool WorldZoomToScreen(float px, float py, float &sx, float &sy);
+// Game thread: the projected point the minimap has at (x, y) of the game's logical pixels. False while it does not show there.
+bool WorldZoomMinimapPoint(int x, int y, float &wx, float &wy);
+// Game thread: a mouse message of the map view at (x, y) is the minimap's, not the land's under it.
+bool WorldZoomOverMinimap(int x, int y);
+// Game thread: the troops are sent to the point (x, y) of the minimap: `local` gets the point of the game's view that shows it, which comes
+// there. Until the mouse is on the map again no object is under it. False when it cannot be shown.
+bool WorldZoomMinimapOrder(int x, int y, short local[2]);
+// Game thread: how far up something of w x h in the bottom right corner of the map view goes not to be under the minimap; 0 when it is not there.
+int WorldZoomCornerTaken(int w, int h);
 // Game thread: what is about to be placed changed, or the mouse moved over the map: the scene is read again if what it marks is another.
 void WorldZoomMarksMoved(bool placing);
 // Game thread: what the camera shows of the map, in projected pixels (inclusive, within the map's bounds). False while it is off.

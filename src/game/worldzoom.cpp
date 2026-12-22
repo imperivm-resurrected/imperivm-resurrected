@@ -8,10 +8,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "addr/script.h"
@@ -27,12 +30,15 @@
 #include "game/gamelayout.h"
 #include "game/loadcurtain.h"
 #include "game/mapcursor.h"
+#include "game/minimap.h"
 #include "game/povfog.h"
 #include "game/respawnsites.h"
+#include "game/routedots.h"
 #include "game/supplyroutes.h"
 #include "game/worldcam.h"
 #include "game/worldfog.h"
 #include "game/worldhooks.h"
+#include "game/worldnear.h"
 #include "game/worldterrain.h"
 #include "hooks/displaymode.h"
 
@@ -106,7 +112,10 @@ const DWORD kReportEveryMs = 10000;
 // left button down / up (0x113 a double click), 0x121 / 0x122 / 0x123 the right one's, 0x131 / 0x132 the middle one's.
 const int kMouseMove = 0x101;
 // The selection manager (CSelectionManager::OnMessage 005ea4e0): +0x54 set while its box is open (BeginBoxSelect to EndBoxSelect).
-const ptrdiff_t kManagerBoxOpen = 0x54;
+// +0x4c set while the interface is hidden (SetInterfaceHidden 005e31e0).
+const ptrdiff_t kManagerBoxOpen = 0x54, kManagerHidden = 0x4c;
+// The game leaves the scoreboard this far over the minimap.
+const int kScoreboardGap = 4;
 
 bool MouseMessage(int msg) { return msg == kMouseMove || (msg >= 0x110 && msg < 0x140); }
 bool PressMessage(int msg) { return msg >= 0x110 && msg < 0x140 && ((msg & 0xf) == 1 || (msg & 0xf) == 3); }
@@ -202,7 +211,8 @@ bool ViewFollowsObject()
 bool Eligible(const char *&why)
 {
 	why = nullptr;
-	if (!WorldCamPresenterReady()) why = "no Direct3D presenter";
+	if (!ControlsModern()) why = "the classic way of playing";
+	else if (!WorldCamPresenterReady()) why = "no Direct3D presenter";
 	else if (!WorldHooksReady()) why = "the game's world cannot be silenced";
 	else if (!Game() || !GameMap()) why = "no match";
 	else if (LoadCurtainUp()) why = "loading";
@@ -224,6 +234,8 @@ struct Camera {
 	void *gameMap = nullptr;
 	RECT map = {}, bounds = {};
 	float zMin = 1;
+	// The z the camera was at when it was sent out to the whole map (WorldZoomTakeBigMap): it comes back to it.
+	float backZ = 1;
 	// The game's view as last seen (after our own CenterOn too): a change is the game's.
 	RECT lastView = {};
 	// The camera glides to a place the game asked for: the game's view does not follow it meanwhile.
@@ -238,6 +250,8 @@ struct Camera {
 	// The world point the game was last given with a mouse message; the game's view still has to come to it (it moved too recently).
 	float seenX = 0, seenY = 0;
 	bool seen = false, pointerWaits = false;
+	// That point came from the minimap: nothing is under the mouse, only land.
+	bool onMinimap = false;
 	int64_t postedAt = 0;
 	// What was drawn under it then, when that was looked at last, and one the game made no visual of with its view there.
 	const char *under = nullptr, *noVisual = nullptr;
@@ -256,6 +270,19 @@ struct Camera {
 	int64_t mouseAt = 0, startedAt = 0;
 };
 Camera g_cam;
+
+// The minimap: its place in the map view, the drag that moves the camera, the one that moves it (and where it was taken), the buttons that
+// went down out of it (a box, a turn of the troops: it is the land under it while they are held) and where it was when the scoreboard was
+// last placed.
+struct Minimap {
+	MinimapPlace at;
+	bool drag = false, move = false;
+	int grabX = 0, grabY = 0;
+	WPARAM outside = 0;
+	MinimapBox placed;
+	bool Held() const { return drag || move; }
+};
+Minimap g_mini;
 // The middle button went down on the camera: its release is the camera's too, however the drag ended, or the game would open its big map.
 bool g_middleOurs = false;
 
@@ -274,6 +301,7 @@ double g_captureMs = 0;
 uint64_t g_updates = 0, g_capturedUpdates = 0;
 int64_t g_steppedAt = 0;
 std::vector<WorldNearRef> g_nearRefs;
+WorldNearShow g_nearShow;
 // The land the camera shows at 1:1 is all there (or the camera is further out): the game's world may be silenced. Once it is, it stays
 // so while the presenter draws.
 bool g_landReady = false;
@@ -471,6 +499,28 @@ void BoundsOf(const Rects &r, float out[4])
 
 void Capture(bool now, float toZ = 0);
 
+MinimapBox BoxOf(const RECT &b) { return {b.left, b.top, b.right, b.bottom}; }
+
+MinimapPlace PlaceOf(const RECT &map, const RECT &bounds)
+{
+	const Config &c = GetConfig();
+	return PlaceMinimap(BoxOf(map), BoxOf(bounds), c.minimapSize, {c.minimapX, c.minimapY});
+}
+
+// Whether it shows with the camera at `z`: not over the whole map, which it would only repeat, nor while a script or a spectator hides the
+// interface.
+bool MinimapShows(float z)
+{
+	if (!g_cam.on || !g_mini.at.on || !GetConfig().minimap || ViewLocked() || z <= g_cam.zMin * 1.01f) return false;
+	const char *manager = *reinterpret_cast<const char **>(addr::kSelectionManager);
+	return manager && !Field<int>(manager, kManagerHidden);
+}
+
+bool OverMinimap(int x, int y)
+{
+	return g_mini.at.outer.Has(x, y) && !g_mini.outside && WorldSilenceOn() && MinimapShows(WorldCamTarget()) && GameMapWindowAt(x, y) && !GameDialogOpen();
+}
+
 bool Start()
 {
 	Rects r;
@@ -482,11 +532,14 @@ bool Start()
 	BoundsOf(r, bounds);
 	g_cam = Camera();
 	g_landReady = false;
+	g_nearShow = WorldNearShow();
 	g_cam.on = true;
 	g_cam.gameMap = GameMap();
 	g_cam.map = r.map;
 	g_cam.bounds = r.bounds;
 	g_cam.zMin = ZMin(r);
+	g_mini = Minimap();
+	g_mini.at = PlaceOf(r.map, r.bounds);
 	g_cam.lastView = r.view;
 	g_cam.startedAt = WorldCamNow();
 	WorldCamStart(mcx, mcy, mw, mh, cx, cy, g_cam.zMin, kZMax, bounds, WorldCamNow());
@@ -506,6 +559,7 @@ void Stop(const char *why)
 	LogI("game", "zoom: camera off (%s) at z %.3f, centre %.0f,%.0f, %d draws of the shared random generator", why, s.z, s.cx, s.cy, g_randomDraws.load());
 	WorldCamStop();
 	g_cam = Camera();
+	g_mini = Minimap();
 	WorldSilenceSet(false);
 	Publish(nullptr);
 	g_lastScene.reset();
@@ -520,9 +574,11 @@ void ForgetMatch(const char *why)
 	WorldTerrainForget();
 	WorldFogForget();
 	g_routes.clear();
+	SupplyRoutesForget();
 	g_timers.clear();
 	g_marksAt = 0;
 	g_unitRoutes.reset();
+	ClassicRoutesForget();
 	g_unitRoutesAt = 0;
 	g_caves.clear();
 	WorldObjectsForget();
@@ -551,6 +607,7 @@ void Follow(int64_t now)
 		g_cam.map = r.map;
 		g_cam.bounds = r.bounds;
 		g_cam.zMin = ZMin(r);
+		g_mini.at = PlaceOf(r.map, r.bounds);
 		WorldCamSetFrame((r.map.left + r.map.right) * 0.5f, (r.map.top + r.map.bottom) * 0.5f, static_cast<float>(r.map.right - r.map.left),
 			static_cast<float>(r.map.bottom - r.map.top), g_cam.zMin, bounds, now);
 		LogI("game", "zoom: the map view is now %ld,%ld-%ld,%ld (bounds %ld,%ld-%ld,%ld)", r.map.left, r.map.top, r.map.right, r.map.bottom, r.bounds.left,
@@ -585,6 +642,8 @@ void Follow(int64_t now)
 		need = !CursorOverMap(x, y) && (std::fabs(s.cx - vcx) > vw / 4 || std::fabs(s.cy - vcy) > vh / 4) &&
 			MsSince(g_cam.followAt, now) >= kFollowFarEveryMs;
 	}
+	// Dragged over the minimap the camera goes far with each move, and the game's view takes its time to come.
+	if (g_mini.drag && MsSince(g_cam.followAt, now) < kFollowFarEveryMs) need = false;
 	if (need) MoveView(s.cx, s.cy, now);
 }
 
@@ -708,11 +767,38 @@ void RefreshCursor(int64_t now)
 	MapCursorRefresh(MsSince(g_cam.mouseAt, now) >= kPointerStillMs);
 }
 
+// The classic way of playing: the routes of what is selected go on the game's own picture (game/routedots.h) and its strategic map. Until
+// what the player has explored is read there are none, as they would tell what is in the black.
+void StepClassic()
+{
+	if (!Game() || !GameMap()) return;
+	if (ControlsModern()) {
+		ClassicRoutesSet(nullptr);
+		return;
+	}
+	Rects r;
+	const int64_t now = WorldCamNow();
+	if ((!g_steppedAt || MsSince(g_steppedAt, now) >= kStepEveryMs) && ReadRectsRaw(r)) {
+		g_steppedAt = now;
+		g_matchSeen = true;
+		g_seenMap = GameMap();
+		perf::SpanTimer span(perf::kSpanFog);
+		const int bounds[4] = {r.bounds.left, r.bounds.top, r.bounds.right, r.bounds.bottom};
+		WorldFogStep(bounds, ClassicRoutes() != nullptr);
+	}
+	if (WorldFogShaded() && !WorldFogExplored()) {
+		ClassicRoutesSet(nullptr);
+		return;
+	}
+	RefreshUnitRoutes();
+	ClassicRoutesSet(g_unitRoutes);
+}
+
 // The background work of the world: its land, what the player has explored and the decor, from the start of the match, near the camera
 // first.
 void StepBackground(double landMs)
 {
-	if (!WorldCamPresenterReady() || !Game() || !GameMap()) return;
+	if (!ControlsModern() || !WorldCamPresenterReady() || !Game() || !GameMap()) return;
 	const int64_t now = WorldCamNow();
 	if (g_steppedAt && MsSince(g_steppedAt, now) < kStepEveryMs) return;
 	g_steppedAt = now;
@@ -795,9 +881,10 @@ void Capture(bool now, float toZ)
 		view[2] = static_cast<float>(g_cam.bounds.right);
 		view[3] = static_cast<float>(g_cam.bounds.bottom);
 	}
+	const bool minimap = MinimapShows(target);
 	std::shared_ptr<const WorldScene> scene;
 	try {
-		scene = WorldObjectsCapture(view, z < kWorldZonesFromZ && GetConfig().ownerOutlines);
+		scene = WorldObjectsCapture(view, z < kWorldZonesFromZ && GetConfig().ownerOutlines, minimap);
 	}
 	catch (const std::bad_alloc &) {
 		static int logged = 0;
@@ -818,6 +905,11 @@ void Capture(bool now, float toZ)
 	frame->scene = g_lastScene;
 	frame->water = WorldTerrainWaterNow();
 	frame->fogShaded = WorldFogShaded();
+	if (minimap) {
+		frame->minimap = g_mini.at;
+		RefreshMarks();
+		std::copy_if(g_routes.begin(), g_routes.end(), std::back_inserter(frame->minimapRoutes), [](const SupplyRoute &r) { return r.own && r.flows; });
+	}
 	if (std::min(s.z, target) < kWorldMarksFromZ) {
 		RefreshMarks();
 		frame->routes = g_routes;
@@ -834,8 +926,14 @@ void Capture(bool now, float toZ)
 		const float nz = std::max(kWorldNearFromZ, z);
 		const float nw = 0.6f * s.mw / nz, nh = 0.6f * s.mh / nz;
 		const float around[4] = {s.cx - nw, s.cy - nh, s.cx + nw, s.cy + nh};
-		const bool whole = WorldTerrainNear(around, frame->serial, toZ > 0 ? kNearJumpBudgetMs : kNearBudgetMs, g_nearRefs);
+		const float sw = 0.5f * s.mw / std::max(kWorldNearFromZ, s.z), sh = 0.5f * s.mh / std::max(kWorldNearFromZ, s.z);
+		const float shown[4] = {s.cx - sw, s.cy - sh, s.cx + sw, s.cy + sh};
+		WorldNearCount count;
+		const bool whole = WorldTerrainNear(around, shown, frame->serial, toZ > 0 ? kNearJumpBudgetMs : kNearBudgetMs, g_nearRefs, count);
+		g_nearShow.Step(count.there, count.needed, toZ > 0 || !WorldSilenceOn(), WorldCamNow());
+		frame->landAt = WorldCamNow();
 		if (s.z >= kWorldNearFromZ) ready = whole;
+		if (!g_nearShow.on) g_nearRefs.clear();
 		for (const WorldNearRef &n : g_nearRefs) {
 			WorldLandStrip t;
 			t.x = n.x;
@@ -843,9 +941,11 @@ void Capture(bool now, float toZ)
 			t.w = static_cast<float>(kWorldNearW);
 			t.h = static_cast<float>(kWorldNearH);
 			t.slot = static_cast<float>(n.slot);
+			t.shown = static_cast<float>(MsSince(g_nearShow.From(n.made), frame->landAt) / 1000);
 			frame->land.push_back(t);
 		}
 	}
+	else g_nearShow = WorldNearShow();
 	const bool pictures = (scene && !scene->missing) || MsSince(g_cam.startedAt, t0) > kPicturesWaitMs;
 	g_landReady = ready && pictures;
 	Publish(std::move(frame));
@@ -865,10 +965,100 @@ void Capture(bool now, float toZ)
 
 bool InsideMap(int x, int y) { return x >= g_cam.map.left && x < g_cam.map.right && y >= g_cam.map.top && y < g_cam.map.bottom; }
 
-// The cursor (in the game's logical pixels) is over the map view itself, not over the interface on it nor under a menu of the game.
+// The cursor (in the game's logical pixels) is over the map view itself, not over the interface or the minimap on it nor under a menu of the
+// game.
 bool CursorOverMap(int &x, int &y)
 {
-	return DisplayGameCursor(x, y) && InsideMap(x, y) && GameMapWindowAt(x, y) && !GameDialogOpen();
+	return DisplayGameCursor(x, y) && InsideMap(x, y) && !g_mini.Held() && !OverMinimap(x, y) && GameMapWindowAt(x, y) && !GameDialogOpen();
+}
+
+// The zoom of a wheel over the minimap is that of the view: on its middle.
+void ZoomPoint(int &x, int &y)
+{
+	if (!OverMinimap(x, y)) return;
+	x = (g_cam.map.left + g_cam.map.right) / 2;
+	y = (g_cam.map.top + g_cam.map.bottom) / 2;
+}
+
+// The camera at once to the point (x, y) of the minimap, with its scene read again: whatever it takes with `whole`.
+void MinimapGo(int x, int y, bool whole)
+{
+	float wx = 0, wy = 0;
+	g_mini.at.ToWorld(x, y, wx, wy);
+	WorldCamJump(wx, wy, WorldCamNow());
+	g_cam.external = false;
+	Capture(true, whole ? WorldCamTarget() : 0);
+}
+
+// Ctrl and the left button take the minimap itself elsewhere.
+void MinimapMove(int x, int y)
+{
+	const MinimapSpot spot = MinimapSpotAt(BoxOf(g_cam.map), g_mini.at.outer, x - g_mini.grabX, y - g_mini.grabY);
+	Config &c = MutableConfig();
+	c.minimapX = spot.x;
+	c.minimapY = spot.y;
+	g_mini.at = PlaceOf(g_cam.map, g_cam.bounds);
+	Capture(true);
+}
+
+void MinimapLetGo()
+{
+	const bool moved = g_mini.move;
+	g_mini.drag = g_mini.move = false;
+	if (!moved) return;
+	SaveConfig();
+	Capture(true, WorldCamTarget());
+}
+
+// The mouse on the minimap: the left button takes the camera there and moves it while it is held. The right one goes on to the game, which
+// gives its order there (game/worldhooks.cpp). True when the message was taken.
+bool MinimapMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, int x, int y)
+{
+	switch (msg) {
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK:
+		if (!OverMinimap(x, y)) {
+			g_mini.outside |= MK_LBUTTON;
+			return false;
+		}
+		if (wp & MK_CONTROL) {
+			g_mini.move = true;
+			g_mini.grabX = x - g_mini.at.outer.left;
+			g_mini.grabY = y - g_mini.at.outer.top;
+			return true;
+		}
+		g_mini.drag = true;
+		MinimapGo(x, y, true);
+		return true;
+	case WM_LBUTTONUP:
+		g_mini.outside &= ~static_cast<WPARAM>(MK_LBUTTON);
+		if (!g_mini.Held()) return false;
+		MinimapLetGo();
+		return true;
+	case WM_RBUTTONDOWN:
+	case WM_RBUTTONDBLCLK:
+		if (!OverMinimap(x, y)) g_mini.outside |= MK_RBUTTON;
+		return false;
+	case WM_RBUTTONUP:
+		g_mini.outside &= ~static_cast<WPARAM>(MK_RBUTTON);
+		return false;
+	case WM_MOUSEMOVE:
+		g_mini.outside &= wp;
+		if (!g_mini.Held()) return false;
+		if (!(wp & MK_LBUTTON) || !MinimapShows(WorldCamTarget())) {
+			MinimapLetGo();
+			return false;
+		}
+		if (g_mini.move) MinimapMove(x, y);
+		else MinimapGo(x, y, false);
+		// The game is given the move without the button it never saw go down.
+		--t_ours;
+		DisplayForwardMessage(hwnd, msg, wp & ~static_cast<WPARAM>(MK_LBUTTON), lp);
+		++t_ours;
+		return true;
+	default:
+		return false;
+	}
 }
 
 bool ZoomSteps(int x, int y, int steps)
@@ -877,6 +1067,8 @@ bool ZoomSteps(int x, int y, int steps)
 	if (ViewLocked() || !WorldSilenceOn()) return false;
 	const float target = WorldCamWheelTarget(WorldCamTarget(), steps, GetConfig().zoomSpeed);
 	WorldCamZoomAt(static_cast<float>(x), static_cast<float>(y), target, WorldCamNow());
+	// Out to the whole map with the wheel there is none to come back to.
+	g_cam.backZ = 1;
 	Capture(true);
 	return true;
 }
@@ -914,15 +1106,29 @@ void CameraSteps(unsigned short vk, int steps)
 	Capture(true);
 }
 
-bool Wheel(HWND hwnd, WPARAM wp)
+// Without the camera, over the game's own view of the map.
+bool OverGameView()
 {
 	int x = 0, y = 0;
-	if (!g_cam.on || !DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) return false;
+	return Game() && DisplayGameCursor(x, y) && GameMapWindowAt(x, y);
+}
+
+bool Wheel(HWND hwnd, WPARAM wp)
+{
 	const unsigned short vk = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? kVkWheelUp : kVkWheelDown;
+	if (!g_cam.on) {
+		// The game's, unless the player gave it an action.
+		const MouseUse use = OverGameView() ? ControlsMouseUse(vk) : kMouseFree;
+		if (use != kMouseKey && use != kMouseWholeMap) return false;
+		if (const int steps = std::abs(WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp)))) PressMouseKey(hwnd, vk, steps);
+		return true;
+	}
+	int x = 0, y = 0;
+	if (!DisplayGameCursor(x, y) || !InsideMap(x, y) || !GameMapWindowAt(x, y)) return false;
 	const MouseUse use = ControlsMouseUse(vk);
-	// With no action of its own it is the game's, always or only with Shift: it goes through the heroes (game/worldhooks.cpp).
+	// With no action of its own it is the game's only with Shift: it goes through the heroes (game/worldhooks.cpp).
 	if (use == kMouseFree) {
-		if (ControlsWheelZoom() && !(GET_KEYSTATE_WPARAM(wp) & MK_SHIFT)) return true;
+		if (!(GET_KEYSTATE_WPARAM(wp) & MK_SHIFT)) return true;
 		g_cam.wheelAt = WorldCamNow();
 		return false;
 	}
@@ -930,7 +1136,10 @@ bool Wheel(HWND hwnd, WPARAM wp)
 	if (!steps) return true;
 	if (use == kMouseCamera) CameraSteps(vk, steps);
 	else if (use != kMouseZoomIn && use != kMouseZoomOut) PressMouseKey(hwnd, vk, steps);
-	else if (ZoomSteps(x, y, use == kMouseZoomIn ? steps : -steps)) g_cam.wheelAt = WorldCamNow();
+	else {
+		ZoomPoint(x, y);
+		if (ZoomSteps(x, y, use == kMouseZoomIn ? steps : -steps)) g_cam.wheelAt = WorldCamNow();
+	}
 	return true;
 }
 }
@@ -938,7 +1147,7 @@ bool Wheel(HWND hwnd, WPARAM wp)
 bool WorldZoomOverMap()
 {
 	int x = 0, y = 0;
-	return g_cam.on && CursorOverMap(x, y);
+	return g_cam.on ? CursorOverMap(x, y) : OverGameView();
 }
 
 void WorldZoomStep(int steps)
@@ -950,6 +1159,7 @@ void WorldZoomStep(int steps)
 		x = (g_cam.map.left + g_cam.map.right) / 2;
 		y = (g_cam.map.top + g_cam.map.bottom) / 2;
 	}
+	ZoomPoint(x, y);
 	ZoomSteps(x, y, steps);
 }
 
@@ -959,6 +1169,7 @@ bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	NoteThread("the window's mouse messages");
 	if (msg == WM_MOUSEWHEEL) return Wheel(hwnd, wp);
 	const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+	if (MinimapMouse(hwnd, msg, wp, lp, x, y)) return true;
 	switch (msg) {
 	case WM_MBUTTONDOWN:
 	case WM_MBUTTONDBLCLK:
@@ -1018,9 +1229,32 @@ bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 }
 
+bool WorldZoomHandleKey(UINT msg, WPARAM wp, LPARAM lp)
+{
+	// The character of the key it took goes with it: that of Ctrl+M is the one of Enter.
+	static bool s_eatChar = false;
+	if (msg == WM_CHAR || msg == WM_SYSCHAR) return std::exchange(s_eatChar, false);
+	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) s_eatChar = false;
+	if ((msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) || g_mini.Held() || !MinimapShows(WorldCamTarget())) return false;
+	if (!ControlsModKeyPressed(kModKeyMinimapSize, static_cast<unsigned>(wp))) return false;
+	s_eatChar = MapVirtualKeyA(static_cast<UINT>(wp), MAPVK_VK_TO_CHAR) != 0;
+	// Held down, the key repeats (bit 30 set): one size with each press.
+	if (lp & (1L << 30)) return true;
+	Ours ours;
+	Config &c = MutableConfig();
+	c.minimapSize = (c.minimapSize + 1) % kMinimapSizeCount;
+	SaveConfig();
+	g_mini.at = PlaceOf(g_cam.map, g_cam.bounds);
+	Capture(true, WorldCamTarget());
+	return true;
+}
+
 void WorldZoomButtonsLost()
 {
+	Ours ours;
 	g_cam.drag = false;
+	MinimapLetGo();
+	g_mini.outside = 0;
 }
 
 void WorldZoomMatchLoaded()
@@ -1069,7 +1303,10 @@ void WorldZoomGameTick(bool outermost)
 	if (g_cam.on && !ok) Stop(why);
 	else if (g_cam.on && GameMap() != g_cam.gameMap) ForgetMatch("another map");
 	if (!g_cam.on && ok && !BigMapShown()) Start();
-	if (!LoadCurtainUp()) StepBackground(kLandStepMs);
+	if (!LoadCurtainUp()) {
+		StepBackground(kLandStepMs);
+		StepClassic();
+	}
 	if (g_cam.on) {
 		const int64_t now = WorldCamNow();
 		Follow(now);
@@ -1081,6 +1318,11 @@ void WorldZoomGameTick(bool outermost)
 			PostPointerMove(now);
 			RefreshCursor(now);
 		}
+		const MinimapBox placed = g_cam.on && g_mini.at.on && GetConfig().minimap ? g_mini.at.outer : MinimapBox();
+		if (!g_mini.move && memcmp(&placed, &g_mini.placed, sizeof(placed)) != 0) {
+			g_mini.placed = placed;
+			WorldScoreboardPlace();
+		}
 	}
 	WorldSelectionBoxRead();
 	Report();
@@ -1089,6 +1331,47 @@ void WorldZoomGameTick(bool outermost)
 bool WorldZoomCameraOn()
 {
 	return g_cam.on;
+}
+
+bool WorldZoomOverMinimap(int x, int y)
+{
+	return g_mini.Held() || OverMinimap(x, y);
+}
+
+bool WorldZoomMinimapPoint(int x, int y, float &wx, float &wy)
+{
+	if (!OverMinimap(x, y)) return false;
+	g_mini.at.ToWorld(x, y, wx, wy);
+	return true;
+}
+
+int WorldZoomCornerTaken(int w, int h)
+{
+	return g_cam.on && g_mini.at.on && GetConfig().minimap ? MinimapClears(BoxOf(g_cam.map), g_mini.at.outer, w, h, kScoreboardGap) : 0;
+}
+
+bool WorldZoomMinimapOrder(int x, int y, short local[2])
+{
+	Rects r;
+	if (!g_cam.on || !g_mini.at.on || ViewLocked() || ViewFollowsObject() || !ReadRectsRaw(r)) return false;
+	Ours ours;
+	float wx = 0, wy = 0;
+	g_mini.at.ToWorld(x, y, wx, wy);
+	const auto outside = [&] { return wx < r.view.left || wx >= r.view.right || wy < r.view.top || wy >= r.view.bottom; };
+	if (outside()) {
+		float cx = 0, cy = 0;
+		ViewCentreFor(r, wx, wy, cx, cy);
+		MoveView(cx, cy, WorldCamNow());
+		if (!ReadRectsRaw(r)) return false;
+	}
+	g_cam.under = g_cam.noVisual = nullptr;
+	g_cam.seenX = wx;
+	g_cam.seenY = wy;
+	g_cam.seen = g_cam.onMinimap = true;
+	g_cam.pointerWaits = false;
+	local[0] = static_cast<short>(std::clamp(static_cast<int>(wx), static_cast<int>(r.view.left), static_cast<int>(r.view.right) - 1) - r.view.left);
+	local[1] = static_cast<short>(std::clamp(static_cast<int>(wy), static_cast<int>(r.view.top), static_cast<int>(r.view.bottom) - 1) - r.view.top);
+	return true;
 }
 
 void WorldZoomMousePoint(int msg, int sx, int sy, short local[2])
@@ -1102,6 +1385,7 @@ void WorldZoomMousePoint(int msg, int sx, int sy, short local[2])
 	Rects r;
 	if (!ReadRectsRaw(r)) return;
 	if (MouseMessage(msg)) {
+		g_cam.onMinimap = false;
 		g_cam.under = WorldSilenceOn() ? PickAt(wx, wy, s.z) : nullptr;
 		g_cam.pickedAt = now;
 		if (!ViewLocked() && !ViewFollowsObject() && !BringViewToObject(s, wx, wy, now, r)) {
@@ -1135,6 +1419,7 @@ bool WorldZoomPick(char **object)
 {
 	*object = nullptr;
 	if (!g_cam.on || !g_cam.seen || !WorldSilenceOn()) return false;
+	if (g_cam.onMinimap) return true;
 	Ours ours;
 	char *under = PickAt(g_cam.seenX, g_cam.seenY, WorldCamAt(WorldCamNow()).z);
 	if (under && Field<const void *>(under, kObjVisual)) *object = under;
@@ -1189,17 +1474,21 @@ bool WorldZoomTakeBigMap()
 	Ours ours;
 	const int64_t now = WorldCamNow();
 	const WorldCamSample s = WorldCamAt(now);
-	// Out to the whole map at once, in the middle of the view; asked again while there, back in to z = 1 where the cursor is.
-	if (WorldCamTarget() <= g_cam.zMin * 1.01f) {
+	// Out to the whole map at once, in the middle of the view; asked again while there, back in to the z it had, where
+	// the cursor is.
+	const float target = WorldCamTarget();
+	if (target <= g_cam.zMin * 1.01f) {
 		int x = static_cast<int>(s.mcx), y = static_cast<int>(s.mcy);
 		if (!DisplayGameCursor(x, y) || !InsideMap(x, y)) {
 			x = static_cast<int>(s.mcx);
 			y = static_cast<int>(s.mcy);
 		}
-		WorldCamZoomNow(static_cast<float>(x), static_cast<float>(y), 1.0f, now);
-		Capture(true, 1.0f);
+		WorldCamZoomNow(static_cast<float>(x), static_cast<float>(y), g_cam.backZ, now);
+		Capture(true, g_cam.backZ);
 	}
 	else {
+		// Less than a step of the wheel from the whole map would hardly be coming back.
+		g_cam.backZ = target > g_cam.zMin * 1.25f ? target : 1.0f;
 		Capture(true, g_cam.zMin);
 		const RECT &b = g_cam.bounds;
 		WorldCamRestore(static_cast<float>(b.left + b.right) * 0.5f, static_cast<float>(b.top + b.bottom) * 0.5f, g_cam.zMin, WorldCamNow());
@@ -1236,6 +1525,8 @@ void WorldZoomScrollEnd()
 bool WorldZoomTakeViewRect(const int *rect)
 {
 	if (t_scroll <= 0 || !g_cam.on || !rect || ViewLocked()) return false;
+	// Dragged from the minimap to the edge of the screen, the camera stays where the minimap says.
+	if (g_mini.Held()) return true;
 	Ours ours;
 	Rects r;
 	if (!ReadRectsRaw(r)) return false;

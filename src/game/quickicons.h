@@ -5,3 +5,7 @@
 
 void InstallQuickIcons(bool knownExe);
 void QuickIconsGameThreadTick();
+// The icons over the big map, which covers them (game/zoomview.cpp).
+void QuickIconsDraw(void *surface, int originX, int originY);
+bool QuickIconsHit(int viewX, int viewY);
+bool QuickIconsMouse(int gameMessage, int viewX, int viewY);

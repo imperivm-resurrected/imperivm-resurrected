@@ -5,6 +5,7 @@
 
 #include <cstring>
 
+#include "addr/script.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
@@ -12,12 +13,14 @@
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
 #include "game/worldzoom.h"
+#include "game/zoomheroes.h"
 
 namespace {
 typedef char *(__cdecl *PickAt_t)(const uint32_t *point);
 typedef char *(__fastcall *UpdateHover_t)(char *manager, void *edx, const uint32_t *point);
 // The rectangle of the hint (-1 for each side: by the object or the point) and whether Ctrl is down.
 typedef void(__fastcall *UpdateCursor_t)(char *manager, void *edx, int left, int top, int right, int bottom, int ctrl);
+typedef void(__fastcall *SelectSimilar_t)(char *manager);
 typedef void(__cdecl *SetCursor_t)(const char *name);
 typedef void(__cdecl *CloseHint_t)();
 typedef void(__fastcall *OnMessage_t)(char *manager, void *edx, unsigned message, unsigned point, unsigned wheel);
@@ -27,6 +30,7 @@ typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
 PickAt_t g_origPickAt = nullptr;
 UpdateHover_t g_origUpdateHover = nullptr;
 UpdateCursor_t g_origUpdateCursor = nullptr;
+SelectSimilar_t g_origSelectSimilar = nullptr;
 SetCursor_t g_origSetCursor = nullptr;
 
 // CSelectionManager: the projected point under the mouse and the same on the map, the object there, the head of the list (std::list of
@@ -48,6 +52,9 @@ char g_asked[32] = {};
 // The cursor there is was put by UpdateCursorAtMouse, and how many times something else put one.
 bool g_ours = false;
 uint64_t g_others = 0;
+// The object under the mouse the manager was last given, and its handle then.
+const char *g_hover = nullptr;
+uint16_t g_hoverHandle = 0;
 
 template <class Work> void EachSelected(const char *manager, const Work &work)
 {
@@ -76,9 +83,23 @@ char *__cdecl HookPickAt(const uint32_t *point)
 char *__fastcall HookUpdateHover(char *manager, void *edx, const uint32_t *point)
 {
 	char *object = nullptr;
-	if (!PicksOurs(point, &object)) return g_origUpdateHover(manager, edx, point);
-	*reinterpret_cast<char **>(manager + kManagerHover) = object;
+	if (PicksOurs(point, &object)) *reinterpret_cast<char **>(manager + kManagerHover) = object;
+	else object = g_origUpdateHover(manager, edx, point);
+	g_hover = object;
+	g_hoverHandle = object ? Field<uint16_t>(object, kObjHandle) : 0;
 	return object;
+}
+
+// The game keeps a bare pointer to the object under the mouse and a double click follows it as the first click left it: when that object
+// died between the two, the game read memory it had freed and crashed. A dead object has given its handle back: nothing is under the mouse.
+void __fastcall HookSelectSimilar(char *manager)
+{
+	const char *hover = Field<const char *>(manager, kManagerHover);
+	if (hover && (hover != g_hover || reinterpret_cast<const char *const *>(addr::kHandleTable)[g_hoverHandle] != hover)) {
+		*reinterpret_cast<char **>(manager + kManagerHover) = nullptr;
+		LogI("game", "map cursor: a double click on an object that had just died (handle %u) left alone", g_hoverHandle);
+	}
+	g_origSelectSimilar(manager);
 }
 
 void PointUnderMouse(char *manager)
@@ -118,7 +139,9 @@ void __cdecl HookSetCursor(const char *name)
 	}
 	g_ours = false;
 	g_others++;
-	g_origSetCursor(name);
+	// Over a hero of the big map, the order it would get.
+	const char *aim = ZoomHeroesAimCursor();
+	g_origSetCursor(aim ? aim : name);
 }
 
 void __fastcall HookUpdateCursor(char *manager, void *edx, int left, int top, int right, int bottom, int ctrl)
@@ -151,6 +174,8 @@ bool InstallMapCursor()
 {
 	bool ok = Hook(addr::kPickScriptObjAt, &HookPickAt, &g_origPickAt, "PickScriptObjAt");
 	ok = Hook(addr::kUpdateHoverObject, &HookUpdateHover, &g_origUpdateHover, "CSelectionManager::UpdateHoverObject") && ok;
+	// It needs the other one, which notes the object's handle.
+	ok = ok && Hook(addr::kSelectSimilarOrArmy, &HookSelectSimilar, &g_origSelectSimilar, "CSelectionManager::SelectSimilarOrArmy");
 	// The second needs the first: it takes the cursor's name from it.
 	return Hook(addr::kSetCursorByName, &HookSetCursor, &g_origSetCursor, "SetCursorByName") &&
 		Hook(addr::kUpdateCursorAtMouse, &HookUpdateCursor, &g_origUpdateCursor, "CSelectionManager::UpdateCursorAtMouse") && ok;

@@ -36,12 +36,19 @@ inline constexpr uintptr_t kComputeNeeds = 0x0041c0e0;
 inline constexpr uintptr_t kCounterUnitsPathPush = 0x0041c28a;
 inline constexpr uintptr_t kInitCounterUnits = 0x0041c690;
 inline constexpr uintptr_t kOnUnitRemoved = 0x0041eee0;
+// maybe_SquadHasUnitOutsideHolder (GAIKA.AllEnemiesInHolder): its call to GetFirstUnit, whose answer it reads unchecked.
+inline constexpr uintptr_t kOutsideHolderFirstUnit = 0x00422eb7;
 inline constexpr uintptr_t kAddSquadUnitsIsDead = 0x0042832c;
-// Where the AI asks for the order a unit follows (GetCommand) and takes none for an answer: Squad.TakeNearbyItems, FoodComing, SendFoodWagon and
-// CalcGoAround, SquadList::Train and the search of a ship to go on.
+// Where the AI asks for the order a unit follows (GetCommand) and takes none for an answer: Squad.TakeNearbyItems, FoodComing and SendFoodWagon;
+// below, CalcGoAround, SquadList::Train and the search of a ship to go on.
 inline constexpr uintptr_t kTakeNearbyItemsCommand = 0x004295c4;
 inline constexpr uintptr_t kFoodComingCommand = 0x0042a6c0;
 inline constexpr uintptr_t kSendFoodWagonCommand = 0x0042a8de;
+// GAIKA.GetDistToArmies: its call to GetFirstUnit, what reads the answer (eax) unchecked and the next army.
+inline constexpr uintptr_t kDistToArmiesFirstUnit = 0x0042c425;
+inline constexpr uintptr_t kDistToArmiesLeader = 0x0042c42a;
+inline constexpr uintptr_t kDistToArmiesNext = 0x0042c463;
+// Squad.CalcGoAround: its call to GetCommand.
 inline constexpr uintptr_t kCalcGoAroundCommand = 0x0042e619;
 inline constexpr uintptr_t kCreatePlayerAI = 0x00434ca0;
 inline constexpr uintptr_t kBestTemple = 0x00435750;
@@ -60,6 +67,10 @@ inline constexpr uintptr_t kSquadizeNextUnit = 0x00447584;
 inline constexpr uintptr_t kThreadLookIsDead = 0x0044779e;
 inline constexpr uintptr_t kAiUpdate = 0x00448dd0;
 inline constexpr uintptr_t kAiAddOrder = 0x004494c0;
+// maybe_AdjustSquadPresenceByAIAwareness, the same: its call, what reads the answer and where it says the squad is not coming.
+inline constexpr uintptr_t kPresenceFirstUnit = 0x0044ec64;
+inline constexpr uintptr_t kPresenceLeader = 0x0044ec69;
+inline constexpr uintptr_t kPresenceNone = 0x0044ecaf;
 inline constexpr uintptr_t kConquestGameGetClassName = 0x004cce90;
 // The UpdateVisual (slot 23) of the classes that move the layers of their visual, hide it or hold it at a frame.
 inline constexpr uintptr_t kArrowShotUpdateVisual = 0x004d9960;
@@ -113,6 +124,9 @@ inline constexpr uintptr_t kGameUpdate = 0x0051e940;
 // CVXUIPauseMenu::DrawBackground (__thiscall, dc, inclusive shorts; ret 8).
 inline constexpr uintptr_t kPauseMenuBackground = 0x0051ecb0;
 inline constexpr uintptr_t kShowPausedMenu = 0x0051ee80;
+// CVXGame::InitMapView (vtable slot 14, 752 bytes): it makes the big map's picture of a map without one (GenerateMiniMapImage with no file name).
+inline constexpr uintptr_t kInitMapView = 0x005218c0;
+inline constexpr uintptr_t kInitMapViewEnd = 0x00521bb0;
 inline constexpr uintptr_t kRandomDrawSite = 0x005223b5;
 inline constexpr uintptr_t kDeclareDefeated = 0x00522f90;
 inline constexpr uintptr_t kDeclareTeamVictory = 0x00523260;
@@ -141,6 +155,7 @@ inline constexpr uintptr_t kStopAnimation = 0x0053d730;
 inline constexpr uintptr_t kGetInterpolatedPosition = 0x0053d830;
 // CVXMapObj::StartAnimation (__thiscall: animation, from x, y, towards x, y, delay, duration; -1, -1 a point not given, 0 its own duration).
 inline constexpr uintptr_t kStartAnimation = 0x0053e6c0;
+inline constexpr uintptr_t kVisionRun = 0x0053e910;
 // CVXMapObj::IsVisibleToPlayer (__thiscall, player): whether the object is in sight of that player now.
 inline constexpr uintptr_t kMapObjectVisibleToPlayer = 0x0053e970;
 inline constexpr uintptr_t kGetHeightAt = 0x0053eaa0;
@@ -219,8 +234,12 @@ inline constexpr uintptr_t kSettlementSetPlayer = 0x005c4eb0;
 // CVXSettlement::UpdateLoyaltyByGarrison (__thiscall settlement, thread; ret 4): its garrison's loyalty, every LoyaltyInterval.
 inline constexpr uintptr_t kUpdateLoyaltyByGarrison = 0x005c5690;
 inline constexpr uintptr_t kShipUpdateVisual = 0x005c6760;
+// CVXScoreVisible::Relayout: fastcall(visual), the scoreboard of F4 to the bottom right of the view.
+inline constexpr uintptr_t kScoreVisibleRelayout = 0x005cad20;
 inline constexpr uintptr_t kScoreVisibleUpdate = 0x005cae60;
 inline constexpr uintptr_t kScoreVisibleDraw = 0x005cb100;
+// Both scoreboards shown or hidden as they were chosen, and placed again.
+inline constexpr uintptr_t kRefreshTeamStatus = 0x005cbc60;
 inline constexpr uintptr_t kGetLevelFromExp = 0x005d28c0;
 inline constexpr uintptr_t kDrainLockTime = 0x005d2981;
 inline constexpr uintptr_t kSentryFlagsByte = 0x005d332b;
@@ -249,6 +268,12 @@ inline constexpr uintptr_t kCollectMember = 0x005dea2f;
 inline constexpr uintptr_t kCollectNextMember = 0x005dea71;
 // CVXUnitBonuses::Find (__thiscall table, handle): a unit's script bonus, or null (read by RecalcStats 005d9df0).
 inline constexpr uintptr_t kUnitBonusesFind = 0x005e0530;
+inline constexpr uintptr_t kBeginBoxSelect = 0x005e1330;
+inline constexpr uintptr_t kCommitPendingSelection = 0x005e1380;
+// CSelectionManager::ApplyHolderGroupSelection (__fastcall manager): what a right click does to the selection first (OnMapClick, OnMessage).
+inline constexpr uintptr_t kApplyHolderGroupSelection = 0x005e1420;
+// CSelectionManager::IsSelectionControllable (__fastcall manager): the selection takes the player's orders.
+inline constexpr uintptr_t kIsSelectionControllable = 0x005e14c0;
 inline constexpr uintptr_t kInfobarSwitch = 0x005e18f0;
 inline constexpr uintptr_t kPostCloseGameMenu = 0x005e19b0;
 inline constexpr uintptr_t kToggleGameMenu = 0x005e1a20;
@@ -270,6 +295,9 @@ inline constexpr uintptr_t kSelectSimilarOrArmy = 0x005e4370;
 inline constexpr uintptr_t kUpdateCursorAtMouse = 0x005e4ff0;
 // CSelectionManager::SendSelectionDelta (__thiscall manager): tells the other players the selection before an order.
 inline constexpr uintptr_t kSendSelectionDelta = 0x005e5cf0;
+// CSelectionManager::IssueDefaultCommand (__thiscall manager, point, handle; ret 8; handle FFFFh for none): the right click's order on the target, attack for
+// an enemy.
+inline constexpr uintptr_t kIssueDefaultCommand = 0x005e6050;
 // CSelectionManager::UpdatePlacementPreview (__fastcall manager): the ghost of the siege engine or the mist to be placed, at the manager's point.
 inline constexpr uintptr_t kUpdatePlacementPreview = 0x005e63b0;
 // CSelectionManager::OnFormDirDragEnd (__fastcall manager): the release of the land's right drag, the default order where it began.
@@ -277,6 +305,9 @@ inline constexpr uintptr_t kOnFormDirDragEnd = 0x005e6ae0;
 // CSelectionManager::SetCurrentCommand (__thiscall manager, command; ret 4): null drops the order waiting for its target.
 inline constexpr uintptr_t kSetCurrentCommand = 0x005e6bd0;
 inline constexpr uintptr_t kSetPlacementFlag = 0x005e7070;
+// CSelectionManager::AddToSelection (__thiscall manager, object, 1; ret 8): what the big map's click on an object does after clearing the
+// selection (OnMapClick 005e8d10); the game decides there what may be selected.
+inline constexpr uintptr_t kAddToSelection = 0x005e7d80;
 inline constexpr uintptr_t kClearSelection = 0x005e7e50;
 inline constexpr uintptr_t kInitForPlayer = 0x005e80c0;
 inline constexpr uintptr_t kCycleHero = 0x005e88e0;
@@ -291,8 +322,12 @@ inline constexpr uintptr_t kFormDirOwnerSkip = 0x005ea8aa;
 inline constexpr uintptr_t kWheelHeroCall = 0x005eaab7;
 // CVXWarehouse::GetTransportObjType (__thiscall: 1 by ship): the class of the wagon or ship.
 inline constexpr uintptr_t kWarehouseTransportType = 0x005eed10;
+// CVXWarehouse::CreateTransport (__thiscall: amount, 0 gold or 1 food, 1 by ship; ret 12): the mule or ship made with it, null with none.
+inline constexpr uintptr_t kCreateTransport = 0x005eed90;
 // CVXFormObj::CVXFormObj (__thiscall this, hero, class name, 0, 0, 1): a hero's formation, of the default class when the hero is made or loaded.
 inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
+// CVXFormObj::GetAllUnits (__thiscall formation, vector, 0; ret 8): the formation's units, the hero among them.
+inline constexpr uintptr_t kFormationAllUnits = 0x005f46e0;
 // CVXFormationDB::FindClass (__thiscall db, name): a formation class, or null.
 inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 // CDirTable::VectorToDir (__thiscall on kDirTable): a (short x, short y) vector to one of n directions. It builds its table for n
@@ -314,11 +349,32 @@ inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
 inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
 inline constexpr uintptr_t kLoadRleFile = 0x0060ca20;
 inline constexpr uintptr_t kCreateEntityImage = 0x0060cb20;
+inline constexpr uintptr_t kZoomMapHide = 0x0060e5a0;
+// ZoomMapGetObjColor (object in ESI): its RGB555 colour on the big map, white or blue while selected.
+inline constexpr uintptr_t kZoomMapGetObjColor = 0x0060fb90;
+// ZoomMapPlotUnitDot (object in EAX): its 2x2 dot on the big map's picture (the zoom dialog's working picture), where the game shows it.
+inline constexpr uintptr_t kZoomMapPlotUnitDot = 0x0060fca0;
 // CVXZoomMap::Show: opens the big map (__fastcall, this adjusted by its thunk).
 inline constexpr uintptr_t kZoomMapShow = 0x006109c0;
+// CVXZoomMapOutlineIcon::OnDraw (__thiscall, drawing context, area painted): a settlement's outline in its owner's colour, centred on its position.
+inline constexpr uintptr_t kZoomOutlineIconDraw = 0x00610ed0;
+// CVXZoomMapOutlineIcon::HitTest (__thiscall, int point[2] of the parent), slot 29 of its vtable: the point in its rect (shorts at
+// its +16) with a pixel of its dark mask on its left and on its right, on its row.
+inline constexpr uintptr_t kZoomOutlineIconHitTest = 0x00611130;
+// CVXZoomMap::DrawLinkArrows: the dotted line, with its arrow, between a settlement and the one it supplies (the map lists them).
+inline constexpr uintptr_t kZoomMapDrawLinks = 0x006124f0;
+inline constexpr uintptr_t kZoomMapOnDraw = 0x00612fc0;
 inline constexpr uintptr_t kZoomFogOverlay = 0x006154a0;
 // Draws the whole map into a bitmap through RenderToDC (the minimap's picture); 1793 bytes.
 inline constexpr uintptr_t kRenderMapToBitmapFile = 0x006158d0;
+// MiniMapEntityCache (144 bytes): its ctor (__thiscall cache, zoom 8/16/32) and GetEntityBitmap (__thiscall cache, entity): the entity's
+// picture on the big map's, minimap/zoom%d/entities/<name>.bmp, 32 bits with the alpha in the high byte, kept locked in the cache.
+inline constexpr uintptr_t kMiniMapCacheCtor = 0x00616b00;
+inline constexpr uintptr_t kRebuild = 0x00616c40;
+// GenerateMiniMapImage (__cdecl, std::string *file, progress callback): the big map's picture, terrain and entities from minimap/zoomN with
+// N = 2^shift; the shift is the smallest with (world width >> 10) < 2^shift, worked out at kMiniMapShiftSite (sar eax, 0Ah; xor ecx, ecx).
+inline constexpr uintptr_t kGenerateMiniMapImage = 0x00616f10;
+inline constexpr uintptr_t kMiniMapShiftSite = 0x00616f63;
 inline constexpr uintptr_t kZoomMapUpdate = 0x00617580;
 // CPaletteShaderCache::ComputePalette: cdecl(key, CPalette, whether the sheet takes its owner's shades, 256 RGB555 colours out). It only
 // computes: the cache is not touched (the palette's own RGB555 table is made the first time, as any draw does).
@@ -327,6 +383,7 @@ inline constexpr uintptr_t kComputePalette = 0x00619fe0;
 inline constexpr uintptr_t kPaletteShaderCacheClear = 0x0061ae00;
 // CSelectionImages::GetImageForSize (__thiscall, radius, 0): the sheet of the selection ring for that radius.
 inline constexpr uintptr_t kSelectionImageForSize = 0x0061b2e0;
+inline constexpr uintptr_t kMiniMapEntityBitmap = 0x0061db20;
 // CVXTerrain::DrawCache: thiscall(terrain, dc), blits the terrain's cache first in RenderToDC.
 inline constexpr uintptr_t kTerrainDrawCache = 0x0061e1d0;
 // CVXTerrain::BlitBlock, 7503 bytes: draws a block of land, blending the transition masks with MMX. Its four pixel loops read the next 4
@@ -337,6 +394,8 @@ inline constexpr uintptr_t kTerrainBlitBlockEnd = 0x006215ef;
 // light, into the terrain's cache bitmap (RGB555), which lies at the terrain's cache rect (its origin read as shorts). It writes nothing
 // else of the terrain, so it is called on a copy of the terrain with a bitmap of the mod's (game/worldterrain.h).
 inline constexpr uintptr_t kTerrainRenderRect = 0x00621e60;
+// CVXZEntry::Reposition: stdcall(entry), to its place among those drawn after its y changed.
+inline constexpr uintptr_t kZEntryReposition = 0x00623e70;
 inline constexpr uintptr_t kScreenToMap = 0x006243b0;
 // CVXVisible::SetRect: thiscall(visual, rect): the rectangle it is drawn and looked for in.
 inline constexpr uintptr_t kVisibleSetRect = 0x00624c10;
@@ -366,6 +425,9 @@ inline constexpr uintptr_t kDrawVisibleObjHealthBar = 0x0062ac80;
 inline constexpr uintptr_t kVisibleObjDraw = 0x0062b5b0;
 // CVXVisibleMgr::DrawHealthBars: thiscall(mgr, dc), from CVXHealthBars::Draw.
 inline constexpr uintptr_t kVisibleMgrDrawHealthBars = 0x0062b960;
+// CUIControl::ContainsPoint (__thiscall, short point[2]): the point in the control's rect, and the control enabled. The window under the
+// mouse is found with it (CWindow::FindChildAtPoint 006320f0).
+inline constexpr uintptr_t kUIControlContainsPoint = 0x006628c0;
 inline constexpr uintptr_t kReleaseCachedFile = 0x0067d2a0;
 inline constexpr uintptr_t kFindThread = 0x00687820;
 inline constexpr uintptr_t kGetNotificationMgr = 0x006b4a20;
@@ -420,6 +482,10 @@ inline constexpr uintptr_t kSettlementVtable = 0x007cea80;
 inline constexpr uintptr_t kShipVtable = 0x007cf598;
 inline constexpr uintptr_t kPingPongImageVtable = 0x007d6108;
 inline constexpr uintptr_t kReverseImageVtable = 0x007d6190;
+// CVXZoomMapOutlineIcon's vtable, which its ctor (00611cf0) sets at +0.
+inline constexpr uintptr_t kZoomOutlineIconVtable = 0x007d6a50;
+// Its slot for HitTest, which holds kZoomOutlineIconHitTest.
+inline constexpr uintptr_t kZoomOutlineIconHitTestSlot = 0x007d6ac4;
 // CVXVisibleDecorObj's vtable.
 inline constexpr uintptr_t kVisibleDecorObjVtable = 0x007d78e0;
 // CVXVisibleObj, the visual a map object has near the view.

@@ -328,7 +328,7 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 {
 	const UpdaterInfo info = UpdaterGetInfo();
 	// It waits for the wheel's choice, which is drawn over it.
-	const bool wait = ControlsUiWheelChoiceOpen();
+	const bool wait = ControlsUiWayChoiceOpen();
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_cornerTick = GetTickCount();
@@ -495,7 +495,7 @@ void UpdateUiDrawPanel(uint32_t *buf, int w, int h)
 
 bool UpdateUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
-	if (ControlsUiWheelChoiceOpen()) return false;
+	if (ControlsUiWayChoiceOpen()) return false;
 	std::unique_lock<std::mutex> lock(g_lock);
 	if (msg == WM_MOUSEMOVE) {
 		g_mx = static_cast<short>(LOWORD(lp));

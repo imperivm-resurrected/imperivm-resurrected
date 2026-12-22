@@ -10,6 +10,7 @@
 #include "game/bigmap.h"
 #include "game/controls.h"
 #include "game/playerpov_capture.h"
+#include "game/worldzoom.h"
 #include "net/spectator.h"
 #include "ui/modui_internal.h"
 
@@ -19,15 +20,17 @@ SpectatorPovPicture SpectatorPovPrepare(int width, int height)
 {
 	SpectatorPovPicture picture;
 	PlayerPovView view;
-	if (width <= 0 || height <= 0 || !SpectatorFollowPov(view) || view.strategicMap != BigMapShown()) return picture;
+	if (width <= 0 || height <= 0 || !SpectatorFollowPov(view) || (!WorldZoomCameraOn() && view.wholeMap != BigMapShown())) return picture;
 	SpectatorState state;
 	if (!SpectatorControls(state) || state.follow != view.player || state.followPaused || state.busy) return picture;
 	picture.width = width;
 	picture.height = height;
 	picture.rgb = state.followRgb;
-	auto project = [width, height](const PovPoint &point) {
+	// The strategic map and the camera share the points of the map, but not what is around it.
+	const bool sameScreen = view.strategicMap == BigMapShown();
+	auto project = [width, height, sameScreen](const PovPoint &point) {
 		SpectatorPovPicture::Point pixel;
-		if (!PlayerPovScreenPoint(point, width, height, pixel.x, pixel.y)) return SpectatorPovPicture::Point{};
+		if ((point.space == PovSpace::Hud && !sameScreen) || !PlayerPovScreenPoint(point, width, height, pixel.x, pixel.y)) return SpectatorPovPicture::Point{};
 		return pixel;
 	};
 	picture.cursor = project(view.cursor);

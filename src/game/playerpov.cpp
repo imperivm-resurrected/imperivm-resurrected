@@ -18,6 +18,7 @@
 #include "game/playerpov_capture.h"
 #include "game/playerpov_sample.h"
 #include "game/worldcam.h"
+#include "game/zoomview.h"
 #include "hooks/displaymode.h"
 #include "hooks/selectionguard.h"
 
@@ -72,7 +73,8 @@ bool GameplayInput()
 PovPoint CapturePoint(int x, int y)
 {
 	if (x < 0 || x >= g.width || y < 0 || y >= g.height) return {};
-	int px = 0, py = 0;
+	int px = 0, py = 0, onMap[2] = {};
+	if (ZoomViewScreenPoint(x, y, onMap)) return {PovSpace::Map, onMap[0], onMap[1]};
 	Rect pixels, map;
 	if (BarRect(pixels) && Project(pixels, kFraction, x, y, px, py)) return {PovSpace::Bar, px, py, ControlsPovCommandAt(x, y)};
 	if (MapRects(pixels, map) && Project(pixels, map, x, y, px, py) && GameMapWindowAt(x, y)) return {PovSpace::Map, px, py};
@@ -166,7 +168,7 @@ void PlayerPovMouse(unsigned msg, int x, int y)
 		g.down = frame.cursor;
 		g.downX = x;
 		g.downY = y;
-		g.leftDown = g.down.space == PovSpace::Map && !frame.strategicMap;
+		g.leftDown = g.down.space == PovSpace::Map && (!frame.strategicMap || ZoomViewBoxHeld());
 		g.dragging = false;
 	}
 	if (g.dragging) frame.dragStart = g.down;
@@ -199,7 +201,10 @@ bool PlayerPovScreenPoint(const PovPoint &point, int width, int height, int &x, 
 	Rect pixels, map;
 	switch (point.space) {
 	case PovSpace::Map:
-		if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
+		if (BigMapShown()) {
+			if (!ZoomViewPointOnScreen(point.x, point.y, &x, &y)) return false;
+		}
+		else if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
 		break;
 	case PovSpace::Bar:
 		if (!BarRect(pixels) || !Project(kFraction, pixels, point.x, point.y, x, y)) return false;

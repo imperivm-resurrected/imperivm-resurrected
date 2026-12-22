@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "core/hull.h"
 #include "core/log.h"
 #include "core/workers.h"
+#include "game/chat.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
 #include "game/worldpick.h"
@@ -417,6 +419,8 @@ struct Context {
 	const char *placing = nullptr;
 	// Each player's colour for the line round what it owns, 0 for those that are nobody.
 	uint32_t ownerColors[layout::kPlayerCount] = {};
+	// The units of the whole map are read, for the minimap, not only those near the view.
+	bool everywhere = false;
 };
 
 // A layer's z without a visual. Inside a __try of the caller.
@@ -537,6 +541,8 @@ struct ClassKind {
 	bool army = false;
 	// Of those, the beasts: nobody's are the wild ones, which only have a line when they are `onMap` (kClassOnMap: not the hens nor the fish).
 	bool beast = false, onMap = false;
+	// What the settlement it is the centre of shows as on the minimap.
+	uint8_t place = kDotPlace;
 };
 std::unordered_map<const char *, ClassKind> g_classKinds;
 
@@ -633,6 +639,7 @@ bool AskClass(const char *cls, ClassKind &k)
 		const auto isA = [&](const char *name) { return is(const_cast<char *>(cls), nullptr, name) != 0; };
 		k.beast = isA("BaseAnimal");
 		k.onMap = Field<int>(cls, kClassOnMap) != 0;
+		k.place = isA("BaseTownhall") ? kDotCity : isA("BaseVillage") ? kDotVillage : isA("Outpost") ? kDotFort : kDotPlace;
 		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || k.beast;
 		k.waterSteps = is(const_cast<char *>(cls), nullptr, "Watersteps") != 0;
 	}
@@ -1030,11 +1037,12 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 			else {
 				o.frame.entity = o.entity;
 				o.nearby = o.entity && wx >= nearby[0] && wx <= nearby[2] && flatY >= nearby[1] && flatY <= nearby[3] + kMaxRelief;
-				if (eyes) {
+				const bool dot = c.everywhere && o.script && (o.flags & kFlagUnit) && o.health > 0 && !o.held && !o.offMap;
+				if (eyes || dot) {
 					o.frame.px = wx;
 					o.frame.py = Projected(c.map, wx, wy);
 				}
-				r = o.nearby || eyes ? 1 : 0;
+				r = o.nearby || eyes || dot ? 1 : 0;
 			}
 		}
 	}
@@ -1928,15 +1936,30 @@ namespace {
 // CUINotificationIcon: its state (+0x6c) and priority (+0x74). NotifState: where its units are (+0), or its fixed point (+0x18).
 // CWindow: its next sibling (+0x18) and its first child, the one on top (+0x20).
 const ptrdiff_t kIconPoint = 0x58, kIconImage = 0x60, kIconCol = 0x64, kIconRow = 0x68, kIconState = 0x6c, kIconPriority = 0x74;
+// Its CNotificationDef (+0x20) lies in the node of a map, right after the std::string with the notice's name.
+const ptrdiff_t kStateDef = 0x20;
 const ptrdiff_t kStatePoint = 0, kStateFixed = 0x18, kWindowNext = 0x18, kWindowChild = 0x20;
 const int kMostIcons = 64, kMostChildren = 4096;
 
 struct MapIcon {
 	int px = 0, py = 0;
 	bool note = false;
+	uint8_t alert = kAlertNone;
 	uint32_t priority = 0;
 	CellPick cell;
 };
+
+// What the minimap makes of a notification, by its state.
+uint8_t AlertOf(const char *state)
+{
+	const char *def = Field<const char *>(state, kStateDef);
+	if (!def) return kAlertNone;
+	const layout::GameString *type = reinterpret_cast<const layout::GameString *>(def) - 1;
+	char name[32] = {};
+	if (type->size >= sizeof(name)) return kAlertNone;
+	memcpy(name, type->capacity < sizeof(type->buf) ? type->buf : type->ptr, type->size);
+	return MinimapAlertOf(name);
+}
 
 // The icons, the one on top first; -1 on a fault. Their own clock moves them and takes them away, whether that map is open or not.
 int ReadIcons(char *map, MapIcon *out)
@@ -1962,6 +1985,7 @@ int ReadIcons(char *map, MapIcon *out)
 					x = Field<int>(state, at);
 					y = Field<int>(state, at + 4);
 				}
+				if (state) o.alert = AlertOf(state);
 			}
 			if (!CellOf(Field<const char *>(icon, kIconImage), Field<int>(icon, kIconCol), Field<int>(icon, kIconRow), o.cell)) continue;
 			if (o.cell.mode == kModeNotDrawn || o.cell.mode < 0 || o.cell.mode > kModeLast) continue;
@@ -1994,6 +2018,10 @@ void PlaceIcons(char *map, std::vector<WorldIcon> &icons)
 		icon.y = static_cast<float>(read[i].py);
 		icon.note = read[i].note;
 		icon.priority = read[i].priority;
+		icon.alert = read[i].alert;
+		uint32_t rgb = 0xffffff;
+		if (icon.alert == kAlertPing) ChatMarkColor(read[i].px, read[i].py, rgb);
+		icon.color = 0xff000000u | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255);
 		icons.push_back(icon);
 	}
 }
@@ -2031,6 +2059,7 @@ DWORD g_zonesAt = 0;
 
 struct Settlement {
 	uint32_t color = 0;
+	const char *owner = nullptr;
 	int count = 0;
 	char *centre = nullptr;
 	char *buildings[kMostBuildings] = {};
@@ -2046,7 +2075,8 @@ int ReadSettlement(const Context &c, int index, Settlement &s)
 		if (list && index < end - list) {
 			r = 1;
 			const char *from = list[index];
-			s.color = from ? ColorOfOwner(c, Field<const char *>(from, kSettlementOwner)) : 0;
+			s.owner = from ? Field<const char *>(from, kSettlementOwner) : nullptr;
+			s.color = from ? ColorOfOwner(c, s.owner) : 0;
 			if (from) {
 				char *const *table = reinterpret_cast<char *const *>(addr::kHandleTable);
 				const uint16_t *const *blocks = Field<const uint16_t *const *>(from, kBuildingBlocks);
@@ -2191,6 +2221,104 @@ void ColorBuildings()
 		for (const char *b : z.lined) g_buildingColors[b] = white ? kSelectedColor : z.shape.color;
 	}
 }
+
+// What the minimap shows is read this often.
+const DWORD kDotsEveryMs = 250;
+const int kMostSelected = 1024;
+std::shared_ptr<const std::vector<WorldDot>> g_dots;
+DWORD g_dotsAt = 0;
+
+// Whose each settlement was, by its central building, and when the player took or lost it. Not read for this long (without the minimap), what changed
+// meanwhile is no news.
+const DWORD kOwnersStaleMs = 3000;
+struct Owned {
+	const char *owner = nullptr;
+	int64_t takenAt = 0;
+};
+std::unordered_map<const char *, Owned> g_owned;
+DWORD g_ownedAt = 0;
+
+bool DotsDue()
+{
+	const DWORD now = GetTickCount();
+	if (g_dots && now - g_dotsAt < kDotsEveryMs) return false;
+	g_dotsAt = now;
+	return true;
+}
+
+// Where a settlement stands and what kind it is. False on a fault, or where the local player has not explored.
+bool DotOf(const Context &c, char *building, WorldDot &dot)
+{
+	int x = 0, y = 0, py = 0;
+	char *cls = nullptr;
+	const bool read = Quietly([&] {
+		__try {
+			x = Field<int>(building, kObjPos);
+			y = Field<int>(building, kObjPos + 4);
+			cls = Field<char *>(building, kObjClass);
+			if (x < 0 || y < 0 || !cls) return false;
+			py = Projected(c.map, x, y);
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	});
+	if (!read || Quietly([&] { return Explored(c, x, y); }) <= 0) return false;
+	dot.x = static_cast<float>(x);
+	dot.y = static_cast<float>(py);
+	dot.kind = ClassOf(cls).place;
+	return true;
+}
+
+// The dots of the minimap: the settlements the local player has explored and the soldiers, heroes and priests it sees, of the players. The
+// peasants, the wagons and what is nobody's are left out, for what matters to be told apart; a siege engine is a settlement of its own.
+void ReadDots(const Context &c)
+{
+	std::vector<WorldDot> dots, heroes;
+	static const char *selected[kMostSelected];
+	const int count = ReadSelected(selected, kMostSelected);
+	std::sort(selected, selected + count);
+	const auto chosen = [&](const char *object) { return std::binary_search(selected, selected + count, object); };
+	static Settlement s;
+	const char *const viewer = c.viewer < static_cast<unsigned>(layout::kPlayerCount) ? layout::PlayerAt(c.game, static_cast<int>(c.viewer)) : nullptr;
+	const DWORD now = GetTickCount();
+	if (now - g_ownedAt > kOwnersStaleMs) g_owned.clear();
+	g_ownedAt = now;
+	for (int i = 0; i < kMostSettlements; i++) {
+		s = Settlement();
+		const int r = ReadSettlement(c, i, s);
+		if (r == 0) break;
+		if (r < 0) g_report.faults++;
+		if (r < 0 || !s.count || std::any_of(s.buildings, s.buildings + s.count, IsEngine)) continue;
+		Owned &owned = g_owned.try_emplace(s.centre ? s.centre : s.buildings[0], Owned{s.owner, 0}).first->second;
+		// Only one the player gains or loses is news: others take each other's all the time, and its mark already shows whose it is.
+		if (owned.owner != s.owner) owned = {s.owner, viewer && (s.owner == viewer || owned.owner == viewer) ? Now() : 0};
+		WorldDot dot;
+		dot.takenAt = owned.takenAt;
+		dot.nobody = !s.color;
+		dot.color = std::any_of(s.buildings, s.buildings + s.count, chosen) ? kSelectedColor : s.color ? s.color : kNobodyZoneColor;
+		if (!DotOf(c, s.centre ? s.centre : s.buildings[0], dot)) continue;
+		dots.push_back(dot);
+	}
+	// What is worth more over the rest, and nobody's under all.
+	const auto worth = [](const WorldDot &d) { return d.nobody ? 0 : d.kind == kDotCity ? 2 : 1; };
+	std::stable_sort(dots.begin(), dots.end(), [&](const WorldDot &a, const WorldDot &b) { return worth(a) < worth(b); });
+	for (const Obj *o : g_objs) {
+		if (!o->ownerColor || o->held || o->offMap) continue;
+		const ClassKind &kind = ClassOf(o->cls);
+		if (!HasLine(kind, *o) || o->ownerColor == kNobodyColor || !Visible(c, kind, *o)) continue;
+		if (!o->shared && Quietly([&] { return Explored(c, o->wx, o->wy); }) <= 0) continue;
+		WorldDot dot;
+		dot.x = static_cast<float>(o->frame.px);
+		dot.y = static_cast<float>(o->frame.py);
+		dot.color = chosen(o->ptr) ? kSelectedColor : o->ownerColor;
+		dot.kind = (o->flags & kFlagHero) ? kDotHero : kDotUnit;
+		(dot.kind == kDotHero ? heroes : dots).push_back(dot);
+	}
+	dots.insert(dots.end(), heroes.begin(), heroes.end());
+	g_dots = std::make_shared<const std::vector<WorldDot>>(std::move(dots));
+}
 }
 
 namespace {
@@ -2317,7 +2445,7 @@ char *WorldObjectsPick(float x, float y, float z)
 	return i < 0 ? nullptr : g_objs[g_picked[i].object]->ptr;
 }
 
-std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned)
+std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned, bool minimap)
 {
 	const int64_t t0 = Now();
 	char *game = *reinterpret_cast<char **>(addr::kGame);
@@ -2329,6 +2457,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		return ReadContext(game, map, c);
 	};
 	if (!game || !map || !Quietly(read)) return nullptr;
+	c.everywhere = minimap && DotsDue();
 	g_seen = c;
 	const uint64_t serial = ++g_serial;
 	WorldSpritesBeginFrame(game);
@@ -2418,6 +2547,9 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		RefreshZones(c);
 		ColorBuildings();
 	}
+	if (!minimap) g_dots.reset();
+	else if (c.everywhere) ReadDots(c);
+	scene->dots = g_dots;
 
 	g_items.clear();
 	g_order.clear();
@@ -2664,6 +2796,8 @@ void WorldObjectsForget()
 	g_footprints.clear();
 	g_zones.clear();
 	g_zonesAt = 0;
+	g_dots.reset();
+	g_owned.clear();
 	g_unresolved.clear();
 	g_entities.clear();
 	g_sheets.clear();

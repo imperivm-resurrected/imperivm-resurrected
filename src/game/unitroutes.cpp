@@ -36,6 +36,9 @@ const ptrdiff_t kOrderBlocks = 0x8c, kOrderBlockCount = 0x90, kOrderFirst = 0x94
 const unsigned kFlagUnit = 0x400000, kFlagBuilding = 0x800000, kFlagHero = 0x1000000;
 // An order's point, or the handle of its object, and its name, a std::string.
 const ptrdiff_t kOrderTarget = 0x4c, kOrderName = 0x34, kOrderNameLength = 0x44, kOrderNameRoom = 0x48;
+// Its description (CCmdDesc, null for the orders of a script) and in it a map of what it may be given for: its size and its head, whose first
+// node has the least key, a class or null for the ground.
+const ptrdiff_t kOrderDesc = 0x2c, kDescTargetsHead = 0x19c, kDescTargets = 0x1a0, kNodeKey = 0xc;
 const char kTurnOrder[] = "hero_set_final_party_orientation";
 // CVXPathRetry: the path it wraps, its formation, the handle of the object it goes to and what it goes to.
 const ptrdiff_t kPathInner = 8, kPathForm = 0xc, kPathObject = 0x18, kPathKind = 0x28;
@@ -108,6 +111,13 @@ bool Within(const Spot &a, const Spot &b, double reach)
 
 bool InWorld(const Spot &s) { return s.x >= 0 && s.y >= 0 && s.x < kWorldLimit && s.y < kWorldLimit; }
 
+// Whether it stands on the land. Inside a building, or on a ship, its position is out of the map, which would show by its top left corner.
+bool OnLand(const char *unit)
+{
+	const Spot at = Field<Spot>(unit, kObjPos);
+	return Field<uint16_t>(unit, kUnitHolder) == 0xffff && InWorld(at) && (at.x || at.y);
+}
+
 // Whose orders the local player gives, as the game's shared control says.
 bool Commands(const char *object, int viewer)
 {
@@ -179,20 +189,30 @@ bool Stays(const char *order)
 	return false;
 }
 
-// The point an order goes to.
-bool PointOf(const char *order, Spot &to)
-{
-	if (Field<uintptr_t>(order, 0) != addr::kCmdPointVtable || Named(order, kTurnOrder) || Stays(order)) return false;
-	to = Field<Spot>(order, kOrderTarget);
-	return InWorld(to);
-}
-
 bool Walks(const char *order)
 {
 	for (const char *name : {"move", "advance", "patrol", "retreat", "sneak", "moveinfight"}) {
 		if (Named(order, name)) return true;
 	}
 	return false;
+}
+
+// The player gives it for a place of the land. The rest (a spell, a change of formation) come with a point that says nothing.
+bool ForLand(const char *order)
+{
+	const char *desc = Field<const char *>(order, kOrderDesc);
+	if (!desc || Walks(order)) return true;
+	const char *head = Field<unsigned>(desc, kDescTargets) ? Field<const char *>(desc, kDescTargetsHead) : nullptr;
+	const char *first = head ? Field<const char *>(head, 0) : nullptr;
+	return first && first != head && !Field<const void *>(first, kNodeKey);
+}
+
+// The point an order goes to.
+bool PointOf(const char *order, Spot &to)
+{
+	if (Field<uintptr_t>(order, 0) != addr::kCmdPointVtable || Named(order, kTurnOrder) || Stays(order) || !ForLand(order)) return false;
+	to = Field<Spot>(order, kOrderTarget);
+	return InWorld(to);
 }
 
 // Where the last order of the unit goes, if it goes anywhere.
@@ -270,6 +290,7 @@ void Follow(const char *unit, const char *form, const char *points, int viewer, 
 		else if (i && Field<uintptr_t>(order, 0) == addr::kCmdObjectVtable) {
 			const char *target = ObjectOf(Field<uint16_t>(order, kOrderTarget));
 			if (!target || !((Field<unsigned>(target, kObjFlags) & kFlagBuilding) || Commands(target, viewer))) continue;
+			if ((Field<unsigned>(target, kObjFlags) & kFlagUnit) && !OnLand(target)) continue;
 			to = Field<Spot>(target, kObjPos);
 		}
 		else continue;
@@ -523,7 +544,7 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 	std::vector<Mover> movers;
 	for (const uint16_t handle : handles) {
 		char *unit = SelectionMapObject(handle);
-		if (!unit || !(Field<unsigned>(unit, kObjFlags) & kFlagUnit) || Field<uint16_t>(unit, kUnitHolder) != 0xffff || !Commands(unit, viewer)) continue;
+		if (!unit || !(Field<unsigned>(unit, kObjFlags) & kFlagUnit) || !OnLand(unit) || !Commands(unit, viewer)) continue;
 		// The hero speaks for its army.
 		const uint16_t hero = Field<uint16_t>(unit, kUnitHero);
 		const char *leader = hero != handle ? ObjectOf(hero) : nullptr;
@@ -537,7 +558,7 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 			// Its path is no longer good once its last step is given.
 			const char *first = Field<const char *>(form, kFormHero), *way = Field<const char *>(form, kFormPath);
 			const char *points = Field<int>(form, kFormPathGood) ? PointsOf(way) : nullptr;
-			if (first && routes.size() < kMostRoutes && !GivesAway(first, way, viewer)) AddRoute(map, first, form, points, viewer, grid.get(), routes);
+			if (first && OnLand(first) && routes.size() < kMostRoutes && !GivesAway(first, way, viewer)) AddRoute(map, first, form, points, viewer, grid.get(), routes);
 			continue;
 		}
 		const char *points = PointsOf(path);
@@ -555,7 +576,7 @@ void ReadUnitRoutes(std::vector<UnitRoute> &routes)
 			if (stops.empty()) continue;
 			m.end = way[stops[0].at];
 		}
-		if (InWorld(m.at) && InWorld(m.end)) movers.push_back(m);
+		if (InWorld(m.end)) movers.push_back(m);
 	}
 	const std::vector<const Mover *> leaders = LeadersOf(movers);
 	g_leaders.clear();

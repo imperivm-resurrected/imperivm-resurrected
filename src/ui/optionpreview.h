@@ -13,8 +13,8 @@ bool PreviewMoving();
 // A small scene with the option as it is set in `v`, made of the game's own pictures. They are read the first time, meanwhile the box
 // stays dark.
 void PaintPreview(ui::Painter &p, int x, int y, int w, int h, int id, const Values &v);
-// What the wheel and Space do, moving: `zoom` the wheel zooms and Space goes to the next hero, else as in the original game.
-void PaintWheelPreview(ui::Painter &p, int x, int y, int w, int h, bool zoom);
+// What the wheel and Space do, moving: `modern`, the wheel zooms and Space goes to the next hero, else as in the original game.
+void PaintWayPreview(ui::Painter &p, int x, int y, int w, int h, bool modern);
 // Alt and a click marking a point of the map, moving; with `off` the click leaves no mark.
 void PaintPingPreview(ui::Painter &p, int x, int y, int w, int h, bool off);
 

@@ -403,6 +403,11 @@ void *IconAt(int slot)
 	return g_extra[slot - kRealCount];
 }
 
+bool Inside(void *icon, int x, int y)
+{
+	return At<int>(icon, kOffShown) != 0 && x >= At<int>(icon, kOffLeft) && x <= At<int>(icon, kOffRight) && y >= At<int>(icon, kOffTop) && y <= At<int>(icon, kOffBottom);
+}
+
 // The setting changes while playing: the extra icons come and go with it, as when the bar is made or removed.
 void SyncExtras()
 {
@@ -437,6 +442,49 @@ void QuickIconsGameThreadTick()
 		g_failed = true;
 		LogE("game", "group icons: ERROR refreshing, disabled");
 	}
+}
+
+void QuickIconsDraw(void *surface, int originX, int originY)
+{
+	if (g_failed || !Bar()) return;
+	const int offsetX = At<int>(surface, 0x24), offsetY = At<int>(surface, 0x28);
+	for (int slot = 0; slot < kRealCount + kExtraCount; slot++) {
+		void *icon = IconAt(slot);
+		if (!icon || At<int>(icon, kOffShown) == 0 || At<void *>(icon, kOffBitmap) == nullptr) continue;
+		short &x = At<short>(icon, kOffPosX), &y = At<short>(icon, kOffPosY);
+		const short savedX = x, savedY = y;
+		x = static_cast<short>(originX + At<int>(icon, kOffLeft) - offsetX);
+		y = static_cast<short>(originY + At<int>(icon, kOffTop) - offsetY);
+		__try {
+			reinterpret_cast<IconDraw_t>(addr::kQuickIconDraw)(icon, nullptr, surface, 0);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+		}
+		x = savedX;
+		y = savedY;
+	}
+}
+
+bool QuickIconsHit(int viewX, int viewY)
+{
+	if (g_failed) return false;
+	for (int slot = 0; slot < kRealCount + kExtraCount; slot++) {
+		void *icon = IconAt(slot);
+		if (icon && Inside(icon, viewX, viewY)) return true;
+	}
+	return false;
+}
+
+bool QuickIconsMouse(int gameMessage, int viewX, int viewY)
+{
+	if (g_failed) return false;
+	short pos[2] = {static_cast<short>(viewX), static_cast<short>(viewY)};
+	for (int slot = 0; slot < kRealCount + kExtraCount; slot++) {
+		void *icon = IconAt(slot);
+		if (!icon || !Inside(icon, viewX, viewY)) continue;
+		if (reinterpret_cast<IconMouse_t>(addr::kQuickIconOnMouse)(icon, nullptr, gameMessage, pos) == 0) return true;
+	}
+	return false;
 }
 
 void InstallQuickIcons(bool knownExe)

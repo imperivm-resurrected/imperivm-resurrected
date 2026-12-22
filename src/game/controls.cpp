@@ -113,7 +113,7 @@ const Action kActions[] = {
 	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
 	{"info_panel", kPageInterface, "Switch the info panel tab", "", 'I', 0, kInfobar, kRuleAny},
 
-	{"minimap", kPageInterface, "Whole map", "again, back to the normal view", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
+	{"minimap", kPageInterface, "Whole map", "again, back to the zoom you had", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
 
 	{"zoom_in", kPageMod, "Zoom in", "", VK_ADD, 0, kMapKey, kRuleAny, 0, kVkWheelUp},
 	{"zoom_out", kPageMod, "Zoom out", "", VK_SUBTRACT, 0, kMapKey, kRuleAny, 0, kVkWheelDown},
@@ -146,55 +146,53 @@ const Action kActions[] = {
 	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
 	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
 	{"replay_follow", kPageMod, "Broadcast: follow the next player", "their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
+	{"minimap_size", kPageMod, "Minimap size", "normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
 };
-// What the mouse does with no key to change, each after the row it goes with.
+// What the mouse does with no key to change, each after the row it goes with, and in which way of playing.
+enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic };
 struct Gesture {
 	const char *after, *id, *name, *hint, *how;
+	Way way;
 };
 const Gesture kGestures[] = {
-	{"minimap", "go_near", "Go to a place on the map", "with the camera far away, on the land or a building", "Double click"},
-	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag"},
-	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
+	{"minimap", "go_near", "Go to a place on the map", "with the camera far away, on the land or a building", "Double click", kOnlyModern},
+	{"minimap", "map_box", "Select troops on the strategic map", "with Shift too, they are added", "Hold Ctrl and drag", kOnlyClassic},
+	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag", kOnlyModern},
+	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag", kBothWays},
+	{"minimap_size", "minimap_move", "Move the minimap to another place", "left near an edge, it goes to it", "Hold Ctrl and drag", kOnlyModern},
 };
 
-// What the wheel and Space do: the zoom on the wheel and the heroes on Space, as default; or as in the original game (the wheel goes through
-// the heroes, Space opens the whole map, and the wheel zooms with Ctrl).
-bool g_wheelZoom = true;
-// The keys that change with it: those of the original game's way. The table has the other's.
-struct ClassicKeys {
-	const char *id;
-	KeySpec key, key2;
-	const char *hint;
-};
-const ClassicKeys kClassicKeys[] = {
-	{"next_hero", {VK_OEM_COMMA, 0}, {}, "with Shift, the previous one; also the wheel"},
-	{"minimap", {VK_SPACE, 0}, {VK_MBUTTON, 0}, nullptr},
-	{"zoom_in", {VK_ADD, 0}, {kVkWheelUp, kCtrl}, nullptr},
-	{"zoom_out", {VK_SUBTRACT, 0}, {kVkWheelDown, kCtrl}, nullptr},
-};
+// The way of playing (ControlsModern). The classic one has the game's own keys, and neither zoom nor minimap.
+bool g_modern = true;
 
-const ClassicKeys *ClassicOf(const Action &a)
+bool IsModern(const Action &a) { return strcmp(a.id, "zoom_in") == 0 || strcmp(a.id, "zoom_out") == 0 || strcmp(a.id, "minimap_size") == 0; }
+
+// The action is not of the way of playing in use.
+bool OffNow(const Action &a) { return !g_modern && IsModern(a); }
+
+const char *NameOf(const Action &a) { return !g_modern && strcmp(a.id, "minimap") == 0 ? "Strategic map" : a.name; }
+
+const char *HintOf(const Action &a)
 {
-	for (const ClassicKeys &c : kClassicKeys) {
-		if (!g_wheelZoom && strcmp(c.id, a.id) == 0) return &c;
-	}
-	return nullptr;
+	if (!g_modern && strcmp(a.id, "next_hero") == 0) return "with Shift, the previous one; also the wheel";
+	if (!g_modern && strcmp(a.id, "minimap") == 0) return "a tap opens or closes it; held down, only while you press it";
+	return a.hint;
 }
 
 KeySpec DefaultOf(const Action &a, int slot)
 {
-	if (const ClassicKeys *c = ClassicOf(a)) return slot ? c->key2 : c->key;
 	KeySpec k;
-	if (slot) k.vk = a.ourVk2;
+	if (OffNow(a)) return k;
+	if (slot) k.vk = g_modern ? a.ourVk2 : 0;
 	else {
-		k.vk = a.ourVk ? a.ourVk : a.defVk;
+		k.vk = g_modern && a.ourVk ? a.ourVk : a.defVk;
 		k.mods = a.defMods;
 	}
 	return k;
 }
 
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
-const int kFirstModAction = kActionCount - (kModKeySpecFollow + 1);
+const int kFirstModAction = kActionCount - (kModKeyMinimapSize + 1);
 
 // The action's kind and place among those of its kind, or false when it is not of the hero's panel.
 bool HeroAction(int action, HeroKeyKind &kind, int &index)
@@ -579,7 +577,7 @@ void LoadControls()
 		// Before the keys: their defaults go by it.
 		char wheel[16];
 		GetPrivateProfileStringA("General", "Wheel", "", wheel, sizeof(wheel), path.c_str());
-		g_wheelZoom = _stricmp(wheel, "classic") != 0;
+		g_modern = _stricmp(wheel, "classic") != 0;
 	}
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
@@ -674,6 +672,7 @@ Decision Decide(unsigned short vk, unsigned char mods)
 	Decision d;
 	int best = -1, bestScore = -1;
 	for (int i = 0; i < kActionCount; i++) {
+		if (OffNow(kActions[i])) continue;
 		for (int slot = 0; slot < 2; slot++) {
 			const KeySpec &b = slot ? g_bind2[i] : g_bind[i];
 			if (kActions[i].kind == kMod || !b.vk || b.vk != vk || (mods & b.mods) != b.mods) continue;
@@ -1054,7 +1053,7 @@ bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 
 bool ControlsModKeyPressed(int id, unsigned vk)
 {
-	if (id < kModKeyPanel || id > kModKeySpecFollow) return false;
+	if (id < kModKeyPanel || id > kModKeyMinimapSize) return false;
 	const int index = kFirstModAction + id;
 	const unsigned char mods = CurrentMods();
 	for (const KeySpec *k : {&g_bind[index], &g_bind2[index]}) {
@@ -1065,7 +1064,7 @@ bool ControlsModKeyPressed(int id, unsigned vk)
 
 ControlKey ControlsModKey(int id)
 {
-	if (id < kModKeyPanel || id > kModKeySpecFollow) return {};
+	if (id < kModKeyPanel || id > kModKeyMinimapSize) return {};
 	const int index = kFirstModAction + id;
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
 }
@@ -1168,7 +1167,7 @@ void SaveControls()
 		WritePrivateProfileStringA("General", "Layout", "grid", path.c_str());
 		count++;
 	}
-	if (!g_wheelZoom) {
+	if (!g_modern) {
 		WritePrivateProfileStringA("General", "Wheel", "classic", path.c_str());
 		count++;
 	}
@@ -1215,9 +1214,8 @@ std::vector<ControlInfo> ControlsList()
 		const Action &a = kActions[i];
 		ControlInfo c;
 		c.id = a.id;
-		c.name = a.name;
-		const ClassicKeys *classic = ClassicOf(a);
-		c.hint = classic && classic->hint ? classic->hint : a.hint;
+		c.name = NameOf(a);
+		c.hint = HintOf(a);
 		c.page = a.page;
 		c.rule = a.rule;
 		c.context = a.kind == kMod ? -1 : 0;
@@ -1226,9 +1224,9 @@ std::vector<ControlInfo> ControlsList()
 		c.def2 = DefaultOf(a, 1);
 		c.key = g_bind[i];
 		c.key2 = g_bind2[i];
-		out.push_back(c);
+		if (!OffNow(a)) out.push_back(c);
 		for (const Gesture &g : kGestures) {
-			if (strcmp(g.after, a.id) != 0) continue;
+			if (strcmp(g.after, a.id) != 0 || g.way == (g_modern ? kOnlyClassic : kOnlyModern)) continue;
 			ControlInfo m;
 			m.id = g.id;
 			m.name = g.name;
@@ -1382,7 +1380,6 @@ void ControlsResetRow(const std::string &id, bool order)
 
 void ControlsResetAll()
 {
-	g_wheelZoom = true;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
@@ -1486,25 +1483,25 @@ bool ControlsKeyAllowed(KeyRule rule, ControlKey k, std::string &why)
 	return true;
 }
 
-bool ControlsWheelZoom()
+bool ControlsModern()
 {
-	return g_wheelZoom;
+	return g_modern;
 }
 
-void ControlsSetWheelZoom(bool on)
+void ControlsSetModern(bool on)
 {
-	if (on == g_wheelZoom) return;
+	if (on == g_modern) return;
 	// A row the player changed stays as it is.
 	bool own[kActionCount];
 	for (int i = 0; i < kActionCount; i++) own[i] = g_bind[i] != DefaultOf(kActions[i], 0) || g_bind2[i] != DefaultOf(kActions[i], 1);
-	g_wheelZoom = on;
+	g_modern = on;
 	for (int i = 0; i < kActionCount; i++) {
 		if (own[i]) continue;
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
 	SaveControls();
-	LogI("controls", "the wheel %s", on ? "zooms" : "goes through the heroes");
+	LogI("controls", "the %s way of playing", on ? "modern" : "classic");
 }
 
 bool ControlsGridMode()
@@ -1693,8 +1690,8 @@ bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down)
 	}
 	else {
 		const MouseUse use = ControlsMouseUse(key);
-		// The middle button opens the whole map only from the map itself (game/worldzoom.cpp).
-		ours = use != kMouseFree && !(index == 2 && use == kMouseWholeMap);
+		// With the zoom, the middle button opens the whole map only from the map itself (game/worldzoom.cpp).
+		ours = use != kMouseFree && !(index == 2 && use == kMouseWholeMap && WorldZoomCameraOn());
 	}
 	g_mouseDown[index] = ours;
 	return ours;

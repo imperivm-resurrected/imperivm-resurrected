@@ -83,6 +83,37 @@ void WholeMap()
 	}
 }
 
+// All of the map in view: nothing moves it, not even while it glides out there. Along the axis that still does not fit it goes on moving, and
+// back in the point under the cursor is the one it was.
+void NowhereToGo()
+{
+	int64_t now = WorldCamNow();
+	Start(3000, 2000, now);
+	WorldCamRestore(3000, 2000, kMin * 0.9f, now);
+	const float moves[][2] = {{5000, 0}, {-5000, 0}, {0, 3000}, {0, -3000}};
+	for (const auto &m : moves) {
+		WorldCamPan(m[0], m[1], now);
+		WorldCamSample s = WorldCamAt(now);
+		CHECK(s.cx == 8000 && s.cy == 4000);
+		WorldCamGlideTo(8000 + m[0], 4000 + m[1], now);
+		s = WorldCamAt(now + Ms(20));
+		CHECK(s.cx == 8000 && s.cy == 4000);
+		WorldCamJump(8000 + m[0], 4000 + m[1], now);
+		s = WorldCamAt(now);
+		CHECK(s.cx == 8000 && s.cy == 4000);
+	}
+	// 8000 high fits in 900 / 0.11 and 16000 wide does not in 1600 / 0.11.
+	WorldCamRestore(8000, 4000, 0.11f, now);
+	WorldCamPan(300, 300, now);
+	CHECK(std::fabs(WorldCamAt(now).cx - 8300) < 1 && WorldCamAt(now).cy == 4000);
+	float wx, wy, x, y;
+	WorldCamRestore(8000, 4000, kMin, now);
+	WorldCamToWorld(WorldCamAt(now), 700, 500, wx, wy);
+	WorldCamZoomAt(700, 500, 1, now);
+	WorldCamToWorld(WorldCamAt(now + Ms(1000)), 700, 500, x, y);
+	CHECK(std::fabs(x - wx) < 0.5f && std::fabs(y - wy) < 0.5f);
+}
+
 // Away from the edges the point under the cursor does not move while it zooms.
 void Anchor()
 {
@@ -177,7 +208,7 @@ void Watched()
 	CHECK(WorldCamView(now, x, y, zoom) && x == 800 && y == 450);
 	WorldCamRestore(0, 0, 0.001f, now);
 	CHECK(WorldCamView(now, x, y, zoom) && zoom == 100);
-	CHECK(WorldCamShown(now, shown) && shown[1] < 0 && shown[3] == 7999);
+	CHECK(WorldCamShown(now, shown) && shown[1] == -500 && shown[3] == 8499);
 }
 }
 
@@ -187,6 +218,7 @@ int main()
 	OutAndBack();
 	ToPlace();
 	WholeMap();
+	NowhereToGo();
 	Anchor();
 	NewTurn();
 	AtOnce();

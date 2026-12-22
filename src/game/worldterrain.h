@@ -45,7 +45,8 @@ struct WorldTerrainTile {
 // The land near the camera at 1:1, from z = kWorldNearFromZ on (below it the far land is as sharp when it is kept at 1:2 or better): the
 // same strips, kept by the presenter in an array of kWorldNearSlots of them (texels as for WorldTerrainTile). The game thread decides which slot holds which strip, so the scene names the slots to draw.
 constexpr int kWorldNearW = 128, kWorldNearH = 1024, kWorldNearSlots = 256;
-constexpr float kWorldNearFromZ = 0.47f;
+// Whole from kWorldNearWholeZ on.
+constexpr float kWorldNearFromZ = 0.47f, kWorldNearWholeZ = 0.52f;
 struct WorldNearPiece {
 	uint64_t serial = 0, build = 0;
 	int slot = 0;
@@ -57,6 +58,12 @@ struct WorldNearPiece {
 struct WorldNearRef {
 	int slot = 0;
 	float x = 0, y = 0;
+	// When it was drawn (WorldCamNow's clock).
+	int64_t made = 0;
+};
+// How many strips there are over the part of the land the camera shows, and how many of them are there.
+struct WorldNearCount {
+	int there = 0, needed = 0;
 };
 
 // Render thread: the largest side of a texture and the bytes of a texel the presenter keeps the land with (0: it cannot), and what the
@@ -74,8 +81,8 @@ bool WorldTerrainWhole();
 // Game thread, with each scene while the camera may show the land at 1:1: the strips over `view` (projected left, top, right, bottom)
 // that are in the presenter's array for the scene `serial`, drawing those missing, the nearest to its centre first, for up to
 // `budgetMs` (one at least). Only once the far land's layout is known.
-// True when every strip over `view` is there.
-bool WorldTerrainNear(const float view[4], uint64_t serial, double budgetMs, std::vector<WorldNearRef> &out);
+// True when every strip over `view` is there; `count` is of those over `shown`, a part of it.
+bool WorldTerrainNear(const float view[4], const float shown[4], uint64_t serial, double budgetMs, std::vector<WorldNearRef> &out, WorldNearCount &count);
 // Render thread: the strips drawn for the scenes up to `upTo`, in order.
 void WorldTerrainTakeNear(uint64_t upTo, std::vector<WorldNearPiece> &out);
 // Render thread: the array was made (again) and is empty.

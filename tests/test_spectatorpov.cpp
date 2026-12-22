@@ -122,5 +122,19 @@ int main()
 	f.selection = {108};
 	source.Add(f);
 	CHECK(source.View(15, view) && view.selection == f.selection && view.clicks.empty());
+
+	// A classic player seen with the camera: their strategic map is the whole map, and closing it gives the spectator's own zoom back.
+	FollowZoom z;
+	CHECK(z.Camera(false, 0, 800) == 0);
+	CHECK(z.Camera(true, 0, 800) == 1);
+	CHECK(z.Camera(true, 0, 156) == 1);
+	CHECK(z.Camera(false, 0, 156) == 800);
+	CHECK(z.Camera(false, 0, 800) == 0);
+	// A player with the camera: always their zoom.
+	CHECK(z.Camera(false, 300, 800) == 300);
+	// Seen without the camera: the strategic map while they are far out, without coming and going near the limit.
+	CHECK(!z.WholeMap(false, 0) && !z.WholeMap(false, 1000) && !z.WholeMap(false, 500));
+	CHECK(z.WholeMap(false, 400) && z.WholeMap(false, 500) && !z.WholeMap(false, 600));
+	CHECK(z.WholeMap(true, 0) && !z.WholeMap(false, 0));
 	return test::Summary("spectatorpov");
 }

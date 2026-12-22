@@ -150,6 +150,7 @@ void ResetRole()
 	g_session.role = kNoRole;
 	g_session.phase = 0;
 	g_session.peer = 0;
+	g_session.host = 0;
 	g_session.slot = -1;
 	g_session.deadline = 0;
 	g_session.savePath.clear();
@@ -166,6 +167,20 @@ std::vector<uint64_t> OtherMembers()
 		if (!m.me) out.push_back(m.id);
 	}
 	return out;
+}
+
+uint64_t RoomOwner()
+{
+	for (const OnlineMember &m : SteamCurrentRoom().members) {
+		if (m.owner) return m.id;
+	}
+	return 0;
+}
+
+bool FromRoomHost(uint64_t peer)
+{
+	const uint64_t owner = RoomOwner();
+	return peer == g_session.host || peer == owner || (!g_session.host && !owner);
 }
 
 bool InOnlineGame()

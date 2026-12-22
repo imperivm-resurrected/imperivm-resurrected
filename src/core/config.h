@@ -87,6 +87,10 @@ struct Config {
 	int zoomSpeed = 100;
 	// [Map] OwnerOutlines: from afar, the outline of each settlement and army in its player's colour.
 	bool ownerOutlines = true;
+	// [Map] Minimap: the whole map, small, in the corner of the view (game/minimap.h).
+	bool minimap = true;
+	// [Map] MinimapSize, MinimapX and MinimapY: which of its sizes it has and its place (MinimapSpot).
+	int minimapSize = 0, minimapX = 10000, minimapY = 10000;
 
 	bool modOverrides = true;
 
@@ -124,9 +128,9 @@ SavedSize ConfigSavedSize(const Config &c, bool windowed);
 void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s);
 Config &MutableConfig();
 void SaveConfig();
-// The player chose a way of the wheel and Space on the screen shown once, or closed it: [Controls] WheelAsked of imperivm-mod.ini.
-bool ConfigWheelAsked();
-void ConfigSetWheelAsked();
+// The player chose a way of playing (ControlsModern) on the screen shown once, or closed it: [Controls] WayAsked of imperivm-mod.ini.
+bool ConfigWayAsked();
+void ConfigSetWayAsked();
 void SaveWindowClient(int width, int height);
 void LoadConfig();
 // Writes only the league account ([League] Token, SteamId and Name), or removes it when the token is empty.

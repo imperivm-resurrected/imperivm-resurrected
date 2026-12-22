@@ -57,9 +57,12 @@
 #include "app/overlay.h"
 #include "game/cheats.h"
 #include "game/loadcurtain.h"
+#include "game/mapfog.h"
 #include "game/worldcam.h"
 #include "game/worldhooks.h"
 #include "game/worldzoom.h"
+#include "game/zoomheroes.h"
+#include "game/zoomview.h"
 #include "app/render.h"
 #include "ui/optionpreview.h"
 #include "app/shaders.h"
@@ -80,6 +83,15 @@ typedef int(WINAPI *SetDIBitsToDevice_t)(HDC, int, int, DWORD, DWORD, int, int, 
 SetDIBitsToDevice_t g_origSetDIBitsToDevice = nullptr;
 
 std::mutex g_frameLock;
+// What the mod draws on the big map (game/zoomview.h, game/zoomheroes.h), taken with g_frame.
+struct BigMapMarks {
+	std::vector<ZoomHeroMark> heroes;
+	std::vector<ZoomRoute> routes;
+	std::vector<ZoomMapTimer> timers;
+	std::vector<RouteDot> dots;
+	bool Any() const { return !heroes.empty() || !routes.empty() || !timers.empty() || !dots.empty(); }
+};
+BigMapMarks g_frameBigMap;
 SpectatorPovPicture g_framePov;
 void *g_frameCoveredStats = nullptr;
 std::vector<uint32_t> g_frame;
@@ -588,7 +600,7 @@ void NotePaintedAll(int fw, int fh)
 }
 
 // The image as the game left it, then what goes on the game's own picture. After SyncCleanLocked and outside the lock.
-void FreshImage(std::vector<uint32_t> &image, const SpectatorPovPicture &pov)
+void FreshImage(std::vector<uint32_t> &image, const BigMapMarks &marks, const SpectatorPovPicture &pov)
 {
 	const bool other = g_painted.Width() != g_cleanW || g_painted.Height() != g_cleanH;
 	g_painted.Fit(g_cleanW, g_cleanH);
@@ -604,6 +616,13 @@ void FreshImage(std::vector<uint32_t> &image, const SpectatorPovPicture &pov)
 	}
 	g_changed.Clear();
 	g_painted.Clear();
+	if (marks.Any()) {
+		ZoomHeroesDraw(image.data(), g_cleanW, g_cleanH, marks.heroes);
+		ZoomViewDrawRoutes(image.data(), g_cleanW, g_cleanH, marks.routes, GetTickCount());
+		ZoomViewDrawUnitDots(image.data(), g_cleanW, g_cleanH, marks.dots);
+		ZoomViewDrawTimers(image.data(), g_cleanW, g_cleanH, marks.timers, GameOverlayFace());
+		NotePaintedAll(g_cleanW, g_cleanH);
+	}
 	NotePainted(ControlsDrawBarKeys(image.data(), g_cleanW, g_cleanH, GameOverlayFace()));
 	if (pov.width == g_cleanW && pov.height == g_cleanH) NotePaintedAll(g_cleanW, g_cleanH);
 	SpectatorPovDraw(image.data(), g_cleanW, g_cleanH, pov);
@@ -611,15 +630,17 @@ void FreshImage(std::vector<uint32_t> &image, const SpectatorPovPicture &pov)
 
 void CopyGameFrame(std::vector<uint32_t> &image, int &fw, int &fh)
 {
+	BigMapMarks marks;
 	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
 		fw = g_frameW;
 		fh = g_frameH;
 		SyncCleanLocked();
+		marks = g_frameBigMap;
 		pov = g_framePov;
 	}
-	FreshImage(image, pov);
+	FreshImage(image, marks, pov);
 }
 
 // A video frame, the game's image when it changed or a video just ended, or the same image again when the letters of the
@@ -635,6 +656,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 		return true;
 	}
 	bool taken = false;
+	BigMapMarks marks;
 	SpectatorPovPicture pov;
 	{
 		std::lock_guard<std::mutex> lock(g_frameLock);
@@ -642,6 +664,7 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			fw = g_frameW;
 			fh = g_frameH;
 			SyncCleanLocked();
+			marks = g_frameBigMap;
 			pov = g_framePov;
 			g_frameDirty = false;
 			taken = true;
@@ -653,13 +676,14 @@ bool TakeNewFrame(bool video, bool wasVideo, std::vector<uint32_t> &image, int &
 			fw = g_frameW;
 			fh = g_frameH;
 			SyncCleanLocked();
+			marks = g_frameBigMap;
 			pov = g_framePov;
 			taken = true;
 		}
 	}
 	if (taken) {
 		// Outside the lock: only the changed part was copied under it, and the game thread doesn't wait for the whole image.
-		FreshImage(image, pov);
+		FreshImage(image, marks, pov);
 	}
 	return taken;
 }
@@ -942,6 +966,7 @@ void GameThreadTicks()
 	ObjectivesUiGameTick();
 	RejoinGameThreadTick();
 	SpectatorGameThreadTick();
+	ZoomFogNoteImage();
 	LeagueGameThreadTick();
 }
 
@@ -964,6 +989,8 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 	}
 
 	DisplayAttachWindow(hwnd);
+	// Read on the game thread, which drew the big map; outside the lock, as it takes the game's state.
+	BigMapMarks marks = {ZoomHeroesMarks(), ZoomViewRoutes(), ZoomViewTimers(), ZoomViewUnitDots()};
 	int cw = 0, ch = 0;
 	DisplayGetLogicalSize(hwnd, cw, ch);
 	SpectatorPovPicture pov = SpectatorPovPrepare(cw, ch);
@@ -985,6 +1012,7 @@ int WINAPI HookSetDIBitsToDevice(HDC hdc, int xDest, int yDest, DWORD w, DWORD h
 			const RECT changed = BlitToFrame(bmi, bits, xDest, yDest, static_cast<int>(w), static_cast<int>(h), xSrc, ySrc);
 			g_frameCoveredStats = g_statsRepaint.Observe(coveredStats, changed, g_frameW, g_frameH);
 			g_frameChanged.Add(changed.left, changed.top, changed.right, changed.bottom);
+			std::swap(g_frameBigMap, marks);
 			g_framePov = std::move(pov);
 		}
 		g_frameDirty = true;
