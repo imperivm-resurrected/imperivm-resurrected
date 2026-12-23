@@ -102,4 +102,20 @@ std::vector<uint32_t> DesktopPicture(int w, int h)
 	c.Rect(280, 172, 28, 3, 1.5f, 0x5a6472);
 	return px;
 }
+
+std::vector<uint32_t> ProgramPicture(int w, int h)
+{
+	std::vector<uint32_t> px(static_cast<size_t>(std::max(w, 0)) * std::max(h, 0), 0xf8fafc);
+	if (px.empty()) return px;
+	Canvas c = {w, h, px};
+	c.Rect(0, 0, 320, 24, 0, 0xd5dde8);
+	c.Rect(12, 8, 70, 8, 3, 0xffffff);
+	const uint32_t buttons[] = {0x9aa6b5, 0x9aa6b5, 0xd9534f};
+	for (int i = 0; i < 3; i++) c.Rect(262 + i * 18.0f, 7, 10, 10, 5, buttons[i]);
+	c.Rect(0, 24, 74, 156, 0, 0xe3e9f1);
+	for (int i = 0; i < 6; i++) c.Rect(12, 40 + i * 20.0f, 50, 6, 3, i == 1 ? 0x2f6fd0 : 0xaab6c5);
+	c.Rect(92, 40, 120, 10, 3, 0x2f6fd0);
+	for (int i = 0; i < 7; i++) c.Rect(92, 64 + i * 15.0f, i % 3 == 2 ? 130.0f : 204.0f, 5, 2, 0xb9c3d0);
+	return px;
+}
 }

@@ -43,9 +43,6 @@ struct LeagueContentMapType {
 	uint64_t gbId = 0, gbFile = 0;
 	// Its name as its template gives it, and the mod's Spanish and Italian for it (empty without).
 	std::string nameEn, nameEs, nameIt;
-	// The folder of its shape's bitmap, and what each of its colours (0xRRGGBB) means ("sea", "land", "mountain"...).
-	std::string bitmapDir;
-	std::vector<std::pair<uint32_t, std::string>> codes;
 };
 // Who reads them (game/randommaps.cpp), asked once: the content changes only with a restart.
 void LeagueMapSetContentSource(std::vector<LeagueContentMapType> (*source)());

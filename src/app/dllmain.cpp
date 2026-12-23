@@ -56,6 +56,7 @@
 #include "game/autosave.h"
 #include "game/seasondecors.h"
 #include "net/steamnet.h"
+#include "ui/leaguemapthumb.h"
 #include "ui/mpui.h"
 #include "net/vnet.h"
 #include "game/gameroom.h"
@@ -321,6 +322,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		// A league match and a game watched as a spectator keep the speed they were started at.
 		OptionsSetSpeedFixedQuery([] { return LeagueMatchDropRules() || SpectatorWatching(); });
 		LeagueMapSetContentSource(&RandomMapTypesOfContent);
+		LeagueMapThumbSetSource(&RandomMapShapes);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);
 		InstallProfileHooks(knownExe);

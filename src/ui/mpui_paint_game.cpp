@@ -28,6 +28,7 @@ std::string RoomOptionText(const State &st, int id, const char *published)
 	if (g.host || !g.online) {
 		for (const GameRoomOption &o : g.options) {
 			if (o.id != id) continue;
+			if (id == 0x1000 && st.mapTypeHover >= 0 && st.mapTypeHover < static_cast<int>(o.items.size())) return o.items[st.mapTypeHover];
 			if (o.checkbox) return o.value ? "yes" : "no";
 			if (o.sel >= 0 && o.sel < static_cast<int>(o.items.size()) && !o.items[o.sel].empty()) return o.items[o.sel];
 		}
@@ -42,7 +43,7 @@ std::string RoomMapLabel(const State &st)
 {
 	const GameRoomSnapshot &g = st.game;
 	if (!g.host && g.online) return st.room.id ? LobbyMapLabel(st.room.info) : std::string();
-	if (!g.scenario.empty()) {
+	if (!g.scenario.empty() && st.mapTypeHover < 0) {
 		std::string name = g.scenario.substr(g.scenario.find_last_of("/\\") + 1);
 		if (name.size() > 5 && _stricmp(name.c_str() + name.size() - 5, ".bfhp") == 0) name.resize(name.size() - 5);
 		return name;
@@ -50,12 +51,34 @@ std::string RoomMapLabel(const State &st)
 	return MapTypeLabel(RoomOptionText(st, 0x1000, "Map type"));
 }
 
+const GameRoomOption *OpenMapTypes(const State &st)
+{
+	const std::vector<GameRoomOption> &options = st.game.options;
+	if (!st.game.active || !st.dropOpen || st.dropKind != kDropOption || st.dropIndex < 0 || st.dropIndex >= static_cast<int>(options.size())) return nullptr;
+	return options[st.dropIndex].id == 0x1000 ? &options[st.dropIndex] : nullptr;
+}
+
+std::string MapTypeOfItem(const GameRoomOption &o, int item)
+{
+	if (item < 0) return "";
+	if (item < static_cast<int>(o.keys.size()) && !o.keys[item].empty()) return o.keys[item];
+	return item < static_cast<int>(o.items.size()) ? LeagueMapTypeOfText(o.items[item]) : std::string();
+}
+
+int HoveredMapType(const Painter &p, const State &st)
+{
+	const GameRoomOption *o = OpenMapTypes(st);
+	if (!o) return -1;
+	const int item = DropMenuItemAt(p, DropMenuLayout(g_dropAnchor, static_cast<int>(o->items.size()), st.dropScroll, st.viewW, st.viewH), st.mouseX, st.mouseY);
+	return MapTypeOfItem(*o, item).empty() ? -1 : item;
+}
+
 std::string RoomRandomMapType(const State &st)
 {
 	const GameRoomSnapshot &g = st.game;
 	if (g.host || !g.online) {
 		for (const GameRoomOption &o : g.options) {
-			if (o.id == 0x1000 && o.sel >= 0 && o.sel < static_cast<int>(o.keys.size()) && !o.keys[o.sel].empty()) return o.keys[o.sel];
+			if (o.id == 0x1000) return MapTypeOfItem(o, st.mapTypeHover >= 0 ? st.mapTypeHover : o.sel);
 		}
 	}
 	return LeagueMapTypeOfText(RoomOptionText(st, 0x1000, "Map type"));
@@ -245,7 +268,7 @@ void PaintMapCard(Painter &p, const State &st, int x, int y, int w, int h)
 		p.Fill(tx, ty + 26, tw, 1, pal::hairline);
 		ty += 30;
 	};
-	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() ? nullptr : MapPreviewGet(g.scenario);
+	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() || st.mapTypeHover >= 0 ? nullptr : MapPreviewGet(g.scenario);
 	if (d && !d->failed) {
 		if (d->humans > 0) line(Tr("Players"), std::to_string(d->humans), pal::text);
 		if (d->info.units > 0) line(Tr("Size"), Tr(MapSizeName(d->info.units)), pal::text);

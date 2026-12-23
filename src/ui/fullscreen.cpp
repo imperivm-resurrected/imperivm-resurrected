@@ -230,21 +230,6 @@ void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 	p.Frame(x, y, w, h, pal::hairline);
 }
 
-void PaintSkeleton(Painter &p, int x, int y, int w, int h)
-{
-	p.Fill(x, y, w, h, pal::raised);
-	const int bandW = 420, period = 1500, span = 1920 + bandW;
-	const int center = -bandW / 2 + static_cast<int>(static_cast<int64_t>(GetTickCount() % period) * span / period);
-	const struct {
-		int half;
-		COLORREF c;
-	} layers[] = {{bandW / 2, RGB(0x21, 0x1d, 0x1a)}, {bandW / 3, RGB(0x26, 0x22, 0x1f)}, {bandW / 6, RGB(0x2b, 0x27, 0x23)}};
-	for (const auto &layer : layers) {
-		const int x0 = std::max(x, center - layer.half), x1 = std::min(x + w, center + layer.half);
-		if (x1 > x0) p.Fill(x0, y, x1 - x0, h, layer.c);
-	}
-}
-
 void PaintSkeletonRows(Painter &p, int x, int y, int w, int rowH, int rows, const std::vector<std::pair<int, int>> &columns)
 {
 	for (int r = 0; r < rows; r++) {

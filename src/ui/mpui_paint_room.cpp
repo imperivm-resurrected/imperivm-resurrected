@@ -935,7 +935,11 @@ void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool mar
 {
 	const GameRoomSnapshot &g = st.game;
 	p.Fill(x, y, size, size, pal::bg);
-	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() ? nullptr : MapPreviewGet(g.scenario);
+	// The list of types is open: all of them are drawn ahead, so that each is there when the mouse gets to it.
+	if (const GameRoomOption *types = OpenMapTypes(st)) {
+		for (size_t i = 0; i < types->items.size(); i++) LeagueMapThumbWanted(p, size, MapTypeOfItem(*types, static_cast<int>(i)));
+	}
+	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() || st.mapTypeHover >= 0 ? nullptr : MapPreviewGet(g.scenario);
 	if (d && !d->failed && d->image.w > 0 && d->image.h > 0) {
 		int iw = size, ih = size * d->image.h / d->image.w;
 		if (ih > size) {
@@ -954,7 +958,7 @@ void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool mar
 		}
 	}
 	// A random map: the land of its type's template, as the game's generator shapes it.
-	else if (g.randomMap) PaintLeagueMapThumb(p, x, y, size, RoomRandomMapType(st));
+	else if (g.randomMap || st.mapTypeHover >= 0) PaintLeagueMapThumb(p, x, y, size, RoomRandomMapType(st));
 	else {
 		p.Fill(x + 1, y + 1, size - 2, size - 2, pal::raised);
 		p.Diamond(x + size / 2, y + size / 2 - 4, 4, pal::caption);
@@ -1088,7 +1092,7 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 }
 
 // The players as they will meet, filling the room it has: two sides face to face with VS between them (two teams, or two players without
-// one), else everyone in one or two columns. Online a mark says who is ready.
+// one), else everyone in one or two columns.
 void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 {
 	const GameRoomSnapshot &g = st.game;
@@ -1128,17 +1132,7 @@ void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 		const float cy = static_cast<float>(sy + rowH / 2), dot = rowH >= 40 ? 7.0f : 6.0f;
 		const COLORREF color = SlotColor(st, g, slot);
 		PaintDisc(p, static_cast<float>(sx) + dot + 1, cy, dot, color, color);
-		int right = sx + colW;
-		if (g.online) {
-			const float mx = static_cast<float>(right) - 11;
-			if (s.type == 1 || s.ready) {
-				PaintDisc(p, mx, cy, 10, RGB(0x3d, 0x6b, 0x2e), RGB(0x3d, 0x6b, 0x2e));
-				PaintCheckMark(p, mx, cy, 11, 2.2f, pal::text);
-			}
-			else PaintRing(p, mx, cy, 9, 1.5f, pal::edge);
-			right -= 30;
-		}
-		// Only who plays: the table of players has the AI's level and the civilization.
+		// Only who plays: the table of players, over this card, has who is ready, the AI's level and the civilization.
 		std::string name = SlotLabel(s);
 		if (s.type == 1 && s.nameSel >= 0 && s.nameSel < static_cast<int>(s.nameItems.size())) {
 			const std::string &item = s.nameItems[s.nameSel];
@@ -1152,7 +1146,7 @@ void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 		const int tx = sx + static_cast<int>(dot * 2) + 10;
 		p.raw = true;
 		p.Font(0);
-		p.Text(tx, sy, std::max(0, right - tx), rowH, name, pal::text, line);
+		p.Text(tx, sy, std::max(0, sx + colW - tx), rowH, name, pal::text, line);
 		p.raw = false;
 	};
 	if (versus) {
@@ -1172,8 +1166,8 @@ void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 	}
 }
 
-// What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, a mark for each player and a
-// wide button that says what a click does (be ready, stop being ready, start, stop the countdown).
+// What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, who plays and a wide
+// button that says what a click does (be ready, stop being ready, start, stop the countdown).
 void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
 {
 	const int mx = st.mouseX, my = st.mouseY;

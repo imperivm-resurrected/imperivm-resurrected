@@ -25,11 +25,13 @@
 #include "game/routedots.h"
 #include "game/viewprefs.h"
 #include "game/worldzoom.h"
+#include "hooks/displaymode.h"
 #include "ui/chatui_view.h"
 #include "ui/desktopart.h"
 #include "ui/gamesprites.h"
 #include "ui/keycaps.h"
 #include "ui/leagueui.h"
+#include "ui/loading.h"
 
 using namespace ui;
 
@@ -130,7 +132,9 @@ struct Arts {
 
 std::mutex g_lock;
 std::shared_ptr<const Arts> g_arts;
-std::atomic<bool> g_asked{false};
+std::atomic<bool> g_asked{false}, g_failed{false};
+// When a moving preview was last drawn, for the screen to be painted at its own pace meanwhile.
+std::atomic<DWORD> g_movedAt{0};
 
 bool ReadFrames(const PakEntry *entry, int direction, GameFile &pak, GameFile &pixels, SpriteSheet &sheet, std::vector<Frame> &out)
 {
@@ -224,6 +228,7 @@ void LoadArts()
 		}
 		if (failed) {
 			LogW("ui", "options: no previews, %s of %s.pak cannot be read", failed, name);
+			g_failed = true;
 			return;
 		}
 	}
@@ -238,6 +243,14 @@ std::shared_ptr<const Arts> TakeArts()
 	if (!g_asked.exchange(true)) std::thread(LoadArts).detach();
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_arts;
+}
+
+// In the place of a preview while its pictures are read, which goes on by itself until they are.
+void PaintWaiting(Painter &p, int x, int y, int w, int h)
+{
+	if (g_failed) return;
+	g_movedAt = GetTickCount();
+	PaintLoading(p, x, y, w, h);
 }
 
 uint32_t Mix(uint32_t a, uint32_t b, float t)
@@ -660,7 +673,7 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 }
 
 // From kSpeed on, those drawn anew each time as they move (PaintPreview); the others are a picture (PictureOf).
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kSpeed, kScroll, kZoomSteps, kTrap };
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kScreens, kSpeed, kScroll, kZoomSteps, kTrap, kAway, kCalled };
 
 Kind KindOf(int id)
 {
@@ -678,6 +691,9 @@ Kind KindOf(int id)
 	case kScrollSpeed: return kScroll;
 	case kZoomSpeed: return kZoomSteps;
 	case kTrapMouse: return kTrap;
+	case kPauseInBackground: return kAway;
+	case kAlertFront: return kCalled;
+	case kMonitor: case kWindowed: return kScreens;
 	case kShowPerf: case kShowNet: case kPanelCompact: case kPanelCorner: case kPanelScale: case kPanelOpacity: case kPerfWindow: return kPanel;
 	default: return kNone;
 	}
@@ -1122,9 +1138,6 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, floa
 	return last;
 }
 
-// When a moving preview was last drawn, for the screen to be painted at its own pace meanwhile.
-std::atomic<DWORD> g_movedAt{0};
-
 // Seconds since the first call. The system's tick count goes in steps of 16 ms, which would show.
 double Seconds()
 {
@@ -1217,10 +1230,9 @@ void Cursor(Painter &p, int x, int y, bool outside = false)
 // Where the camera looks at the two heroes of the land: in the fort and with the column.
 const float kFortX = 0.25f, kFortY = 0.39f, kArmyX = 0.61f, kArmyY = 0.64f;
 
-// The game's pace: soldiers walking along a road, as fast as the slider makes the game.
-void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+// Soldiers walking along a road, after `t` seconds of a game at its normal pace.
+void PaintWalkers(Painter &p, int x, int y, int w, int h, const Arts &arts, double t)
 {
-	const int value = Number(v.scrolls, kGameSpeed, 50), percent = (value * 0x8fd / 100 + 700) / 10;
 	const int sw = 480, sh = std::max(120, sw * h / std::max(1, w));
 	static std::vector<uint32_t> ground;
 	static int groundH = 0;
@@ -1236,14 +1248,9 @@ void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const 
 	Scene s(arts, sw, sh);
 	s.px = ground;
 	// As a hastatus walks in a game at its normal pace: 60 pixels a second (its class), the 15 pictures of its walk for each 42 (its entity).
-	// The time goes on from where it was when the slider moves, so the soldiers only change pace.
-	static double t = 0;
-	static double last = Seconds();
-	const double now = Seconds();
-	t += std::min(now - last, 0.1) * percent / 100;
-	last = now;
 	const int frames = static_cast<int>(arts.art[kMyWalker].pieces[0].frames.size()), step = static_cast<int>(t * 60 * 15 / 42);
-	const int span = sw + 260, shift = static_cast<int>(std::fmod(t * 60, span));
+	// They start inside the picture: from outside, its first seconds would be an empty road.
+	const int span = sw + 260, shift = static_cast<int>(std::fmod(t * 60 + 150, span));
 	for (int row = 0; row < 3; row++) {
 		for (int col = 0; col < 5; col++) {
 			const int ux = (shift + col * 34 + row * 12) % span - 200, uy = sh * 62 / 100 - 10 + row * 20;
@@ -1253,6 +1260,19 @@ void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const 
 	// In front of the road, over the soldiers.
 	s.Grow(kShrub, sw * 88 / 100, sh * 96 / 100, 1);
 	p.Image(x, y, w, h, s.px.data(), sw, sh);
+}
+
+// The game's pace, as fast as the slider makes it.
+void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const int value = Number(v.scrolls, kGameSpeed, 50), percent = (value * 0x8fd / 100 + 700) / 10;
+	// The time goes on from where it was when the slider moves, so the soldiers only change pace.
+	static double t = 0;
+	static double last = Seconds();
+	const double now = Seconds();
+	t += std::min(now - last, 0.1) * percent / 100;
+	last = now;
+	PaintWalkers(p, x, y, w, h, arts, t);
 }
 
 // The map moving under the cursor at the edge, as fast as the slider says, to one side and back.
@@ -1291,30 +1311,155 @@ void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, co
 	ActionLine(p, x, y, w, h, stepNo < 3 ? kVkWheelUp : kVkWheelDown, stepNo < 3 ? "Zoom in" : "Zoom out", within < 1);
 }
 
+// A picture made for the box it goes in, kept for the next frame.
+void PaintMade(Painter &p, int x, int y, int w, int h, std::vector<uint32_t> (*make)(int, int))
+{
+	struct Made {
+		std::vector<uint32_t> (*make)(int, int);
+		int w, h;
+		std::vector<uint32_t> px;
+	};
+	static std::vector<Made> kept;
+	const RECT dots = p.R(x, y, w, h);
+	const int dw = std::max(1, static_cast<int>(dots.right - dots.left)), dh = std::max(1, static_cast<int>(dots.bottom - dots.top));
+	auto it = std::find_if(kept.begin(), kept.end(), [&](const Made &m) { return m.make == make && m.w == dw && m.h == dh; });
+	if (it == kept.end()) {
+		if (kept.size() >= 12) kept.erase(kept.begin());
+		kept.push_back({make, dw, dh, make(dw, dh)});
+		it = kept.end() - 1;
+	}
+	p.Image(x, y, w, h, it->px.data(), dw, dh);
+}
+
+const int kScreenRim = 3, kScreenStand = 16;
+
+// A monitor on its stand around the box of its picture.
+void ScreenBody(Painter &p, int x, int y, int w, int h)
+{
+	const COLORREF body = RGB(58, 54, 50);
+	p.Fill(x - kScreenRim, y - kScreenRim, w + 2 * kScreenRim, h + 2 * kScreenRim, body);
+	p.Fill(x + w / 2 - 7, y + h + kScreenRim, 14, kScreenStand - kScreenRim - 3, body);
+	p.Fill(x + w / 2 - 26, y + h + kScreenStand - 3, 52, 3, body);
+}
+
+// The largest screen of 16:9 that fits in the box, in its middle.
+Box OneScreen(int x, int y, int w, int h)
+{
+	const int sw = std::min(w - 32, (h - 20 - kScreenStand) * 16 / 9), sh = sw * 9 / 16;
+	return {x + (w - sw) / 2, y + (h - sh - kScreenStand) / 2, sw, sh};
+}
+
+// Each monitor where it stands on the desktop, with its number of the list, and the game on the chosen one: filling it or in a window.
+void PaintScreens(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	static std::vector<RECT> screens;
+	static DWORD readAt = 0;
+	if (screens.empty() || GetTickCount() - readAt > 1000) {
+		screens = DisplayMonitorRects();
+		readAt = GetTickCount();
+	}
+	if (screens.empty()) return;
+	const int count = static_cast<int>(screens.size()), picked = Number(v.combos, kMonitor, 0), chosen = picked >= 0 && picked < count ? picked : 0;
+	RECT all = screens[0];
+	for (const RECT &r : screens) UnionRect(&all, &all, &r);
+	const float acrossAll = static_cast<float>(all.right - all.left), downAll = static_cast<float>(all.bottom - all.top);
+	// Room between them for their stands when one is above another.
+	bool stacked = false;
+	for (const RECT &a : screens) stacked = stacked || std::any_of(screens.begin(), screens.end(), [&a](const RECT &b) { return b.top >= a.bottom; });
+	const int margin = 12, inset = stacked ? 20 : 8;
+	const float each = std::min((w - 2 * margin) / acrossAll, (h - 2 * margin - kScreenStand) / downAll);
+	const float left = x + (w - acrossAll * each) / 2, top = y + (h - kScreenStand - downAll * each) / 2;
+	for (int i = 0; i < count; i++) {
+		const RECT &r = screens[i];
+		const float across = (r.right - r.left) * each, down = (r.bottom - r.top) * each, share = std::max(0.3f, 1 - 2 * inset / std::max(1.0f, across));
+		Box b = {static_cast<int>(left + (r.left - all.left) * each + across * (1 - share) / 2), static_cast<int>(top + (r.top - all.top) * each + down * (1 - share) / 2),
+			static_cast<int>(across * share), static_cast<int>(down * share)};
+		if (count == 1) b = OneScreen(x, y, w, h);
+		if (b.w < 8 || b.h < 8) continue;
+		ScreenBody(p, b.x, b.y, b.w, b.h);
+		if (count > 1 && i == chosen) p.Fill(b.x - kScreenRim, b.y - kScreenRim, b.w + 2 * kScreenRim, b.h + 2 * kScreenRim, pal::red);
+		const bool windowed = On(v, kWindowed);
+		if (i != chosen || windowed) PaintMade(p, b.x, b.y, b.w, b.h, &DesktopPicture);
+		if (i == chosen && !windowed) PaintCrop(p, b.x, b.y, b.w, b.h, arts, kFortX + 0.1f, kFortY, 0.6f);
+		else if (i == chosen) {
+			const int bar = std::max(5, b.h / 16), gw = b.w * 62 / 100, gh = b.h * 62 / 100, gx = b.x + (b.w - gw) / 2, gy = b.y + (b.h * 89 / 100 - gh - bar) / 2 + bar;
+			p.Fill(gx - 1, gy - bar - 1, gw + 2, gh + bar + 2, RGB(40, 40, 44));
+			p.Fill(gx, gy - bar, gw, bar, RGB(0xe9, 0xee, 0xf5));
+			p.Fill(gx + gw - bar, gy - bar + bar / 4, bar / 2 + 1, bar / 2 + 1, RGB(0xd9, 0x53, 0x4f));
+			PaintCrop(p, gx, gy, gw, gh, arts, kFortX + 0.1f, kFortY, 0.6f);
+		}
+		if (count == 1) continue;
+		// On a plate: over the pictures alone the number is hard to read.
+		const int plate = std::min(38, b.h / 2);
+		p.Fill(b.x + (b.w - plate) / 2, b.y + (b.h - plate) / 2, plate, plate, i == chosen ? pal::red : RGB(0x12, 0x11, 0x10));
+		p.Font(1);
+		p.Text(b.x + (b.w - plate) / 2, b.y + (b.h - plate) / 2, plate, plate, std::to_string(i + 1), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	}
+}
+
+// Another program comes over the game for a while: the game stops until it goes, or plays on behind it.
+void PaintAway(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const Box b = OneScreen(x, y, w, h);
+	const float at = static_cast<float>(std::fmod(Seconds(), 6.0));
+	const float over = Smooth(1.6f, 2.0f, at) - Smooth(5.2f, 5.6f, at);
+	const bool stopped = On(v, kPauseInBackground) && at > 1.6f && at < 5.6f;
+	static double t = 0;
+	static double last = Seconds();
+	const double now = Seconds();
+	if (!stopped) t += std::min(now - last, 0.1);
+	last = now;
+	ScreenBody(p, b.x, b.y, b.w, b.h);
+	PaintWalkers(p, b.x, b.y, b.w, b.h, arts, t);
+	const RECT box = p.R(b.x, b.y, b.w, b.h);
+	const int kept = SaveDC(p.dc);
+	IntersectClipRect(p.dc, box.left, box.top, box.right, box.bottom);
+	if (over > 0) {
+		const int pw = b.w * 52 / 100, ph = b.h * 52 / 100, px = b.x + b.w - pw - b.w * 5 / 100, up = b.y + b.h * 6 / 100;
+		const int py = up + static_cast<int>((b.y + b.h - up) * (1 - over));
+		p.Fill(px - 1, py - 1, pw + 2, ph + 2, RGB(40, 40, 44));
+		PaintMade(p, px, py, pw, ph, &ProgramPicture);
+	}
+	if (stopped) {
+		const int high = std::max(14, b.h / 6), wide = high / 3, bx = b.x + b.w * 8 / 100, by = b.y + b.h * 8 / 100;
+		p.Fill(bx - 7, by - 7, wide * 3 + 14, high + 14, RGB(0x12, 0x11, 0x10));
+		for (int i = 0; i < 2; i++) p.Fill(bx + i * wide * 2, by, wide, high, pal::text);
+	}
+	RestoreDC(p.dc, kept);
+}
+
+// A match is found while the player is in another program: the game opens over it, or only blinks in the bar.
+void PaintCalled(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const Box b = OneScreen(x, y, w, h);
+	const float at = static_cast<float>(std::fmod(Seconds(), 5.0));
+	const bool found = at > 1.4f;
+	ScreenBody(p, b.x, b.y, b.w, b.h);
+	PaintMade(p, b.x, b.y, b.w, b.h, &DesktopPicture);
+	// Its button in the bar, after those of the other programs.
+	const int bar = b.h / 9, side = std::max(5, b.w * 11 / 320), bx = b.x + b.w * 210 / 320, by = b.y + b.h - bar + (bar - side) / 2;
+	if (found && !On(v, kAlertFront) && static_cast<int>(at * 2.5f) % 2) p.Fill(bx - 3, b.y + b.h - bar, side + 6, bar, RGB(0xf2, 0xa3, 0x3c));
+	p.Fill(bx, by, side, side, pal::red);
+	const float open = On(v, kAlertFront) ? Smooth(1.4f, 1.75f, at) : 0;
+	if (open <= 0) return;
+	const float grown = 0.35f + 0.65f * open;
+	const int gw = static_cast<int>(b.w * grown), gh = static_cast<int>(b.h * grown), gx = b.x + (b.w - gw) / 2, gy = b.y + (b.h - gh) / 2;
+	PaintCrop(p, gx, gy, gw, gh, arts, kFortX + 0.1f, kFortY, 0.6f);
+	if (open < 1) return;
+	p.Font(1);
+	Label(p, b.x, b.y + b.h / 8, b.w, 26, Tr("Match found"));
+}
+
 // The game's screen and another beside it with the desktop, the cursor going to the edge: kept in the game, or gone to the other.
 void PaintTrap(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
 {
 	const bool trap = On(v, kTrapMouse);
-	const int gap = 14, rim = 3, stand = 16, screenW = (w - gap - 24) / 2, screenH = std::min(h - 24 - stand, screenW * 9 / 16);
-	const int sy = y + (h - screenH - stand) / 2, sx = x + 12, ox = sx + screenW + gap;
+	const int gap = 14, screenW = (w - gap - 24) / 2, screenH = std::min(h - 24 - kScreenStand, screenW * 9 / 16);
+	const int sy = y + (h - screenH - kScreenStand) / 2, sx = x + 12, ox = sx + screenW + gap;
 	p.Fill(x, y, w, h, pal::bg);
-	const COLORREF body = RGB(58, 54, 50);
-	for (const int left : {sx, ox}) {
-		p.Fill(left - rim, sy - rim, screenW + 2 * rim, screenH + 2 * rim, body);
-		p.Fill(left + screenW / 2 - 7, sy + screenH + rim, 14, stand - rim - 3, body);
-		p.Fill(left + screenW / 2 - 26, sy + screenH + stand - 3, 52, 3, body);
-	}
+	for (const int left : {sx, ox}) ScreenBody(p, left, sy, screenW, screenH);
 	PaintCrop(p, sx, sy, screenW, screenH, arts, kFortX + 0.1f, kFortY, 0.6f);
-	const RECT dots = p.R(ox, sy, screenW, screenH);
-	const int dw = std::max(1, static_cast<int>(dots.right - dots.left)), dh = std::max(1, static_cast<int>(dots.bottom - dots.top));
-	static std::vector<uint32_t> desktop;
-	static int desktopW = 0, desktopH = 0;
-	if (desktopW != dw || desktopH != dh) {
-		desktop = DesktopPicture(dw, dh);
-		desktopW = dw;
-		desktopH = dh;
-	}
-	p.Image(ox, sy, screenW, screenH, desktop.data(), dw, dh);
+	PaintMade(p, ox, sy, screenW, screenH, &DesktopPicture);
 	const float t = static_cast<float>(std::fmod(Seconds(), 3.0) / 3), go = Smooth(0, 0.7f, t);
 	const int from = sx + screenW / 3, edge = sx + screenW - 22, other = ox + screenW * 2 / 5;
 	const int cx = trap ? from + static_cast<int>((edge - from) * go) : from + static_cast<int>((other - from) * go);
@@ -1404,6 +1549,7 @@ void PaintPingPreview(Painter &p, int x, int y, int w, int h, bool off)
 	g_movedAt = GetTickCount();
 	p.Fill(x, y, w, h, pal::bg);
 	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintPingPreviewOn(p, x, y, w, h, off, *arts);
+	else PaintWaiting(p, x, y, w, h);
 	p.Frame(x, y, w, h, pal::edge);
 }
 
@@ -1413,6 +1559,7 @@ void PaintWayPreview(Painter &p, int x, int y, int w, int h, bool modern)
 	g_movedAt = GetTickCount();
 	p.Fill(x, y, w, h, pal::bg);
 	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWayPreviewOn(p, x, y, w, h, modern, *arts);
+	else PaintWaiting(p, x, y, w, h);
 	p.Frame(x, y, w, h, pal::edge);
 }
 
@@ -1430,14 +1577,18 @@ void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &
 	p.Fill(x, y, w, h, pal::bg);
 	const std::shared_ptr<const Arts> arts = TakeArts();
 	const Box box = {x, y, w, h};
-	if (arts && kind >= kSpeed) {
+	if (!arts) PaintWaiting(p, x, y, w, h);
+	else if (kind >= kSpeed) {
 		g_movedAt = GetTickCount();
 		if (kind == kSpeed) PaintSpeed(p, x, y, w, h, *arts, v);
 		else if (kind == kScroll) PaintScroll(p, x, y, w, h, *arts, v);
 		else if (kind == kZoomSteps) PaintZoomSpeed(p, x, y, w, h, *arts, v);
+		else if (kind == kAway) PaintAway(p, x, y, w, h, *arts, v);
+		else if (kind == kCalled) PaintCalled(p, x, y, w, h, *arts, v);
 		else PaintTrap(p, x, y, w, h, *arts, v);
 	}
-	else if (arts) {
+	else if (kind == kScreens) PaintScreens(p, x, y, w, h, *arts, v);
+	else {
 		const RECT dots = p.R(x, y, w, h);
 		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), p.s, v);
 		p.Image(x, y, w, h, s.px.data(), s.w, s.h);

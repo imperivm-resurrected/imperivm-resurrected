@@ -13,6 +13,7 @@
 #include "core/logcore.h"
 #include "core/version.h"
 #include "game/controls.h"
+#include "game/options.h"
 #include "ui/colorwheel.h"
 #include "ui/fullscreen.h"
 #include "ui/optionpreview.h"
@@ -579,7 +580,7 @@ Page DisplayPage(const Values &v)
 	mode.items = {"Full screen", "Window"};
 	mode.selected = Check(v, kWindowed) ? 1 : 0;
 	page.cards.push_back({"Size and mode", {Combo(v, "Monitor", kMonitor), mode, Combo(v, "Resolution", kResolution)}});
-	std::vector<Row> image = {Slider(v, "Brightness", kBrightness, 80, 130), Toggle(v, "Vertical sync", kVSync)};
+	std::vector<Row> image = {Slider(v, "Brightness", kBrightness, kBrightMin, kBrightMax), Toggle(v, "Vertical sync", kVSync)};
 	if (!Check(v, kVSync)) AddSub(image, {Combo(v, "FPS limit", kFpsLimit)});
 	page.cards.push_back({"Image", image});
 	std::vector<Row> panel = {Toggle(v, "Show FPS and memory", kShowPerf), Toggle(v, "Network statistics", kShowNet)};

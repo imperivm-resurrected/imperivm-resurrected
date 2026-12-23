@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "ui/loading.h"
 #include "ui/screenscale.h"
 #include "ui/widgets.h"
 
@@ -20,10 +21,6 @@ bool BeginFullScreen(PanelRender &r, const ScreenView &view);
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity = 224);
 
-// A block of something still on its way from the league, Steam or GameBanana: a dark fill with a lighter band that sweeps across the
-// whole screen, so every block on it shimmers together. The screens draw the shape of what will come with these, never a loading text.
-// The screen must keep drawing frames while they show.
-void PaintSkeleton(Painter &p, int x, int y, int w, int h);
 // `rows` rows `rowH` tall from (x, y), `w` wide, like the table that will fill them: a bar in each column, given as where its text
 // starts and how wide the column is.
 void PaintSkeletonRows(Painter &p, int x, int y, int w, int rowH, int rows, const std::vector<std::pair<int, int>> &columns);

@@ -516,6 +516,8 @@ struct State {
 	// The size of the frame being painted, in the units of ScreenView: dialogs and menus over it are placed in it.
 	int viewW = 1920, viewH = 1080;
 	int dropKind = 0, dropIndex = 0, dropScroll = 0;
+	// The map type under the mouse in the open list of the room, which the pictures of the room show already; -1 without one.
+	int mapTypeHover = -1;
 	ScrollDrag dropBar;
 	int roomTab = 0;
 	// Gone from the room to the main menu (RoomAway); and when the way back was asked, the room's screen already up over the menu.
@@ -740,6 +742,10 @@ std::string RoomOptionText(const State &st, int id, const char *published);
 // The league's id of the room's random map type ("coastal"): the one behind the host's choice, else the one its text names; empty
 // when neither says.
 std::string RoomRandomMapType(const State &st);
+// Whether the list of map types of the room is open, the type of one of its items (empty when it is not a random map) and the item under the mouse.
+const GameRoomOption *OpenMapTypes(const State &st);
+std::string MapTypeOfItem(const GameRoomOption &o, int item);
+int HoveredMapType(const Painter &p, const State &st);
 std::string RoomMapLabel(const State &st);
 void PaintGameTab(Painter &p, const State &st, int x, int y, int w, int h);
 // What an option of a match does, by its name in English; "" for one it does not know.
@@ -807,7 +813,6 @@ std::string ScenarioOriginLine(const CupScenario &s);
 std::string ScenarioSizeLine(const std::string &path);
 // The picture of a scenario, with the human starts when asked; an empty path draws a random map's dots.
 // A map's picture still being read: a shimmering square with the red loading circle in its middle.
-void PaintLoadingThumb(Painter &p, int x, int y, int size);
 void PaintScenarioThumb(Painter &p, const std::string &path, int x, int y, int size, bool starts, const ScenarioSeat &seat = ScenarioSeat());
 // rows (indexes into list) that match the search, in the order chosen: 0 name, 1 players, 2 size.
 std::vector<int> ScenarioOrder(const std::vector<CupScenario> &list, const std::vector<int> &rows, const std::string &search, int sort);

@@ -8,4 +8,6 @@
 namespace ui {
 // A computer's desktop with its windows and its bar, for the drawings of the options: w x h pixels, 0xRRGGBB.
 std::vector<uint32_t> DesktopPicture(int w, int h);
+// A window of another program, by itself.
+std::vector<uint32_t> ProgramPicture(int w, int h);
 }

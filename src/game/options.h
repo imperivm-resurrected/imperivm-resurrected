@@ -6,6 +6,8 @@
 #include <vector>
 
 void InstallOptionsHooks(bool knownExe);
+// The slider of the picture's brightness, in percent.
+inline constexpr int kBrightMin = 80, kBrightMax = 200;
 // What tells that the game being played keeps its speed (a league or cup one, or one being watched; given by the app): its speed is the room's for the
 // whole game, which the options cannot change. So is a room game with the rule kRuleFixedSpeed; in any other
 // the options change it, for every player.

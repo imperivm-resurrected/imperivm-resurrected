@@ -1155,6 +1155,13 @@ void DisplayRestoreMonitor()
 	LogI("display", "the monitor is back to its own resolution");
 }
 
+std::vector<RECT> DisplayMonitorRects()
+{
+	std::vector<RECT> rects;
+	for (const MonitorEntry &m : Monitors()) rects.push_back(m.rect);
+	return rects;
+}
+
 std::vector<std::string> DisplayMonitorLabels()
 {
 	std::vector<std::string> labels;

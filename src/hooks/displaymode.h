@@ -42,6 +42,8 @@ void DisplaySetSteamOverlay(bool open);
 bool DisplaySteamOverlayOpen();
 
 std::vector<std::string> DisplayMonitorLabels();
+// Where each of them stands on the desktop, in the same order.
+std::vector<RECT> DisplayMonitorRects();
 
 void DisplayTargetSize(int &w, int &h);
 

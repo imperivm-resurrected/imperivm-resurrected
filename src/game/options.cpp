@@ -62,7 +62,6 @@ const char *kAutosaveLabels[] = {"5 minutes", "10 minutes", "15 minutes", "20 mi
 const int kAutosaveSlotValues[] = {1, 2, 3, 5, 10};
 const char *kAutosaveSlotLabels[] = {"1 copy", "2 copies", "3 copies", "5 copies", "10 copies"};
 const char *kUpdateLabels[] = {"Notify", "Automatic", "Never"};
-const int kBrightMin = 80, kBrightMax = 130;
 
 typedef int(__fastcall *ComboGetSelected_t)(void *combo);
 typedef void(__fastcall *ComboSetSelected_t)(void *combo, void *edx, int index, int notify);

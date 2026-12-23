@@ -346,6 +346,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		if (st.view == kViewRanked && !st.room.id) LeagueBadgeClicksBegin(kRankedAct, kRkBadge, kRkBadgeEnd - kRkBadge);
 		else LeagueBadgeClicksBegin(kRankedAct, kRkBadgeProfile, kRkProfileArgEnd - kRkBadgeProfile, "Click: see their profile");
 	}
+	st.mapTypeHover = HoveredMapType(r.p, st);
 	PaintScreen(r.p, st);
 	LeagueBadgeClicksEnd();
 	if (OverlayActive(st) || st.dropOpen || st.speedDrag) ClearHoverTip();
