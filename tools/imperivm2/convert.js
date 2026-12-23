@@ -21,6 +21,8 @@ const fs = require('fs');
 const path = require('path');
 const { loadGbr, loadI2, findFile, readFunctions } = require('../imperivm1/lib/catalog');
 const { readHpfs, writeHpfs } = require('../imperivm1/lib/hpfs');
+const { checkClasses } = require('../imperivm1/lib/classcheck');
+const { checkMaps } = require('../imperivm1/lib/mapcheck');
 const { planI1Classes, specialityClasses, i1ClassFiles, portScript, readConstants, readFormations, formationsByName } = require('../imperivm1/lib/i1classes');
 const { Report } = require('../imperivm1/lib/adventure');
 const { validateAdventure } = require('../imperivm1/lib/validate');
@@ -161,9 +163,10 @@ function convertAdventure(file, buf, ctx) {
 			for (const a of ['class', 'classoffirstbuilding']) xml = replaceAttr(xml, a, (c) => ctx.literals[c] || ctx.literalsLower.get(lower(c)) || c);
 			data = bytes(xml);
 		} else if (!name.startsWith('local/') && /(^|\/)notes\.xml$/.test(name)) {
-			// Great Battles of Rome's notes have a title and say whether they show on the minimap.
+			// Great Battles of Rome's notes have a title and say whether they show on the minimap. It opens their icons as .bmp,
+			// and one it cannot read (Imperivm II's are .rle) closed the game: they go without.
 			data = bytes(
-				text(data).replace(/<note\b[^>]*>/gi, (tag) => {
+				replaceAttr(text(data), 'icon', (icon) => (/\.rle$/i.test(icon) ? '' : icon)).replace(/<note\b[^>]*>/gi, (tag) => {
 					const id = attr(tag, 'id');
 					if (attr(tag, 'title') !== undefined || !id) return tag;
 					const onMap = Number(attr(tag, 'locationx') ?? -1) >= 0 && Number(attr(tag, 'locationy') ?? -1) >= 0;
@@ -179,7 +182,8 @@ function convertAdventure(file, buf, ctx) {
 		}
 		out.set(e.path, data);
 	}
-	return { out, pageSize: pkg.pageSize, dirs: pkg.entries.filter((e) => e.directory).map((e) => e.path) };
+	const before = new Map(pkg.entries.filter((e) => !e.directory).map((e) => [e.path, e.data]));
+	return { out, before, pageSize: pkg.pageSize, dirs: pkg.entries.filter((e) => e.directory).map((e) => e.path) };
 }
 
 // A Spanish translation table with the original English text as the translation. Its voices stay, and the mod's DLL plays
@@ -355,7 +359,11 @@ function main() {
 	// script functions, its commands, items, grids and voices. An error, or a function the game lacks, writes nothing but the
 	// report: a script that does not compile stops its whole sequence in the game.
 	const modFiles = [...data].map(([k, v]) => [`mod/${k}`, v]);
-	let errors = 0;
+	const own = [checkClasses({ gbr, src, plan, files: data, literals })];
+	for (const [file, conv] of converted) own.push(checkMaps({ gbr, src, before: conv.before, after: conv.out, files: data, name: `${file}, ` }));
+	for (const c of own) for (const l of c.lines) report.add('Audit', l);
+	for (const c of own) for (const e of c.errors) report.add('Check errors', e);
+	let errors = own.reduce((n, c) => n + c.errors.length, 0);
 	for (const [file, conv] of converted) {
 		const custom = [];
 		for (const [p, buf] of conv.out) if (/itemscustom\.xml$/i.test(p)) for (const m of text(buf).matchAll(/<item\b[^>]*\sid\s*=\s*"([^"]*)"/g)) custom.push(m[1]);

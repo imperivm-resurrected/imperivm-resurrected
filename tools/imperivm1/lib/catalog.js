@@ -4,12 +4,15 @@
 const fs = require('fs');
 const path = require('path');
 const { openPak } = require('./pak');
+const { artCatalog } = require('./art');
 
 function findFile(dir, name) {
 	const hit = fs.readdirSync(dir).find((f) => f.toLowerCase() === name.toLowerCase());
 	if (!hit) throw new Error(`${name} not found in ${dir}`);
 	return path.join(dir, hit);
 }
+
+const lower = (s) => s.toLowerCase();
 
 function attr(text, name) {
 	const m = new RegExp('\\s' + name + '\\s*=\\s*"([^"]*)"').exec(text);
@@ -84,6 +87,20 @@ function readDecors(text) {
 	return types;
 }
 
+// The pictures (lib/art.js) of a game that keeps them in packages of its Packs folder. The packages, large, are read the first
+// time one is asked for.
+function packedArt(packs) {
+	let paks = null;
+	return artCatalog((name) => {
+		paks = paks || ['Buildings', 'Units', 'MapObjects', 'Visuals', 'AdditionalArt'].filter((n) => fs.readdirSync(packs).some((f) => lower(f) === lower(`${n}.pak`))).map((n) => openPak(findFile(packs, `${n}.pak`)));
+		for (const p of paks) {
+			const buf = p.read(name);
+			if (buf) return buf;
+		}
+		return null;
+	});
+}
+
 // Number of parameters of a signature of sdk/game-functions.txt, written "ret(a, b)" or "ret, a, b"; null if unknown.
 function paramCount(sig) {
 	const s = sig.trim().replace(/\s+extra=\S+$/, '');
@@ -151,6 +168,7 @@ function loadGbr(gbrDir, functionsFile) {
 	return {
 		classes,
 		classHasMethod,
+		art: packedArt(packs),
 		terrains: readTerrains(data.read('DATA/TERRAINS.XML').toString('latin1')),
 		decors: readDecors(mapObjects.read('MAPOBJECTS/DECORS/DECORS.INI').toString('latin1')),
 		items,
@@ -182,6 +200,7 @@ function loadI1(i1Dir) {
 		terrains: readTerrains(assets.read('TERRAIN/TERRAINS.XML').toString('latin1')),
 		decors: readDecors(assets.read('DECORS/DECORS.INI').toString('latin1')),
 		items: data.read('ITEMS.XML').toString('latin1'),
+		art: artCatalog((name) => assets.read(name.replace(/^assets[\\/]/i, ''))),
 		local,
 		data,
 	};
@@ -203,7 +222,7 @@ function locEntries(pak, names) {
 }
 
 // An older game as lib/i1classes.js ports it (Imperivm I, Imperivm II): {label, prefix of its classes in the campaign,
-// dir of its files in the data mod, classes (Map id -> parseClass info), readClass(info), read('data/...'): a file of its
+// dir of its files in the data mod, classes (Map id -> parseClass info), art (its pictures, lib/art.js), readClass(info), read('data/...'): a file of its
 // data or null, commands (text of its command files), constants (its [GamePlay] .ini text), bonus (its bonus.xml),
 // formations (its formations.xml),
 // ai: Map profile ('' for the default one) -> [{name, read}], aiHelpers: [{name, read}], spanish: Map text -> its Spanish}.
@@ -240,6 +259,7 @@ function i1Source(i1) {
 		prefix: 'I1',
 		dir: 'imperivm1',
 		classes: i1.classes,
+		art: i1.art,
 		readClass: (c) => i1.data.read(c.file),
 		read: (p) => i1.data.read(p.replace(/^data[\\/]/i, '')),
 		commands: (i1.data.read('COMMANDS.XML') || Buffer.alloc(0)).toString('latin1'),
@@ -265,6 +285,7 @@ function loadI2(i2Dir) {
 		prefix: 'I2',
 		dir: 'imperivm2',
 		data,
+		art: packedArt(findFile(i2Dir, 'Packs')),
 		classes: readClasses(data, 'DATA\\CLASSES\\'),
 		readClass: (c) => data.read(c.file),
 		read: (p) => data.read(p),

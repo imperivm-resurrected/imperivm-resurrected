@@ -41,6 +41,8 @@ const { planI1Classes, i1ClassFiles } = require('./lib/i1classes');
 const { validateAdventure } = require('./lib/validate');
 const { readBmp, writeBmp24, coverResize, fillKey } = require('./lib/bmp');
 const { auditAdventure } = require('./lib/audit');
+const { checkClasses } = require('./lib/classcheck');
+const { checkMaps } = require('./lib/mapcheck');
 
 const ADVENTURE = 'Celtic Kings Adventure';
 
@@ -229,7 +231,9 @@ function main() {
 			i1Exe: fs.readFileSync(findFile(opts.i1, 'Imperivm.exe')),
 			actorRows: result.actorRows,
 		});
-		for (const e of audit.errors) check.errors.push(`audit: ${e}`);
+		const own = [checkClasses({ gbr, src: source, plan, files: modFiles, literals: result.classLiterals }), checkMaps({ gbr, src: source, before: files, after: result.files, files: modFiles })];
+		for (const e of [...audit.errors, ...own.flatMap((c) => c.errors)]) check.errors.push(`audit: ${e}`);
+		for (const l of own.flatMap((c) => c.lines)) report.add('Audit', l);
 		report.add('Audit', `${audit.errors.length} errors, ${audit.warnings.length} warnings (audit.txt)`);
 	}
 	const stats = check.stats;

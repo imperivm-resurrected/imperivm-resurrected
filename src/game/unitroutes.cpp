@@ -20,6 +20,7 @@
 #include "addr/state.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "game/campaignclasses.h"
 #include "game/diplomacyrules.h"
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
@@ -421,6 +422,7 @@ bool NoteGivenSafely(const char *list, const int *point, uint16_t object)
 void __cdecl HookGiveOrder(const char *list, void *command, const int *point, const uint16_t *object, unsigned replace, int extra, int player)
 {
 	const uint16_t aimed = object ? *object : 0xffff;
+	CampaignGroupOrder(list, command);
 	g_origGiveOrder(list, command, point, object, replace, extra, player);
 	if (g_givenFailed || !list || !point || NoteGivenSafely(list, point, aimed)) return;
 	g_givenFailed = true;
