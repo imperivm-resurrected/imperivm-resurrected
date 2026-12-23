@@ -4,6 +4,7 @@
 #include "net/rejoin_internal.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
+#include "net/turnlag.h"
 #include "net/turnplay.h"
 #include "net/turnrender.h"
 #include "net/steamnet.h"
@@ -84,6 +85,31 @@ struct GameTurns {
 	bool advancing = false, captured = false, failed = false, exiting = false, skipped = false;
 };
 GameTurns g_turns;
+
+// Written by the game's thread, read by the performance panel.
+struct Lags {
+	std::mutex lock;
+	turns::LagBoard board;
+	std::array<uint64_t, turns::kSeats> roster{};
+	unsigned mask = 0, local = 0;
+};
+Lags g_lags;
+
+void NoteLags()
+{
+	const auto &g = g_turns;
+	std::lock_guard<std::mutex> lock(g_lags.lock);
+	g_lags.mask = g.session.Destinations();
+	g_lags.local = g.room.local;
+	g_lags.roster = g.session.Roster();
+	g_lags.board.Note(g.session.NextStates(), g_lags.mask, GetTickCount64());
+}
+
+void ForgetLags()
+{
+	std::lock_guard<std::mutex> lock(g_lags.lock);
+	g_lags.mask = 0;
+}
 
 void NoteExclusions()
 {
@@ -189,6 +215,7 @@ void Release(const char *why)
 	auto &g = g_turns;
 	g.released = true;
 	g.recovering = false;
+	ForgetLags();
 	LogI("net", "coordinated turns: this player goes on alone from tick %u (%s)", g.tick, why);
 	// Nobody will order them any more: what was given and not run, the leaver's own farewell among it, runs on the next turn.
 	std::vector<turns::Input> pending = g.session.TakePending();
@@ -303,6 +330,7 @@ bool Pump()
 		if (!g.session.Receive(m.peer, m.data, now)) return Fail("invalid peer message");
 		if (g.session.Removed()) return false;
 	}
+	NoteLags();
 	// Hearing the last player opens the match before any frame exists.
 	if (!pending.entries.empty()) SendAll();
 	return true;
@@ -367,6 +395,17 @@ void TurnInstall(bool ready)
 	LogAt(g_installed ? kLogInfo : kLogError, "net", "coordinated turns: %s", g_installed ? "ready" : "hooks unavailable");
 }
 
+std::vector<TurnLag> TurnLags()
+{
+	std::vector<TurnLag> out;
+	std::lock_guard<std::mutex> lock(g_lags.lock);
+	for (unsigned i = 0; i < turns::kSeats; ++i) {
+		if (!(g_lags.mask & (1u << i))) continue;
+		out.push_back({i == g_lags.local ? 0 : g_lags.roster[i], g_lags.board.Behind(i, GetTickCount64())});
+	}
+	return out;
+}
+
 bool TurnRecovering(const void *game)
 {
 	const auto &g = g_turns;
@@ -377,6 +416,7 @@ void TurnReset()
 {
 	Farewell();
 	TurnLanStop();
+	ForgetLags();
 	g_turns = GameTurns{};
 	g_turns.run = ReloadRun();
 	std::lock_guard<std::mutex> lock(g_inboxLock);
@@ -454,6 +494,10 @@ bool TurnBeforeAdvance(char *t)
 		room.run = g.run;
 		g.room = room;
 		if (!g.session.Start(g.room, tick, GetTickCount64())) return Fail("invalid room");
+		{
+			std::lock_guard<std::mutex> lock(g_lags.lock);
+			g_lags.board.Start(tick, g.room.local);
+		}
 		LogI("net", "coordinated turns: waiting for the others, local %u host %u, other players %u", g.room.local, g.room.host, g.others);
 		SendAll();
 	}
@@ -540,7 +584,10 @@ void TurnAfterAdvance(char *t)
 		Fail("incomplete native turn");
 		return;
 	}
-	if (!native) SendAll();
+	if (!native) {
+		SendAll();
+		NoteLags();
+	}
 	const unsigned others = g.pausers & ~(1u << g.room.local);
 	if (others || (g.pausers && g.pauseTold)) reinterpret_cast<void(__cdecl *)(unsigned)>(addr::kPauseNotice)(others);
 	if (g.pausers & ~others) g.pauseTold = false;

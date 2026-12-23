@@ -70,6 +70,8 @@ inline constexpr uintptr_t kAiUpdate = 0x00448dd0;
 inline constexpr uintptr_t kPresenceFirstUnit = 0x0044ec64;
 inline constexpr uintptr_t kPresenceLeader = 0x0044ec69;
 inline constexpr uintptr_t kPresenceNone = 0x0044ecaf;
+// An empty __thiscall of one argument: what most classes have in a slot they do not use.
+inline constexpr uintptr_t kNothingRet4 = 0x004a3d70;
 inline constexpr uintptr_t kConquestGameGetClassName = 0x004cce90;
 // The UpdateVisual (slot 23) of the classes that move the layers of their visual, hide it or hold it at a frame.
 inline constexpr uintptr_t kArrowShotUpdateVisual = 0x004d9960;
@@ -81,6 +83,8 @@ inline constexpr uintptr_t kCatapultUpdateVisual = 0x004e1c50;
 // CVXCatapult and CVXOutpost (__thiscall, ret 4): a tower for each of the points of type 7 of their picture.
 inline constexpr uintptr_t kCatapultCreateTowers = 0x004e38d0;
 inline constexpr uintptr_t kCatapultByRace = 0x004e3b30;
+// CVXCatapult::BeginDeath (__fastcall).
+inline constexpr uintptr_t kCatapultBeginDeath = 0x004e3fd0;
 inline constexpr uintptr_t kCatapultShotUpdateVisual = 0x004e4320;
 inline constexpr uintptr_t kDiplomacyExecute = 0x004e5f80;
 // CVXCmdUI::CVXCmdUI (__fastcall memory of 36 bytes): an order of the interface (fields as CSelectionManager::OnMessage fills them).
@@ -146,6 +150,10 @@ inline constexpr uintptr_t kHeroMoveObjIdleCheck = 0x0052eac1;
 inline constexpr uintptr_t kUpdateArmyExperience = 0x0052fc50;
 inline constexpr uintptr_t kItemsReaderLoadFile = 0x00535c50;
 inline constexpr uintptr_t kLinkIntoCell = 0x0053ce50;
+// CVXMapObj::StartAnimThread (__thiscall: delay): the timer that moves the object's animation on.
+inline constexpr uintptr_t kStartAnimThread = 0x0053ced0;
+// CVXMapObj::RecalcAnimTimes (__fastcall object): when each part of its animation ends, or none if it plays nothing.
+inline constexpr uintptr_t kRecalcAnimTimes = 0x0053cf30;
 inline constexpr uintptr_t kIsAnimIdle = 0x0053cfc0;
 inline constexpr uintptr_t kUnlinkFromCell = 0x0053d630;
 inline constexpr uintptr_t kRemoveFromMap = 0x0053d6a0;
@@ -246,6 +254,9 @@ inline constexpr uintptr_t kUnitEnterHolder = 0x005d3e10;
 inline constexpr uintptr_t kUnitExitHolder = 0x005d3f20;
 inline constexpr uintptr_t kGotoLatentSetGoalPoint = 0x005d43a6;
 inline constexpr uintptr_t kClearCurseBless = 0x005d4800;
+// CVXUnit's slot 46 (__thiscall unit, command, whether it replaces the orders before; ret 8): an order a player or the AI gives it.
+// The orders of its own scripts and of its formation take other ways.
+inline constexpr uintptr_t kUnitGiveCommand = 0x005d5a20;
 inline constexpr uintptr_t kUnitUpdateAction = 0x005d5b60;
 inline constexpr uintptr_t kScriptUnitGoto = 0x005d61b0;
 inline constexpr uintptr_t kUnitGotoSetGoalPoint = 0x005d645c;
@@ -255,6 +266,8 @@ inline constexpr uintptr_t kFormAcceptMovePathReset = 0x005d79e2;
 inline constexpr uintptr_t kFormAcceptMoveIdleCheck = 0x005d79f3;
 inline constexpr uintptr_t kRecalcStats = 0x005d9df0;
 inline constexpr uintptr_t kRegenTick = 0x005da890;
+// CVXUnit::DetachHero (__fastcall unit): out of its hero's army; nothing when it is in none.
+inline constexpr uintptr_t kUnitDetachHero = 0x005db190;
 inline constexpr uintptr_t kUnitOnDeathFinish = 0x005db230;
 inline constexpr uintptr_t kPerformAttack = 0x005dc650;
 inline constexpr uintptr_t kRevealOnAttackJump = 0x005dc8be;
@@ -298,6 +311,8 @@ inline constexpr uintptr_t kSendSelectionDelta = 0x005e5cf0;
 inline constexpr uintptr_t kIssueDefaultCommand = 0x005e6050;
 // CSelectionManager::UpdatePlacementPreview (__fastcall manager): the ghost of the siege engine or the mist to be placed, at the manager's point.
 inline constexpr uintptr_t kUpdatePlacementPreview = 0x005e63b0;
+// In it, once the class of a siege engine's ghost is chosen by the race of the selection: its name is in EBX.
+inline constexpr uintptr_t kPlacementGhostChosen = 0x005e65b1;
 // CSelectionManager::OnFormDirDragEnd (__fastcall manager): the release of the land's right drag, the default order where it began.
 inline constexpr uintptr_t kOnFormDirDragEnd = 0x005e6ae0;
 // CSelectionManager::SetCurrentCommand (__thiscall manager, command; ret 4): null drops the order waiting for its target.
@@ -418,6 +433,8 @@ inline constexpr uintptr_t kMapViewCtor = 0x006274a0;
 inline constexpr uintptr_t kMapViewRender = 0x00627950;
 inline constexpr uintptr_t kVisibleMgrRefreshAllBounds = 0x00627db0;
 inline constexpr uintptr_t kMapViewOnKey = 0x00627ef0;
+// CVXVisibleEntity::SetAnimFrame: thiscall(visual, still state, direction, point or null).
+inline constexpr uintptr_t kVisibleEntitySetAnimFrame = 0x006293b0;
 // CVXVisibleEntity::Draw (slot 2): thiscall(visual, dc, entry); the decor's slot 2 jumps here.
 inline constexpr uintptr_t kVisibleEntityDraw = 0x00629a50;
 inline constexpr uintptr_t kDrawVisibleObjHealthBar = 0x0062ac80;
@@ -470,6 +487,8 @@ inline constexpr uintptr_t kCounterUnitsPath = 0x007ac664;
 // sheet they show (CVXPingPongImage and CVXReverseImage).
 inline constexpr uintptr_t kRleImageVtable = 0x007b3c88;
 inline constexpr uintptr_t kCatapultVtable = 0x007baee0;
+// Its slot 74 (__thiscall, handle of the unit; ret 4), a unit has left the holder of its settlement: the empty kNothingRet4.
+inline constexpr uintptr_t kCatapultUnitLeft = 0x007bb008;
 // The classes of the icons of the strategic map: a note's and a notification's.
 inline constexpr uintptr_t kNoteIconVtable = 0x007c2b98;
 inline constexpr uintptr_t kNotificationIconVtable = 0x007c2cf0;

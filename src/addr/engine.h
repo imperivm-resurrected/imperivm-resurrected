@@ -17,6 +17,8 @@ inline constexpr uintptr_t kDequeUShortPushBack = 0x0041f290;
 inline constexpr uintptr_t kConsolePrintf = 0x00619060;
 // DarkenRectRgb555 (__cdecl dc, x0, y0, x1, y1, inclusive): halves the pixels of a rectangle of the DC in place.
 inline constexpr uintptr_t kDarkenRect = 0x00619230;
+// In LoadBitmapFromStream (__cdecl, file, error out), its palette set to null before the file's header is read: 8 bytes.
+inline constexpr uintptr_t kBitmapReadLocals = 0x0062ef43;
 inline constexpr uintptr_t kVfsFindFirst = 0x0063a4a0;
 inline constexpr uintptr_t kVfsFindNext = 0x0063a550;
 inline constexpr uintptr_t kVfsFindClose = 0x0063a5c0;
@@ -31,6 +33,9 @@ inline constexpr uintptr_t kDcDrawRectPattern = 0x0063e220;
 inline constexpr uintptr_t kHashIniGetString = 0x0063f190;
 inline constexpr uintptr_t kHashIniGetInt = 0x0063f200;
 inline constexpr uintptr_t kRandomRange = 0x0063ff00;
+// LzisCompress: where it compares with 32 KB the distance to the first place that may match, and to each of the others.
+inline constexpr uintptr_t kLzisFirstDistance = 0x006429a8;
+inline constexpr uintptr_t kLzisNextDistance = 0x00642a02;
 inline constexpr uintptr_t kVfsOpenCompressedAware = 0x00644560;
 inline constexpr uintptr_t kMemLock = 0x00646380;
 inline constexpr uintptr_t kMemUnlock = 0x00646510;

@@ -8,7 +8,6 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
-#include <map>
 #include <string>
 #include <cstring>
 #include <mutex>
@@ -23,8 +22,7 @@
 #include "net/nettune.h"
 #include "net/netdrop.h"
 #include "net/rejoin.h"
-#include "net/spectator.h"
-#include "net/steamnet.h"
+#include "net/transportstart.h"
 #include "net/turnplay.h"
 #include "addr/net.h"
 #include "addr/state.h"
@@ -54,20 +52,6 @@ bool g_patched = false;
 // The transport's constructor is hooked: every online game gets the values above, whether or not the delay's patch went in.
 bool g_forced = false;
 bool g_haveLast = false;
-std::mutex g_arrivalMx;
-PeerDelayWindow g_peerWindow;
-void *g_delayGame = nullptr;
-uint32_t g_delayMembership = 0;
-unsigned g_previousBudget = 0;
-
-void ResetPeerDelaysLocked(uint32_t membership)
-{
-	g_peerWindow = {};
-	g_delayGame = nullptr;
-	g_delayMembership = membership;
-	g_previousBudget = 0;
-}
-
 // Config.ini [system] as the game read it at startup: the game changes none of them later (AIEnabled only from a saved game's AI).
 struct ConfigSim {
 	bool read = false;
@@ -132,13 +116,10 @@ bool PatchDelaySite()
 
 void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigned c, unsigned d)
 {
-	{
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		ResetPeerDelaysLocked(SteamMembership());
-	}
 	g_haveLast = false;
 	void *r = g_origCtor(self, edx, a, b, c, d);
 	if (self) {
+		transportstart::SetRequest(self, {});
 		int &tickPercent = *reinterpret_cast<int *>(addr::kTickPercentAddr);
 		int &lambda = *reinterpret_cast<int *>(addr::kNetLambdaPercent);
 		int &delay = *reinterpret_cast<int *>(addr::kDelayMultiplier);
@@ -164,20 +145,11 @@ void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigne
 	return r;
 }
 
-struct PeerArrival {
-	unsigned samples = 0, late = 0, maxDelay = 0;
-	double sum = 0;
-};
-std::map<unsigned, PeerArrival> g_arrivals;
-unsigned g_resends = 0;
-// The same for the performance panel, taken by NetTuneTakeSecond: the log's ones are taken every 30 s.
-unsigned g_secResends = 0;
-int g_secLateMax = -1;
-
 typedef void(__cdecl *TransportLog_t)(const char *fmt, ...);
 TransportLog_t g_origLog = nullptr;
 
 const size_t kRecentLines = 600;
+std::mutex g_recentMx;
 std::vector<std::string> g_recent;
 size_t g_recentNext = 0;
 
@@ -199,35 +171,16 @@ void NoteGameWarning(const std::string &line)
 
 void NoteTransportLine(const char *text)
 {
-	{
-		std::string line = text;
-		for (char &ch : line) {
-			if (ch == '\n' || ch == '\r') ch = ' ';
-		}
-		while (!line.empty() && line.back() == ' ') line.pop_back();
-		NoteGameWarning(line);
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		if (g_recent.size() < kRecentLines) g_recent.push_back(line);
-		else g_recent[g_recentNext] = line;
-		g_recentNext = (g_recentNext + 1) % kRecentLines;
+	std::string line = text;
+	for (char &ch : line) {
+		if (ch == '\n' || ch == '\r') ch = ' ';
 	}
-	unsigned tick = 0, a = 0, b = 0, c = 0, d = 0, delay = 0;
-	if (strstr(text, "PEER DELAY") && sscanf_s(text, "%*d - PEER DELAY - tick %u - %u.%u.%u.%u - realtime delay %u", &tick, &a, &b, &c, &d, &delay) == 6) {
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		if (g_delayGame) g_peerWindow.Note(GetTickCount64(), tick, a, b, c, d, delay);
-		if (delay > 100000) return;
-		PeerArrival &p = g_arrivals[(c << 8) | d];
-		p.samples++;
-		p.sum += delay;
-		p.maxDelay = std::max(p.maxDelay, delay);
-		if (delay > 250) p.late++;
-		g_secLateMax = std::max(g_secLateMax, static_cast<int>(delay));
-	}
-	else if (strstr(text, "NACK SEND")) {
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		g_resends++;
-		g_secResends++;
-	}
+	while (!line.empty() && line.back() == ' ') line.pop_back();
+	NoteGameWarning(line);
+	std::lock_guard<std::mutex> lock(g_recentMx);
+	if (g_recent.size() < kRecentLines) g_recent.push_back(line);
+	else g_recent[g_recentNext] = line;
+	g_recentNext = (g_recentNext + 1) % kRecentLines;
 }
 
 void __cdecl HookLog(const char *fmt, ...)
@@ -240,33 +193,6 @@ void __cdecl HookLog(const char *fmt, ...)
 	if (n < 0 && text[0] == 0) return;
 	NoteTransportLine(text);
 	g_origLog("%s", text);
-}
-
-void LogArrivals()
-{
-	std::map<unsigned, PeerArrival> arrivals;
-	unsigned resends = 0;
-	{
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		arrivals.swap(g_arrivals);
-		resends = g_resends;
-		g_resends = 0;
-	}
-	if (arrivals.empty() && !resends) return;
-	std::map<unsigned, std::string> names;
-	for (const OnlineMember &m : SteamCurrentRoom().members) names[static_cast<unsigned>(m.number)] = m.name;
-	std::string text;
-	for (const auto &entry : arrivals) {
-		const PeerArrival &p = entry.second;
-		const auto name = names.find(entry.first);
-		char line[160];
-		sprintf_s(line, "%s%s: mean %.0f ms, max %u ms, %u of %u turns over 250 ms", text.empty() ? "" : "; ",
-			name != names.end() ? name->second.c_str() : ("127.77.0." + std::to_string(entry.first)).c_str(), p.sum / p.samples, p.maxDelay, p.late, p.samples);
-		text += line;
-	}
-	const char *gameBase = *reinterpret_cast<const char **>(addr::kGame);
-	const unsigned speed = gameBase ? *reinterpret_cast<const unsigned *>(gameBase + 0x1244) : 0;
-	LogI("net", "game network: when each player's data arrived after it was due: %s; game speed %u; resend requests: %u", text.c_str(), speed, resends);
 }
 
 LARGE_INTEGER g_freq = {};
@@ -282,7 +208,7 @@ struct Window {
 Window g_win;
 
 std::mutex g_secMx;
-unsigned g_secCount = 0, g_secSum = 0, g_secMax = 0, g_secSizeSum = 0, g_secDelaySum = 0, g_secWait = 0;
+unsigned g_secCount = 0, g_secSum = 0, g_secMax = 0, g_secWait = 0;
 
 void FlushWindow()
 {
@@ -290,7 +216,6 @@ void FlushWindow()
 		g_win = Window();
 		return;
 	}
-	LogArrivals();
 	std::vector<unsigned> v = g_win.intervals;
 	std::sort(v.begin(), v.end());
 	double sum = 0;
@@ -361,7 +286,7 @@ std::string NetTuneDescribe()
 
 std::vector<std::string> NetTuneRecentLines()
 {
-	std::lock_guard<std::mutex> lock(g_arrivalMx);
+	std::lock_guard<std::mutex> lock(g_recentMx);
 	if (g_recent.size() < kRecentLines) return g_recent;
 	std::vector<std::string> out(g_recent.begin() + static_cast<std::ptrdiff_t>(g_recentNext), g_recent.end());
 	out.insert(out.end(), g_recent.begin(), g_recent.begin() + static_cast<std::ptrdiff_t>(g_recentNext));
@@ -376,41 +301,10 @@ NetTurnSecond NetTuneTakeSecond()
 	if (g_secCount) {
 		out.avgMs = static_cast<int>((g_secSum + g_secCount / 2) / g_secCount);
 		out.maxMs = static_cast<int>(g_secMax);
-		out.sizeAvgMs = static_cast<int>((g_secSizeSum + g_secCount / 2) / g_secCount);
-		out.delayAvgMs = static_cast<int>((g_secDelaySum + g_secCount / 2) / g_secCount);
 		out.waitMs = static_cast<int>(g_secWait);
 	}
-	g_secCount = g_secSum = g_secMax = g_secSizeSum = g_secDelaySum = g_secWait = 0;
-	{
-		std::lock_guard<std::mutex> arrivals(g_arrivalMx);
-		out.resends = static_cast<int>(g_secResends);
-		out.lateMaxMs = g_secLateMax;
-		g_secResends = 0;
-		g_secLateMax = -1;
-	}
+	g_secCount = g_secSum = g_secMax = g_secWait = 0;
 	return out;
-}
-
-namespace {
-bool SamePeerDelayGame()
-{
-	return g_delayGame && g_delayGame == *reinterpret_cast<void *const *>(addr::kGame) &&
-		g_delayMembership == SteamMembership() && !SpectatorWatching() && !SpectatorViewing();
-}
-}
-
-std::vector<NetPeerDelay> NetTunePeerDelays()
-{
-	std::lock_guard<std::mutex> lock(g_arrivalMx);
-	return SamePeerDelayGame() ? g_peerWindow.Stats(GetTickCount64()) : std::vector<NetPeerDelay>{};
-}
-
-std::vector<NetLagEvidence> NetTuneLagEvidence(const std::vector<int> &remotePlayers, bool *ambiguous)
-{
-	std::lock_guard<std::mutex> lock(g_arrivalMx);
-	if (SamePeerDelayGame()) return g_peerWindow.Evidence(GetTickCount64(), remotePlayers, ambiguous);
-	if (ambiguous) *ambiguous = false;
-	return {};
 }
 
 void NetTuneAfterAdvance(void *transport)
@@ -419,25 +313,10 @@ void NetTuneAfterAdvance(void *transport)
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
 	const unsigned tick = At<unsigned>(transport, kOffTick);
-	void *game = *reinterpret_cast<void **>(addr::kGame);
 	const unsigned suggested = At<unsigned>(transport, kOffSuggested), delay = At<unsigned>(transport, kOffDelay);
-	if (!game || *static_cast<const uintptr_t *>(game) != addr::kMultiplayerVtable ||
-		RejoinBusy() || RejoinHosting() || SpectatorWatching() || SpectatorViewing()) game = nullptr;
-	const bool playing = game && !TweaksGamePaused(game);
 	const bool sequential = g_haveLast && tick == g_lastTick + 1;
 	const double elapsed = sequential ? static_cast<double>(now.QuadPart - g_last.QuadPart) * 1000.0 / static_cast<double>(g_freq.QuadPart) : 0;
 	const unsigned interval = static_cast<unsigned>(elapsed + 0.5);
-	{
-		std::lock_guard<std::mutex> lock(g_arrivalMx);
-		const uint32_t membership = SteamMembership();
-		if (g_delayGame != game || g_delayMembership != membership || (g_haveLast && !sequential && tick != g_lastTick))
-			ResetPeerDelaysLocked(membership);
-		// AdvanceTick reports PEER DELAY before incrementing its counter. The prior turn budget applied to this interval.
-		if (playing && sequential && tick && g_previousBudget)
-			g_peerWindow.CompleteTurn(GetTickCount64(), tick - 1, interval, g_previousBudget);
-		g_previousBudget = playing && suggested && suggested < 5000 && delay < 5000 ? suggested + delay : 0;
-		g_delayGame = game;
-	}
 	if (!sequential) {
 		FlushWindow();
 		g_win.since = GetTickCount();
@@ -450,8 +329,6 @@ void NetTuneAfterAdvance(void *transport)
 				g_secCount++;
 				g_secSum += interval;
 				g_secMax = std::max(g_secMax, interval);
-				g_secSizeSum += suggested;
-				g_secDelaySum += delay;
 				if (interval > suggested) g_secWait += interval - suggested;
 			}
 			g_win.suggestedSum += suggested;

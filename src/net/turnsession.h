@@ -60,6 +60,8 @@ public:
 	void Abort(const std::string &reason);
 	const std::string &Error() const { return error_; }
 	unsigned Checked() const { return checked_; }
+	// The next turn of which each player has to say that it ran.
+	const std::array<unsigned, kSeats> &NextStates() const { return nextState_; }
 	unsigned Coordinator() const { return election_.seat; }
 	const char *ElectionReason() const { return election_.reason; }
 	bool Started() const { return mask_ != 0; }

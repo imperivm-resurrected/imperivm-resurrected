@@ -13,6 +13,8 @@
 #include "net/nettune.h"
 #include "game/cheats.h"
 #include "net/steamnet.h"
+#include "net/transportstart.h"
+#include "net/turntiming.h"
 #include "addr/engine.h"
 #include "addr/net.h"
 #include "addr/world.h"
@@ -24,6 +26,23 @@ using namespace rejoin_impl;
 
 namespace rejoin_impl {
 namespace {
+// Only the first turns, while the mask still has the others in it: the coordinated ones do not go by these times.
+void NoteTurnArrivals(char *t)
+{
+	const char *gate = *reinterpret_cast<char *const *>(t + 0x50);
+	if (!gate) return;
+	const uint8_t peers = *reinterpret_cast<const uint8_t *>(gate + 0x108);
+	const int tick = *reinterpret_cast<const int *>(t + 0x54);
+	const uint32_t start = *reinterpret_cast<const uint32_t *>(t + 0x60);
+	const uint32_t now = GetTickCount();
+	for (int i = 0; tick > 0 && i < 8; ++i) {
+		char *record = Record(t, i, tick);
+		if (!(peers & (1u << i)) || !*reinterpret_cast<char *const *>(record + 0x14)) continue;
+		uint32_t &arrival = *reinterpret_cast<uint32_t *>(record + 0x1c);
+		arrival = NetTurnArrival(start, now, arrival);
+	}
+}
+
 void *__fastcall AdvanceTickInner(void *tp)
 {
 	char *t = static_cast<char *>(tp);
@@ -33,6 +52,8 @@ void *__fastcall AdvanceTickInner(void *tp)
 		*reinterpret_cast<int *>(t + 0x20) = 0;
 		return nullptr;
 	}
+	if (*reinterpret_cast<int *>(t + 0x54) == 0) return transportstart::AdvanceFirst(tp, g_orig.advance);
+	NoteTurnArrivals(t);
 	return g_orig.advance(tp);
 }
 }

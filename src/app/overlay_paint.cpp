@@ -57,6 +57,7 @@ COLORREF LoadColor(float pct) { return pct < 70 ? pal::ok : pct < 90 ? pal::warn
 COLORREF MemColor(double share) { return share < 0.7 ? pal::ok : share < 0.85 ? pal::warn : pal::bad; }
 COLORREF PingColor(int ping) { return ping < 120 ? pal::ok : ping < 250 ? pal::warn : pal::bad; }
 COLORREF TurnColor(int ms) { return ms < 170 ? pal::ok : ms < 320 ? pal::warn : pal::bad; }
+COLORREF BehindColor(int ms) { return ms < 250 ? pal::text : ms < 1000 ? pal::warn : pal::bad; }
 COLORREF LagColor(int ms) { return ms < 3000 ? pal::ok : ms < 6000 ? pal::warn : pal::bad; }
 
 COLORREF Mix(COLORREF a, COLORREF b, int amount)
@@ -347,6 +348,7 @@ int PartsWidth(const Pen &p, const std::vector<Part> &parts, int gap)
 }
 
 std::wstring Ms(int ms) { return std::to_wstring(ms) + L" ms"; }
+std::wstring Behind(int ms) { return ms < 0 ? L"—" : ms < 1000 ? Ms(ms) : Dec(ms / 1000.0, 1) + L" s"; }
 
 std::vector<Part> CompactParts(const View &v, const Fonts &f)
 {
@@ -414,7 +416,7 @@ void PaintCompact(ui::Canvas &cv, const View &v, std::vector<Hit> &hits, HDC mea
 int GraphColumns(const View &v)
 {
 	const float s = v.s;
-	const int inner = static_cast<int>(std::lround(((v.showTurnDelays ? kNetworkPanelWidth : kFullW) - kPad * 2) * s));
+	const int inner = static_cast<int>(std::lround(((v.showBehind ? kNetworkPanelWidth : kFullW) - kPad * 2) * s));
 	return std::max(10, inner / std::max(1, static_cast<int>(std::lround(2 * s))));
 }
 
@@ -428,7 +430,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 	}
 	const Fonts f(v.s);
 	Pen m = {measure, v.s, &cv};
-	const int pad = m.S(kPad), w = m.S(v.showTurnDelays ? kNetworkPanelWidth : kFullW), inner = w - pad * 2, rowH = m.S(20), labelW = m.S(kLabelW), gap = m.S(8);
+	const int pad = m.S(kPad), w = m.S(v.showBehind ? kNetworkPanelWidth : kFullW), inner = w - pad * 2, rowH = m.S(20), labelW = m.S(kLabelW), gap = m.S(8);
 	const bool perfOn = v.set.perf;
 	const bool netOn = v.set.net && (!v.peers.empty() || v.turnAvgMs >= 0 || v.lagMs >= 0);
 	const int headH = m.S(28), tilesH = m.S(48), graphH = m.S(62), sumH = m.S(20), sparkH = m.S(36), toastH = m.S(18), tableH = m.S(16);
@@ -442,7 +444,6 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 	if (netOn) {
 		if (perfOn) h += rowH + m.S(4);
 		if (!v.peers.empty()) h += tableH + rowH * static_cast<int>(v.peers.size());
-		if (v.showTurnDelays) h += tableH;
 		if (v.lagMs >= 0) h += rowH;
 		else if (v.turnAvgMs >= 0) h += rowH * 2;
 		if (v.set.graphPing && !v.pingSparks.empty()) h += sparkH + m.S(6);
@@ -584,14 +585,9 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		}
 		if (!v.peers.empty()) {
 			const int swatch = m.S(9), nameX = pad + swatch + m.S(6);
-			const int cols[] = {nameX, pad + m.S(v.showTurnDelays ? 116 : 126), pad + m.S(v.showTurnDelays ? 167 : 178),
-				pad + m.S(v.showTurnDelays ? 216 : 228), pad + m.S(v.showTurnDelays ? 267 : 290), pad + m.S(346), pad + m.S(438)};
-			if (v.showTurnDelays) {
-				p.Text(pad, y, tableH, TrW(L"Turn delay seen from this PC over the last 30 s"), f.text, pal::textDim);
-				y += tableH;
-			}
-			const std::wstring heads[] = {TrW(L"Player"), L"Ping", TrW(L"Route"), TrW(L"Loss"), L"KB/s", TrW(L"Max. delay"), TrW(L"Times > 250 ms")};
-			for (int k = 0; k < (v.showTurnDelays ? 7 : 5); k++) p.Text(cols[k], y, tableH, Caps(heads[k]), f.caption, pal::caption);
+			const int cols[] = {nameX, pad + m.S(126), pad + m.S(178), pad + m.S(228), pad + m.S(290), pad + m.S(362)};
+			const std::wstring heads[] = {TrW(L"Player"), L"Ping", TrW(L"Route"), TrW(L"Loss"), L"KB/s", TrW(L"Behind")};
+			for (int k = 0; k < (v.showBehind ? 6 : 5); k++) p.Text(cols[k], y, tableH, Caps(heads[k]), f.caption, pal::caption);
 			y += tableH;
 			for (const PeerLine &peer : v.peers) {
 				p.Fill(pad, y + (rowH - swatch) / 2, swatch, swatch, peer.color);
@@ -608,12 +604,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 					}
 					p.Text(cols[4], y, rowH, L"↓" + Dec(peer.inKBs, 1) + L" ↑" + Dec(peer.outKBs, 1), f.caption, pal::caption);
 				}
-				if (v.showTurnDelays) {
-					p.Text(cols[5], y, rowH, peer.maxDelayMs >= 0 ? Ms(peer.maxDelayMs) : L"—", f.value,
-						peer.maxDelayMs > 250 ? pal::warn : pal::textDim);
-					p.Text(cols[6], y, rowH, peer.maxDelayMs >= 0 ? std::to_wstring(peer.over250) : L"—", f.value,
-						peer.over250 ? pal::warn : pal::textDim);
-				}
+				if (v.showBehind) p.Text(cols[5], y, rowH, Behind(peer.behindMs), f.value, BehindColor(peer.behindMs));
 				y += rowH;
 			}
 		}
@@ -627,13 +618,11 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		else if (v.turnAvgMs >= 0) {
 			p.Text(pad, y, rowH, Caps(TrW(L"Turn")), f.caption, pal::caption);
 			std::vector<Part> parts = {{Ms(v.turnAvgMs), TurnColor(v.turnAvgMs), f.value}, {TrW(L"max ") + Ms(v.turnMaxMs), pal::textDim, f.text}};
-			if (v.turnSizeMs >= 0) parts.push_back({TrW(L"size ") + Ms(v.turnSizeMs), pal::textDim, f.text});
 			Parts(p, pad + labelW, y, rowH, parts, gap);
 			y += rowH;
 			p.Text(pad, y, rowH, Caps(TrW(L"Wait")), f.caption, pal::caption);
 			parts = {{Ms(v.turnWaitMs), v.turnWaitMs > 150 ? pal::warn : pal::text, f.value}};
-			if (v.turnLateMs >= 0) parts.push_back({TrW(L"data late ") + Ms(v.turnLateMs), v.turnLateMs > 250 ? pal::warn : pal::textDim, f.text});
-			parts.push_back({std::to_wstring(v.resends) + L" " + TrW(L"resends"), v.resends ? pal::warn : pal::textDim, f.text});
+			if (v.behindMs >= 0) parts.push_back({TrW(L"you are behind by ") + Behind(v.behindMs), v.behindMs < 250 ? pal::textDim : BehindColor(v.behindMs), f.text});
 			Parts(p, pad + labelW, y, rowH, parts, gap);
 			y += rowH;
 		}

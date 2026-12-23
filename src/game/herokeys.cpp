@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "addr/script.h"
@@ -17,6 +19,7 @@
 #include "game/gamehook.h"
 #include "game/gamelayout.h"
 #include "game/herokeys.h"
+#include "game/itemuse.h"
 
 namespace {
 typedef int(__cdecl *IsDemoPlayback_t)();
@@ -47,7 +50,10 @@ const ptrdiff_t kBagIconTop = 0x5c, kBagIconHeight = 0x98, kBagItems = 0xa0, kBa
 const int kMostItems = 64, kMostWindows = 4096;
 // The item's class, and which scripts of use it has (on its own, on an object, on a place).
 const ptrdiff_t kItemClass = 0x24, kItemScripts = 0x1d8;
-const unsigned kUseScripts = 7;
+const unsigned kUseScripts = 7, kUseOnItsOwn = 1;
+// The text of the first of them: a std::string's characters, or where they are, its size and its room.
+const ptrdiff_t kUseText = 0xe0, kUseTextSize = 0xf0, kUseTextRoom = 0xf4;
+const unsigned kMostText = 0x10000;
 // CSelectionManager's selection and the objects in it.
 const ptrdiff_t kSelection = 0xf0, kSelectionList = 0x18, kSelectionCount = 0x1c, kNodeHandle = 8, kObjHandle = 8, kObjFlags = 0x2c;
 const unsigned kFlagUnit = 0x400000, kFlagHero = 0x1000000;
@@ -121,6 +127,27 @@ char *ShownBag(char *window, int &left)
 	return nullptr;
 }
 
+bool OnlyDiscards(const std::string &script)
+{
+	static std::map<std::string, bool> known;
+	if (known.size() > 1024) known.clear();
+	const auto it = known.find(script);
+	return it != known.end() ? it->second : known[script] = ItemUseOnlyDiscards(script);
+}
+
+// What using this item does, by its class: nothing, something, or only leave its bearer without it.
+enum class Use { kNone, kActs, kDiscards };
+
+Use UseOf(char *kind)
+{
+	const unsigned scripts = Field<unsigned>(kind, kItemScripts) & kUseScripts;
+	if (!scripts) return Use::kNone;
+	const unsigned size = Field<unsigned>(kind, kUseTextSize);
+	if (scripts != kUseOnItsOwn || size > kMostText) return Use::kActs;
+	const char *text = Field<unsigned>(kind, kUseTextRoom) < 16 ? kind + kUseText : Field<char *>(kind, kUseText);
+	return OnlyDiscards(std::string(text, size)) ? Use::kDiscards : Use::kActs;
+}
+
 int ReadItems(Icon *out)
 {
 	char *hero = Commanded(), *panel = *reinterpret_cast<char **>(addr::kHeroSkillsPanel);
@@ -133,7 +160,7 @@ int ReadItems(Icon *out)
 	char *head = Field<char *>(bag, kBagItems);
 	for (char *node = Field<char *>(head, 0); node != head && index < kMostItems; node = Field<char *>(node, 0), index++) {
 		char *item = Object(Field<uint16_t>(node, kNodeItem)), *kind = item ? Field<char *>(item, kItemClass) : nullptr;
-		if (!kind || !(Field<unsigned>(kind, kItemScripts) & kUseScripts)) continue;
+		if (!kind || UseOf(kind) != Use::kActs) continue;
 		// Only its sides: the game leaves the bag's top out of the other two.
 		short r[4];
 		reinterpret_cast<ItemRect_t>(addr::kQueueItemRect)(bag, nullptr, r, static_cast<unsigned>(index));
@@ -193,11 +220,38 @@ void *__fastcall HookBeginDrag(void *target, void *edx, short *at)
 	return dragged;
 }
 
+// The handle of the item of the bag that using it would only take away; kNoItem for any other.
+const uint16_t kNoItem = 0xffff;
+uint16_t ThrownAway(void *bag, unsigned index)
+{
+	__try {
+		if (index >= Field<unsigned>(bag, kBagCount)) return kNoItem;
+		char *node = Field<char *>(Field<char *>(bag, kBagItems), 0);
+		while (index--) node = Field<char *>(node, 0);
+		const uint16_t handle = Field<uint16_t>(node, kNodeItem);
+		char *item = Object(handle), *kind = item ? Field<char *>(item, kItemClass) : nullptr;
+		return kind && UseOf(kind) == Use::kDiscards ? handle : kNoItem;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return kNoItem;
+	}
+}
+
+uint16_t g_clicked = kNoItem;
+
+// An item that works by being carried still takes the game's double click, both of them on it.
 void __fastcall HookItemClick(void *bag, void *edx, unsigned index, unsigned how)
 {
-	// Its first click used the item, and another one may be in its place by now.
-	if (how == kDoubleClick) return;
-	if (how == kClick && !g_dragged) how = kCtrlClick;
+	if (how == kDoubleClick) {
+		const uint16_t first = g_clicked;
+		g_clicked = kNoItem;
+		// The first click used any other item, and another one may be in its place by now.
+		if (first == kNoItem || ThrownAway(bag, index) != first) return;
+	}
+	else if (how == kClick) {
+		g_clicked = ThrownAway(bag, index);
+		if (g_clicked == kNoItem && !g_dragged) how = kCtrlClick;
+	}
 	g_origItemClick(bag, edx, index, how);
 }
 }

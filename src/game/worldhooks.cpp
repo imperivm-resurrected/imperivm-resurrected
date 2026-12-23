@@ -28,6 +28,7 @@
 #include "game/loadcurtain.h"
 #include "game/mapcursor.h"
 #include "game/routedots.h"
+#include "game/visualstate.h"
 #include "game/worldzoom.h"
 #include "hooks/codepatch.h"
 
@@ -899,6 +900,12 @@ void __fastcall HookFeedbackSetPosition(char *effect, void *edx, const int *poin
 	reinterpret_cast<StartAnimation_t>(addr::kStartAnimation)(effect, nullptr, Field<int>(effect, kObjAnim), -1, -1, -1, -1, 0, 0);
 }
 
+SetAnimFrame_t g_origSetAnimFrame = nullptr;
+void __fastcall HookSetAnimFrame(void *visual, void *, int state, int direction, const int *point)
+{
+	SetStillState(g_origSetAnimFrame, visual, state, direction, point);
+}
+
 template <class D, class O> bool Hook(uintptr_t at, D detour, O *orig, const char *name)
 {
 	if (HookFunction(at, detour, orig)) return true;
@@ -929,6 +936,7 @@ void InstallWorldHooks(bool knownExe)
 	Hook(addr::kShowRolloverText, &HookRolloverText, &g_origRolloverText, "ShowRolloverText");
 	Hook(addr::kUpdatePlacementPreview, &HookPreview, &g_origPreview, "CSelectionManager::UpdatePlacementPreview");
 	Hook(addr::kFeedbackSetPosition, &HookFeedbackSetPosition, &g_origFeedbackSetPosition, "CVXFeedback::SetPosition");
+	Hook(addr::kVisibleEntitySetAnimFrame, &HookSetAnimFrame, &g_origSetAnimFrame, "CVXVisibleEntity::SetAnimFrame");
 	Hook(addr::kNotificationMsgUpdateRect, &HookNoticeRect, &g_origNoticeRect, "CNotificationMsg::UpdateRect");
 	Hook(addr::kNotificationMsgDrawAt, &HookNoticeDraw, &g_origNoticeDraw, "CNotificationMsg::DrawAt");
 	Hook(addr::kScoreVisibleRelayout, &HookScoreLayout, &g_origScoreLayout, "CVXScoreVisible::Relayout");

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "hooks/bitmapread.h"
 #include "hooks/codepatch.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
@@ -19,6 +20,7 @@
 #include "hooks/focuspause.h"
 #include "hooks/gamestate.h"
 #include "hooks/respick.h"
+#include "hooks/savepack.h"
 #include "core/log.h"
 #include "hooks/tweaks.h"
 #include "addr/engine.h"
@@ -843,6 +845,8 @@ void InstallTweaks(bool knownExe)
 		return;
 	}
 	if (GetConfig().crashFix) InstallCrashFix();
+	InstallBitmapReadFix();
+	InstallSavePackFix();
 	HookAt(addr::kPeerLeaveRoomA, &HookPeerLeaveRoom, &g_origPeerLeaveRoom, "peerLeaveRoomA");
 	RepaintClosedMenusWhole();
 	HookAt(addr::kShowPausedMenu, &HookShowPausedMenu, &g_origShowPausedMenu, "ShowPausedMenu");

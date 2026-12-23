@@ -4,6 +4,7 @@
 #include "net/spectator.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
+#include "net/turnlag.h"
 #include "net/turnrender.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
@@ -399,8 +400,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	else if (state == perf::ScreenState::kStalled) v.screen = overlay::Screen::kStalled;
 	else v.screen = overlay::Screen::kMatch;
 	const std::vector<NetPeerStat> stats = v.set.net ? SteamNetStats() : std::vector<NetPeerStat>{};
-	v.showTurnDelays = !v.set.compact && game.match && game.multiplayer && !game.loading && !stats.empty() && !SpectatorWatching();
-	if (v.showTurnDelays) v.s = std::min(s, static_cast<float>(g_builtW) / (overlay::kNetworkPanelWidth + 16));
+	v.showBehind = !v.set.compact && game.match && game.multiplayer && !game.loading && !stats.empty() && !SpectatorWatching();
+	if (v.showBehind) v.s = std::min(s, static_cast<float>(g_builtW) / (overlay::kNetworkPanelWidth + 16));
 	v.columns.resize(static_cast<size_t>(overlay::GraphColumns(v)));
 	perf::EventsSince(now - window, g_events);
 	perf::BuildColumns(g_window, g_events, now - window, now, static_cast<int>(v.columns.size()), v.columns.data());
@@ -419,10 +420,7 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	v.updateMaxMs = sec.updateMaxMs;
 	v.turnAvgMs = sec.turn.avgMs;
 	v.turnMaxMs = sec.turn.maxMs;
-	v.turnSizeMs = sec.turn.sizeAvgMs;
 	v.turnWaitMs = sec.turn.waitMs;
-	v.turnLateMs = sec.turn.lateMaxMs;
-	v.resends = sec.turn.resends;
 	v.lagMs = sec.lagMs;
 	v.delaySec = sec.delaySec;
 	v.cpuSpark.color = ui::pal::warn;
@@ -431,10 +429,14 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	g_gpuHist.CopyTo(v.gpuSpark.values);
 	v.memSpark.color = ui::pal::ok;
 	g_memHist.CopyTo(v.memSpark.values);
+	v.behindMs = -1;
 	v.peers.clear();
 	v.pingSparks.clear();
 	if (v.set.net) {
-		const std::vector<NetPeerDelay> delays = v.showTurnDelays ? NetTunePeerDelays() : std::vector<NetPeerDelay>{};
+		const std::vector<rejoin_impl::TurnLag> lags = v.showBehind ? rejoin_impl::TurnLags() : std::vector<rejoin_impl::TurnLag>{};
+		for (const rejoin_impl::TurnLag &lag : lags) {
+			if (!lag.peer) v.behindMs = lag.ms;
+		}
 		for (size_t i = 0; i < stats.size(); i++) {
 			const NetPeerStat &n = stats[i];
 			overlay::PeerLine p;
@@ -444,10 +446,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 			p.connected = n.connected;
 			p.relay = n.relay;
 			p.ping = n.ping;
-			const auto delay = std::find_if(delays.begin(), delays.end(), [&](const NetPeerDelay &sample) { return sample.number == n.number; });
-			if (delay != delays.end()) {
-				p.maxDelayMs = delay->maxMs;
-				p.over250 = delay->over250;
+			for (const rejoin_impl::TurnLag &lag : lags) {
+				if (lag.peer == n.id) p.behindMs = lag.ms;
 			}
 			p.lossPct = n.quality >= 0 ? static_cast<float>((1.0 - n.quality) * 100.0) : -1.0f;
 			p.inKBs = n.inKBs;
