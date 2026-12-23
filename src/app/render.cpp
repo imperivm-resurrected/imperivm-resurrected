@@ -18,12 +18,14 @@
 #include "core/framefreeze.h"
 #include "core/framepace.h"
 #include "core/frametiles.h"
+#include "core/gpuhealth.h"
 #include "core/imagefit.h"
 #include "game/controls.h"
 #include "ui/controlsui.h"
 #include "core/guard.h"
 #include "core/log.h"
 #include "core/perfstats.h"
+#include "core/sysinfo.h"
 #include "hooks/displaymode.h"
 #include "game/allycolors.h"
 #include "game/autosave.h"
@@ -47,7 +49,6 @@
 #include "ui/objectivesui.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
-#include "net/matchvote.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
@@ -342,9 +343,17 @@ struct Gpu {
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_10_0;
 };
 
-// What CreateGpu made before it failed, so the window is left to GDI.
+// All there is of it: a new one can be made, or the window is left to GDI.
 void ReleaseGpu(Gpu &g)
 {
+	if (g.ctx) {
+		// What is bound outlives its last reference.
+		g.ctx->ClearState();
+		g.ctx->Flush();
+	}
+	SafeRelease(g.srv);
+	SafeRelease(g.tex);
+	SafeRelease(g.rtv);
 	SafeRelease(g.cb);
 	SafeRelease(g.sampler);
 	SafeRelease(g.ps);
@@ -352,6 +361,7 @@ void ReleaseGpu(Gpu &g)
 	SafeRelease(g.ctx);
 	SafeRelease(g.swap);
 	SafeRelease(g.dev);
+	g = Gpu();
 }
 
 bool CreateGpu(Gpu &g)
@@ -378,7 +388,8 @@ bool CreateGpu(Gpu &g)
 	HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, kLevels, ARRAYSIZE(kLevels),
 		D3D11_SDK_VERSION, &sd, &g.swap, &g.dev, &featureLevel, &g.ctx);
 	if (FAILED(hr)) {
-		LogE("render", "D3D11CreateDeviceAndSwapChain failed (0x%08x); back to GDI", hr);
+		LogE("render", "D3D11CreateDeviceAndSwapChain failed (0x%08x)", static_cast<unsigned>(hr));
+		ReleaseGpu(g);
 		return false;
 	}
 	g.featureLevel = featureLevel;
@@ -404,7 +415,7 @@ bool CreateGpu(Gpu &g)
 	cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	HRESULT cbHr = g.dev->CreateBuffer(&cbd, nullptr, &g.cb);
 	if (FAILED(vsHr) || FAILED(psHr) || FAILED(smpHr) || FAILED(cbHr)) {
-		LogE("render", "the shaders or states could not be made (0x%08x 0x%08x 0x%08x 0x%08x); back to GDI", static_cast<unsigned>(vsHr),
+		LogE("render", "the shaders or states could not be made (0x%08x 0x%08x 0x%08x 0x%08x)", static_cast<unsigned>(vsHr),
 			static_cast<unsigned>(psHr), static_cast<unsigned>(smpHr), static_cast<unsigned>(cbHr));
 		ReleaseGpu(g);
 		return false;
@@ -478,13 +489,13 @@ void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw)
 }
 
 // The cursor is mapped with the same scale and margins (displaymode.cpp), so the two must not differ.
-void PlaceImage(Gpu &g, int fw, int fh)
+bool PlaceImage(Gpu &g, int fw, int fh)
 {
 	const int scaling = GetConfig().imageScaling;
 	const float s = ImageScale(g.bbW, g.bbH, fw, fh, scaling);
 	const float w = fw * s / g.bbW * 2.0f, h = fh * s / g.bbH * 2.0f;
 	D3D11_MAPPED_SUBRESOURCE map;
-	if (FAILED(g.ctx->Map(g.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
+	if (FAILED(g.ctx->Map(g.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return false;
 	float *r = static_cast<float *>(map.pData);
 	r[0] = ImageMargin(g.bbW, fw, s) * 2.0f / g.bbW - 1.0f;
 	r[1] = 1.0f - ImageMargin(g.bbH, fh, s) * 2.0f / g.bbH;
@@ -495,6 +506,7 @@ void PlaceImage(Gpu &g, int fw, int fh)
 	r[6] = ImageSharpness(s, scaling);
 	r[7] = GetConfig().brightness / 100.0f;
 	g.ctx->Unmap(g.cb, 0);
+	return true;
 }
 
 void ClearTarget(Gpu &g)
@@ -764,10 +776,47 @@ void DrawUi(const UiNeeds &n, uint32_t *buf, int w, int h)
 	});
 }
 
+// Whether a picture reaches the window: without one there is nothing to draw in, unless it has no size (minimized).
+bool CanDraw(const Gpu &g)
+{
+	return (g.rtv && g.tex && g.srv) || g.bbW <= 0 || g.bbH <= 0 || IsIconic(g_hwnd);
+}
+
+bool DeviceGone(HRESULT hr)
+{
+	return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
+// The device in place of one that no longer draws. False when none can be made: the window is left to GDI.
+bool MakeGpuAgain(Gpu &g, GpuHealth &health, HRESULT shown)
+{
+	static int said = 0;
+	const bool say = said++ < 10;
+	const DWORD from = GetTickCount();
+	if (say) {
+		LogW("render", "the graphics card stopped drawing (Present 0x%08x, reason 0x%08x); its device is made again. %s", static_cast<unsigned>(shown),
+			g.dev ? static_cast<unsigned>(g.dev->GetDeviceRemovedReason()) : 0u, DescribeMemoryNow().c_str());
+	}
+	WorldGpuForget();
+	ReleaseGpu(g);
+	bool made = false;
+	while (!made && g_running && !health.Hopeless()) {
+		Sleep(health.WaitMs());
+		made = CreateGpu(g);
+		health.Tried(GetTickCount());
+	}
+	if (!made) return false;
+	WorldCamSetPresenterReady(g.featureLevel >= D3D_FEATURE_LEVEL_10_0);
+	WorldZoomCardLost();
+	if (say) LogI("render", "the graphics card draws again after %lu ms", GetTickCount() - from);
+	return true;
+}
+
 DWORD WINAPI RenderThread(LPVOID)
 {
 	Gpu gpu;
 	if (!CreateGpu(gpu)) {
+		LogE("render", "no Direct3D: the game draws with GDI");
 		g_failed = true;
 		return 0;
 	}
@@ -797,13 +846,25 @@ DWORD WINAPI RenderThread(LPVOID)
 		if (world && !WorldGpuFits(*world, fw, fh)) world.reset();
 		return world;
 	};
+	GpuHealth health;
+	bool gaveUp = false, placed = true;
 	const auto drawPicture = [&](const WorldFrame *world, const WorldCamSample &cam) {
-		PlaceImage(gpu, fw, fh);
+		placed = PlaceImage(gpu, fw, fh);
 		if (!world) DrawImage(gpu);
 		else if (DrawWorldImage(gpu, fw, fh, *world, WorldZoomShown(cam, WorldCamNow()), cam)) WorldZoomNoteWorldDrawn();
 	};
+	const auto present = [&](bool vsync, bool drawn) {
+		const HRESULT hr = gpu.swap->Present(vsync ? 1 : 0, 0);
+		// Minimized or with the screen locked, Present returns at once instead of waiting for the screen, and the thread would spin.
+		if (hr == DXGI_STATUS_OCCLUDED) Sleep(50);
+		if (!health.Pass(DeviceGone(hr), drawn && SUCCEEDED(hr), GetTickCount())) return;
+		gaveUp = !MakeGpuAgain(gpu, health, hr);
+		// The next pass takes the game's whole picture again.
+		movieBlack = false;
+		uiWasOn = true;
+	};
 	const auto loop = [&] {
-		while (g_running) {
+		while (g_running && !gaveUp) {
 			const bool vsync = GetConfig().vsync;
 			if (!vsync) {
 				WaitForSingleObject(g_wake, 16);
@@ -821,9 +882,9 @@ DWORD WINAPI RenderThread(LPVOID)
 					if (gpu.rtv) {
 						const float black[4] = {0, 0, 0, 1};
 						gpu.ctx->ClearRenderTargetView(gpu.rtv, black);
-						gpu.swap->Present(0, 0);
+						movieBlack = true;
+						present(false, true);
 					}
-					movieBlack = true;
 				}
 				Sleep(15);
 				continue;
@@ -853,7 +914,7 @@ DWORD WINAPI RenderThread(LPVOID)
 				secondStart = now;
 				overlayTick = true;
 			}
-			const bool overlay = GetConfig().showPerf || GetConfig().showNet || MatchVoteVisible();
+			const bool overlay = GetConfig().showPerf || GetConfig().showNet;
 			const UiNeeds needs = QueryUiNeeds();
 			if (newFrame && !needs.mp) MpUiObserveFrame(local.data(), fw, fh);
 			const bool covered = !video && CoversGameScreen(needs);
@@ -877,7 +938,7 @@ DWORD WINAPI RenderThread(LPVOID)
 					WorldCamSample cam;
 					const std::shared_ptr<const WorldFrame> world = worldNow(video, cam);
 					drawPicture(world.get(), cam);
-					if (gpu.swap->Present(vsync ? 1 : 0, 0) == DXGI_STATUS_OCCLUDED) Sleep(50);
+					present(vsync, placed && CanDraw(gpu));
 					if (!vsync) Sleep(5);
 					continue;
 				}
@@ -932,12 +993,17 @@ DWORD WINAPI RenderThread(LPVOID)
 			else {
 				paceDeadline = 0;
 			}
-			// Minimized or with the screen locked, Present returns at once instead of waiting for the screen, and the thread would spin.
-			if (gpu.swap->Present(vsync ? 1 : 0, 0) == DXGI_STATUS_OCCLUDED) Sleep(50);
+			present(vsync, placed && CanDraw(gpu));
 		}
 	};
 	// An exception (out of memory copying a frame, say) would end the process from this thread: it is logged and the loop carries on.
-	while (!Guard("render thread", loop) && g_running) Sleep(100);
+	while (!Guard("render thread", loop) && g_running && !gaveUp) Sleep(100);
+	if (gaveUp && g_running) {
+		LogE("render", "the graphics card does not come back: the game draws with GDI");
+		WorldCamSetPresenterReady(false);
+		g_failed = true;
+		InvalidateRect(g_hwnd, nullptr, FALSE);
+	}
 	if (paceTimer) CloseHandle(paceTimer);
 	return 0;
 }

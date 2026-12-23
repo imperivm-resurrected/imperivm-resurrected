@@ -11,8 +11,10 @@
 #include "core/json.h"
 #include "mods/modoptions.h"
 #include "net/mpsave.h"
+#include "net/netdrop.h"
 #include "net/steamnet.h"
 #include "addr/state.h"
+#include "game/gamelayout.h"
 
 #include "net/rejoin_internal.h"
 #include "core/uiport.h"
@@ -115,9 +117,7 @@ std::string CheckReceived()
 {
 	if (g_reload.wireRaw.size() < sizeof(WireState)) return "incomplete state";
 	memcpy(&g_reload.wire, g_reload.wireRaw.data(), sizeof(WireState));
-	uint64_t blobs = 0;
-	for (uint32_t b : g_reload.wire.blob) blobs += b;
-	if (g_reload.wire.magic != kWireMagic || sizeof(WireState) + blobs + g_reload.wire.settingsSize > g_reload.wireRaw.size()) {
+	if (g_reload.wire.magic != kWireMagic || sizeof(WireState) + uint64_t{g_reload.wire.settingsSize} > g_reload.wireRaw.size()) {
 		return "corrupted state";
 	}
 	if (g_reload.save.size() != g_reload.wire.saveSize) return "incomplete save";
@@ -165,9 +165,7 @@ void StartTick()
 	if (Game() || !*reinterpret_cast<void **>(addr::kMenuFrame)) return;
 	const int slot = MySlot(g_reload.wire);
 	if (slot < 0) return ReloadCancel("your spot in the game could not be found", false);
-	uint64_t blobs = 0;
-	for (uint32_t b : g_reload.wire.blob) blobs += b;
-	const std::string settings = g_reload.wireRaw.substr(sizeof(WireState) + static_cast<size_t>(blobs), g_reload.wire.settingsSize);
+	const std::string settings = g_reload.wireRaw.substr(sizeof(WireState), g_reload.wire.settingsSize);
 	if (!WriteFileAll(DiskPath(kReloadSave), g_reload.save) || !WriteFileAll(DiskPath(kReloadSettings), settings)) {
 		return ReloadCancel("could not write the game", false);
 	}
@@ -177,8 +175,7 @@ void StartTick()
 	side.Set("rules", Json::MakeNumber(static_cast<double>(g_reload.rules)));
 	if (!WriteJsonFile(DiskPath(kReloadSave) + ".mods.json", side)) return ReloadCancel("could not write the game", false);
 	LogI("rejoin", "reload: the game's rules %x (the host's)", g_reload.rules);
-	g_blobs.wire = g_reload.wire;
-	if (!LoadSettings(kReloadSettings, slot)) return ReloadCancel("could not read the game settings", false);
+	if (!LoadSettings(kReloadSettings, slot, g_reload.wire)) return ReloadCancel("could not read the game settings", false);
 	MpSaveSetPendingLoad(kReloadSave);
 	MpSaveSetPendingCameras(g_reload.cams);
 	UiRejoinStarting();
@@ -228,6 +225,28 @@ void ReloadCancel(const std::string &why, bool tellHost)
 void ReloadDrop()
 {
 	if (g_reload.phase != kRNone && !Committed()) Finish();
+}
+
+uint64_t ReloadRun()
+{
+	if (g_reload.phase == kRNone) return 0;
+	uint64_t run = 14695981039346656037ull;
+	for (const unsigned char c : g_reload.wireRaw) run = (run ^ c) * 1099511628211ull;
+	return run | 1;
+}
+
+void ReloadNetworkStarted(void *transport)
+{
+	if (g_reload.phase == kRNone) return;
+	NetDropRestore(g_reload.wire.drops);
+	char *gate = transport ? Field<char *>(transport, 0x50) : nullptr;
+	if (!gate) return;
+	uint8_t &mask = At<uint8_t>(gate, 0x108);
+	for (int i = 0; i < 8; i++) {
+		if (!(mask & (1u << i)) || !RejoinStaysOut(i)) continue;
+		mask &= static_cast<uint8_t>(~(1u << i));
+		LogI("rejoin", "reload: player %d is still out; nobody waits for them", i);
+	}
 }
 
 void ReloadBroadcast(const std::string &save, const std::string &cams, const std::string &returning, uint64_t returningId)
@@ -368,4 +387,11 @@ void ReloadTick()
 		return;
 	}
 }
+}
+
+// Whoever is still out keeps the place they had: the game would take them for players about to come in, wait a minute and a half for them
+// and take their AI away.
+bool RejoinStaysOut(int player)
+{
+	return g_reload.phase != kRNone && player >= 0 && player < 8 && !((g_reload.wire.mask | (1u << g_reload.wire.slot)) & (1u << player));
 }

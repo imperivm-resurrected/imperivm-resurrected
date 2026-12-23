@@ -30,7 +30,8 @@
 // the cursor instead (once the mouse is still, or at once for a button), so every click, box, drag and hover reaches the game at that very point through its own code at any z. A move the
 // game makes of its view (the minimap, a key, a script) moves the camera, and a step of its scroll (the edges, the arrows) pans it.
 // The wheel zooms on the point under the cursor; the middle button drags the camera; the big map opens no more (the camera goes out to
-// the whole map instead).
+// the whole map instead). The classic way of playing (ControlsLiveMap) keeps the game's own wheel and middle button: the camera stays at the
+// game's own z, Ctrl and the wheel take it from half to twice as near, and the whole map fills the view, stretched as the big map was.
 
 // The supply routes and the respawn timers show below this z, whole a tenth further down.
 constexpr float kWorldMarksFromZ = 0.78f;
@@ -76,6 +77,8 @@ struct WorldFrame {
 	MinimapPlace minimap;
 	// The supply routes of the local player that send something, for it.
 	std::vector<SupplyRoute> minimapRoutes;
+	// Of the unit routes: only where they end, and whether the minimap has them.
+	bool unitRoutesEnds = false, unitRoutesOnMinimap = false;
 };
 
 // On the window's thread, before the game: true when the message was taken (the wheel and the middle button over the map view).
@@ -136,6 +139,9 @@ bool WorldZoomFootprint(int rect[4]);
 bool WorldZoomFollowView(int x, int y, int zoom);
 // Game thread: the big map was asked for; true when the camera took it (it goes out to the whole map).
 bool WorldZoomTakeBigMap();
+// Game thread: the big map's key was let go after being held. False while the camera is off (it is the game's); in the classic way of playing
+// the whole map closes with it.
+bool WorldZoomMapKeyLetGo();
 // Game thread: the camera is far enough for a double click to bring it near (below the z where the lines round the settlements begin, or
 // on the whole of a small map).
 bool WorldZoomFar();
@@ -164,6 +170,8 @@ struct WorldShown {
 WorldShown WorldZoomShown(const WorldCamSample &cam, int64_t now);
 // Any thread: changes each time what was known of a match is dropped (it ended, or another one loads).
 uint64_t WorldZoomMatchSerial();
+// Any thread: the graphics card lost all it was given; the land and the objects' pictures are read again with the next update.
+void WorldZoomCardLost();
 // A draw from the match's shared random generator (net/rejoin_trace.cpp): counted when it comes from the code of the continuous zoom,
 // which must never draw.
 void WorldZoomNoteRandomDraw(const void *caller);

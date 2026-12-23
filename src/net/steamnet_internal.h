@@ -57,7 +57,8 @@
 	X(SteamAPI_ISteamUtils_GetImageSize) X(SteamAPI_ISteamUtils_GetImageRGBA)
 
 // Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
-#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime)
+#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime) \
+	X(SteamAPI_ISteamUser_BLoggedOn)
 
 namespace steamnet_impl {
 
@@ -84,6 +85,7 @@ struct SteamHandles {
 extern SteamHandles g_steam;
 extern std::mutex g_lock;
 extern std::atomic<bool> g_ready;
+extern std::atomic<bool> g_loggedOn;
 extern std::string g_status;
 extern std::string g_myName;
 struct SteamSignals {
@@ -136,9 +138,6 @@ std::string Data(uint64 lobby, const char *key);
 std::string EncodeMods(const std::string &scenModId, int &optional);
 std::string OwnKey();
 bool IsBanned(uint64 lobby, uint64 id);
-bool VoteRemoved(uint64 lobby, uint64 id);
-void RefreshVoteMatch();
-void VoteMatchStart(uint64 lobby, uint64 match);
 bool StaleLobby(uint64 id);
 unsigned SteamServerSeconds();
 OnlineLobby ReadLobby(uint64 id);

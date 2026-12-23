@@ -49,6 +49,8 @@ constexpr float kMinimapFrame = 4, kMinimapGap = 8;
 constexpr int kMinimapSpotParts = 10000;
 // Left this near an edge it goes to it.
 constexpr float kMinimapSnap = 14;
+// How large the dots of the route of what is selected are on it, for those over the land.
+constexpr float kMinimapRoutePx = 0.75f;
 
 struct MinimapSpot {
 	int x = kMinimapSpotParts, y = kMinimapSpotParts;

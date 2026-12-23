@@ -13,7 +13,6 @@
 #include "core/buildid.h"
 #include "core/version.h"
 #include "net/lanbeacon.h"
-#include "net/netdrop.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
 #include "game/gamelayout.h"
@@ -422,7 +421,6 @@ void MpUiGameThreadTick()
 						RecordOnlineGame(g_s.room);
 						LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
 						g_s.leagueTick = GetTickCount();
-						NetDropReset();
 					}
 					// The game is loaded while the player is somewhere else: called back to it.
 					AlertPlayer(PlayerAlert::GameStarts);

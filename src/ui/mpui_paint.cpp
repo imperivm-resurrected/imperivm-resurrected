@@ -1385,7 +1385,7 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 	int total = 4;
 	p.Font(3);
 	const int timeW = p.TextWidth("00:00");
-	const int lineH = p.Measure(textW, "A");
+	const int lineH = p.Measure(textW, "A"), lineAscent = p.Ascent();
 	const std::string systemText = Tr("System") + " \xC2\xB7 ";
 	const std::wstring systemTag = W(systemText);
 	const int systemW = static_cast<int>(std::ceil(p.TextWidthExact(systemText)));
@@ -1450,13 +1450,17 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 			patronBand(joinedTier, py - 2, it.h);
 			p.Font(1);
 			const int nameX = x + pad + 2 + kChatLaurel + 4, nameW = std::min(p.TextWidth(l.who), textW / 2);
-			// The laurel centred on the name, which is in a larger type than the line is measured in.
-			const int laurelY = py + 1 + (p.Measure(nameW + 40, "A") - kChatLaurel) / 2;
-			DrawPatron(p, x + pad + 2, laurelY, kChatLaurel, nameX, py + 1, nameW, lineH, l.who, joinedTier, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			// The line in the middle of its band. The name, in a larger type, stands level with it, and the laurel is centred on the name.
+			const int textY = py - 2 + (it.h - lineH) / 2, nameH = p.Measure(nameW + 40, "A");
+			const int nameY = textY + (lineH - nameH) / 2, level = p.S(textY) + lineAscent - p.S(nameY) - p.Ascent();
+			const int laurelY = nameY + (nameH - kChatLaurel) / 2;
+			p.Lowered(level, [&] {
+				DrawPatron(p, x + pad + 2, laurelY, kChatLaurel, nameX, nameY, nameW, nameH, l.who, joinedTier, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			});
 			if (laurelY >= y && laurelY + kChatLaurel <= y + h) PatronHotspot(p, x + pad + 2, laurelY, kChatLaurel, PatronOf(l.id), st.mouseX, st.mouseY, kPatronLink);
 			const std::string rest = l.text.compare(0, l.who.size(), l.who) == 0 ? l.text.substr(l.who.size()) : " " + l.text;
 			p.Font(3);
-			p.Text(nameX + nameW, py + 1, x + pad + textW - nameX - nameW, lineH, rest, pal::text, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+			p.Text(nameX + nameW, textY, x + pad + textW - nameX - nameW, lineH, rest, pal::text, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 			continue;
 		}
 		if (l.system) {
@@ -1482,18 +1486,20 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 		// With a badge the name goes alone, the badge after it and then the colon.
 		const std::string who = badge.Shown() ? l.who : l.who + ":";
 		p.Font(1);
-		// The name is in a larger type than the line: it sits in the middle of the line's height, as the time and the message do.
-		const int nameH = p.Measure(200, "A"), nameY = ly + (it.lineH - nameH) / 2;
+		// The name is in a larger type than the line: it stands level with the time and the message.
+		const int nameH = p.Measure(200, "A"), nameY = ly + (it.lineH - nameH) / 2, level = p.S(ly) + lineAscent - p.S(nameY) - p.Ascent();
 		if (tier != PatronTier::None) {
 			const int nameX = laurelX + kChatLaurel + 3, nameW = x + pad + textW - nameX;
 			const int laurelY = nameY + (nameH - kChatLaurel) / 2;
-			DrawPatron(p, laurelX, laurelY, kChatLaurel, nameX, nameY, nameW, nameH, who, tier, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			p.Lowered(level, [&] {
+				DrawPatron(p, laurelX, laurelY, kChatLaurel, nameX, nameY, nameW, nameH, who, tier, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			});
 			if (laurelY >= y && laurelY + kChatLaurel <= y + h) PatronHotspot(p, laurelX, laurelY, kChatLaurel, PatronOf(l.id), st.mouseX, st.mouseY, kPatronLink);
 			if (badge.Shown()) ChatNameBadge(p, nameX, nameY, nameW - LeagueBadgeRoom(badge) - 12, nameH, l.who, badge, pal::text, st.mouseX, st.mouseY);
 		}
 		else {
 			const int nameW = textW - it.timeW - 6;
-			p.Text(laurelX, nameY, nameW, nameH, who, me ? pal::redText : pal::text, DT_LEFT | DT_TOP | DT_SINGLELINE);
+			p.Lowered(level, [&] { p.Text(laurelX, nameY, nameW, nameH, who, me ? pal::redText : pal::text, DT_LEFT | DT_TOP | DT_SINGLELINE); });
 			if (badge.Shown()) ChatNameBadge(p, laurelX, nameY, nameW - LeagueBadgeRoom(badge) - 12, nameH, l.who, badge, me ? pal::redText : pal::text, st.mouseX, st.mouseY);
 		}
 		p.Font(3);

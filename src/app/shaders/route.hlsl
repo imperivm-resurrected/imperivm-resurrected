@@ -9,14 +9,14 @@ cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; };
 struct VIn { float4 ends : ENDS; float4 color : COLOR; uint vid : SV_VertexID; };
 struct VOut { float4 pos : SV_Position; float2 p : TEXCOORD0; nointerpolation float2 span : TEXCOORD1; nointerpolation float4 color : COLOR0; };
 VOut VS(VIn i) {
-	float2 a = i.ends.xy * cam.x + cam.yz, b = i.ends.zw * cam.x + cam.yz, d = b - a;
+	float2 a = i.ends.xy * cam.xw + cam.yz, b = i.ends.zw * cam.xw + cam.yz, d = b - a;
 	float len = max(length(d), 0.001), m = 9 * look.y;
 	float2 u = d / len, n = float2(-u.y, u.x), k = float2(i.vid & 1, i.vid >> 1);
 	float2 q = float2(lerp(-m, len + m, k.x), lerp(-m, m, k.y));
 	VOut o;
 	o.p = q / look.y;
 	// Clear of both settlements.
-	o.span = float2(len / look.y, max(9, 60 * cam.x / look.y));
+	o.span = float2(len / look.y, max(9, 60 * min(cam.x, cam.w) / look.y));
 	o.color = float4(lerp(i.color.rgb, 0.686, 0.75 * (1 - i.color.a)), i.color.a);
 	bool hide = o.span.x < 2 * o.span.y + 12;
 	o.pos = hide ? float4(0, 0, 0, 1) : float4((a + u * q.x + n * q.y) * ndc.xy + ndc.zw, 0, 1);

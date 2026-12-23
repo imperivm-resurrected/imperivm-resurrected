@@ -1015,18 +1015,27 @@ bool DrawSeen(ID3D11DeviceContext *ctx, const WorldScene *scene)
 	return true;
 }
 
-// Projected pixels to the back buffer's: scale and offset. Past one back-buffer pixel a projected pixel the offset is whole, so every
+// Projected pixels to the back buffer's: scale across, offset and scale down. Past one back-buffer pixel a projected pixel the offset is whole, so every
 // texel lands on the same back-buffer pixels as its neighbours.
 void CameraConstant(float *out, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp)
 {
-	out[0] = cam.z * t.scale;
-	out[1] = t.marginX + (cam.mcx - cam.cx * cam.z) * t.scale;
-	out[2] = t.marginY + (cam.mcy - cam.cy * cam.z) * t.scale;
+	out[0] = cam.zx * t.scale;
+	out[1] = t.marginX + (cam.mcx - cam.cx * cam.zx) * t.scale;
+	out[2] = t.marginY + (cam.mcy - cam.cy * cam.zy) * t.scale;
 	if (crisp) {
 		out[1] = std::floor(out[1] + 0.5f);
 		out[2] = std::floor(out[2] + 0.5f);
 	}
-	out[3] = 0;
+	out[3] = cam.zy * t.scale;
+}
+
+// A camera at z on (cx, cy), the same along both axes.
+void PutAt(WorldCamSample &cam, float z, float cx, float cy)
+{
+	cam.z = cam.zx = cam.zy = z;
+	cam.stretched = false;
+	cam.cx = cx;
+	cam.cy = cy;
 }
 
 // How much of what begins to show at `from` is shown at z, all of it at `whole`.
@@ -1240,8 +1249,8 @@ void CloseShapes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, float z)
 // soldiers', 2 the buildings', both or none.
 int DrawShapes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, float back)
 {
-	const float armies = g.armyCount ? ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
-	const float buildings = g.outlineCount ? ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
+	const float armies = g.armyCount ? ShownAt(cam.Far(), kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
+	const float buildings = g.outlineCount ? ShownAt(cam.Far(), kWorldArmiesFromZ, kWorldArmiesWholeZ) : 0;
 	if ((armies <= 0 && buildings <= 0) || !MakeShapes(t.bbW, t.bbH)) return 0;
 	const float clear[4] = {0, 0, 0, 0};
 	ID3D11ShaderResourceView *none[3] = {};
@@ -1287,9 +1296,9 @@ OwnedConstants OwnedAt(const WorldGpuTarget &t, const WorldCamSample &cam, bool 
 // say less then.
 void DrawZones(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, bool over, bool fogged)
 {
-	const float shown = over ? ShownAt(cam.z, 0.16f, 0.06f) : ShownAt(cam.z, kWorldZonesFromZ, kWorldZonesWholeZ);
+	const float shown = over ? ShownAt(cam.Far(), 0.16f, 0.06f) : ShownAt(cam.Far(), kWorldZonesFromZ, kWorldZonesWholeZ);
 	if (!g.zoneCount || shown <= 0) return;
-	const float away = ShownAt(cam.z, kWorldZonesFromZ, 0.06f), pixel = std::max(t.scale, 0.75f);
+	const float away = ShownAt(cam.Far(), kWorldZonesFromZ, 0.06f), pixel = std::max(t.scale, 0.75f);
 	OwnedConstants c = OwnedAt(t, cam, crisp, fogged, over ? 0 : 1.25f + 0.75f * away, over ? 0 : 0.55f + 0.4f * away);
 	// Clear of the buildings by 12 projected pixels and one of the screen.
 	c.more[2] = 12 * c.cam[0] + pixel;
@@ -1341,7 +1350,7 @@ void DrawArmies(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCa
 
 void DrawRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<SupplyRoute> &routes, bool always)
 {
-	const float shown = always ? 1.0f : std::clamp((kWorldMarksFromZ - cam.z) * 10, 0.0f, 1.0f);
+	const float shown = always ? 1.0f : std::clamp((kWorldMarksFromZ - cam.Far()) * 10, 0.0f, 1.0f);
 	if (routes.empty() || shown <= 0) return;
 	std::vector<RouteInstance> ends;
 	for (const SupplyRoute &r : routes) {
@@ -1405,19 +1414,22 @@ void DrawDots(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const std::vect
 	ctx->IASetInputLayout(nullptr);
 }
 
-// The routes of what is selected (game/routedots.h).
-void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<UnitRoute> &routes)
+// The routes of what is selected (game/routedots.h), `px` pixels of the back buffer for each of the design.
+void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<UnitRoute> &routes, float px, bool endsOnly, bool looks)
 {
 	if (cam.z <= 0 || t.scale <= 0) return;
 	float cc[4];
 	CameraConstant(cc, t, cam, false);
 	RouteDotView view;
-	view.scaleX = view.scaleY = cc[0];
+	view.endsOnly = endsOnly;
+	view.looks = looks;
+	view.scaleX = cc[0];
+	view.scaleY = cc[3];
 	view.left = cc[1];
 	view.top = cc[2];
 	view.w = static_cast<float>(t.bbW);
 	view.h = static_cast<float>(t.bbH);
-	view.px = std::max(t.scale, 0.5f);
+	view.px = px;
 	// As 0xAABBGGRR.
 	const uint32_t color = 0xff000000u | (kRouteDotRgb & 0xff) << 16 | (kRouteDotRgb & 0xff00) | (kRouteDotRgb >> 16 & 0xff);
 	std::vector<RouteInstance> dots;
@@ -1429,14 +1441,14 @@ void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Wor
 // supply routes.
 void DrawIcons(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<WorldIcon> &icons)
 {
-	const float shown = std::clamp((kWorldMarksFromZ - cam.z) * 10, 0.0f, 1.0f);
+	const float shown = std::clamp((kWorldMarksFromZ - cam.Far()) * 10, 0.0f, 1.0f);
 	if (icons.empty() || shown <= 0 || t.scale <= 0) return;
 	std::vector<WorldSprite> placed;
 	placed.reserve(icons.size());
 	for (const WorldIcon &i : icons) {
 		WorldSprite s = i.sprite;
-		s.x += std::floor(cam.mcx + (i.x - cam.cx) * cam.z + 0.5f);
-		s.y += std::floor(cam.mcy + (i.y - cam.cy) * cam.z + 0.5f);
+		s.x += std::floor(cam.mcx + (i.x - cam.cx) * cam.zx + 0.5f);
+		s.y += std::floor(cam.mcy + (i.y - cam.cy) * cam.zy + 0.5f);
 		s.alpha *= shown;
 		placed.push_back(s);
 	}
@@ -1453,22 +1465,20 @@ void DrawIcons(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCam
 	if (!FillInstances(ctx, g.marks, g.markRoom, drawn.data(), drawn.size(), sizeof(WorldSprite), g.markCount)) return;
 	// A camera that shows logical pixels as they are.
 	WorldCamSample screen = cam;
-	screen.z = 1;
-	screen.cx = cam.mcx;
-	screen.cy = cam.mcy;
+	PutAt(screen, 1, cam.mcx, cam.mcy);
 	DrawInstances(ctx, t, screen, t.scale >= 0.999f, g.marks, g.markCount, true);
 }
 
-// The four sides of a rectangle (projected, exclusive), `w` wide and inside it.
-void AddSides(std::vector<WorldSprite> &lines, float l, float t, float r, float b, float w, uint32_t color)
+// The four sides of a rectangle (projected, exclusive), inside it: `w` wide those that go down and `h` those that go across.
+void AddSides(std::vector<WorldSprite> &lines, float l, float t, float r, float b, float w, float h, uint32_t color)
 {
-	const float sides[4][4] = {{l, t, r - l, w}, {l, b - w, r - l, w}, {l, t, w, b - t}, {r - w, t, w, b - t}};
+	const float sides[4][4] = {{l, t, r - l, h}, {l, b - h, r - l, h}, {l, t, w, b - t}, {r - w, t, w, b - t}};
 	for (const float (&side)[4] : sides) {
 		WorldSprite s;
 		s.x = side[0];
 		s.y = side[1];
 		s.w = std::max(side[2], w);
-		s.h = std::max(side[3], w);
+		s.h = std::max(side[3], h);
 		s.kind = kSpriteFill;
 		s.color = color;
 		lines.push_back(s);
@@ -1480,12 +1490,12 @@ void AddSides(std::vector<WorldSprite> &lines, float l, float t, float r, float 
 void DrawMapEnd(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const RECT &bounds)
 {
 	if (cam.z <= 0 || t.scale <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
-	const float w = std::max(1.0f, t.scale) / (cam.z * t.scale);
+	const float w = std::max(1.0f, t.scale) / (cam.zx * t.scale), h = std::max(1.0f, t.scale) / (cam.zy * t.scale);
 	const float l = static_cast<float>(bounds.left), top = static_cast<float>(bounds.top), r = static_cast<float>(bounds.right), b = static_cast<float>(bounds.bottom);
 	std::vector<WorldSprite> lines;
-	AddSides(lines, l, top, r, b, 3 * w, 0xff000000u);
+	AddSides(lines, l, top, r, b, 3 * w, 3 * h, 0xff000000u);
 	// 0xAABBGGRR.
-	AddSides(lines, l, top, r, b, 2 * w, 0xff5fa0c8u);
+	AddSides(lines, l, top, r, b, 2 * w, 2 * h, 0xff5fa0c8u);
 	if (!FillInstances(ctx, g.marks, g.markRoom, lines.data(), lines.size(), sizeof(WorldSprite), g.markCount)) return;
 	DrawInstances(ctx, t, cam, crisp, g.marks, g.markCount, true);
 }
@@ -1495,9 +1505,9 @@ void DrawMapEnd(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCa
 void DrawBox(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, bool crisp, const float *box)
 {
 	if (cam.z <= 0 || t.scale <= 0) return;
-	const float w = std::max(1.0f, t.scale) / (cam.z * t.scale);
+	const float w = std::max(1.0f, t.scale) / (cam.zx * t.scale), h = std::max(1.0f, t.scale) / (cam.zy * t.scale);
 	std::vector<WorldSprite> lines;
-	AddSides(lines, box[0], box[1], box[2] + 1, box[3] + 1, w, 0xffffffffu);
+	AddSides(lines, box[0], box[1], box[2] + 1, box[3] + 1, w, h, 0xffffffffu);
 	if (!FillInstances(ctx, g.marks, g.markRoom, lines.data(), lines.size(), sizeof(WorldSprite), g.markCount)) return;
 	DrawInstances(ctx, t, cam, crisp, g.marks, g.markCount, true);
 }
@@ -1567,7 +1577,7 @@ bool MakeLabels(const std::vector<WorldTimer> &timers, int px)
 // Each timer over its site, as tall on screen at any z as the names of the chat's marks, on whole pixels of the back buffer.
 void DrawTimers(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<WorldTimer> &timers)
 {
-	if (timers.empty() || cam.z >= kWorldMarksFromZ) return;
+	if (timers.empty() || cam.Far() >= kWorldMarksFromZ) return;
 	const float size = 15 * std::clamp(t.fh / 880.0f, 0.85f, 1.3f);
 	if (!MakeLabels(timers, std::max(8, static_cast<int>(size * t.scale + 0.5f)))) return;
 	float at[4];
@@ -1575,7 +1585,7 @@ void DrawTimers(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCa
 	for (size_t i = 0; i < timers.size() && i < g.labels.cells.size(); i++) {
 		const WorldLabels::Cell &cell = g.labels.cells[i];
 		const float w = static_cast<float>(cell.w), h = static_cast<float>(g.labels.cellH);
-		const float x = std::floor(timers[i].x * at[0] + at[1] - w / 2 + 0.5f), y = std::floor(timers[i].y * at[0] + at[2] - h - 8 * t.scale + 0.5f);
+		const float x = std::floor(timers[i].x * at[0] + at[1] - w / 2 + 0.5f), y = std::floor(timers[i].y * at[3] + at[2] - h - 8 * t.scale + 0.5f);
 		if (x + w < 0 || y + h < 0 || x >= t.bbW || y >= t.bbH) continue;
 		const float tw = static_cast<float>(g.labels.w), th = static_cast<float>(g.labels.h);
 		const QuadConstants c = {{x * 2 / t.bbW - 1, 1 - y * 2 / t.bbH, (x + w) * 2 / t.bbW - 1, 1 - (y + h) * 2 / t.bbH},
@@ -1669,7 +1679,8 @@ bool MakePlaces(const std::vector<WorldDot> &dots, const std::vector<SupplyRoute
 }
 
 // The minimap: its land a little dimmed, for its marks to be read over it, under the same fog as the world; the player's supply
-// routes that send something; the settlements, and the heroes over the soldiers, as marks of their owner's colour; the soldiers as dots of it; rings where
+// routes that send something; the settlements, and the heroes over the soldiers, as marks of their owner's colour; the soldiers as dots of it; the way
+// of what is selected; rings where
 // something happens, each kind with its own; and the frame of what the camera shows.
 void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const WorldFrame &frame, bool seen)
 {
@@ -1680,12 +1691,8 @@ void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldC
 	const bool crisp = t.scale >= 0.999f;
 	// A camera that shows logical pixels as they are, and that of the minimap.
 	WorldCamSample screen = cam, mini = cam;
-	screen.z = 1;
-	screen.cx = cam.mcx;
-	screen.cy = cam.mcy;
-	mini.z = m.z;
-	mini.cx = (m.bounds[0] + m.bounds[2]) * 0.5f;
-	mini.cy = (m.bounds[1] + m.bounds[3]) * 0.5f;
+	PutAt(screen, 1, cam.mcx, cam.mcy);
+	PutAt(mini, m.z, (m.bounds[0] + m.bounds[2]) * 0.5f, (m.bounds[1] + m.bounds[3]) * 0.5f);
 	mini.mcx = (in.left + in.right) * 0.5f;
 	mini.mcy = (in.top + in.bottom) * 0.5f;
 	mini.mw = static_cast<float>(in.W());
@@ -1710,8 +1717,8 @@ void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldC
 	const float l = static_cast<float>(out.left), top = static_cast<float>(out.top), r = static_cast<float>(out.right), b = static_cast<float>(out.bottom);
 	Within(ctx, t, out.left, out.top, out.right, out.bottom);
 	marks.push_back(fill(l, top, r - l, b - top, 0xff000000u));
-	const float line = std::max(1.0f, std::round(unit));
-	AddSides(marks, l + line, top + line, r - line, b - line, std::max(1.0f, static_cast<float>(in.left - out.left) - 2 * line), 0xff4a80a4u);
+	const float line = std::max(1.0f, std::round(unit)), band = std::max(1.0f, static_cast<float>(in.left - out.left) - 2 * line);
+	AddSides(marks, l + line, top + line, r - line, b - line, band, band, 0xff4a80a4u);
 	draw();
 
 	Within(ctx, t, in.left, in.top, in.right, in.bottom);
@@ -1724,7 +1731,7 @@ void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldC
 	ctx->PSSetSamplers(1, 1, &g.tiled);
 	const auto land = [&](ID3D11ShaderResourceView *srv, int w, int h, int scale) {
 		const auto ndcX = [&](float p) { return (p * cc[0] + cc[1]) * 2.0f / t.bbW - 1.0f; };
-		const auto ndcY = [&](float p) { return 1.0f - (p * cc[0] + cc[2]) * 2.0f / t.bbH; };
+		const auto ndcY = [&](float p) { return 1.0f - (p * cc[3] + cc[2]) * 2.0f / t.bbH; };
 		const float fw = static_cast<float>(w), fh = static_cast<float>(h), s = static_cast<float>(scale);
 		const QuadConstants c = {{ndcX(layout.x0), ndcY(layout.y0), ndcX(layout.x0 + fw * s), ndcY(layout.y0 + fh * s)}, {0, 0, 1, 1}, {fw, fh, 0, t.brightness * 0.85f},
 			{1, 0, 0, 0}, {}, {}, {}, {}};
@@ -1767,6 +1774,7 @@ void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldC
 			DrawQuad(ctx, c, srv, g.premultiplied);
 		}
 	}
+	if (frame.unitRoutes && frame.unitRoutesOnMinimap) DrawUnitRoutes(ctx, t, mini, *frame.unitRoutes, kMinimapRoutePx * unit * t.scale, frame.unitRoutesEnds, false);
 	// A ring two pixels wide with a dark line round it (the red of an alarm may be over an army as red), small enough for the marks beside it to be
 	// seen.
 	const auto ring = [&](float x, float y, float radius, uint32_t color, float alpha) {
@@ -1809,8 +1817,8 @@ void DrawMinimap(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldC
 	const float vl = std::round(std::max(x - hw, static_cast<float>(in.left))), vt = std::round(std::max(y - hh, static_cast<float>(in.top)));
 	const float vr = std::round(std::min(x + hw, static_cast<float>(in.right))), vb = std::round(std::min(y + hh, static_cast<float>(in.bottom)));
 	if (vr - vl > 2 && vb - vt > 2) {
-		AddSides(marks, vl, vt, vr, vb, white + 1, 0xff000000u);
-		AddSides(marks, vl, vt, vr, vb, white, 0xffffffffu);
+		AddSides(marks, vl, vt, vr, vb, white + 1, white + 1, 0xff000000u);
+		AddSides(marks, vl, vt, vr, vb, white, white, 0xffffffffu);
 	}
 	draw();
 }
@@ -1820,6 +1828,12 @@ bool WorldGpuFits(const WorldFrame &frame, int fw, int fh)
 {
 	return frame.map.left >= 0 && frame.map.top >= 0 && frame.map.right <= fw && frame.map.bottom <= fh && frame.map.right > frame.map.left &&
 		frame.map.bottom > frame.map.top;
+}
+
+void WorldGpuForget()
+{
+	ReleaseAll();
+	g = Resources();
 }
 
 void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
@@ -1894,7 +1908,7 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 	const bool blind = frame.fogShaded && !FogReady();
 	// Without its fog, its land or its objects the world is not drawn: the game goes on drawing its own.
 	if (blind || !g.landSrv || g.atlasFailed) return false;
-	const bool crisp = cam.z * t.scale >= 0.999f;
+	const bool crisp = !cam.stretched && cam.z * t.scale >= 0.999f;
 
 	D3D11_VIEWPORT vp = {0, 0, static_cast<float>(t.bbW), static_cast<float>(t.bbH), 0, 1};
 	ctx->RSSetViewports(1, &vp);
@@ -1914,7 +1928,7 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 	}
 	{
 		const auto ndcX = [&](float p) { return (p * cc[0] + cc[1]) * 2.0f / t.bbW - 1.0f; };
-		const auto ndcY = [&](float p) { return 1.0f - (p * cc[0] + cc[2]) * 2.0f / t.bbH; };
+		const auto ndcY = [&](float p) { return 1.0f - (p * cc[3] + cc[2]) * 2.0f / t.bbH; };
 		if (g.sketchSrv && l.sketch) {
 			const float sw = static_cast<float>(l.sketch->w), sh = static_cast<float>(l.sketch->h), s = static_cast<float>(l.sketch->scale);
 			const QuadConstants under = {{ndcX(l.x0), ndcY(l.y0), ndcX(l.x0 + sw * s), ndcY(l.y0 + sh * s)}, {0, 0, 1, 1}, {sw, sh, 0, t.brightness}, {1, 0, 0, 0}, {}, {}, {}, {}};
@@ -1944,13 +1958,13 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 		const bool fogged = frame.fogShaded && FogReady();
 		if (scene && scene->epoch == g.epoch) DrawZones(ctx, t, cam, crisp, true, fogged);
 		// The buildings with a line alone, as the options' preview draws them; the soldiers with their colour inside too.
-		if (shapes & 2) DrawArmies(ctx, t, cam, crisp, fogged, g.outlineSrv, kWorldBuildingLine, 0, ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ), g.closedSrv[1]);
-		if (shapes & 1) DrawArmies(ctx, t, cam, crisp, fogged, g.shapesSrv, kWorldArmyLine, kWorldArmyTint, ShownAt(cam.z, kWorldArmiesFromZ, kWorldArmiesWholeZ));
+		if (shapes & 2) DrawArmies(ctx, t, cam, crisp, fogged, g.outlineSrv, kWorldBuildingLine, 0, ShownAt(cam.Far(), kWorldArmiesFromZ, kWorldArmiesWholeZ), g.closedSrv[1]);
+		if (shapes & 1) DrawArmies(ctx, t, cam, crisp, fogged, g.shapesSrv, kWorldArmyLine, kWorldArmyTint, ShownAt(cam.Far(), kWorldArmiesFromZ, kWorldArmiesWholeZ));
 		DrawMapEnd(ctx, t, cam, crisp, frame.bounds);
 		if (frame.scene && frame.scene->epoch == g.epoch) DrawPlacing(ctx, t, cam, crisp, *frame.scene, frame.placingFollows);
 		DrawRoutes(ctx, t, cam, frame.routes, false);
 		DrawRoutes(ctx, t, cam, frame.caves, true);
-		if (frame.unitRoutes) DrawUnitRoutes(ctx, t, cam, *frame.unitRoutes);
+		if (frame.unitRoutes) DrawUnitRoutes(ctx, t, cam, *frame.unitRoutes, std::max(t.scale, 0.5f), frame.unitRoutesEnds, true);
 		DrawTimers(ctx, t, cam, frame.timers);
 		if (scene && scene->epoch == g.epoch) DrawIcons(ctx, t, cam, scene->icons);
 		if (box) DrawBox(ctx, t, cam, crisp, box);

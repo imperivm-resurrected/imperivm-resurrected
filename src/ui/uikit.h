@@ -596,6 +596,22 @@ struct Painter {
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
 		return static_cast<int>((r.bottom - r.top) / s + 0.99f);
 	}
+	// How far under the top of a line its letters stand, in canvas pixels and in the font in use: two texts side by side are level when they
+	// stand on the same pixel.
+	int Ascent() const
+	{
+		TEXTMETRICW m = {};
+		GetTextMetricsW(dc, &m);
+		return m.tmAscent;
+	}
+	// Paints as if everything were `px` canvas pixels further down.
+	template <class Draw> void Lowered(int px, const Draw &draw)
+	{
+		POINT was = {};
+		OffsetViewportOrgEx(dc, 0, px, &was);
+		draw();
+		SetViewportOrgEx(dc, was.x, was.y, nullptr);
+	}
 	int TextWidth(const std::string &t)
 	{
 		const std::wstring ws = W(raw ? t : Tr(t));

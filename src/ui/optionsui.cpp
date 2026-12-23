@@ -230,6 +230,9 @@ void SetExtras(Values &v, const Config &c)
 	v.checks[kRespawnTimers] = c.respawnTimers;
 	v.checks[kOwnerOutlines] = c.ownerOutlines;
 	v.checks[kMinimap] = c.minimap;
+	v.checks[kMinimapRoutes] = c.minimapRoutes;
+	v.checks[kLiveMap] = c.liveMap;
+	v.combos[kUnitRoutes] = c.unitRoutes;
 	v.checks[kPauseInBackground] = c.pauseInBackground;
 	v.checks[kChatBadges] = c.chatBadges;
 	v.checks[kMatchFoundSound] = c.matchFoundSound;
@@ -289,9 +292,10 @@ void SetUpdateStatus(Values &v)
 void CopyExtras(Values &to, const Values &from)
 {
 	CopySystemExtras(to, from);
-	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines, kMinimap}) CopyId(to.checks, from.checks, id);
+	for (int id : {kPauseInBackground, kHealthBarHeroes, kChatBadges, kMatchFoundSound, kAlertFront, kAllyColors, kRespawnTimers, kOwnerOutlines, kMinimap, kMinimapRoutes, kLiveMap}) CopyId(to.checks, from.checks, id);
 	CopyId(to.combos, from.combos, kHealthBars);
 	CopyId(to.combos, from.combos, kAllyPalette);
+	CopyId(to.combos, from.combos, kUnitRoutes);
 	for (int id : {kAllySelf, kAllyAllies, kAllyEnemies}) CopyId(to.combos, from.combos, id);
 	CopyDisplayExtras(to, from);
 	CopyId(to.scrolls, from.scrolls, kZoomSpeed);
@@ -522,6 +526,10 @@ void CommitExtras(const Values &v)
 	c.respawnTimers = CheckOr(v, kRespawnTimers, c.respawnTimers);
 	c.ownerOutlines = CheckOr(v, kOwnerOutlines, c.ownerOutlines);
 	c.minimap = CheckOr(v, kMinimap, c.minimap);
+	c.minimapRoutes = CheckOr(v, kMinimapRoutes, c.minimapRoutes);
+	c.liveMap = CheckOr(v, kLiveMap, c.liveMap);
+	const auto routes = v.combos.find(kUnitRoutes);
+	if (routes != v.combos.end()) c.unitRoutes = std::clamp(routes->second, 0, 2);
 	c.zoomSpeed = std::clamp(ScrollOr(v, kZoomSpeed, c.zoomSpeed), 50, 200);
 	c.pauseInBackground = CheckOr(v, kPauseInBackground, c.pauseInBackground);
 	c.chatBadges = CheckOr(v, kChatBadges, c.chatBadges);
@@ -653,12 +661,7 @@ void Execute(const Command &cmd)
 		if (IsExtra(cmd.value)) {
 			{
 				std::lock_guard<std::mutex> lock(g_lock);
-				g_s.view.values.combos[cmd.value] = cmd.arg;
-				// A preset fills the three colours; the player's own keeps them.
-				if (cmd.value == kAllyPalette && cmd.arg >= 0 && cmd.arg < 2) {
-					const int ids[3] = {kAllySelf, kAllyAllies, kAllyEnemies};
-					for (int i = 0; i < 3; i++) g_s.view.values.combos[ids[i]] = static_cast<int>(kAllyPresets[cmd.arg][i]);
-				}
+				ChooseItem(g_s.view.values, cmd.value, cmd.arg);
 				g_s.view.dirty = !(g_s.view.values == g_s.baseline);
 			}
 			ApplyDisplayLive(ViewValues());

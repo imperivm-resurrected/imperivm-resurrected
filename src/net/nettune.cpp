@@ -25,6 +25,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "net/steamnet.h"
+#include "net/turnplay.h"
 #include "addr/net.h"
 #include "addr/state.h"
 #include "addr/world.h"
@@ -159,7 +160,7 @@ void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigne
 	}
 	g_badLines = 0;
 	NetDropNetworkStarted();
-	RejoinNetworkStarted();
+	RejoinNetworkStarted(self);
 	return r;
 }
 
@@ -337,7 +338,8 @@ std::string NetSimSignature()
 	in.crashFixSites = TweaksCrashFixSites();
 	in.rejoinHooks = RejoinHooksReady();
 	in.dropHooks = NetDropHooksReady();
-	return SimSignatureText(in);
+	// The version of their messages and the turns of their window.
+	return SimSignatureText(in) + (rejoin_impl::TurnsReady() ? ",ct=18128" : ",ct=0");
 }
 
 std::string NetRulesLevel()

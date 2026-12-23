@@ -22,6 +22,7 @@
 #include "game/chatlog.h"
 #include "game/controls.h"
 #include "game/minimap.h"
+#include "game/routedots.h"
 #include "game/viewprefs.h"
 #include "game/worldzoom.h"
 #include "ui/chatui_view.h"
@@ -480,7 +481,7 @@ const Troop kMyTroop = {880, 680, 7}, kTheirTroop = {1420, 610, 5};
 const Spot kRider = {1190, 725};
 
 // A valley with a fort of the player's, the village and the fields that feed it, and their column on the road to an enemy's fort.
-void Land(Scene &s, const Values &v, Shapes *shapes = nullptr)
+void Land(Scene &s, const Values &v, Shapes *shapes = nullptr, bool guarded = true, bool men = true)
 {
 	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3);
 	if (shapes) {
@@ -513,15 +514,15 @@ void Land(Scene &s, const Values &v, Shapes *shapes = nullptr)
 	s.Stand(kRock, 900, 330);
 	own(&Shapes::buildings, hostile, [&] { s.Stand(kTheirFort, 1300, 330, hostile); });
 	own(&Shapes::buildings, mine, [&] { s.Stand(kFort, 400, 430, mine); });
-	own(&Shapes::soldiers, mine, [&] {
+	if (men) own(&Shapes::soldiers, mine, [&] {
 		s.Stand(kMySoldier, 402, 352, mine, 4);
 		s.Stand(kMySoldier, 474, 372, mine, 9);
 		s.Stand(kMyHero, 436, 378, mine);
 	});
 	s.Grow(kShrub, 850, 560, 4);
 	s.Stand(kStones, 1130, 610);
-	own(&Shapes::soldiers, hostile, [&] { troop(kEnemySoldier, kTheirTroop, hostile); });
-	own(&Shapes::soldiers, mine, [&] {
+	if (guarded && men) own(&Shapes::soldiers, hostile, [&] { troop(kEnemySoldier, kTheirTroop, hostile); });
+	if (men) own(&Shapes::soldiers, mine, [&] {
 		troop(kMyWalker, kMyTroop, mine);
 		s.Stand(kMyRider, static_cast<int>(kRider.x), static_cast<int>(kRider.y), mine, 3);
 	});
@@ -658,7 +659,8 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 	p.raw = raw;
 }
 
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kSpeed, kScroll, kZoomSteps, kTrap };
+// From kSpeed on, those drawn anew each time as they move (PaintPreview); the others are a picture (PictureOf).
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kSpeed, kScroll, kZoomSteps, kTrap };
 
 Kind KindOf(int id)
 {
@@ -666,7 +668,9 @@ Kind KindOf(int id)
 	case kHealthBars: case kHealthBarHeroes: return kBars;
 	case kAllyColors: case kAllyPalette: case kAllySelf: case kAllyAllies: case kAllyEnemies: return kColors;
 	case kOwnerOutlines: return kOutlines;
-	case kMinimap: return kCorner;
+	case kMinimap: case kMinimapRoutes: return kCorner;
+	case kUnitRoutes: return kWay;
+	case kLiveMap: return kWhole;
 	case kRespawnTimers: return kTimers;
 	case kChatBadges: return kBadges;
 	case kBrightness: return kLight;
@@ -731,8 +735,56 @@ std::vector<uint32_t> Middle(const std::vector<uint32_t> &px, int &w, int &h, in
 
 // What of the land shows with the minimap in its corner: the player's column with the enemy before it, both clear of the minimap.
 const RECT kCornerView = {740, 400, 1580, 960};
+// And for the route: the same column and the gate of the fort it goes to.
+const RECT kWayView = {780, 270, 1620, 830};
 // The map that land is a part of, in the same pixels: what the minimap shows.
 const float kMapX = -1000, kMapY = -680, kMapW = 3600, kMapH = 2400;
+
+// Where the rider goes, by the road: to the gate of the fort, or past it to the village in the north for the way to be seen on the minimap.
+UnitRoute RiderWay(bool far_)
+{
+	UnitRoute way;
+	const auto add = [&](float x, float y) {
+		UnitRoutePoint at;
+		at.x = x;
+		at.y = y;
+		way.push_back(at);
+	};
+	add(1225, 712);
+	add(1270, 698);
+	add(1375, 620);
+	add(1425, 535);
+	if (far_) {
+		add(1530, 440);
+		add(1640, 230);
+		add(1690, 110);
+	}
+	else add(1428, 440);
+	way.back().stop = true;
+	return way;
+}
+
+// The dots of a route over a picture, as the match draws them.
+void PutWay(std::vector<uint32_t> &px, int w, int h, const UnitRoute &way, RouteDotView view, const Values &v)
+{
+	const int shows = Number(v.combos, kUnitRoutes, kUnitRoutesWhole);
+	if (shows == kUnitRoutesNone) return;
+	view.endsOnly = shows == kUnitRoutesEnds;
+	const float rim = RouteDotRim(view);
+	for (const RouteDot &d : LayRouteDots({way}, view)) {
+		const float m = RouteDotReach(d, rim);
+		const int left = std::max(0, static_cast<int>(std::floor(d.x - m))), right = std::min(w - 1, static_cast<int>(std::ceil(d.x + m)));
+		const int top = std::max(0, static_cast<int>(std::floor(d.y - m))), bottom = std::min(h - 1, static_cast<int>(std::ceil(d.y + m)));
+		for (int y = top; y <= bottom; y++) {
+			for (int x = left; x <= right; x++) {
+				float body = 0, dark = 0;
+				RouteDotCover(d, rim, x + 0.5f - d.x, y + 0.5f - d.y, body, dark);
+				uint32_t &p = px[static_cast<size_t>(y) * w + x];
+				if (body + dark > 0) p = Mix(Mix(p, 0, dark / std::max(0.001f, 1 - body)), kRouteDotRgb, body);
+			}
+		}
+	}
+}
 
 // The map's land alone, as the minimap has it: an island, with the roads of the land in it.
 uint32_t MapLand(float x, float y)
@@ -791,9 +843,11 @@ void PutMinimap(std::vector<uint32_t> &px, int w, int h, const Values &v)
 	const auto route = [&](int from, int to, uint32_t color) {
 		PutMinimapRoute(places, mw, mh, atX(kPlaces[from].x), atY(kPlaces[from].y), atX(kPlaces[to].x), atY(kPlaces[to].y), unit, color);
 	};
-	route(5, 6, mine);
-	route(6, 7, mine);
-	route(10, 9, hostile);
+	const bool routes = On(v, kMinimapRoutes);
+	if (routes) {
+		route(5, 6, mine);
+		route(6, 7, mine);
+	}
 	for (const auto &p : kPlaces) PutMinimapMark(places, mw, mh, atX(p.x), atY(p.y), p.kind, unit, p.whose == 1 ? mine : p.whose == 2 ? hostile : nobodys, !p.whose);
 	lay();
 	// The men: all their rims under all of them.
@@ -810,6 +864,14 @@ void PutMinimap(std::vector<uint32_t> &px, int w, int h, const Values &v)
 	}
 	PutMinimapMark(places, mw, mh, atX(kRider.x), atY(kRider.y), kDotHero, unit, mine);
 	lay();
+	if (routes) {
+		RouteDotView view;
+		view.scaleX = view.scaleY = 1 / each;
+		view.left = static_cast<float>(x0) - kMapX / each;
+		view.top = static_cast<float>(y0) - kMapY / each;
+		view.px = kMinimapRoutePx * unit;
+		PutWay(px, w, h, RiderWay(true), view, v);
+	}
 	const auto sides = [&](int out, uint32_t color) {
 		const int l = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.left))) - out, t = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.top))) - out;
 		const int r = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.right))) + out, b = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.bottom))) + out;
@@ -963,15 +1025,35 @@ struct Picture {
 	std::vector<uint32_t> px;
 };
 
+// The land as the original game's strategic map has it: a coarse picture with a dot of its player's colour for each man.
+void AsOldMap(std::vector<uint32_t> &px, const Values &v)
+{
+	const int each = 4, sw = kLandW / each, sh = kLandH / each;
+	const std::vector<uint32_t> coarse = Shrink(px, kLandW, kLandH, sw, sh);
+	for (int y = 0; y < kLandH; y++) {
+		for (int x = 0; x < kLandW; x++) px[static_cast<size_t>(y) * kLandW + x] = coarse[static_cast<size_t>(y / each) * sw + x / each];
+	}
+	const auto dots = [&](uint32_t color) {
+		return [&, color](int x, int y, int) {
+			for (int k = 0; k < 14 * 14; k++) {
+				const int at = x + k % 14, down = y + k / 14;
+				if (at >= 0 && at < kLandW && down >= 0 && down < kLandH) px[static_cast<size_t>(down) * kLandW + at] = color;
+			}
+		};
+	};
+	kMyTroop.Each(dots(ColorOf(v, kMine, 0)));
+	kTheirTroop.Each(dots(ColorOf(v, kHostile, 3)));
+}
+
 // The scene of that kind, drawn again only when an option of it or the step of its units changes: the screen is painted every frame.
 const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, float scale, const Values &v)
 {
 	static Picture last;
-	const bool afar = kind == kOutlines || kind == kPanel || kind == kBadges || kind == kCorner;
+	const bool afar = kind == kOutlines || kind == kPanel || kind == kBadges || kind == kCorner || kind == kWay || kind == kWhole;
 	int w = afar ? kLandW : SceneWidth(kind, dotsW), h = afar ? kLandH : std::max(1, w * dotsH / dotsW);
 	const bool moving = kind == kBars || kind == kLight || kind == kColors || kind == kTimers;
 	const int frame = moving ? static_cast<int>(GetTickCount() / 110) : 0;
-	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kMinimap), On(v, kChatBadges), On(v, kAllyColors),
+	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kMinimap), On(v, kMinimapRoutes), On(v, kLiveMap), Number(v.combos, kUnitRoutes, 0), On(v, kChatBadges), On(v, kAllyColors),
 		Number(v.combos, kAllySelf, 0), Number(v.combos, kAllyAllies, 0), Number(v.combos, kAllyEnemies, 0)};
 	if (last.made == made) return last;
 	Scene s(arts, w, h);
@@ -980,6 +1062,7 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, floa
 	Shapes shapes;
 	const bool outlined = kind == kOutlines && On(v, kOwnerOutlines);
 	const int wholeW = w, wholeH = h;
+	const RECT &view = kind == kWay ? kWayView : kCornerView;
 	switch (kind) {
 	case kBars: case kLight: Armies(s, v, kThree, kind == kBars, foot, frame); break;
 	case kColors: Armies(s, v, kFour, false, foot, frame); break;
@@ -988,15 +1071,21 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, floa
 		Land(s, v, outlined ? &shapes : nullptr);
 		s.px = Middle(s.px, w, h, dotsW, dotsH);
 		break;
-	case kCorner:
+	case kCorner: case kWay:
 		s.px = arts.field;
-		Land(s, v);
+		Land(s, v, nullptr, kind == kCorner);
 		whole = s.px;
-		w = kCornerView.right - kCornerView.left;
-		h = kCornerView.bottom - kCornerView.top;
+		w = view.right - view.left;
+		h = view.bottom - view.top;
 		s.px.resize(static_cast<size_t>(w) * h);
-		for (int y = 0; y < h; y++) std::copy_n(whole.data() + static_cast<size_t>(kCornerView.top + y) * kLandW + kCornerView.left, w, s.px.data() + static_cast<size_t>(y) * w);
+		for (int y = 0; y < h; y++) std::copy_n(whole.data() + static_cast<size_t>(view.top + y) * kLandW + view.left, w, s.px.data() + static_cast<size_t>(y) * w);
 		s.px = Middle(s.px, w, h, dotsW, dotsH);
+		break;
+	case kWhole:
+		// All of it, stretched to the box.
+		s.px = arts.field;
+		Land(s, v, nullptr, true, On(v, kLiveMap));
+		if (!On(v, kLiveMap)) AsOldMap(s.px, v);
 		break;
 	case kTimers: Glade(s, frame); break;
 	default: break;
@@ -1021,6 +1110,14 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, floa
 		put(shapes.soldiers, kWorldArmyLine, kWorldArmyTint);
 	}
 	if (kind == kBadges) PutChat(last.px, last.w, last.h, dots, v);
+	if (kind == kCorner || kind == kWay) {
+		RouteDotView at;
+		at.scaleX = at.scaleY = static_cast<float>(last.w) / w;
+		at.left = -static_cast<float>(view.left + (view.right - view.left - w) / 2) * at.scaleX;
+		at.top = -static_cast<float>(view.top + (view.bottom - view.top - h) / 2) * at.scaleY;
+		at.px = std::max(dots, 0.75f);
+		PutWay(last.px, last.w, last.h, RiderWay(kind == kCorner), at, v);
+	}
 	if (kind == kCorner && On(v, kMinimap)) PutMinimap(last.px, last.w, last.h, v);
 	return last;
 }

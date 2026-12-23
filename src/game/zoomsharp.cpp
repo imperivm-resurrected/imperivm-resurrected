@@ -58,7 +58,7 @@ void __cdecl HookGenerate(void *file, void *progress)
 {
 	const uintptr_t from = reinterpret_cast<uintptr_t>(_ReturnAddress());
 	// With the zoom the big map is not seen: its picture is the game's, which takes less of the loading.
-	const bool zoom = ControlsModern() && WorldCamPresenterReady();
+	const bool zoom = ControlsLiveMap() && WorldCamPresenterReady();
 	const bool sharp = !zoom && !g_sharpFailed && from >= addr::kInitMapView && from < addr::kInitMapViewEnd;
 	const DWORD t0 = GetTickCount();
 	g_sharpNow = sharp ? 1 : 0;

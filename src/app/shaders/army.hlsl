@@ -33,7 +33,7 @@ float4 PS(float4 pos : SV_Position) : SV_Target {
 		beyond = max(beyond, At(uv + way * 1.9).a);
 	}
 	float seen = 1;
-	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((pos.xy - cam.yz) / cam.x - grid.xy) * grid.zw), 0) * 2 - 1);
+	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((pos.xy - cam.yz) / cam.xw - grid.xy) * grid.zw), 0) * 2 - 1);
 	float3 color = sum.rgb / max(sum.a, 0.001);
 	float4 c = 0;
 	Over(c, 0, 0.3 * saturate(beyond * 1.5) * (1 - by));

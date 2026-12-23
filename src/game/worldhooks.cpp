@@ -11,8 +11,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "addr/engine.h"
@@ -108,8 +110,8 @@ const ptrdiff_t kObjFlags = 0x2c;
 const unsigned kFlagUnit = 0x400000, kFlagInside = 0x8000000;
 // CVXMap: its terrain (+0xc4). CVXTerrain: its picture of the land in view (+0x1c) and that view (+0x20).
 const ptrdiff_t kMapTerrain = 0xc4, kLandPicture = 0x1c, kLandRect = 0x20;
-// CVXVisibleObj: the object it shows (+0x60c), whose visual is its +0x40.
-const ptrdiff_t kVisOwner = 0x60c, kObjVisual = 0x40;
+// CVXVisibleObj: the object it shows (+0x60c), whose visual is its +0x40 and its handle its +8.
+const ptrdiff_t kVisOwner = 0x60c, kObjVisual = 0x40, kObjHandle = 8;
 // RenderMapToBitmapFile's size: a RenderToDC called from inside it paints the minimap's picture.
 const uintptr_t kMinimapFileBytes = 0x701;
 // SelectSimilarOrArmy's size: a BoxSelect called from inside it is the double click's "all of this kind in sight".
@@ -296,6 +298,34 @@ void __fastcall HookDrawBars(void *mgr, void *edx, void *dc)
 	g_origDrawBars(mgr, edx, dc);
 }
 
+// The strategic map of the classic way of playing, drawn by the camera: as on the game's own, only Ctrl selects troops with a box, and a click
+// goes to the place (MapClick).
+bool OnStrategicMap() { return !ControlsModern() && WorldZoomFar(); }
+
+struct MapPress {
+	// With no Ctrl: a click where it went down, however much the mouse moves before its release.
+	bool still = false;
+	// With Ctrl: the game's box.
+	bool box = false;
+	short at[2] = {};
+};
+MapPress g_mapPress;
+const int kBoxFrom = 5;
+// The box was ended before the button came up (WorldSelectionBoxFinish): its release is nobody's.
+bool g_releaseSpent = false;
+
+void ReleaseBox();
+
+// The game's own message with no object under the mouse: a release with Ctrl selects none of those like it.
+void HandleOverNothing(char *selection, SelectionMessage_t handle, int msg, uint32_t point)
+{
+	void *&hover = *reinterpret_cast<void **>(selection + kManagerHover);
+	void *const was = hover;
+	hover = nullptr;
+	handle(selection, nullptr, msg, point, 0);
+	if (!hover) hover = was;
+}
+
 // A double click from afar brings the camera near, as a click on the strategic map did: on the land, with what was selected before its first
 // click (which selects nothing), or on a building. On a unit it is the game's, and so is any with a key held or that gave an order.
 struct FarClick {
@@ -323,12 +353,17 @@ bool OverUnit(const char *selection)
 	return object && (Field<unsigned>(object, kObjFlags) & kFlagUnit);
 }
 
+// With no key held nor an order that waits for its target.
+bool PlainClick(const char *selection)
+{
+	const auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
+	return !Field<int>(selection, kManagerArmed) && !Field<int>(selection, kManagerPlacing) && !held(VK_SHIFT) && !held(VK_CONTROL) && !held(VK_MENU);
+}
+
 // Before the game has the first click.
 void FarClickBegins(const char *selection)
 {
-	const auto held = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
-	g_farClick.ours = WorldZoomFar() && !Field<int>(selection, kManagerArmed) && !Field<int>(selection, kManagerPlacing) && !held(VK_SHIFT) &&
-		!held(VK_CONTROL) && !held(VK_MENU);
+	g_farClick.ours = WorldZoomFar() && !OnStrategicMap() && PlainClick(selection);
 	if (!g_farClick.ours) return;
 	g_farClick.at = GetTickCount();
 	g_farClick.selected = Selected(selection);
@@ -349,6 +384,36 @@ void FarDoubleClick(char *selection)
 		reinterpret_cast<SelectionApply_t>(addr::kApplySelection)(selection, nullptr, 1, 0);
 	}
 	WorldZoomComeNear();
+}
+
+// A click on the strategic map, as on the game's own (CVXZoomMap): what is there is selected, and the camera goes near where there is nothing or
+// it was selected already.
+struct MapClick {
+	DWORD wentAt = 0;
+	short where[2] = {};
+};
+MapClick g_mapClick;
+const int kSameClick = 16;
+
+bool IsSelected(const char *selection, const char *object)
+{
+	const std::vector<uint16_t> all = Selected(selection);
+	return std::find(all.begin(), all.end(), Field<uint16_t>(object, kObjHandle)) != all.end();
+}
+
+// The rest of a double click that already went near: it would select what the camera has brought under the mouse.
+bool RestOfMapClick(const short screen[2])
+{
+	return g_mapClick.wentAt && GetTickCount() - g_mapClick.wentAt <= GetDoubleClickTime() && std::abs(screen[0] - g_mapClick.where[0]) <= kSameClick &&
+		std::abs(screen[1] - g_mapClick.where[1]) <= kSameClick;
+}
+
+void MapClickGoes(const short screen[2])
+{
+	WorldZoomComeNear();
+	g_releaseSpent = true;
+	g_mapClick.wentAt = GetTickCount() | 1;
+	memcpy(g_mapClick.where, screen, sizeof(g_mapClick.where));
 }
 
 // The minimap (game/minimap.h) lies over the map view with no window of its own: over it the mouse has left the map for the game, so its cursor
@@ -394,6 +459,12 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 	memcpy(screen, point, sizeof(screen));
 	const short *rect = reinterpret_cast<const short *>(static_cast<char *>(view) + kWindowRect);
 	short local[2] = {static_cast<short>(screen[0] - rect[0]), static_cast<short>(screen[1] - rect[1])};
+	if (msg == kLeftUp && std::exchange(g_releaseSpent, false)) return;
+	if (msg == kLeftDown || msg == kLeftDouble) {
+		g_releaseSpent = RestOfMapClick(screen);
+		g_mapClick = MapClick();
+		if (g_releaseSpent) return;
+	}
 	if (msg == kLeftDown) g_farClick.ours = false;
 	if (*reinterpret_cast<const int *>(addr::kViewLocked) == 0) {
 		if (reinterpret_cast<GetUi_t>(addr::kGetQuickIconBar)()) {
@@ -409,6 +480,10 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 	if (!selection) return;
 	const SelectionMessage_t handle = reinterpret_cast<SelectionMessage_t>((*reinterpret_cast<void ***>(selection))[2]);
 	if (MinimapTakes(selection, handle, msg, screen)) return;
+	const bool boxOpen = Field<int>(selection, kManagerBoxOpen) != 0;
+	if (msg == kLeftDown || msg == kLeftDouble || !boxOpen) g_mapPress = MapPress();
+	if (g_mapPress.still && msg == kMouseMove) return;
+	const bool boxed = g_mapPress.box && msg == kLeftUp && (std::abs(screen[0] - g_mapPress.at[0]) >= kBoxFrom || std::abs(screen[1] - g_mapPress.at[1]) >= kBoxFrom);
 	short game[2] = {local[0], local[1]};
 	WorldZoomMousePoint(msg, screen[0], screen[1], game);
 	uint32_t packed = 0;
@@ -420,14 +495,37 @@ void __fastcall HookOnMouse(void *view, void *edx, int msg, uint32_t *point)
 	// The release of the left button does not take the box to where it ends (only a move does): when the game's last point is not the
 	// release's (the cursor stood still while the camera moved, or the game's view had to come there), a move there goes first, as the
 	// mouse's own would have.
-	if (msg == kLeftUp && Field<int>(selection, kManagerBoxOpen)) {
+	if (msg == kLeftUp && boxOpen && !g_mapPress.still) {
 		const char *mgr = *reinterpret_cast<const char **>(addr::kVisibleMgr);
 		if (mgr && (Field<int>(selection, kManagerPoint) != game[0] + Field<short>(mgr, kViewRect) ||
 					   Field<int>(selection, kManagerPoint + 4) != game[1] + Field<short>(mgr, kViewRect + 4)))
 			handle(selection, nullptr, kMouseMove, packed, 0);
 	}
+	const bool strategic = OnStrategicMap();
+	if (strategic && msg == kLeftDouble) msg = kLeftDown;
+	char *clicked = nullptr;
+	const bool mapClick = strategic && msg == kLeftDown && PlainClick(selection);
+	if (mapClick && (!WorldZoomPick(&clicked) || !clicked)) {
+		if (boxOpen) ReleaseBox();
+		MapClickGoes(screen);
+		return;
+	}
+	const bool wasSelected = clicked && IsSelected(selection, clicked);
 	if (msg == kLeftDown) FarClickBegins(selection);
-	handle(selection, nullptr, msg, packed, 0);
+	if (boxed) HandleOverNothing(selection, handle, msg, packed);
+	else handle(selection, nullptr, msg, packed, 0);
+	// Of a group, the one clicked is what stays selected. It also goes when the game does not select it.
+	if (mapClick && (wasSelected || !IsSelected(selection, clicked))) {
+		ReleaseBox();
+		MapClickGoes(screen);
+		return;
+	}
+	if (msg == kLeftDown && strategic) {
+		g_mapPress.box = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		g_mapPress.still = !g_mapPress.box;
+		memcpy(g_mapPress.at, screen, sizeof(screen));
+	}
+	if (msg == kLeftUp) g_mapPress = MapPress();
 	if (msg == kLeftDown && OverUnit(selection)) g_farClick.ours = false;
 	else if (msg == kLeftDouble) FarDoubleClick(selection);
 	WorldZoomMarksMoved(false);
@@ -507,10 +605,10 @@ void __cdecl HookRolloverText(int left, int top, int right, int bottom, int x, i
 
 typedef void(__fastcall *CycleHero_t)(void *manager, void *edx, int steps);
 
-// With the zoom on the wheel, it goes through the heroes with Shift, wherever the cursor is.
+// With the zoom on the wheel (the modern way of playing), it goes through the heroes with Shift, wherever the cursor is.
 void __fastcall HookWheelHero(void *manager, void *edx, int steps)
 {
-	if (WorldZoomCameraOn() && (!steps || !(GetKeyState(VK_SHIFT) & 0x8000))) return;
+	if (WorldZoomCameraOn() && ControlsModern() && (!steps || !(GetKeyState(VK_SHIFT) & 0x8000))) return;
 	reinterpret_cast<CycleHero_t>(addr::kCycleHero)(manager, edx, steps);
 }
 
@@ -938,10 +1036,55 @@ bool ReadBox(int box[4])
 void WorldSelectionBoxRead()
 {
 	int box[4] = {};
-	const bool on = WorldZoomCameraOn() && ReadBox(box);
+	const bool on = WorldZoomCameraOn() && !g_mapPress.still && ReadBox(box);
 	std::lock_guard<std::mutex> lock(g_boxLock);
 	g_boxOn = on;
 	if (on) memcpy(g_box, box, sizeof(box));
+}
+
+namespace {
+// The game's release of the left button, where its mouse is.
+void ReleaseBox()
+{
+	char *selection = *reinterpret_cast<char **>(addr::kSelectionManager);
+	const char *mgr = *reinterpret_cast<const char **>(addr::kVisibleMgr);
+	if (!selection || !mgr) return;
+	const short local[2] = {static_cast<short>(Field<int>(selection, kManagerPoint) - Field<int>(mgr, kViewRect)),
+		static_cast<short>(Field<int>(selection, kManagerPoint + 4) - Field<int>(mgr, kViewRect + 4))};
+	uint32_t packed = 0;
+	memcpy(&packed, local, sizeof(packed));
+	HandleOverNothing(selection, reinterpret_cast<SelectionMessage_t>((*reinterpret_cast<void ***>(selection))[2]), kLeftUp, packed);
+	g_mapPress = MapPress();
+	WorldSelectionBoxRead();
+}
+
+bool BoxOpen()
+{
+	const char *selection = *reinterpret_cast<const char **>(addr::kSelectionManager);
+	return selection && Field<int>(selection, kManagerBoxOpen);
+}
+}
+
+void WorldSelectionBoxFinish()
+{
+	if (!WorldZoomCameraOn() || !BoxOpen()) return;
+	ReleaseBox();
+	g_releaseSpent = true;
+}
+
+void WorldSelectionBoxTick()
+{
+	// A release that never came (it was over another window) leaves the box open.
+	static DWORD upSince = 0;
+	const bool down = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
+	if (down || !WorldZoomCameraOn() || !BoxOpen()) upSince = 0;
+	else if (!upSince) upSince = GetTickCount() | 1;
+	else if (GetTickCount() - upSince >= 250) {
+		upSince = 0;
+		LogI("controls", "selection box: its button came up out of the game, ended");
+		ReleaseBox();
+	}
+	WorldSelectionBoxRead();
 }
 
 bool WorldSelectionBox(float out[4])

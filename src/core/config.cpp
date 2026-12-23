@@ -243,12 +243,14 @@ void LoadConfig()
 	g_config.minimapSize = ini.Clamped("Map", "MinimapSize", 0, 0, 2);
 	g_config.minimapX = ini.Clamped("Map", "MinimapX", 10000, 0, 10000);
 	g_config.minimapY = ini.Clamped("Map", "MinimapY", 10000, 0, 10000);
+	g_config.liveMap = ini.Flag("Map", "LiveMap", true);
+	g_config.minimapRoutes = ini.Flag("Map", "MinimapRoutes", true);
+	g_config.unitRoutes = ini.Clamped("Map", "UnitRoutes", 0, 0, 2);
 
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
 	if (!ParseLogLevel(ini.Text("Debug", "LogLevel", "info", kShortText), g_config.logLevel)) g_config.logLevel = kLogInfo;
 	g_config.logFiles = ini.Flag("Debug", "LogFiles", false);
 	g_config.rejoinTrace = ini.Flag("Debug", "RejoinTrace", IsBetaVersion(ModVersionText()));
-	g_config.rejoinReload = _stricmp(ini.Text("Online", "RejoinMode", "reload", kShortText).c_str(), "hot") != 0;
 	g_config.dumpFiles = ini.Text("Debug", "Dump", "", kDumpText);
 	g_config.dumpAtStartup = ini.Text("Debug", "DumpAtStartup", "", kLongText);
 	g_config.leagueUrl = ini.Text("League", "Url", "", kLongText);
@@ -265,11 +267,11 @@ void LoadConfig()
 	}
 
 	LogI("boot", "config: Render(Enabled=%d VSync=%d Brightness=%d FakeModeChange=%d) Display(Mode=%s "
-		"Resolution=%dx%d TrapMouse=%d ExtendedView=%d) Game(ScrollSpeed=%.2f Autosave=%d every %d min, %d slots) Online(RejoinMode=%s)",
+		"Resolution=%dx%d TrapMouse=%d ExtendedView=%d) Game(ScrollSpeed=%.2f Autosave=%d every %d min, %d slots)",
 		g_config.renderEnabled, g_config.vsync, g_config.brightness, g_config.fakeModeChange,
 		g_config.windowed ? "windowed" : "fullscreen", g_config.resolutionW, g_config.resolutionH, g_config.trapMouse,
 		g_config.extendedView, g_config.scrollSpeed, g_config.autosave, g_config.autosaveMinutes,
-		g_config.autosaveSlots, g_config.rejoinReload ? "reload" : "hot");
+		g_config.autosaveSlots);
 }
 
 SavedSize ConfigSavedSize(const Config &c, bool windowed)
@@ -360,6 +362,9 @@ void SaveConfig()
 	ini.WriteNumber("Map", "MinimapSize", g_config.minimapSize);
 	ini.WriteNumber("Map", "MinimapX", g_config.minimapX);
 	ini.WriteNumber("Map", "MinimapY", g_config.minimapY);
+	ini.WriteFlag("Map", "LiveMap", g_config.liveMap);
+	ini.WriteFlag("Map", "MinimapRoutes", g_config.minimapRoutes);
+	ini.WriteNumber("Map", "UnitRoutes", g_config.unitRoutes);
 	ini.WriteFlag("Game", "CrashFix", g_config.crashFix);
 	ini.WriteFlag("Mods", "Override", g_config.modOverrides);
 	ini.WriteFlag("Display", "ShowPerformance", g_config.showPerf);

@@ -22,6 +22,14 @@ online sin abrir puertos, mods con un clic, controles a tu gusto y muchos arregl
 - **Informe de problemas** desde el propio juego, con los datos privados tapados.
 - **Se actualiza solo**: el juego avisa cuando hay versión nueva.
 
+### Turnos coordinados
+
+Si una orden llega tarde, pasa al siguiente turno disponible y los demás pueden seguir jugando.
+Imperivm elige a un jugador para coordinar los turnos. El creador conserva el control de la sala.
+
+Los turnos coordinados se activan automáticamente en todas las partidas entre dos o más jugadores humanos: normales, clasificatorias, torneos y red local.
+Funciona en salas públicas, con contraseña y Solo amigos. Basta con que todos tengáis el mod actualizado.
+
 ## Instalar
 
 1. Descarga `imperivm-resurrected-setup-<versión>.exe` de la [última versión](https://github.com/THIONG/imperivm-resurrected/releases/latest) y ábrelo.

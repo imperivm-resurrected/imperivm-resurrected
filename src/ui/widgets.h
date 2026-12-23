@@ -281,6 +281,15 @@ inline DropLayout DropMenuLayout(const RECT &anchor, int count, int scroll, int 
 	return d;
 }
 
+// The item of the menu under the mouse, or -1.
+inline int DropMenuItemAt(const Painter &p, const DropLayout &d, int mx, int my)
+{
+	for (int r = 0; r < d.rows; r++) {
+		if (p.Hover(d.x + 2, d.y + 2 + r * kMenuRowH, d.w - 4, kMenuRowH, mx, my)) return d.scroll + r;
+	}
+	return -1;
+}
+
 // The bar of a long menu goes into the hits with this id.
 constexpr int kDropMenuBar = 900;
 

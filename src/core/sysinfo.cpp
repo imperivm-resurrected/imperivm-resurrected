@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
+#include <psapi.h>
 
 #include "core/sysinfo.h"
 
@@ -109,6 +110,20 @@ std::string DescribeMemory()
 	if (!GlobalMemoryStatusEx(&m)) return "unknown memory";
 	char text[96];
 	sprintf_s(text, "%.1f GB of memory (%.1f GB free)", m.ullTotalPhys / 1073741824.0, m.ullAvailPhys / 1073741824.0);
+	return text;
+}
+
+std::string DescribeMemoryNow()
+{
+	MEMORYSTATUSEX m = {};
+	m.dwLength = sizeof(m);
+	if (!GlobalMemoryStatusEx(&m)) return "unknown memory";
+	PROCESS_MEMORY_COUNTERS_EX p = {};
+	K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&p), sizeof(p));
+	char text[160];
+	sprintf_s(text, "the game takes %u MB; free: %u MB of memory, %u MB with the page file, %u MB of the game's addresses",
+		static_cast<unsigned>(p.PrivateUsage >> 20), static_cast<unsigned>(m.ullAvailPhys >> 20), static_cast<unsigned>(m.ullAvailPageFile >> 20),
+		static_cast<unsigned>(m.ullAvailVirtual >> 20));
 	return text;
 }
 

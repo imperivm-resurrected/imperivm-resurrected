@@ -41,6 +41,9 @@ uint16_t WorldSilenceKey();
 // mouse message of the map and each update), and its projected rectangle (inclusive) for the presenter, from any thread.
 void WorldSelectionBoxRead();
 bool WorldSelectionBox(float out[4]);
+// Ends the box with what it has, as the game does when it opens its strategic map; and each tick of the game.
+void WorldSelectionBoxFinish();
+void WorldSelectionBoxTick();
 // Game thread: the scoreboard of F4 in its place again: over the minimap while there is one (WorldZoomCornerTaken).
 void WorldScoreboardPlace();
 // Game thread: inside the drop of an item on the map, its point in the map view, which the game gives its icons there as one of the

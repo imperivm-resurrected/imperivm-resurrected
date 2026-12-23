@@ -11,15 +11,16 @@
 #include "mods/modoptions.h"
 #include "net/nettune.h"
 #include "net/steamnet.h"
-#include "net/steamnet_vote.h"
 #include "addr/net.h"
 
 #include "net/rejoin_internal.h"
+#include "net/netdrop.h"
 
 using namespace rejoin_impl;
 
 namespace rejoin_impl {
 namespace {
+const unsigned kGameThreadManager = 0x1294;
 const char kDesyncFile[] = "logs/imperivm/rejoin/desync.txt";
 const size_t kSnapshotsKept = 64;
 
@@ -67,6 +68,7 @@ uint32_t __fastcall HookGetHash(void *state)
 		else g_ring[g_ringNext] = s;
 		g_ringNext = (g_ringNext + 1) % kSnapshotsKept;
 	}
+	TurnRecordState(s);
 	return g_origGetHash(state);
 }
 
@@ -212,10 +214,11 @@ void DesyncOnPeerMessage(uint64_t peer, const std::string &data)
 
 bool LocalTimerRunning(uint16_t &handle, uint32_t &vtable)
 {
-	char *mgr = ThreadManager(0);
+	const char *game = static_cast<const char *>(Game());
+	const char *mgr = game ? *reinterpret_cast<char *const *>(game + kGameThreadManager) : nullptr;
 	if (!mgr) return false;
 	__try {
-		const char *thread = *reinterpret_cast<char **>(mgr + 0x1c);
+		const char *thread = *reinterpret_cast<char *const *>(mgr + 0x1c);
 		const char *owner = thread ? *reinterpret_cast<char *const *>(thread + 0x14) : nullptr;
 		if (!owner) return false;
 		handle = *reinterpret_cast<const uint16_t *>(owner + 8);
@@ -241,8 +244,10 @@ void NoteLocalTimerTouch(const char *what, void *from)
 }
 }
 
-void RejoinNetworkStarted()
+void RejoinNetworkStarted(void *transport)
 {
-	SteamVoteNetworkStarted();
+	if (g_reload.phase != kRNone) ReloadNetworkStarted(transport);
+	else NetDropReset();
+	TurnReset();
 	DesyncSnapshotsReset();
 }

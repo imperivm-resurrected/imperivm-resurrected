@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "core/perfstats.h"
-#include "net/matchvote.h"
 #include "ui/uikit.h"
 
 // What the performance panel shows, gathered by app/overlay.cpp, and how it is painted: the painting needs nothing of the game.
@@ -69,8 +68,6 @@ struct View {
 	float simSpeed = -1, turnsPerSec = -1, updateMs = -1, updateMaxMs = -1;
 	std::vector<PeerLine> peers;
 	bool showTurnDelays = false;
-	MatchVoteView vote;
-	std::wstring voteName, voteProgress;
 	int turnAvgMs = -1, turnMaxMs = 0, turnSizeMs = -1, turnWaitMs = 0, turnLateMs = -1, resends = 0;
 	int lagMs = -1, delaySec = 0;
 	Spark cpuSpark, gpuSpark, memSpark;
@@ -83,12 +80,11 @@ struct View {
 };
 
 enum HitKind { kHitNone, kHitGear, kHitMode, kHitSection, kHitData, kHitGraph, kHitWindow, kHitCorner, kHitScale, kHitOpacity, kHitRefresh,
-	kHitCapture, kHitMenu, kHitProposeVote, kHitVoteYes, kHitVoteNo };
+	kHitCapture, kHitMenu };
 struct Hit {
 	RECT r;
 	int kind;
 	int arg;
-	uint64_t lobby = 0, match = 0, subject = 0;
 };
 
 constexpr int kNetworkPanelWidth = 588;

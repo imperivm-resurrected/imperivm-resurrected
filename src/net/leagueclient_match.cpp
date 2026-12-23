@@ -35,6 +35,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "net/steamnet.h"
+#include "net/turnplay.h"
 
 using namespace leagueclient_impl;
 
@@ -44,7 +45,6 @@ namespace {
 // the one every other player sent for that tick (a difference is a desync and ends the game).
 const size_t kTransportTick = 0x54, kTransportPrevHash = 0x80, kTransportLocal = 0x4c, kTransportGate = 0x50;
 // The gate's bitmask of the players whose ticks it still waits for: a player who drops leaves it, one who rejoins comes back.
-const size_t kGateConnected = 0x108;
 const DWORD kPollMs = 1000, kSendCheckMs = 5000;
 // From the game being decided to its report: the states and the statistics of that moment land first.
 const DWORD kDecidedSettleMs = 1500;
@@ -372,7 +372,7 @@ int ConnectedMask(int &localIndex)
 		const char *gate = *reinterpret_cast<char *const *>(t + kTransportGate);
 		if (!gate) return -1;
 		localIndex = *reinterpret_cast<const int *>(t + kTransportLocal);
-		return *reinterpret_cast<const uint8_t *>(gate + kGateConnected);
+		return static_cast<int>(rejoin_impl::ConnectedSeats(t));
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return -1;

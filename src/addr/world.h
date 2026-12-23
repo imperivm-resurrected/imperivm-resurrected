@@ -66,7 +66,6 @@ inline constexpr uintptr_t kSquadizeSquadRead = 0x0044756c;
 inline constexpr uintptr_t kSquadizeNextUnit = 0x00447584;
 inline constexpr uintptr_t kThreadLookIsDead = 0x0044779e;
 inline constexpr uintptr_t kAiUpdate = 0x00448dd0;
-inline constexpr uintptr_t kAiAddOrder = 0x004494c0;
 // maybe_AdjustSquadPresenceByAIAwareness, the same: its call, what reads the answer and where it says the squad is not coming.
 inline constexpr uintptr_t kPresenceFirstUnit = 0x0044ec64;
 inline constexpr uintptr_t kPresenceLeader = 0x0044ec69;
@@ -92,7 +91,6 @@ inline constexpr uintptr_t kCmdUiCtor = 0x004e88c0;
 inline constexpr uintptr_t kGiveOrder = 0x004ef3d0;
 // CVXCmdDefault::Execute (__fastcall command): the right click's order, for the player's whole selection.
 inline constexpr uintptr_t kDefaultOrderExecute = 0x004f5400;
-inline constexpr uintptr_t kQueryGetResults = 0x004f9490;
 // CVXSetOpQuery::~CVXSetOpQuery, and in it the jump over the loop that takes the query out of those made of it.
 inline constexpr uintptr_t kSetOpQueryDtor = 0x004fa0d0;
 inline constexpr uintptr_t kSetOpQueryForgetJump = 0x004fa164;
@@ -349,6 +347,8 @@ inline constexpr uintptr_t kScrollRowsCountJump = 0x00607e71;
 inline constexpr uintptr_t kBuildColorShadeTable = 0x00607ea0;
 inline constexpr uintptr_t kLoadRleFile = 0x0060ca20;
 inline constexpr uintptr_t kCreateEntityImage = 0x0060cb20;
+// CVXZoomMap::OnKey: its key opens the big map, and closes it when pressed again or let go after being held; closing it centres the view where it was.
+inline constexpr uintptr_t kZoomMapOnKey = 0x0060e3b0;
 inline constexpr uintptr_t kZoomMapHide = 0x0060e5a0;
 // ZoomMapGetObjColor (object in ESI): its RGB555 colour on the big map, white or blue while selected.
 inline constexpr uintptr_t kZoomMapGetObjColor = 0x0060fb90;
@@ -466,8 +466,6 @@ inline constexpr uintptr_t kPathPointsVtable = 0x007abfa4;
 inline constexpr uintptr_t kPathCoopVtable = 0x007ac464;
 inline constexpr uintptr_t kPathRetryVtable = 0x007ac4a0;
 inline constexpr uintptr_t kCounterUnitsPath = 0x007ac664;
-inline constexpr uintptr_t kAiVtable = 0x007ac76c;
-inline constexpr uintptr_t kSquadVtable = 0x007b13c8;
 // The vtables of the images of an entity: CVXRLEImage (a sheet of CRLE cells) and its two proxies, which remap the row and keep the
 // sheet they show (CVXPingPongImage and CVXReverseImage).
 inline constexpr uintptr_t kRleImageVtable = 0x007b3c88;
@@ -478,7 +476,6 @@ inline constexpr uintptr_t kNotificationIconVtable = 0x007c2cf0;
 // The tables of the orders of an object's queue that go to a point (CVXCmdPoint) and to an object (CVXCmdObject).
 inline constexpr uintptr_t kCmdPointVtable = 0x007c7d84;
 inline constexpr uintptr_t kCmdObjectVtable = 0x007c7df0;
-inline constexpr uintptr_t kSettlementVtable = 0x007cea80;
 inline constexpr uintptr_t kShipVtable = 0x007cf598;
 inline constexpr uintptr_t kPingPongImageVtable = 0x007d6108;
 inline constexpr uintptr_t kReverseImageVtable = 0x007d6190;

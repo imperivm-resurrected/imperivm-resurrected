@@ -7,9 +7,7 @@
 #include "MinHook.h"
 #include "game/autosave.h"
 #include "game/gamelayout.h"
-#include "core/config.h"
 #include "core/log.h"
-#include "mods/modvars.h"
 #include "net/leagueclient.h"
 #include "net/mpsave.h"
 #include "net/netdrop.h"
@@ -18,43 +16,12 @@
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/net.h"
+#include "addr/world.h"
 
 #include "net/rejoin_internal.h"
 #include "core/uiport.h"
 
 using namespace rejoin_impl;
-
-namespace rejoin_impl {
-void LogDumpDiff(const std::string &host, const std::string &mine)
-{
-	auto lines = [](const std::string &t) {
-		std::vector<std::string> out;
-		size_t p = 0;
-		bool history = false;
-		while (p < t.size()) {
-			size_t e = t.find('\n', p);
-			if (e == std::string::npos) e = t.size();
-			const std::string line = t.substr(p, e - p);
-			if (!line.empty() && line[0] == '[') history = line == "[HASHHISTORY]";
-			if (!history) out.push_back(line);
-			p = e + 1;
-		}
-		return out;
-	};
-	const std::vector<std::string> a = lines(host), b = lines(mine);
-	size_t diffs = 0;
-	std::string section;
-	for (size_t i = 0; i < std::min(a.size(), b.size()); i++) {
-		if (!a[i].empty() && a[i][0] == '[') section = a[i];
-		if (a[i].compare(0, 7, "handle=") == 0) section += " " + a[i];
-		if (a[i] == b[i]) continue;
-		diffs++;
-		if (diffs <= 60) LogD("rejoin", "DIFFERENCE %s | host: %s | me: %s", section.c_str(), a[i].c_str(), b[i].c_str());
-	}
-	LogW("rejoin", "dumps compared: %u host lines, %u mine, %u different", static_cast<unsigned>(a.size()),
-		static_cast<unsigned>(b.size()), static_cast<unsigned>(diffs));
-}
-}
 
 namespace rejoin_impl {
 namespace {
@@ -114,13 +81,13 @@ void HostOnRequest(uint64_t peer, int number)
 	if (slot < 16 && *reinterpret_cast<const int *>(layout::PlayerAt(static_cast<const char *>(game), slot) + layout::kPlayerState) != layout::kStatePlaying) {
 		return HostDeny(peer, std::string(kDenyOut) + "you are out of that game: you were defeated or surrendered");
 	}
-	// A ranked 2v2's player who dropped comes back to the army the AI plays for them, within their five minutes; the stop order takes the
-	// AI away on every computer (NetDropAiRelease).
+	// Whoever dropped comes back to the army the AI plays for them, in a league game within their five minutes; the stop order takes the AI
+	// away on every computer (NetDropAiRelease).
 	if (slot < 16 && *reinterpret_cast<void **>(static_cast<char *>(game) + 0x12cc + slot * 800 + 0x88)) {
 		if (!NetDropAiReturnable(slot)) return HostDeny(peer, "you left that game and your army is controlled by the AI");
 		if (!LeagueTeamDropOpen(slot)) return HostDeny(peer, "you were away for more than 5 minutes: the AI keeps your army");
 	}
-	if (*reinterpret_cast<uint8_t *>(gate + 0x108) & (1u << slot)) {
+	if (ConnectedSeats(t) & (1u << slot)) {
 		SteamRejoinSend(peer, kRjWait, "");
 		static DWORD lastLog = 0;
 		if (GetTickCount() - lastLog > 10000) {
@@ -136,7 +103,7 @@ void HostOnRequest(uint64_t peer, int number)
 		}
 		char *gs = *reinterpret_cast<char **>(addr::kGameSettings);
 		for (int i = 0; gs && i < 8; i++) {
-			if (i == slot || i == hostIndex || !(*reinterpret_cast<uint8_t *>(gate + 0x108) & (1u << i))) continue;
+			if (i == slot || i == hostIndex || !(ConnectedSeats(t) & (1u << i))) continue;
 			const uint32_t ip = *reinterpret_cast<uint32_t *>(gs + 0xdc8 + i * 4);
 			int k = 0;
 			if ((ip & 0xffffff00u) == 0x7f4d0000u) k = static_cast<int>(ip & 0xff);
@@ -167,14 +134,14 @@ void HostOnRequest(uint64_t peer, int number)
 
 namespace rejoin_impl {
 namespace {
-bool QueueFreezeCommand(int slot)
+bool QueueSlotCommand(const char *prefix, int slot)
 {
 	char *game = static_cast<char *>(Game());
 	void *player = game ? *reinterpret_cast<void **>(game + 0x12c8) : nullptr;
 	if (!player) return false;
 	void *cmd = reinterpret_cast<Create_t>(addr::kCmdMessageCreate)();
 	if (!cmd) return false;
-	const std::string text = std::string(kMagicPrefix) + std::to_string(slot);
+	const std::string text = std::string(prefix) + std::to_string(slot);
 	reinterpret_cast<Assign_t>(addr::kStringAssign)(static_cast<char *>(cmd) + 0xc, nullptr, text.c_str(), static_cast<unsigned>(text.size()));
 	reinterpret_cast<ThisPtr_t>(Vt(cmd)[3])(cmd, nullptr, player);
 	reinterpret_cast<ThisPtr_t>(addr::kQueueCommand)(game, nullptr, cmd);
@@ -182,50 +149,48 @@ bool QueueFreezeCommand(int slot)
 }
 }
 
+// Whoever was coming back and did not make it left an army nobody plays: the lowest of the players still in asks for the AI again.
+void UnattendedTick()
+{
+	static DWORD since = 0;
+	char *t = Transport();
+	const unsigned local = t ? Field<unsigned>(t, 0x4c) : 8;
+	const unsigned others = ConnectedSeats(t);
+	const int slot = g_session.role == kNoRole && g_reload.phase == kRNone && local < 8 && !(others & ((1u << local) - 1)) &&
+		!reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() ? NetDropUnattended(others | (1u << local)) : -1;
+	if (slot < 0) {
+		since = 0;
+		return;
+	}
+	if (!since) since = GetTickCount() | 1;
+	// The others may still be stopped: what is left of the return gets there first.
+	if (GetTickCount() - since < 3000) return;
+	since = 0;
+	if (QueueSlotCommand(kAgainPrefix, slot)) LogI("rejoin", "slot %d is nobody's: asking for the AI", slot);
+}
+
 std::string BuildState(const std::string &saveData)
 {
 	char *t = Transport();
-	char *game = static_cast<char *>(Game());
 	WireState ws = {};
 	ws.magic = kWireMagic;
 	ws.tick = *reinterpret_cast<int *>(t + 0x54);
 	ws.hash58 = *reinterpret_cast<uint32_t *>(t + 0x58);
-	ws.tick70 = *reinterpret_cast<int *>(t + 0x70);
-	ws.pause90 = *reinterpret_cast<int *>(t + 0x90) != 0;
-	for (int i = 0; i < 8; i++) {
-		if (*reinterpret_cast<uint8_t *>(Record(t, i, ws.tick - 1) + 0x18) & 1) ws.pause90 = 1;
-	}
-	ws.timer2c = *reinterpret_cast<int *>(game + 0x1264);
-	ws.rng[0] = *reinterpret_cast<uint32_t *>(game + 0x12a0 + 4);
-	ws.rng[1] = *reinterpret_cast<uint32_t *>(game + 0x12b4 + 4);
-	ws.gameEnd = *reinterpret_cast<int *>(addr::kGameEndTick);
 	ws.rules = CurrentRules();
-	for (int i = 0; i < 8; i++) ws.sync[i] = *reinterpret_cast<uint32_t *>(addr::kSyncState + 8 + i * 4);
-	ws.hostIndex = *reinterpret_cast<int *>(t + 0x4c);
-	char *gate = *reinterpret_cast<char **>(t + 0x50);
-	ws.mask = (*reinterpret_cast<uint8_t *>(gate + 0x108) | (1u << ws.hostIndex)) & ~(1u << g_session.slot);
+	NetDropRecord(ws.drops);
+	const int hostIndex = *reinterpret_cast<int *>(t + 0x4c);
+	ws.mask = (ConnectedSeats(t) | (1u << hostIndex)) & ~(1u << g_session.slot);
 	ws.slot = g_session.slot;
-	std::string blobs;
-	for (int i = 0; i < 8; i++) {
-		char *rec = Record(t, i, ws.tick);
-		const uint32_t size = *reinterpret_cast<uint32_t *>(rec + 0x10);
-		const char *buf = *reinterpret_cast<char **>(rec + 0x14);
-		if (buf || size) LogD("rejoin", "tick %d data of slot %d: %p, %u bytes", ws.tick, i, buf, size);
-		if (!buf || !size || size > 64 * 1024) continue;
-		ws.blob[i] = size;
-		blobs.append(buf, size);
-	}
 	if (char *gs = *reinterpret_cast<char **>(addr::kGameSettings)) memcpy(ws.multi, gs + 0xdb8, sizeof(ws.multi));
 	for (const OnlineMember &m : SteamCurrentRoom().members) {
-		if (m.me && m.number && ws.hostIndex >= 0 && ws.hostIndex < 8) ws.multi[4 + ws.hostIndex] = 0x7f4d0000u | static_cast<uint32_t>(m.number);
+		if (m.me && m.number && hostIndex >= 0 && hostIndex < 8) ws.multi[4 + hostIndex] = 0x7f4d0000u | static_cast<uint32_t>(m.number);
 	}
 	std::string settings;
 	ReadFileAll(DiskPath("profiles/lastsettings.usr"), settings);
 	ws.settingsSize = static_cast<uint32_t>(settings.size());
 	ws.saveSize = static_cast<uint32_t>(saveData.size());
-	LogD("rejoin", "state at tick %d (fingerprint %08x, tick %d ms, mask %02x, %u bytes of data, settings %u, save %u)",
-		ws.tick, ws.hash58, ws.tick70, ws.mask, static_cast<unsigned>(blobs.size()), ws.settingsSize, ws.saveSize);
-	return std::string(reinterpret_cast<const char *>(&ws), sizeof(ws)) + blobs + settings;
+	LogD("rejoin", "state at tick %d (fingerprint %08x, mask %02x, settings %u, save %u)", ws.tick, ws.hash58, ws.mask, ws.settingsSize, ws.saveSize);
+	return std::string(reinterpret_cast<const char *>(&ws), sizeof(ws)) + settings;
 }
 }
 
@@ -256,7 +221,7 @@ void HostTick()
 			g_session.ignoreFreezeUntil = 0;
 			g_session.peerName = m.name;
 			// The freeze is a command of the game: it only runs while the game does.
-			if (!QueueFreezeCommand(g_session.slot)) return HostCancel("could not pause the game");
+			if (!QueueSlotCommand(kMagicPrefix, g_session.slot)) return HostCancel("could not pause the game");
 			g_session.phase = kHWaitFreeze;
 			g_session.deadline = GetTickCount() + 30000;
 			LogI("rejoin", "%s is in the room; pausing the game", m.name.c_str());
@@ -276,57 +241,12 @@ void HostTick()
 		if (AutosavePending() || GetTickCount() - g_session.saveAskedAt < 300) return;
 		std::string save;
 		if (!ReadFileAll(DiskPath(g_session.savePath), save) || save.size() < 1024) return HostCancel("the save was not found");
-		if (GetConfig().rejoinReload) {
-			std::string cams;
-			ReadFileAll(DiskPath(g_session.savePath) + ".cameras", cams);
-			ReloadBroadcast(save, cams, g_session.peerName, g_session.peer);
-			ResetRole();
-			return;
-		}
-		const std::string state = BuildState(save);
-		SteamRejoinSend(g_session.peer, kRjState, state);
-		const std::string threads = CollectThreads();
-		SteamRejoinSend(g_session.peer, kRjThreads, threads);
-		if (ModVarsCount() > 0) {
-			const std::string vars = ModVarsToJson().Dump();
-			for (size_t off = 0; off < vars.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjModVars, vars.substr(off, 60 * 1024));
-		}
-		std::string dump;
-		if (DumpGameState(kDumpHost) && ReadFileAll(DiskPath(kDumpHost), dump)) {
-			for (size_t off = 0; off < dump.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjDump, dump.substr(off, 60 * 1024));
-			DumpObjectsBinary(dump, kObjectsHost);
-			const std::string objects = CollectObjects(dump);
-			for (size_t off = 0; off < objects.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjObjects, objects.substr(off, 60 * 1024));
-			const std::string handles = CollectHandles();
-			for (size_t off = 0; off < handles.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjHandles, handles.substr(off, 60 * 1024));
-			const std::string ai = CollectAi();
-			for (size_t off = 0; off < ai.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjAi, ai.substr(off, 60 * 1024));
-			const std::string squads = CollectSquads();
-			for (size_t off = 0; off < squads.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjSquads, squads.substr(off, 60 * 1024));
-			const std::string queries = CollectQueries();
-			for (size_t off = 0; off < queries.size(); off += 60 * 1024) SteamRejoinSend(g_session.peer, kRjQueries, queries.substr(off, 60 * 1024));
-		}
-		LogD("rejoin", "sent %u threads and the state dump (%u bytes)", static_cast<unsigned>(threads.size() / sizeof(ThreadRec)),
-			static_cast<unsigned>(dump.size()));
-		const size_t chunk = 60 * 1024;
-		for (size_t off = 0; off < save.size(); off += chunk) SteamRejoinSend(g_session.peer, kRjFile, save.substr(off, chunk));
-		SteamRejoinSend(g_session.peer, kRjFileEnd, "");
-		g_session.phase = kHWaitReady;
-		g_session.deadline = GetTickCount() + 120000;
-		LogD("rejoin", "save sent (%u bytes)", static_cast<unsigned>(save.size()));
+		// The turns have no way in for one player alone: the match starts again for everyone from the same save.
+		std::string cams;
+		ReadFileAll(DiskPath(g_session.savePath) + ".cameras", cams);
+		ReloadBroadcast(save, cams, g_session.peerName, g_session.peer);
+		ResetRole();
 	}
-}
-
-void ApplyGo(int slot)
-{
-	char *t = Transport();
-	if (t && slot >= 0 && slot < 8) {
-		char *gate = *reinterpret_cast<char **>(t + 0x50);
-		if (gate) *reinterpret_cast<uint8_t *>(gate + 0x108) |= static_cast<uint8_t>(1u << slot);
-	}
-	LogI("rejoin", "slot %d plays again; continuing", slot);
-	if (t) TraceStart(*reinterpret_cast<int *>(t + 0x54));
-	Unfreeze();
 }
 
 void BackFail(const std::string &why)
@@ -334,8 +254,6 @@ void BackFail(const std::string &why)
 	LogW("rejoin", "failed (%s)", why.c_str());
 	SteamRejoinJoinEnd();
 	if (g_session.peer && g_session.phase >= kBWaitData && g_session.phase != kBFailed) SteamRejoinSend(g_session.peer, kRjCancel, why);
-	g_session.pendingLoad = false;
-	g_session.filterHost = false;
 	Unfreeze();
 	if (g_session.phase >= kBWaitData && g_session.phase != kBFailed) SteamLeaveLobby();
 	g_session.phase = kBFailed;
@@ -344,7 +262,7 @@ void BackFail(const std::string &why)
 }
 
 namespace rejoin_impl {
-bool LoadSettings(const std::string &vfsPath, int slot)
+bool LoadSettings(const std::string &vfsPath, int slot, const WireState &wire)
 {
 	void *settings = nullptr;
 	__try {
@@ -365,11 +283,11 @@ bool LoadSettings(const std::string &vfsPath, int slot)
 			LogD("rejoin", "the received settings are not from an online game (vtable %08x)", *reinterpret_cast<uint32_t *>(s));
 			return false;
 		}
-		memcpy(s + 0xdb8, g_blobs.wire.multi, sizeof(g_blobs.wire.multi));
+		memcpy(s + 0xdb8, wire.multi, sizeof(wire.multi));
 		*reinterpret_cast<int *>(s + 0xd74) = slot;
 		*reinterpret_cast<uint32_t *>(s + 0xde8) = *reinterpret_cast<uint32_t *>(s + 0xdc8 + slot * 4);
 		LogD("rejoin", "IP of each slot %08x %08x %08x %08x %08x %08x %08x %08x; mine %08x",
-			g_blobs.wire.multi[4], g_blobs.wire.multi[5], g_blobs.wire.multi[6], g_blobs.wire.multi[7], g_blobs.wire.multi[8], g_blobs.wire.multi[9], g_blobs.wire.multi[10], g_blobs.wire.multi[11],
+			wire.multi[4], wire.multi[5], wire.multi[6], wire.multi[7], wire.multi[8], wire.multi[9], wire.multi[10], wire.multi[11],
 			*reinterpret_cast<uint32_t *>(s + 0xde8));
 		*reinterpret_cast<void **>(addr::kGameSettings) = settings;
 		return true;
@@ -381,7 +299,6 @@ bool LoadSettings(const std::string &vfsPath, int slot)
 }
 
 namespace rejoin_impl {
-
 bool AskNext(const std::string &why)
 {
 	while (!g_session.candidates.empty()) {
@@ -422,39 +339,6 @@ void BackTick()
 			SetStatus(Tr("Joining the room of ") + g_session.peerName + "... (attempt " + std::to_string(g_session.joinTries + 1) + ")");
 			SteamRejoinJoin(g_session.lobby);
 		}
-	}
-	if (g_session.phase == kBWaitData && g_session.saveDone) {
-		const OnlineRoom room = SteamCurrentRoom();
-		int myK = 0;
-		for (const OnlineMember &m : room.members) {
-			if (m.me) myK = m.number;
-		}
-		if (room.id != g_session.lobby || !myK) return;
-		if (Game() || !*reinterpret_cast<void **>(addr::kMenuFrame)) return;
-		if (g_blobs.wireRaw.size() < sizeof(WireState)) return BackFail("incomplete state");
-		memcpy(&g_blobs.wire, g_blobs.wireRaw.data(), sizeof(WireState));
-		uint64_t blobs = 0;
-		for (uint32_t b : g_blobs.wire.blob) blobs += b;
-		if (g_blobs.wire.magic != kWireMagic || g_blobs.wire.slot < 0 || g_blobs.wire.slot > 7 || sizeof(WireState) + blobs + g_blobs.wire.settingsSize > g_blobs.wireRaw.size()) {
-			return BackFail("corrupted state");
-		}
-		if (g_blobs.save.size() != g_blobs.wire.saveSize) return BackFail("incomplete save");
-		const std::string settings = g_blobs.wireRaw.substr(sizeof(WireState) + static_cast<size_t>(blobs), g_blobs.wire.settingsSize);
-		if (!WriteFileAll(DiskPath(kBackSave), g_blobs.save) || !WriteFileAll(DiskPath(kBackSettings), settings)) {
-			return BackFail("could not write the game");
-		}
-		// Nothing writes rules beside this save, so one found here is stale and would win over the room's when the game loads.
-		DeleteFileA((DiskPath(kBackSave) + ".mods.json").c_str());
-		if (!LoadSettings(kBackSettings, g_blobs.wire.slot)) return BackFail("could not read the game settings");
-		MpSaveSetPendingLoad(kBackSave);
-		g_session.pendingLoad = true;
-		g_session.phase = kBWaitLoad;
-		g_session.deadline = GetTickCount() + 90000;
-		SetStatus("Loading the game...");
-		UiRejoinStarting();
-		*reinterpret_cast<int *>(*reinterpret_cast<char **>(addr::kMenuFrame) + 0x6c) = 1;
-		LogI("rejoin", "starting in slot %d (127.77.0.%d), tick %d", g_blobs.wire.slot, myK, g_blobs.wire.tick);
-		g_session.startCrumb = true;
 	}
 }
 }

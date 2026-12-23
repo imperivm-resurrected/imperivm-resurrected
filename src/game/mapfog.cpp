@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -462,6 +463,9 @@ void *g_fakeZoom[2] = {g_fakeVtable, nullptr};
 
 void __fastcall HookCenterOn(void *view, void *edx, int *pos, int *x)
 {
+	// Its key let go after being held: our camera took its place (WorldZoomTakeBigMap), so where it was centred means nothing.
+	const uintptr_t from = reinterpret_cast<uintptr_t>(_ReturnAddress());
+	if (from >= addr::kZoomMapOnKey && from < addr::kZoomMapOnKey + 320 && WorldZoomMapKeyLetGo()) return;
 	void **global = reinterpret_cast<void **>(addr::kZoomMapGlobal);
 	if (*global) {
 		const int to[2] = {pos ? pos[0] : 0, pos ? pos[1] : 0};

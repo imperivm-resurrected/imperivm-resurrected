@@ -17,6 +17,7 @@
 
 #include "addr/state.h"
 #include "addr/world.h"
+#include "core/config.h"
 
 namespace {
 typedef void(__fastcall *Invalidate_t)(void *mgr, void *edx, int *rect);
@@ -66,7 +67,9 @@ void ClassicRoutesSet(std::shared_ptr<const std::vector<UnitRoute>> routes)
 	if (routes == g_routes) return;
 	g_routes = std::move(routes);
 	std::vector<RouteDot> dots;
-	if (g_routes) dots = LayRouteDots(*g_routes, RouteDotView());
+	RouteDotView view;
+	view.endsOnly = GetConfig().unitRoutes == kUnitRoutesEnds;
+	if (g_routes) dots = LayRouteDots(*g_routes, view);
 	// By half pixels: the ground under the first stretch is sampled from where the unit is now, and its dots would tremble.
 	for (RouteDot &d : dots) {
 		d.x = std::floor(d.x * 2 + 0.5f) / 2;

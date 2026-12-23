@@ -9,19 +9,17 @@
 #include <mutex>
 #include <string>
 #include "MinHook.h"
-#include "core/config.h"
 #include "hooks/gamestate.h"
 #include "core/log.h"
-#include "core/syncdiag.h"
-#include "mods/modvars.h"
 #include "net/steamnet.h"
-#include "net/steamnet_vote.h"
+#include "net/vnet.h"
 #include "i18n/tr.h"
 #include "addr/engine.h"
 #include "addr/net.h"
 #include "addr/world.h"
 
 #include "net/rejoin_internal.h"
+#include "net/netdrop.h"
 #include "core/uiport.h"
 
 using namespace rejoin_impl;
@@ -38,7 +36,6 @@ void InstallRejoin(bool knownExe)
 {
 	if (!knownExe) return;
 	bool ok = HookAt(addr::kAdvanceTick, reinterpret_cast<void *>(&HookAdvanceTick), reinterpret_cast<void **>(&g_orig.advance));
-	ok = HookAt(addr::kAddCommand, reinterpret_cast<void *>(&HookAddCommand), reinterpret_cast<void **>(&g_orig.addCommand)) && ok;
 	ok = HookAt(addr::kStartThread, reinterpret_cast<void *>(&HookStartThread), reinterpret_cast<void **>(&g_orig.startThread)) && ok;
 	ok = HookAt(addr::kRescheduleThread, reinterpret_cast<void *>(&HookRescheduleThread), reinterpret_cast<void **>(&g_orig.reschedule)) && ok;
 	ok = HookAt(addr::kStopThread, reinterpret_cast<void *>(&HookStopThread), reinterpret_cast<void **>(&g_orig.stopThread)) && ok;
@@ -46,7 +43,6 @@ void InstallRejoin(bool knownExe)
 	ok = HookAt(addr::kSetThreadTime, reinterpret_cast<void *>(&HookSetThreadTime), reinterpret_cast<void **>(&g_orig.setThreadTime)) && ok;
 	ok = HookAt(addr::kRandomRange, reinterpret_cast<void *>(&HookRandomRange), reinterpret_cast<void **>(&g_orig.randomRange)) && ok;
 	ok = HookAt(addr::kAiUpdate, reinterpret_cast<void *>(&HookAiUpdate), reinterpret_cast<void **>(&g_orig.aiUpdate)) && ok;
-	ok = HookAt(addr::kAiAddOrder, reinterpret_cast<void *>(&HookAiAddOrder), reinterpret_cast<void **>(&g_orig.aiAddOrder)) && ok;
 	ok = HookAt(addr::kNetReportDesync, reinterpret_cast<void *>(&HookDesync), reinterpret_cast<void **>(&g_orig.desync)) && ok;
 	ok = HookAt(addr::kSetPosition, reinterpret_cast<void *>(&HookSetPosition), reinterpret_cast<void **>(&g_orig.setPosition)) && ok;
 	ok = HookAt(addr::kRemoveFromMap, reinterpret_cast<void *>(&HookRemoveFromMap), reinterpret_cast<void **>(&g_orig.removeFromMap)) && ok;
@@ -65,7 +61,9 @@ void InstallRejoin(bool knownExe)
 	}
 	g_hooksReady = ok;
 	LogAt(ok ? kLogInfo : kLogError, "rejoin", "hooks: %s", ok ? "ready" : "NOT available");
-	if (!InstallDesyncSnapshots()) LogE("match", "desync: could not hook the game's sync hash; a desync will not say which counter split");
+	const bool snapshots = InstallDesyncSnapshots();
+	if (!snapshots) LogE("match", "desync: could not hook the game's sync hash; a desync will not say which counter split");
+	TurnInstall(ok && snapshots);
 }
 
 bool RejoinHooksReady()
@@ -75,7 +73,10 @@ bool RejoinHooksReady()
 
 void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 {
-	if (type == kRjReport) return;
+	if (type == kRjReport) {
+		if (VnetHasPeer(peer)) TurnReceive(peer, data);
+		return;
+	}
 	// Here on the Steam thread: the computer that sent it, and maybe this one, has the game thread held by the game's desync box.
 	if (type == kRjDesync) return DesyncOnPeerMessage(peer, data);
 	std::string extra;
@@ -95,12 +96,8 @@ bool RejoinExitToMenu(void *expectedGame)
 
 void RejoinGameThreadTick()
 {
-	if (g_hooksReady) SteamVoteGameThreadTick();
+	TurnGameThreadTick();
 	RejoinGameThreadTickInner();
-	if (g_session.startCrumb) {
-		g_session.startCrumb = false;
-		LogI("rejoin", "startup step finished");
-	}
 }
 
 void RejoinGameThreadTickInner()
@@ -196,85 +193,12 @@ void RejoinGameThreadTickInner()
 				g_session.ignoreFreezeUntil = GetTickCount() + 120000;
 			}
 			break;
-		case kRjState:
-			if (g_session.role == kBack && m.peer == g_session.peer) {
-				g_blobs.wireRaw = m.data;
-				g_blobs.save.clear();
-				g_blobs.threads.clear();
-				g_blobs.hostDump.clear();
-				g_blobs.objects.clear();
-				g_blobs.handles.clear();
-				g_blobs.queries.clear();
-				g_blobs.modVars.clear();
-				g_blobs.ai.clear();
-				g_blobs.squads.clear();
-				SetStatus("Receiving the game...");
-			}
-			break;
-		case kRjFile:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.save += m.data;
-			break;
-		case kRjThreads:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.threads = m.data;
-			break;
-		case kRjDump:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.hostDump += m.data;
-			break;
-		case kRjObjects:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.objects += m.data;
-			break;
-		case kRjAi:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.ai += m.data;
-			break;
-		case kRjSquads:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.squads += m.data;
-			break;
-		case kRjModVars:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.modVars += m.data;
-			break;
-		case kRjHandles:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.handles += m.data;
-			break;
-		case kRjQueries:
-			if (g_session.role == kBack && m.peer == g_session.peer) g_blobs.queries += m.data;
-			break;
-		case kRjFileEnd:
-			if (g_session.role == kBack && m.peer == g_session.peer) {
-				g_session.saveDone = true;
-				LogI("rejoin", "game received (%u bytes)", static_cast<unsigned>(g_blobs.save.size()));
-			}
-			break;
-		case kRjReady:
-			if (g_session.role == kHost && g_session.phase == kHWaitReady && m.peer == g_session.peer) {
-				for (uint64_t id : OtherMembers()) SteamRejoinSend(id, kRjGo, std::to_string(g_session.slot));
-				ApplyGo(g_session.slot);
-				UiToast("The player has rejoined the game.");
-				ResetRole();
-			}
-			break;
-		case kRjGo:
-			if (g_session.role == kBack && g_session.phase == kBWaitGo && m.peer == g_session.peer) {
-				char *t = Transport();
-				if (t) SendOwnTickData(t);
-				if (!g_trace.active && t) TraceStart(*reinterpret_cast<int *>(t + 0x54));
-				if (g_trace.active) TracePush({t ? *reinterpret_cast<int *>(t + 0x54) : -1, 'G', 0, 0, 0, 0, 0, 0, ThreadsHash()});
-				Unfreeze();
-				g_session.role = kNoRole;
-				g_session.phase = 0;
-				SetStatus("");
-				UiToast("You have rejoined the game.");
-				LogI("rejoin", "inside; continuing");
-			}
-			else if (g_session.role == kOther && FromRoomHost(m.peer)) {
-				ApplyGo(atoi(m.data.c_str()));
-				ResetRole();
-			}
-			break;
 		}
 	}
 	HostTick();
 	BackTick();
 	ReloadTick();
+	UnattendedTick();
 	if (g_session.role == kOther && g_session.deadline && static_cast<int>(GetTickCount() - g_session.deadline) > 0) {
 		LogI("rejoin", "the host said nothing; continuing");
 		Unfreeze();
@@ -290,7 +214,6 @@ bool RejoinWantsWake()
 void RejoinMenuTick()
 {
 	if ((g_session.role == kBack || g_reload.phase != kRNone) && !Game()) RejoinGameThreadTick();
-	else if (g_hooksReady) SteamVoteGameThreadTick();
 }
 
 void RejoinRequest(uint64_t hostId, const std::string &hostName, const std::vector<std::pair<uint64_t, std::string>> &others)
@@ -314,10 +237,10 @@ void RejoinRequest(uint64_t hostId, const std::string &hostName, const std::vect
 
 void RejoinCancel()
 {
-	if (g_session.role == kBack && g_session.phase != kBFailed && g_session.phase < kBWaitLoad) {
+	if (g_session.role == kBack && g_session.phase != kBFailed) {
 		if (g_session.peer) SteamRejoinSend(g_session.peer, kRjCancel, "canceled it");
 	}
-	if (g_session.role == kBack && g_session.phase < kBWaitLoad) {
+	if (g_session.role == kBack && g_session.phase != kBFailed) {
 		ReloadDrop();
 		ResetRole();
 		SetStatus("");
@@ -326,7 +249,7 @@ void RejoinCancel()
 
 bool RejoinClientActive()
 {
-	return g_session.role == kBack && g_session.phase != kBFailed && g_session.phase < kBWaitLoad;
+	return g_session.role == kBack && g_session.phase != kBFailed;
 }
 
 std::string RejoinClientStatus()
@@ -381,111 +304,4 @@ bool RejoinReloading()
 bool RejoinHosting()
 {
 	return g_session.role == kHost;
-}
-
-bool RejoinPendingLoad()
-{
-	return g_session.pendingLoad;
-}
-
-void RejoinAfterLoad(void *gameIn, bool loaded)
-{
-	g_session.pendingLoad = false;
-	if (!loaded) return BackFail("could not load the game");
-	char *game = static_cast<char *>(gameIn);
-	char *t = Transport();
-	if (!t) return BackFail("the game network did not start");
-	if (*reinterpret_cast<int *>(game + 0x1240)) reinterpret_cast<ThisInt_t>(Vt(game)[kSlotSetPaused])(game, nullptr, 0);
-	*reinterpret_cast<int *>(game + 0x1264) = g_blobs.wire.timer2c;
-	for (int i = 0; i < 2; i++) {
-		uint32_t &rng = *reinterpret_cast<uint32_t *>(game + (i ? 0x12b4 : 0x12a0) + 4);
-		if (rng != g_blobs.wire.rng[i]) LogW("rejoin", "random generator %d differs after loading (%08x, the host's %08x); equalized", i, rng, g_blobs.wire.rng[i]);
-		rng = g_blobs.wire.rng[i];
-	}
-	*reinterpret_cast<int *>(addr::kGameEndTick) = g_blobs.wire.gameEnd;
-	uint32_t *sync = reinterpret_cast<uint32_t *>(addr::kSyncState + 8);
-	// The host's counters replace this computer's, twice: after loading and after the fixes. Whatever they hid is logged first, so a desync
-	// some minutes after a return can be told from the return itself.
-	auto takeHostCounters = [&](const char *when) {
-		std::string diff;
-		for (int i = 0; i < 8; i++) {
-			if (sync[i] != g_blobs.wire.sync[i]) {
-				char b[96];
-				sprintf_s(b, " %s %08x/%08x", SyncCounterName(i), sync[i], g_blobs.wire.sync[i]);
-				diff += b;
-			}
-			sync[i] = g_blobs.wire.sync[i];
-		}
-		if (diff.empty()) LogI("rejoin", "fingerprints %s equal to the host's", when);
-		else LogW("rejoin", "fingerprints %s different (mine/host):%s; the host's are taken", when, diff.c_str());
-	};
-	takeHostCounters("after loading");
-	DumpGameState(kDumpBackBefore);
-	if (!g_blobs.hostDump.empty()) DumpObjectsBinary(g_blobs.hostDump, kObjectsBack);
-	if (!g_blobs.threads.empty()) FixThreads();
-	if (!g_blobs.hostDump.empty()) FixCommandIds();
-	if (!g_blobs.objects.empty()) FixObjects();
-	if (!g_blobs.handles.empty()) ApplyHandles();
-	{
-		Json vars;
-		if (!g_blobs.modVars.empty() && Json::Parse(g_blobs.modVars, vars)) ModVarsFromJson(vars);
-		else ModVarsClear();
-		LogD("rejoin", "%d mod variables", ModVarsCount());
-	}
-	if (!g_blobs.queries.empty()) ApplyQueries();
-	if (!g_blobs.ai.empty()) ApplyAi();
-	if (!g_blobs.squads.empty()) ApplySquads();
-	takeHostCounters("after the fixes");
-	TraceStart(g_blobs.wire.tick);
-	if (!g_blobs.hostDump.empty()) {
-		std::string mine;
-		if (DumpGameState(kDumpBackAfter) && ReadFileAll(DiskPath(kDumpBackAfter), mine)) LogDumpDiff(g_blobs.hostDump, mine);
-		WriteFileAll(DiskPath(kDumpHost), g_blobs.hostDump);
-	}
-	const int me = *reinterpret_cast<int *>(t + 0x4c);
-	if (me != g_blobs.wire.slot) LogW("rejoin", "WARNING the transport puts me in slot %d and not %d", me, g_blobs.wire.slot);
-	const unsigned now = Now();
-	*reinterpret_cast<int *>(t + 0x54) = g_blobs.wire.tick;
-	*reinterpret_cast<int *>(t + 0x7c) = g_blobs.wire.tick - 1;
-	*reinterpret_cast<uint32_t *>(t + 0x58) = g_blobs.wire.hash58;
-	*reinterpret_cast<int *>(t + 0x5c) = 0;
-	*reinterpret_cast<int *>(t + 0x70) = g_blobs.wire.tick70;
-	*reinterpret_cast<int *>(t + 0x68) = 0;
-	*reinterpret_cast<int *>(t + 0x6c) = 0;
-	*reinterpret_cast<int *>(t + 0x90) = g_blobs.wire.pause90;
-	*reinterpret_cast<int *>(t + 0x94) = 0;
-	*reinterpret_cast<int *>(t + 0x3f8) = 0;
-	*reinterpret_cast<int *>(t + 0x3fc) = 0;
-	*reinterpret_cast<unsigned *>(t + 0x60) = now;
-	*reinterpret_cast<unsigned *>(t + 0x64) = now;
-	*reinterpret_cast<unsigned *>(t + 0x78) = now;
-	*reinterpret_cast<unsigned *>(t + 0x88) = now;
-	*reinterpret_cast<unsigned *>(t + 0x8c) = now;
-	*reinterpret_cast<int *>(t + 0x74) = 0;
-	*reinterpret_cast<int *>(t + 0x98) = g_blobs.wire.tick70;
-	*reinterpret_cast<int *>(t + 0x9c) = 0;
-	*reinterpret_cast<int *>(t + 0x20) = 0;
-	*reinterpret_cast<int *>(t + 0x3a4) = 0;
-	*reinterpret_cast<unsigned *>(t + 0x3a8) = now;
-	char *gate = *reinterpret_cast<char **>(t + 0x50);
-	uint8_t mask = static_cast<uint8_t>(g_blobs.wire.mask & ~(1u << me));
-	g_session.restoreBits = 0;
-	for (int i = 0; i < 8; i++) {
-		if ((mask & (1u << i)) && !g_blobs.wire.blob[i]) g_session.restoreBits |= static_cast<uint8_t>(1u << i);
-	}
-	mask &= static_cast<uint8_t>(~g_session.restoreBits);
-	if (gate) *reinterpret_cast<uint8_t *>(gate + 0x108) = mask;
-	if (g_session.restoreBits) LogD("rejoin", "no tick %d data from %02x; not waiting for them in the first step", g_blobs.wire.tick, g_session.restoreBits);
-	FillRing(t, me);
-	reinterpret_cast<ThisOnly_t>(addr::kBuildLocalTick)(t);
-	g_session.freezeTick = g_blobs.wire.tick;
-	g_session.frozen = false;
-	g_session.firstAdvance = true;
-	RaiseQuitTimeouts();
-	g_session.phase = kBWaitGo;
-	g_session.deadline = GetTickCount() + 60000;
-	UiRejoinInGame();
-	SteamRejoinSend(g_session.peer, kRjReady, "");
-	LogI("rejoin", "loaded and placed at tick %d (mask %02x); waiting for the host", g_blobs.wire.tick,
-		gate ? *reinterpret_cast<uint8_t *>(gate + 0x108) : 0);
 }

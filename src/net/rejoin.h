@@ -11,7 +11,7 @@ void InstallRejoin(bool knownExe);
 // The hooks of the rejoin are in: some of them change the simulation (the paths' limits), so rooms compare it.
 bool RejoinHooksReady();
 // An online game's network starts (its transport is built): the sync snapshots of the game before are forgotten.
-void RejoinNetworkStarted();
+void RejoinNetworkStarted(void *transport);
 
 void RejoinGameThreadTick();
 // Game thread only. The network match's own local exit; ignores a deferred request for a game that already ended.
@@ -34,5 +34,5 @@ bool RejoinReloading();
 // This computer is bringing a player who dropped back into its game.
 bool RejoinHosting();
 
-bool RejoinPendingLoad();
-void RejoinAfterLoad(void *game, bool loaded);
+// The match is being loaded again for a player who comes back, and this other one (0-7) is still out of it.
+bool RejoinStaysOut(int player);

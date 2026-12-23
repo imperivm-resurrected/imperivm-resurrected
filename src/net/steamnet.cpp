@@ -14,7 +14,6 @@
 #include "net/patrons.h"
 
 #include "net/steamnet_internal.h"
-#include "net/steamnet_vote.h"
 #include "core/uiport.h"
 
 using namespace steamnet_impl;
@@ -36,6 +35,7 @@ SteamHandles g_steam;
 
 std::mutex g_lock;
 std::atomic<bool> g_ready{false};
+std::atomic<bool> g_loggedOn{true};
 std::string g_status = "Starting Steam...";
 std::string g_myName;
 PendingJoinState g_pendingJoin;
@@ -182,7 +182,7 @@ void ReceiveVnet()
 	const int n = S.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_steam.msgs, kVnetChannel, in, 64);
 	for (int i = 0; i < n; i++) {
 		const uint64 peer = in[i]->m_identityPeer.GetSteamID64();
-		if (!VoteRemoved(g_lobby, peer)) VnetDeliver(peer, in[i]->m_pData, in[i]->m_cbSize);
+		VnetDeliver(peer, in[i]->m_pData, in[i]->m_cbSize);
 		in[i]->Release();
 	}
 }
@@ -258,6 +258,12 @@ void SteamTick()
 {
 	ReceiveVnet();
 	DispatchCallbacks();
+	static DWORD askedAt = 0;
+	if (S.SteamAPI_ISteamUser_BLoggedOn && GetTickCount() - askedAt >= 1000) {
+		askedAt = GetTickCount();
+		const bool on = S.SteamAPI_ISteamUser_BLoggedOn(S.SteamAPI_SteamUser_v023());
+		if (g_loggedOn.exchange(on) != on) LogI("steam", "%s", on ? "connected to Steam" : "no connection to Steam");
+	}
 	for (;;) {
 		std::function<void()> fn;
 		{
@@ -287,7 +293,6 @@ void SteamTick()
 		CheckRoomScenario();
 		CheckRoomSave();
 	}
-	SteamVoteTick();
 	static DWORD lastBeat = 0;
 	static uint64 beatLobby = 0;
 	if (g_lobby && (now - lastBeat > 30000 || beatLobby != g_lobby) && OwnLobby()) {

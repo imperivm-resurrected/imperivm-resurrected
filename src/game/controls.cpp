@@ -8,6 +8,7 @@
 #include "game/diplomacy.h"
 #include "game/gamehook.h"
 #include "game/worldzoom.h"
+#include "core/config.h"
 #include "core/legacy.h"
 #include "i18n/tr.h"
 #include "core/log.h"
@@ -149,21 +150,33 @@ const Action kActions[] = {
 	{"minimap_size", kPageMod, "Minimap size", "normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
 };
 // What the mouse does with no key to change, each after the row it goes with, and in which way of playing.
-enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic };
+enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic, kClassicLiveMap };
 struct Gesture {
 	const char *after, *id, *name, *hint, *how;
 	Way way;
 };
 const Gesture kGestures[] = {
 	{"minimap", "go_near", "Go to a place on the map", "with the camera far away, on the land or a building", "Double click", kOnlyModern},
+	{"minimap", "map_go", "Go to a place on the map", "on a building or troops, the first click selects them", "Left click", kOnlyClassic},
 	{"minimap", "map_box", "Select troops on the strategic map", "with Shift too, they are added", "Hold Ctrl and drag", kOnlyClassic},
+	{"minimap", "map_zoom", "Zoom in and out", "", "Ctrl + wheel", kClassicLiveMap},
 	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag", kOnlyModern},
 	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag", kBothWays},
 	{"minimap_size", "minimap_move", "Move the minimap to another place", "left near an edge, it goes to it", "Hold Ctrl and drag", kOnlyModern},
 };
 
-// The way of playing (ControlsModern). The classic one has the game's own keys, and neither zoom nor minimap.
+// The way of playing (ControlsModern). The classic one has the game's own keys, and no minimap.
 bool g_modern = true;
+
+bool WayNow(Way way)
+{
+	switch (way) {
+	case kOnlyModern: return g_modern;
+	case kOnlyClassic: return !g_modern;
+	case kClassicLiveMap: return !g_modern && ControlsLiveMap();
+	default: return true;
+	}
+}
 
 bool IsModern(const Action &a) { return strcmp(a.id, "zoom_in") == 0 || strcmp(a.id, "zoom_out") == 0 || strcmp(a.id, "minimap_size") == 0; }
 
@@ -1226,7 +1239,7 @@ std::vector<ControlInfo> ControlsList()
 		c.key2 = g_bind2[i];
 		if (!OffNow(a)) out.push_back(c);
 		for (const Gesture &g : kGestures) {
-			if (strcmp(g.after, a.id) != 0 || g.way == (g_modern ? kOnlyClassic : kOnlyModern)) continue;
+			if (strcmp(g.after, a.id) != 0 || !WayNow(g.way)) continue;
 			ControlInfo m;
 			m.id = g.id;
 			m.name = g.name;
@@ -1488,6 +1501,11 @@ bool ControlsModern()
 	return g_modern;
 }
 
+bool ControlsLiveMap()
+{
+	return g_modern || GetConfig().liveMap;
+}
+
 void ControlsSetModern(bool on)
 {
 	if (on == g_modern) return;
@@ -1632,8 +1650,8 @@ MouseUse ControlsMouseUse(unsigned short vk)
 	const unsigned char mods = CurrentMods();
 	if (ModActionHas({vk, mods})) return kMouseKey;
 	Decision d = Decide(vk, mods);
-	// The wheel zooms whatever is held, except Shift, with which it is the game's.
-	if (d.act == kPass && IsWheel(vk) && mods && !(mods & kShift)) d = Decide(vk, 0);
+	// The wheel zooms whatever is held, except Shift, with which it is the game's. In the classic way of playing it is Ctrl that zooms.
+	if (d.act == kPass && IsWheel(vk) && mods && !(mods & kShift) && (g_modern || !ControlsLiveMap())) d = Decide(vk, 0);
 	if (d.act == kPass) return kMouseFree;
 	if (d.act == kUseMapKey) {
 		const char *id = kActions[d.target].id;

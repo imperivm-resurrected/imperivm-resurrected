@@ -27,6 +27,10 @@ struct RouteDotView {
 	float w = 0, h = 0;
 	// The pixels of the picture a pixel of the design takes.
 	float px = 1;
+	// Only where the orders end, without the way there.
+	bool endsOnly = false;
+	// With the arrows of where the armies will look.
+	bool looks = true;
 };
 inline float RouteDotRim(const RouteDotView &view) { return view.px; }
 // How far a dot reaches from its centre, its rim included.

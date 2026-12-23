@@ -1320,6 +1320,7 @@ struct Banner {
 
 const char *const kPingText = "Hold the key and click the map to mark that point for your allies.";
 const char *const kClassicText = "As in the original game: the wheel goes through your heroes and Space opens the strategic map.";
+const char *const kClassicLiveText = "As in the original game: the wheel goes through your heroes and Space opens the strategic map. With Ctrl, the wheel zooms in and out.";
 const char *const kModernText = "The wheel zooms in and out, and Space goes to the next hero. With Shift, the wheel goes through your heroes.";
 const char *const kLetterText = "Each command goes with its own letter: M to move, A to attack… Wherever its button is on the bar, the letter is the same.";
 const char *const kPositionText = "Each key goes with a place on the bar: Q the first button, W the second… Whatever unit or building you have selected.";
@@ -1425,7 +1426,7 @@ void PaintPingBanner(Painter &p, const State &st, const Layout &l, const Banner 
 	PaintChoiceBanner(p, l, b, "Mark position with the mouse", kLabels, kPingMode, st.pingMode, kPingText, mx, my, optionsui::PaintPingPreview);
 }
 
-const char *WayText(const State &st) { return st.modern ? kModernText : kClassicText; }
+const char *WayText(const State &st) { return st.modern ? kModernText : ControlsLiveMap() ? kClassicLiveText : kClassicText; }
 
 void PaintWayBanner(Painter &p, const State &st, const Layout &l, const Banner &b, int mx, int my)
 {

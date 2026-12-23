@@ -725,8 +725,8 @@ void UpdateMarkLabels()
 				if (!ZoomViewPointOnScreen(mark.x, mark.y, &l.x, &l.y)) continue;
 			}
 			else if (cam.on) {
-				l.x = static_cast<int>(cam.mcx + (mark.x - cam.cx) * cam.z);
-				l.y = static_cast<int>(cam.mcy + (mark.y - cam.cy) * cam.z);
+				l.x = static_cast<int>(cam.mcx + (mark.x - cam.cx) * cam.zx);
+				l.y = static_cast<int>(cam.mcy + (mark.y - cam.cy) * cam.zy);
 			}
 			else {
 				l.x = m.viewLeft + (mark.x - raw.visible[0]) * (m.viewRight - m.viewLeft) / spanX;

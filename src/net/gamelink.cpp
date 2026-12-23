@@ -17,7 +17,7 @@ bool MultiplayerSaveLoading()
 
 bool RejoinLoading()
 {
-	return RejoinPendingLoad() || RejoinClientActive() || SpectatorWatching() || SpectatorViewing();
+	return RejoinClientActive() || SpectatorWatching() || SpectatorViewing();
 }
 
 unsigned RoomRules()

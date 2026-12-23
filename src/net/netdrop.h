@@ -2,9 +2,17 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
+
 void InstallNetDrop(bool knownExe);
 
 void NetDropReset();
+// "Waiting for player X (n)" in the game's messages, its own words for who does not answer.
+void NetDropAwaited(int player, unsigned seconds);
+// These players (one bit per seat) are out of the match without having given the order to leave: queues the command the game's own network
+// uses for a drop, the first one of the turn about to run, for the coordinated turns, which the game does not know of. A command, so that
+// it runs on the same turn everywhere and the broadcast has it too.
+void NetDropQueue(unsigned seats);
 // An online game's network starts (its transport is built, before its first tick): whether the league's drop rules hold for it is read
 // once now, from its Steam room's "drop", which the host set when it made the room and every player got when joining. Every computer
 // decides each drop by that, never by what reaches it later.
@@ -12,11 +20,17 @@ void NetDropNetworkStarted();
 // The hooks that decide whether the AI plays for whoever drops are in: they change the simulation, so rooms compare it.
 bool NetDropHooksReady();
 
-// In a ranked 2v2 the AI plays for a player who drops, until they come back (a normal game keeps their place empty instead): whether
-// that player's army has such an AI (for the host, who lets them in), and, on every computer on the same tick (the rejoin's stop order),
-// taking the AI of a ranked 2v2's player away, by the game's state alone.
+// The AI plays for a player who drops, until they come back: whether that player's army has such an AI (for the host, who lets them in),
+// and, on every computer on the same tick (the rejoin's stop order), taking it away, by the game's state alone.
 bool NetDropAiReturnable(int player);
 void NetDropAiRelease(int player);
+// Their return came to nothing: on every computer on the same tick.
+void NetDropAiAgain(int player);
+// A player whose AI was taken away and who is not in the game, for the computer that has to ask for it again; -1 when there is none.
+int NetDropUnattended(unsigned connected);
+// Whom the AI plays for until they come back, in a match everybody loads again: 0, or one more than the game's clock when they dropped.
+void NetDropRecord(uint32_t drops[8]);
+void NetDropRestore(const uint32_t drops[8]);
 
 // Under the drop rules, `player` (0-7) left the game for good by the game's own state at this tick: still in it for the game, they quit, or
 // they dropped 5 minutes of the game's clock ago and did not come back.

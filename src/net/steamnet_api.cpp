@@ -33,6 +33,11 @@ bool SteamOnlineReady()
 	return g_ready;
 }
 
+bool SteamDisconnected()
+{
+	return g_ready && !g_loggedOn;
+}
+
 std::string SteamOnlineStatus()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -666,7 +671,6 @@ void SteamSetPlaying(bool playing)
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "playing", playing ? "1" : "");
 		S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, !playing);
-		VoteMatchStart(g_lobby, g_startedAtMs.load());
 		MirrorSpectators();
 		LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
 	});

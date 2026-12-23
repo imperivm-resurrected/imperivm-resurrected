@@ -409,31 +409,6 @@ void PaintCompact(ui::Canvas &cv, const View &v, std::vector<Hit> &hits, HDC mea
 	}
 }
 
-int VoteButton(const Pen &p, const Fonts &f, const View &v, std::vector<Hit> &hits, int right, int y, int h,
-	const std::wstring &label, HitKind kind)
-{
-	const int w = p.Width(label, f.text) + p.S(14);
-	const RECT rc = {right - w, y + 1, right, y + h - 1};
-	p.Fill(rc.left, rc.top, w, rc.bottom - rc.top, pal::button);
-	p.Text(rc.left + w / 2, y, h, label, f.text, pal::text, DT_CENTER);
-	const uint64_t subject = kind == kHitProposeVote ? v.vote.candidate : v.vote.election;
-	hits.push_back({rc, kind, 0, v.vote.lobby, v.vote.match, subject});
-	return rc.left;
-}
-
-void PaintVote(const Pen &p, const Fonts &f, const View &v, std::vector<Hit> &hits, int w, int y)
-{
-	const int pad = p.S(kPad), rowH = p.S(21);
-	p.Text(pad, y, rowH, Caps(TrW(L"Vote to remove a player")), f.caption, pal::redText);
-	p.TextFit(pad, y + rowH, rowH, v.voteName, f.value, pal::text, w - 2 * pad);
-	int right = w - pad;
-	if (v.vote.canVote) {
-		right = VoteButton(p, f, v, hits, right, y + 2 * rowH, rowH, TrW(L"No"), kHitVoteNo) - p.S(5);
-		right = VoteButton(p, f, v, hits, right, y + 2 * rowH, rowH, TrW(L"Yes"), kHitVoteYes) - p.S(6);
-	}
-	p.TextFit(pad, y + 2 * rowH, rowH, v.voteProgress, f.text, pal::textDim, right - pad);
-}
-
 }
 
 int GraphColumns(const View &v)
@@ -447,8 +422,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 {
 	hits.clear();
 	static HDC measure = CreateCompatibleDC(nullptr);
-	const bool voteOnly = v.vote.election && (v.set.compact || (!v.set.net && !v.set.perf));
-	if (v.set.compact && !voteOnly) {
+	if (v.set.compact) {
 		PaintCompact(cv, v, hits, measure);
 		return;
 	}
@@ -458,16 +432,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 	const bool perfOn = v.set.perf;
 	const bool netOn = v.set.net && (!v.peers.empty() || v.turnAvgMs >= 0 || v.lagMs >= 0);
 	const int headH = m.S(28), tilesH = m.S(48), graphH = m.S(62), sumH = m.S(20), sparkH = m.S(36), toastH = m.S(18), tableH = m.S(16);
-	const int voteH = v.vote.election ? 3 * m.S(21) + m.S(6) : 0;
-	if (voteOnly) {
-		if (!cv.Ensure(w, voteH)) return;
-		Pen p = {cv.dc, v.s, &cv};
-		p.Fill(0, 0, w, voteH, kBack);
-		p.Fill(0, 0, w, m.S(2), pal::red);
-		PaintVote(p, f, v, hits, w, m.S(2));
-		return;
-	}
-	int h = headH + voteH;
+	int h = headH;
 	if (perfOn) {
 		h += tilesH;
 		if (v.set.graphFrame) h += graphH + m.S(4);
@@ -508,10 +473,6 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		p.Dot(right - tw - m.S(8), y + (headH - m.S(2)) / 2, m.S(3), StateColor(v));
 	}
 	y = headH;
-	if (v.vote.election) {
-		PaintVote(p, f, v, hits, w, y);
-		y += voteH;
-	}
 	if (perfOn) {
 		if (!v.drawing && v.frames.frames == 0) {
 			// Nothing to measure: the game is on a still screen.
@@ -652,9 +613,6 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 						peer.maxDelayMs > 250 ? pal::warn : pal::textDim);
 					p.Text(cols[6], y, rowH, peer.maxDelayMs >= 0 ? std::to_wstring(peer.over250) : L"—", f.value,
 						peer.over250 ? pal::warn : pal::textDim);
-					if (!v.vote.election && v.vote.canPropose && peer.id == v.vote.candidate) {
-						VoteButton(p, f, v, hits, w - pad, y, rowH, TrW(L"Vote to kick"), kHitProposeVote);
-					}
 				}
 				y += rowH;
 			}

@@ -18,7 +18,7 @@ VOut VS(VIn i) {
 	VOut o;
 	float2 low = 1e9, high = -1e9;
 	for (uint k = 0; k < 16; k++) {
-		float2 p = (k & 1 ? i.v[k >> 1].zw : i.v[k >> 1].xy) * cam.x + cam.yz;
+		float2 p = (k & 1 ? i.v[k >> 1].zw : i.v[k >> 1].xy) * cam.xw + cam.yz;
 		if (k & 1) o.v[k >> 1].zw = p * kGround;
 		else o.v[k >> 1].xy = p * kGround;
 		if (k < i.count) {
@@ -26,7 +26,7 @@ VOut VS(VIn i) {
 			high = max(high, p);
 		}
 	}
-	o.grow = i.grow * cam.x + more.z;
+	o.grow = i.grow * min(cam.x, cam.w) + more.z;
 	float grow = o.grow + opts.x + soft.y + 2;
 	float2 at = lerp(low - grow, high + grow, float2(i.vid & 1, i.vid >> 1));
 	o.pos = float4(at * more.xy * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -55,7 +55,7 @@ float4 PS(VOut i) : SV_Target {
 	float far = sqrt(nearest), d = (inside ? -far : far) - i.grow;
 	d /= length(way / max(far, 1e-3) * kGround) + (far < 1e-3);
 	float seen = 1;
-	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((i.pos.xy - cam.yz) / cam.x - grid.xy) * grid.zw), 0) * 2 - 1);
+	if (opts.w > 0) seen = smoothstep(0, 1, explored.SampleLevel(smp, saturate(((i.pos.xy - cam.yz) / cam.xw - grid.xy) * grid.zw), 0) * 2 - 1);
 	float fade = saturate(1 - abs(d) / max(d < 0 ? soft.x : soft.y, 1e-3));
 	float4 c = 0;
 	Over(c, i.color.rgb, soft.w * smoothstep(0, 1, saturate(0.5 - d / 3)));

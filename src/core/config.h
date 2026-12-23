@@ -91,13 +91,18 @@ struct Config {
 	bool minimap = true;
 	// [Map] MinimapSize, MinimapX and MinimapY: which of its sizes it has and its place (MinimapSpot).
 	int minimapSize = 0, minimapX = 10000, minimapY = 10000;
+	// [Map] LiveMap: with the classic way of playing, the strategic map is the match itself drawn whole, not the game's own picture.
+	bool liveMap = true;
+	// [Map] MinimapRoutes: the supply routes and the route of what is selected show on the minimap too.
+	bool minimapRoutes = true;
+	// [Map] UnitRoutes: the route of what is selected (kUnitRoutesWhole and the others of game/unitroutes.h).
+	int unitRoutes = 0;
 
 	bool modOverrides = true;
 
 	LogLevel logLevel = kLogInfo;
 	bool logFiles = false;
 	bool rejoinTrace = false;
-	bool rejoinReload = true;
 	std::string dumpFiles;
 	std::string dumpAtStartup;
 

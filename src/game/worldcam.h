@@ -6,7 +6,7 @@
 
 // The one camera of the map while the continuous zoom draws the world (game/worldzoom.h): a centre C in the game's projected pixels and a
 // zoom z in logical pixels per projected pixel, with the map view's centre Mc as the point C is drawn at. A projected point W is drawn at
-// Mc + (W - C) * z.
+// Mc + (W - C) * z. Only the whole map of a camera that stretches it has a scale of its own along each axis (zx, zy), so it fills the view.
 //
 // Every move is a glide of one world point W from where it is on the screen to a point A_end, with z going to a target: with
 // k = e^(-dt / tau), z = z_to + (z_from - z_to) k and A = A_end + (A_start - A_end) k, and C follows from W being drawn at A. A wheel
@@ -21,8 +21,13 @@ struct WorldCamSample {
 	// The camera is on: the presenter draws the world with it.
 	bool on = false;
 	float z = 1, cx = 0, cy = 0;
+	// What it is drawn at along each axis: z, but for the whole map stretched to the view.
+	float zx = 1, zy = 1;
+	bool stretched = false;
 	// The map view's centre and size, in the game's logical pixels.
 	float mcx = 0, mcy = 0, mw = 0, mh = 0;
+	// The z that says how far it is, for what shows from afar only: the whole map stretched is far however small the map is.
+	float Far() const { return stretched && z > 0.25f ? 0.25f : z; }
 };
 
 // The presenter can draw the world (Direct3D at feature level 10_0 or above); set by the render thread.
@@ -31,8 +36,13 @@ bool WorldCamPresenterReady();
 
 int64_t WorldCamNow();
 // Starts the camera on (cx, cy) at z = 1 for a map view of mw x mh centred on (mcx, mcy). `bounds` are the map's (left, top, right,
-// bottom, exclusive); z stays within [zMin, zMax].
-void WorldCamStart(float mcx, float mcy, float mw, float mh, float cx, float cy, float zMin, float zMax, const float *bounds, int64_t now);
+// bottom, exclusive); z stays within [zMin, zMax]. With `stretch`, at zMin the whole map fills the view (WorldCamMapZoom).
+void WorldCamStart(float mcx, float mcy, float mw, float mh, float cx, float cy, float zMin, float zMax, const float *bounds, int64_t now, bool stretch = false);
+// The zMin of a camera that stretches: the whole map fits, and it is below 1 even for a map smaller than the view.
+float WorldCamMapZoom(float mw, float mh, const float *bounds);
+bool WorldCamWholeMap(float z, float zMin);
+// The wheel's target for that camera: from half to twice the game's own z, and never as far as the whole map.
+float WorldCamNearTarget(float from, int steps, int speedPercent, float zMin);
 // Puts the centre on (cx, cy) and z there, at once.
 void WorldCamRestore(float cx, float cy, float z, int64_t now);
 // The map view or the map changed under a camera that is on: its frame is set again, the centre kept.

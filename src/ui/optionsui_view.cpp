@@ -9,8 +9,10 @@
 #include <string>
 #include <vector>
 
+#include "core/config.h"
 #include "core/logcore.h"
 #include "core/version.h"
+#include "game/controls.h"
 #include "ui/colorwheel.h"
 #include "ui/fullscreen.h"
 #include "ui/optionpreview.h"
@@ -165,7 +167,8 @@ const char *TipOf(const Row &r)
 	case kMatchFoundSound: return "A horn sounds when a ranked match is found or your cup match is ready, even if you are in another program.";
 	case kGameSpeed: return "How fast the game goes. 100 % is the normal pace.";
 	case kScrollSpeed: return "How fast the map moves with the arrow keys or with the cursor at the edge of the screen.";
-	case kZoomSpeed: return "How far each step of the mouse wheel takes the view in or out. 100 % is the normal one.";
+	case kZoomSpeed: return ControlsModern() ? "How far each step of the mouse wheel takes the view in or out. 100 % is the normal one." :
+		"Hold Ctrl and turn the mouse wheel to zoom between 50 % and 200 %. This is how far each step takes the view in or out.";
 	case kPauseInBackground: return "Playing alone, the game pauses when you go to another program. Online games never stop.";
 	case kLanguage: return "The language of the game and of the mod. It changes when the game restarts.";
 	case kHealthBars: return "Which units always show their health over them, without selecting them.";
@@ -183,6 +186,9 @@ const char *TipOf(const Row &r)
 	case kRespawnTimers: return "Marks on the map how long until the mushrooms, healing water and ruins you have seen have their item again.";
 	case kOwnerOutlines: return "From afar, each settlement and each army on the map carries an outline in its player's color, so you see whose it is.";
 	case kMinimap: return "The whole map, small, in the corner. Click it, or drag over it, to look somewhere else; the right button sends the troops there. Drag it with Ctrl to put it in another place; the key that makes it larger is in Controls.";
+	case kLiveMap: return "Space shows the match itself, whole, and Ctrl with the wheel zooms in and out. Without it, the strategic map is the original game's.";
+	case kMinimapRoutes: return "On the minimap too, the way of what you have selected and the routes your settlements send their supplies by.";
+	case kUnitRoutes: return "What shows of the way the units you have selected will take: all of it, only where they are going, or nothing.";
 	case kModVersion: return "The version of Imperivm Resurrected you have installed.";
 	case kUpdates: return "What the mod does when a new version comes out.";
 	case kCheckUpdates: return "Looks right now for a newer version of the mod.";
@@ -484,7 +490,18 @@ void PaintPage(Painter &p, const Metrics &base, const Page &page, int number, co
 		g_colorAnchor.top = std::max<LONG>(g_colorAnchor.top, top);
 		g_colorAnchor.bottom = std::max(g_colorAnchor.top, std::min<LONG>(g_colorAnchor.bottom, top + h));
 	}
-	PaintInfo(p, m, page, v.values, x + listW + m.gap, top, m.infoW, h);
+	// With a menu open, the preview shows the item under the mouse as if it were chosen.
+	int over = -1;
+	if (v.dropId && v.dropBar.id < 0 && !dropItems.empty()) {
+		const DropLayout menu = DropMenuLayout(dropAnchor, static_cast<int>(dropItems.size()), v.dropScroll, v.fullScreen ? v.screenW : kScreenW, v.fullScreen ? v.screenH : kScreenH, m.ControlW());
+		over = DropMenuItemAt(p, menu, v.mouseX, v.mouseY);
+	}
+	Values shown;
+	if (over >= 0) {
+		shown = v.values;
+		ChooseItem(shown, v.dropId, over);
+	}
+	PaintInfo(p, m, page, over >= 0 ? shown : v.values, x + listW + m.gap, top, m.infoW, h);
 }
 
 // Rows that only matter with the one over them, which are on show only then.
@@ -496,6 +513,9 @@ void AddSub(std::vector<Row> &rows, std::vector<Row> subs)
 	}
 }
 
+// The mod's camera draws the match: always in the modern way of playing (ControlsLiveMap).
+bool LiveMap(const Values &v) { return v.modern || Check(v, kLiveMap); }
+
 Page GamePage(const Values &v)
 {
 	Page page;
@@ -504,7 +524,7 @@ Page GamePage(const Values &v)
 	speed.shown = GameSpeedPercent(speed.value);
 	page.cards.push_back({"Pace", {speed, Toggle(v, "Pause in the background", kPauseInBackground)}});
 	std::vector<Row> camera = {Slider(v, "Scroll speed", kScrollSpeed, 1, 100)};
-	if (v.modern) camera.push_back(Slider(v, "Zoom speed", kZoomSpeed, 50, 200));
+	if (LiveMap(v)) camera.push_back(Slider(v, "Zoom speed", kZoomSpeed, 50, 200));
 	camera.push_back(Toggle(v, "Trap the mouse", kTrapMouse));
 	page.cards.push_back({"Camera and mouse", camera});
 	std::vector<Row> saves = {Toggle(v, "Autosave", kAutosave)};
@@ -531,7 +551,15 @@ Page InterfacePage(const Values &v)
 	}
 	page.cards.push_back({"Units", units});
 	std::vector<Row> map;
-	if (v.modern) map = {Toggle(v, "Minimap", kMinimap), Toggle(v, "Settlement and army outlines", kOwnerOutlines)};
+	if (v.modern) {
+		map = {Toggle(v, "Minimap", kMinimap)};
+		if (Check(v, kMinimap)) AddSub(map, {Toggle(v, "Routes on the minimap", kMinimapRoutes)});
+	}
+	else map = {Toggle(v, "Animated strategic map", kLiveMap)};
+	if (LiveMap(v)) map.push_back(Toggle(v, "Settlement and army outlines", kOwnerOutlines));
+	Row routes = Combo(v, "Route of the selected units", kUnitRoutes);
+	routes.items = {"The whole way", "Only the destination", "Hidden"};
+	map.push_back(routes);
 	map.push_back(Toggle(v, "Respawn timers", kRespawnTimers));
 	page.cards.push_back({"Map", map});
 	Row chat = ActionRow("Chat position", kResetChatPlace, "Reset");
@@ -596,6 +624,14 @@ Page SystemPage(const Values &v)
 	return page;
 }
 
+}
+
+void ChooseItem(Values &v, int id, int item)
+{
+	v.combos[id] = item;
+	if (id != kAllyPalette || item < 0 || item > 1) return;
+	const int ids[3] = {kAllySelf, kAllyAllies, kAllyEnemies};
+	for (int i = 0; i < 3; i++) v.combos[ids[i]] = static_cast<int>(kAllyPresets[item][i]);
 }
 
 std::vector<Page> BuildPages(const Values &v)

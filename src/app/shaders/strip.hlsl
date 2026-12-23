@@ -18,7 +18,7 @@ struct VOut { float4 pos : SV_Position; float3 uv : TEXCOORD0; float2 p : TEXCOO
 static const float kComes = 0.3;
 VOut VS(VIn i) {
 	float2 k = float2(i.vid & 1, i.vid >> 1);
-	float2 b = (i.rect.xy + k * i.rect.zw) * cam.x + cam.yz;
+	float2 b = (i.rect.xy + k * i.rect.zw) * cam.xw + cam.yz;
 	if (look.y > 0) b = floor(b + 0.5);
 	VOut o;
 	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);

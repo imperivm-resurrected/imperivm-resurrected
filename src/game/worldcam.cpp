@@ -23,10 +23,13 @@ const float kTurnPixels = 24;
 // A step of the wheel at 100 %, and how close to a whole z, as a part of it, is that z. At the slowest a step is 12 %, so it always gets away.
 const float kNotch = 1.25f;
 const float kSnap = 0.07f;
+// The z of the wheel while the whole map has a place of its own (WorldCamNearTarget).
+const float kNearLeast = 0.5f, kNearMost = 2.0f;
 
 std::atomic<bool> g_presenterReady{false};
 
 struct Glide {
+	bool stretch = false;
 	bool on = false;
 	float mcx = 0, mcy = 0, mw = 0, mh = 0;
 	float zMin = 1, zMax = 1;
@@ -97,7 +100,15 @@ WorldCamSample SampleLocked(int64_t now)
 	s.mcy = g.mcy;
 	s.mw = g.mw;
 	s.mh = g.mh;
-	s.z = r.z;
+	s.z = s.zx = s.zy = r.z;
+	s.stretched = g.stretch && WorldCamWholeMap(r.z, g.zMin);
+	if (s.stretched) {
+		s.zx = g.mw / (g.bounds[2] - g.bounds[0]);
+		s.zy = g.mh / (g.bounds[3] - g.bounds[1]);
+		s.cx = (g.bounds[0] + g.bounds[2]) * 0.5f;
+		s.cy = (g.bounds[1] + g.bounds[3]) * 0.5f;
+		return s;
+	}
 	s.cx = Keep(r.cx, 0.5f * g.mw / r.z, g.bounds[0], g.bounds[2]);
 	s.cy = Keep(r.cy, 0.5f * g.mh / r.z, g.bounds[1], g.bounds[3]);
 	return s;
@@ -140,8 +151,8 @@ void ZoomLocked(float lx, float ly, float zTo, int64_t now)
 		const WorldCamSample s = SampleLocked(now);
 		g.turnX = lx;
 		g.turnY = ly;
-		g.turnWx = s.cx + (lx - s.mcx) / s.z;
-		g.turnWy = s.cy + (ly - s.mcy) / s.z;
+		g.turnWx = s.cx + (lx - s.mcx) / s.zx;
+		g.turnWy = s.cy + (ly - s.mcy) / s.zy;
 	}
 	GlideLocked(g.turnWx, g.turnWy, g.turnX, g.turnY, zTo, now);
 	g.turn = true;
@@ -159,11 +170,12 @@ int64_t WorldCamNow()
 	return q.QuadPart;
 }
 
-void WorldCamStart(float mcx, float mcy, float mw, float mh, float cx, float cy, float zMin, float zMax, const float *bounds, int64_t now)
+void WorldCamStart(float mcx, float mcy, float mw, float mh, float cx, float cy, float zMin, float zMax, const float *bounds, int64_t now, bool stretch)
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	Glide g;
 	g.on = true;
+	g.stretch = stretch;
 	g.mcx = mcx;
 	g.mcy = mcy;
 	g.mw = mw;
@@ -199,6 +211,7 @@ void WorldCamSetFrame(float mcx, float mcy, float mw, float mh, float zMin, cons
 	Glide &g = g_glide;
 	if (!g.on) return;
 	const WorldCamSample s = SampleLocked(now);
+	const bool whole = g.stretch && WorldCamWholeMap(g.zTo, g.zMin);
 	g.turn = false;
 	g.mcx = mcx;
 	g.mcy = mcy;
@@ -206,7 +219,7 @@ void WorldCamSetFrame(float mcx, float mcy, float mw, float mh, float zMin, cons
 	g.mh = mh;
 	g.zMin = std::min(zMin, 1.0f);
 	std::copy(bounds, bounds + 4, g.bounds);
-	g.zFrom = g.zTo = std::clamp(s.z, g.zMin, g.zMax);
+	g.zFrom = g.zTo = whole ? g.zMin : std::clamp(s.z, g.zMin, g.zMax);
 	g.wx = s.cx;
 	g.wy = s.cy;
 	g.aStartX = g.aEndX = mcx;
@@ -220,6 +233,24 @@ float WorldCamWheelTarget(float from, int steps, int speedPercent)
 	if ((from < 1 && z > 1) || (from > 1 && z < 1)) return 1;
 	const float whole = std::round(z);
 	return whole >= 1 && std::fabs(z - whole) <= kSnap * z ? whole : z;
+}
+
+float WorldCamMapZoom(float mw, float mh, const float *bounds)
+{
+	return std::min({0.998f, mw / (bounds[2] - bounds[0]), mh / (bounds[3] - bounds[1])});
+}
+
+bool WorldCamWholeMap(float z, float zMin)
+{
+	return z < 1 && z <= zMin * 1.01f;
+}
+
+float WorldCamNearTarget(float from, int steps, int speedPercent, float zMin)
+{
+	const float low = std::clamp(zMin * 1.1f, kNearLeast, 1.0f);
+	// Past them only by following someone else's view: it stays there until it is turned back.
+	if ((steps < 0 && from <= low) || (steps > 0 && from >= kNearMost)) return from;
+	return std::clamp(WorldCamWheelTarget(from, steps, speedPercent), low, kNearMost);
 }
 
 void WorldCamZoomAt(float lx, float ly, float zTo, int64_t now)
@@ -308,7 +339,8 @@ bool WorldCamView(int64_t now, int &x, int &y, int &zoom)
 	if (!s.on) return false;
 	x = static_cast<int>(std::lround(s.cx));
 	y = static_cast<int>(std::lround(s.cy));
-	zoom = std::max(1, static_cast<int>(std::lround(g_glide.zTo * 1000)));
+	// Stretched, the whole map is told apart from a near z by being the farthest, whatever its own is.
+	zoom = g_glide.stretch && WorldCamWholeMap(g_glide.zTo, g_glide.zMin) ? 1 : std::max(1, static_cast<int>(std::lround(g_glide.zTo * 1000)));
 	return true;
 }
 
@@ -316,7 +348,7 @@ bool WorldCamShown(int64_t now, int rect[4])
 {
 	const WorldCamSample s = WorldCamAt(now);
 	if (!s.on || s.z <= 0) return false;
-	const float hw = 0.5f * s.mw / s.z, hh = 0.5f * s.mh / s.z;
+	const float hw = 0.5f * s.mw / s.zx, hh = 0.5f * s.mh / s.zy;
 	rect[0] = static_cast<int>(std::lround(s.cx - hw));
 	rect[1] = static_cast<int>(std::lround(s.cy - hh));
 	rect[2] = std::max(rect[0], static_cast<int>(std::lround(s.cx + hw)) - 1);
@@ -326,7 +358,6 @@ bool WorldCamShown(int64_t now, int rect[4])
 
 void WorldCamToWorld(const WorldCamSample &s, float lx, float ly, float &wx, float &wy)
 {
-	const float z = s.z > 0 ? s.z : 1.0f;
-	wx = s.cx + (lx - s.mcx) / z;
-	wy = s.cy + (ly - s.mcy) / z;
+	wx = s.cx + (lx - s.mcx) / (s.zx > 0 ? s.zx : 1.0f);
+	wy = s.cy + (ly - s.mcy) / (s.zy > 0 ? s.zy : 1.0f);
 }

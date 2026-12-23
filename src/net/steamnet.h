@@ -152,6 +152,8 @@ struct OnlineCreateSettings {
 
 void StartSteamOnline();
 bool SteamOnlineReady();
+// Steam says that this computer has no connection to it (it takes a while to notice).
+bool SteamDisconnected();
 std::string SteamOnlineStatus();
 std::string SteamOnlinePlayerName();
 std::vector<std::string> SteamSeenNames();

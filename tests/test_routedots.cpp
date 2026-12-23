@@ -53,6 +53,18 @@ void Stops()
 	CHECK(LayRouteDots({{At(5, 5, true)}}, RouteDotView()).empty());
 }
 
+// Only where each order ends, and no arrows on the minimap.
+void Ends()
+{
+	RouteDotView view;
+	view.endsOnly = true;
+	const std::vector<RouteDot> ends = LayRouteDots({{At(0, 0), At(50, 40), At(100, 0, true, 1, 0), At(200, 0, true)}}, view);
+	CHECK(ends.size() == 2);
+	for (const RouteDot &d : ends) CHECK(d.r > 4 && (d.x == 100 || d.x == 200) && d.arrow == (d.x == 100));
+	view.looks = false;
+	for (const RouteDot &d : LayRouteDots({{At(0, 0), At(100, 0, true, 1, 0)}}, view)) CHECK(!d.arrow);
+}
+
 // Gold inside, dark at the rim and nothing past its reach; the arrow is in front, not behind.
 void Covers()
 {
@@ -80,6 +92,7 @@ int main()
 {
 	StayWhileItWalks();
 	Stops();
+	Ends();
 	Covers();
 	return test::Summary("routedots");
 }

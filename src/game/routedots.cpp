@@ -20,7 +20,7 @@ std::vector<RouteDot> LayRouteDots(const std::vector<UnitRoute> &routes, const R
 		dot.x = x;
 		dot.y = y;
 		dot.r = r;
-		dot.arrow = looks && (looks->lookX != 0 || looks->lookY != 0);
+		dot.arrow = view.looks && looks && (looks->lookX != 0 || looks->lookY != 0);
 		if (dot.arrow) dot.angle = std::atan2(looks->lookY, looks->lookX);
 		const float m = RouteDotReach(dot, rim);
 		if (view.w > 0 && (x < -m || y < -m || x > view.w + m || y > view.h + m)) return;
@@ -34,7 +34,7 @@ std::vector<RouteDot> LayRouteDots(const std::vector<UnitRoute> &routes, const R
 			const float ax = route[i].x * view.scaleX + view.left, ay = route[i].y * view.scaleY + view.top;
 			if (i + 1 < route.size()) {
 				const float dx = ax - bx, dy = ay - by, length = std::sqrt(dx * dx + dy * dy);
-				for (; left <= length && length > 0; left += gap) {
+				for (; !view.endsOnly && left <= length && length > 0; left += gap) {
 					const float x = bx + dx * left / length, y = by + dy * left / length;
 					const float ox = x - sx, oy = y - sy;
 					if (ox * ox + oy * oy >= clear * clear) add(x, y, dotR, nullptr);

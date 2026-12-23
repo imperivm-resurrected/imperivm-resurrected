@@ -306,9 +306,7 @@ int __fastcall HookStartNetwork(void *game, void *edx, int arg)
 	if (!stream) {
 		*reinterpret_cast<unsigned *>(addr::kPersistVersion) = oldVersion;
 		LogW("match", "online game: could not open the saved game \"%s\"; starting normally", path.c_str());
-		const int r0 = g_origStartNetwork(game, edx, arg);
-		if (RejoinPendingLoad()) RejoinAfterLoad(game, false);
-		return r0;
+		return g_origStartNetwork(game, edx, arg);
 	}
 	const int local = *reinterpret_cast<int *>(gs + 0xd74);
 	*reinterpret_cast<int *>(gs + 0xdac) = 1;
@@ -326,60 +324,56 @@ int __fastcall HookStartNetwork(void *game, void *edx, int arg)
 	*reinterpret_cast<unsigned *>(addr::kPersistVersion) = oldVersion;
 	if (!ok) {
 		LogW("match", "online game: error restoring \"%s\" (another scenario or a damaged file?)", path.c_str());
-		if (RejoinPendingLoad()) RejoinAfterLoad(game, false);
 		return r;
 	}
 	reinterpret_cast<ThisInt_t>(addr::kSetCurrentPlayer)(game, nullptr, local);
-	if (!RejoinPendingLoad()) {
-		typedef void *(__fastcall * AssignCstr_t)(void *str, void *edx, const char *text);
-		typedef void(__cdecl * CreatePlayerAI_t)(int player, char *profile, short difficulty);
-		const AssignCstr_t assign = reinterpret_cast<AssignCstr_t>(addr::kStringAssignCstr);
-		for (int i = 0; i < 8; i++) {
-			char *player = g + 0x12cc + i * 800;
-			const std::string current = ReadString(player + 0x90);
-			if (*reinterpret_cast<uint32_t *>(gs + 0xdc8 + i * 4)) {
-				const std::string name = ReadString(gs + 0x9c + i * 0xc0 + 0x44);
-				if (!name.empty() && name != current) {
-					LogD("match", "online game: player %d (\"%s\" in the saved game) is now played by %s", i, current.c_str(), name.c_str());
-					assign(player + 0x90, nullptr, name.c_str());
-				}
-			}
-			else if (*reinterpret_cast<int *>(player + 0x290) == 1 && !current.empty()) {
-				if (!*reinterpret_cast<void **>(player + 0x88)) {
-					LogI("match", "online game: nobody plays player %d (\"%s\"); an AI plays it", i, current.c_str());
-					reinterpret_cast<CreatePlayerAI_t>(addr::kCreatePlayerAI)(i, nullptr, 0);
-					assign(player + 0x90, nullptr, (current + "(IA)").c_str());
-				}
-				else {
-					LogD("match", "online game: nobody plays player %d (\"%s\"); it keeps its AI from the saved game", i, current.c_str());
-				}
-				*reinterpret_cast<int *>(gs + 0x9c + i * 0xc0 + 0x14) = 1;
+	typedef void *(__fastcall * AssignCstr_t)(void *str, void *edx, const char *text);
+	typedef void(__cdecl * CreatePlayerAI_t)(int player, char *profile, short difficulty);
+	const AssignCstr_t assign = reinterpret_cast<AssignCstr_t>(addr::kStringAssignCstr);
+	for (int i = 0; i < 8; i++) {
+		if (RejoinStaysOut(i)) continue;
+		char *player = g + 0x12cc + i * 800;
+		const std::string current = ReadString(player + 0x90);
+		if (*reinterpret_cast<uint32_t *>(gs + 0xdc8 + i * 4)) {
+			const std::string name = ReadString(gs + 0x9c + i * 0xc0 + 0x44);
+			if (!name.empty() && name != current) {
+				LogD("match", "online game: player %d (\"%s\" in the saved game) is now played by %s", i, current.c_str(), name.c_str());
+				assign(player + 0x90, nullptr, name.c_str());
 			}
 		}
+		else if (*reinterpret_cast<int *>(player + 0x290) == 1 && !current.empty()) {
+			if (!*reinterpret_cast<void **>(player + 0x88)) {
+				LogI("match", "online game: nobody plays player %d (\"%s\"); an AI plays it", i, current.c_str());
+				reinterpret_cast<CreatePlayerAI_t>(addr::kCreatePlayerAI)(i, nullptr, 0);
+				assign(player + 0x90, nullptr, (current + "(IA)").c_str());
+			}
+			else {
+				LogD("match", "online game: nobody plays player %d (\"%s\"); it keeps its AI from the saved game", i, current.c_str());
+			}
+			*reinterpret_cast<int *>(gs + 0x9c + i * 0xc0 + 0x14) = 1;
+		}
 	}
-	if (!RejoinPendingLoad()) {
-		for (int i = 0; i < 8; i++) {
-			if (!*reinterpret_cast<uint32_t *>(gs + 0xdc8 + i * 4)) continue;
-			void **ai = reinterpret_cast<void **>(g + 0x12cc + i * 800 + 0x88);
-			if (!*ai) continue;
-			LogD("match", "online game: player %d is played by a human and had an AI from the saved game; it is removed", i);
-			typedef void(__fastcall * Delete_t)(void *self, void *edx, int flags);
-			reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(*ai))[0])(*ai, nullptr, 1);
-			*ai = nullptr;
-			char *name = g + 0x12cc + i * 800 + 0x90;
-			const unsigned size = *reinterpret_cast<unsigned *>(name + 0x14);
-			const unsigned cap = *reinterpret_cast<unsigned *>(name + 0x18);
-			char *text = cap < 0x10 ? name + 4 : *reinterpret_cast<char **>(name + 4);
-			if (text && size > 4 && size < 256 && text[size - 1] == ')') {
-				std::string s(text, size);
-				const size_t open = s.find_last_of('(');
-				if (open != std::string::npos && size - open <= 6) {
-					size_t end = open;
-					while (end > 0 && s[end - 1] == ' ') end--;
-					text[end] = 0;
-					*reinterpret_cast<unsigned *>(name + 0x14) = static_cast<unsigned>(end);
-					LogI("match", "online game: player %d is named \"%s\" again", i, s.substr(0, end).c_str());
-				}
+	for (int i = 0; i < 8; i++) {
+		if (!*reinterpret_cast<uint32_t *>(gs + 0xdc8 + i * 4) || RejoinStaysOut(i)) continue;
+		void **ai = reinterpret_cast<void **>(g + 0x12cc + i * 800 + 0x88);
+		if (!*ai) continue;
+		LogD("match", "online game: player %d is played by a human and had an AI from the saved game; it is removed", i);
+		typedef void(__fastcall * Delete_t)(void *self, void *edx, int flags);
+		reinterpret_cast<Delete_t>((*reinterpret_cast<void ***>(*ai))[0])(*ai, nullptr, 1);
+		*ai = nullptr;
+		char *name = g + 0x12cc + i * 800 + 0x90;
+		const unsigned size = *reinterpret_cast<unsigned *>(name + 0x14);
+		const unsigned cap = *reinterpret_cast<unsigned *>(name + 0x18);
+		char *text = cap < 0x10 ? name + 4 : *reinterpret_cast<char **>(name + 4);
+		if (text && size > 4 && size < 256 && text[size - 1] == ')') {
+			std::string s(text, size);
+			const size_t open = s.find_last_of('(');
+			if (open != std::string::npos && size - open <= 6) {
+				size_t end = open;
+				while (end > 0 && s[end - 1] == ' ') end--;
+				text[end] = 0;
+				*reinterpret_cast<unsigned *>(name + 0x14) = static_cast<unsigned>(end);
+				LogI("match", "online game: player %d is named \"%s\" again", i, s.substr(0, end).c_str());
 			}
 		}
 	}
@@ -395,7 +389,6 @@ int __fastcall HookStartNetwork(void *game, void *edx, int arg)
 		reinterpret_cast<CenterOn_t>(addr::kCenterOn)(view, nullptr, pos, 0);
 	}
 	LogI("match", "online game: loaded \"%s\" (local player %d)", path.c_str(), local);
-	if (RejoinPendingLoad()) RejoinAfterLoad(game, true);
 	return r;
 }
 typedef void(__fastcall *DrawScores_t)(void *self, void *edx, void *a, void *b);

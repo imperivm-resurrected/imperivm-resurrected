@@ -703,6 +703,7 @@ std::vector<RouteDot> ZoomViewUnitDots()
 	view.scaleY = static_cast<float>(pby - pay) / (by - ay);
 	view.left = pax - ax * view.scaleX;
 	view.top = pay - ay * view.scaleY;
+	view.endsOnly = GetConfig().unitRoutes == kUnitRoutesEnds;
 	std::vector<RouteDot> dots = LayRouteDots(*routes, view);
 	dots.erase(std::remove_if(dots.begin(), dots.end(), [](const RouteDot &d) {
 		return d.x < g_geo.left || d.y < g_geo.top || d.x > g_geo.right || d.y > g_geo.bottom;

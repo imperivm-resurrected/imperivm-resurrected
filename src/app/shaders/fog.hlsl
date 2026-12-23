@@ -25,7 +25,7 @@ float Soft(Texture2D<float> t, float2 uv) {
 		lerp(t.SampleLevel(smp, float2(b.x, a.y), 0), t.SampleLevel(smp, a, 0), g0.x), g0.y);
 }
 float4 PS(float4 pos : SV_Position) : SV_Target {
-	float2 p = (pos.xy - cam.yz) / cam.x;
+	float2 p = (pos.xy - cam.yz) / cam.xw;
 	float2 uv = saturate((p - grid.xy) * grid.zw);
 	// Black from the edge of the last explored cell on: the softened grid is 0.5 at that edge and less past it, so the fade is all
 	// on explored ground.

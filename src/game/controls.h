@@ -110,6 +110,8 @@ void ControlsResetAll();
 // The way of playing. Modern: the continuous zoom (game/worldzoom.h) on the wheel, and Space goes through the heroes. Classic: the game's own
 // view, its big map (game/zoomview.h) and its own keys (Space opens that map, the wheel goes through the heroes).
 bool ControlsModern();
+// The mod's camera draws the match (game/worldzoom.h): always in the modern way, in the classic one unless its strategic map is the game's own.
+bool ControlsLiveMap();
 void ControlsSetModern(bool on);
 bool ControlsGridMode();
 std::string ControlsSetGridMode(bool on);

@@ -12,7 +12,7 @@ struct VOut { float4 pos : SV_Position; float2 in64 : TEXCOORD0; float2 p : TEXC
 VOut VS(VIn i) {
 	float2 k = float2(i.vid & 1, i.vid >> 1), size = float2(64, i.of.w);
 	float2 p = i.at + k * size;
-	float2 b = p * cam.x + cam.yz;
+	float2 b = p * cam.xw + cam.yz;
 	if (look.y > 0) b = floor(b + 0.5);
 	VOut o;
 	o.pos = float4(b * ndc.xy + ndc.zw, 0, 1);

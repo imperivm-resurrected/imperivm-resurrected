@@ -210,6 +210,64 @@ void Watched()
 	CHECK(WorldCamView(now, x, y, zoom) && zoom == 100);
 	CHECK(WorldCamShown(now, shown) && shown[1] == -500 && shown[3] == 8499);
 }
+
+// The camera of the classic way of playing: the whole map fills the view, each axis at its own scale, and any other z is as ever.
+void Stretched()
+{
+	const int64_t now = WorldCamNow();
+	const float zMin = WorldCamMapZoom(kW, kH, kBounds);
+	CHECK(std::fabs(zMin - 0.1f) < 1e-6f);
+	WorldCamStart(kW / 2, kH / 2, kW, kH, 3000, 2000, zMin, 4, kBounds, now, true);
+	WorldCamSample s = WorldCamAt(now);
+	CHECK(!s.stretched && s.zx == 1 && s.zy == 1);
+	WorldCamRestore(3000, 2000, zMin, now);
+	s = WorldCamAt(now);
+	CHECK(s.stretched && s.cx == 8000 && s.cy == 4000 && s.zx == kW / 16000 && s.zy == kH / 8000);
+	const float corners[4][4] = {{0, 0, 0, 0}, {kW, 0, 16000, 0}, {0, kH, 0, 8000}, {kW, kH, 16000, 8000}};
+	float wx, wy, x, y;
+	for (const auto &c : corners) {
+		WorldCamToWorld(s, c[0], c[1], wx, wy);
+		CHECK(std::fabs(wx - c[2]) < 0.5f && std::fabs(wy - c[3]) < 0.5f);
+	}
+	int shown[4] = {}, cx = 0, cy = 0, zoom = 0;
+	CHECK(WorldCamShown(now, shown) && shown[0] == 0 && shown[1] == 0 && shown[2] == 15999 && shown[3] == 7999);
+	CHECK(WorldCamView(now, cx, cy, zoom) && zoom == 1);
+	// In to the point under the cursor.
+	WorldCamToWorld(s, 1000, 300, wx, wy);
+	WorldCamZoomNow(1000, 300, WorldCamNearTarget(0, 0, 100, zMin), now);
+	s = WorldCamAt(now);
+	WorldCamToWorld(s, 1000, 300, x, y);
+	CHECK(!s.stretched && s.z == 0.5f && s.zx == s.z && s.zy == s.z && std::fabs(x - wx) < 0.5f && std::fabs(y - wy) < 0.5f);
+	// Another size of the view: the whole map stays whole.
+	WorldCamRestore(0, 0, 0, now);
+	const float fits = WorldCamMapZoom(800, 600, kBounds);
+	WorldCamSetFrame(400, 300, 800, 600, fits, kBounds, now);
+	s = WorldCamAt(now);
+	CHECK(s.stretched && s.zx == 800.0f / 16000 && s.zy == 600.0f / 8000);
+	// A map smaller than the view is stretched too, and there the wheel never goes below the game's own z.
+	const float little[4] = {0, 0, 1200, 800};
+	const float least = WorldCamMapZoom(kW, kH, little);
+	CHECK(least < 1 && WorldCamWholeMap(least, least) && !WorldCamWholeMap(1, least));
+	CHECK(WorldCamNearTarget(1, -1, 200, least) == 1);
+	WorldCamStart(kW / 2, kH / 2, kW, kH, 600, 400, least, 4, little, now, true);
+	WorldCamRestore(600, 400, least, now);
+	s = WorldCamAt(now);
+	CHECK(s.stretched && s.Far() < 0.3f && std::fabs(s.zx - kW / 1200) < 1e-5f);
+	// The wheel goes from half to twice, whatever its speed, and stops on the game's own z.
+	for (int speed = 50; speed <= 200; speed += 10) {
+		float z = 1;
+		for (int i = 0; i < 40; i++) z = WorldCamNearTarget(z, 1, speed, zMin);
+		CHECK(z == 2);
+		bool own = false;
+		for (int i = 0; i < 40; i++) {
+			z = WorldCamNearTarget(z, -1, speed, zMin);
+			own = own || z == 1;
+		}
+		CHECK(z == 0.5f && own);
+	}
+	CHECK(WorldCamNearTarget(0.6f, -9, 100, 0.52f) > 0.52f * 1.01f);
+	WorldCamStop();
+}
 }
 
 int main()
@@ -223,5 +281,6 @@ int main()
 	NewTurn();
 	AtOnce();
 	Watched();
+	Stretched();
 	return test::Summary("worldcam");
 }

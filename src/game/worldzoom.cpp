@@ -211,7 +211,7 @@ bool ViewFollowsObject()
 bool Eligible(const char *&why)
 {
 	why = nullptr;
-	if (!ControlsModern()) why = "the classic way of playing";
+	if (!ControlsLiveMap()) why = "the game's own strategic map";
 	else if (!WorldCamPresenterReady()) why = "no Direct3D presenter";
 	else if (!WorldHooksReady()) why = "the game's world cannot be silenced";
 	else if (!Game() || !GameMap()) why = "no match";
@@ -234,6 +234,9 @@ struct Camera {
 	void *gameMap = nullptr;
 	RECT map = {}, bounds = {};
 	float zMin = 1;
+	// The classic way of playing (WorldCamStart's stretch): where it was before the whole map, to go back there.
+	bool classic = false;
+	float backX = 0, backY = 0;
 	// The z the camera was at when it was sent out to the whole map (WorldZoomTakeBigMap): it comes back to it.
 	float backZ = 1;
 	// The game's view as last seen (after our own CenterOn too): a change is the game's.
@@ -374,6 +377,7 @@ void RefreshUnitRoutes()
 	if (g_unitRoutesFailed || (g_unitRoutesAt && now - g_unitRoutesAt < kUnitRoutesEveryMs)) return;
 	g_unitRoutesAt = now;
 	g_unitRoutes.reset();
+	if (GetConfig().unitRoutes == kUnitRoutesNone) return;
 	std::vector<UnitRoute> routes;
 	if (!ReadUnitRoutesSafely(&routes)) {
 		g_unitRoutesFailed = true;
@@ -390,9 +394,12 @@ const void *g_seenMap = nullptr;
 struct Resume {
 	bool viewAgain = false, camera = false;
 	float cx = 0, cy = 0, z = 1;
+	float backX = 0, backY = 0, backZ = 1;
 };
 Resume g_resume;
 std::atomic<uint64_t> g_matchSerial{0};
+// The graphics card lost what it was given (WorldZoomCardLost).
+std::atomic<bool> g_cardLost{false};
 
 struct Timing {
 	int centers = 0, captures = 0, failed = 0;
@@ -486,8 +493,16 @@ float ZMin(const Rects &r)
 {
 	const float mw = static_cast<float>(r.map.right - r.map.left), mh = static_cast<float>(r.map.bottom - r.map.top);
 	const float bw = static_cast<float>(r.bounds.right - r.bounds.left), bh = static_cast<float>(r.bounds.bottom - r.bounds.top);
+	const float bounds[4] = {0, 0, bw, bh};
+	if (g_cam.classic) return WorldCamMapZoom(mw, mh, bounds);
 	return std::min(1.0f, 0.9f * std::min(mw / bw, mh / bh));
 }
+
+// The camera going to z shows the whole map.
+bool Whole(float z) { return g_cam.classic ? WorldCamWholeMap(z, g_cam.zMin) : z <= g_cam.zMin * 1.01f; }
+
+// The minimap is of the modern way of playing.
+bool MinimapOn() { return !g_cam.classic && GetConfig().minimap; }
 
 void BoundsOf(const Rects &r, float out[4])
 {
@@ -511,7 +526,7 @@ MinimapPlace PlaceOf(const RECT &map, const RECT &bounds)
 // interface.
 bool MinimapShows(float z)
 {
-	if (!g_cam.on || !g_mini.at.on || !GetConfig().minimap || ViewLocked() || z <= g_cam.zMin * 1.01f) return false;
+	if (!g_cam.on || !g_mini.at.on || !MinimapOn() || ViewLocked() || Whole(z)) return false;
 	const char *manager = *reinterpret_cast<const char **>(addr::kSelectionManager);
 	return manager && !Field<int>(manager, kManagerHidden);
 }
@@ -534,6 +549,7 @@ bool Start()
 	g_landReady = false;
 	g_nearShow = WorldNearShow();
 	g_cam.on = true;
+	g_cam.classic = !ControlsModern();
 	g_cam.gameMap = GameMap();
 	g_cam.map = r.map;
 	g_cam.bounds = r.bounds;
@@ -542,8 +558,15 @@ bool Start()
 	g_mini.at = PlaceOf(r.map, r.bounds);
 	g_cam.lastView = r.view;
 	g_cam.startedAt = WorldCamNow();
-	WorldCamStart(mcx, mcy, mw, mh, cx, cy, g_cam.zMin, kZMax, bounds, WorldCamNow());
-	if (g_resume.camera) WorldCamRestore(g_resume.cx, g_resume.cy, g_resume.z, WorldCamNow());
+	g_cam.backX = cx;
+	g_cam.backY = cy;
+	WorldCamStart(mcx, mcy, mw, mh, cx, cy, g_cam.zMin, kZMax, bounds, WorldCamNow(), g_cam.classic);
+	if (g_resume.camera) {
+		WorldCamRestore(g_resume.cx, g_resume.cy, g_resume.z, WorldCamNow());
+		g_cam.backX = g_resume.backX;
+		g_cam.backY = g_resume.backY;
+		g_cam.backZ = g_resume.backZ;
+	}
 	g_resume.camera = false;
 	const WorldCamSample s = WorldCamAt(WorldCamNow());
 	LogI("game", "zoom: camera on at z %.3f, centre %.0f,%.0f (map view %ld,%ld-%ld,%ld, bounds %ld,%ld-%ld,%ld, z from %.3f to %.0f)", s.z, s.cx, s.cy, r.map.left,
@@ -632,7 +655,7 @@ void Follow(int64_t now)
 	g_cam.external = false;
 	const WorldCamSample s = WorldCamAt(now);
 	bool need = false;
-	if (s.z >= 0.999f) {
+	if (!s.stretched && s.z >= 0.999f) {
 		const float hw = 0.5f * s.mw / s.z, hh = 0.5f * s.mh / s.z;
 		need = s.cx - hw < r.view.left - kFollowSlack || s.cx + hw > r.view.right + kFollowSlack || s.cy - hh < r.view.top - kFollowSlack ||
 			s.cy + hh > r.view.bottom + kFollowSlack;
@@ -675,7 +698,7 @@ char *PickAt(float wx, float wy, float z)
 bool BringViewToObject(const WorldCamSample &s, float wx, float wy, int64_t now, Rects &r)
 {
 	const char *object = g_cam.under;
-	if (!object || object == g_cam.noVisual || s.z >= 0.999f || Field<const void *>(object, kObjVisual)) return false;
+	if (!object || object == g_cam.noVisual || (!s.stretched && s.z >= 0.999f) || Field<const void *>(object, kObjVisual)) return false;
 	float cx = 0, cy = 0;
 	ViewCentreFor(r, wx, wy, cx, cy);
 	MoveView(cx, cy, now);
@@ -697,7 +720,7 @@ void BringViewToPointer(const WorldCamSample &s, float wx, float wy, bool exact,
 	g_cam.pointerWaits = false;
 	const bool outside = wx < r.view.left || wx >= r.view.right || wy < r.view.top || wy >= r.view.bottom;
 	float cx = 0, cy = 0;
-	if (s.z >= 0.999f) {
+	if (!s.stretched && s.z >= 0.999f) {
 		if (!outside) return;
 		ViewCentreFor(r, s.cx, s.cy, cx, cy);
 	}
@@ -767,12 +790,12 @@ void RefreshCursor(int64_t now)
 	MapCursorRefresh(MsSince(g_cam.mouseAt, now) >= kPointerStillMs);
 }
 
-// The classic way of playing: the routes of what is selected go on the game's own picture (game/routedots.h) and its strategic map. Until
+// With the game's own strategic map: the routes of what is selected go on the game's own picture (game/routedots.h) and its strategic map. Until
 // what the player has explored is read there are none, as they would tell what is in the black.
 void StepClassic()
 {
 	if (!Game() || !GameMap()) return;
-	if (ControlsModern()) {
+	if (ControlsLiveMap()) {
 		ClassicRoutesSet(nullptr);
 		return;
 	}
@@ -798,7 +821,7 @@ void StepClassic()
 // first.
 void StepBackground(double landMs)
 {
-	if (!ControlsModern() || !WorldCamPresenterReady() || !Game() || !GameMap()) return;
+	if (!ControlsLiveMap() || !WorldCamPresenterReady() || !Game() || !GameMap()) return;
 	const int64_t now = WorldCamNow();
 	if (g_steppedAt && MsSince(g_steppedAt, now) < kStepEveryMs) return;
 	g_steppedAt = now;
@@ -875,7 +898,10 @@ void Capture(bool now, float toZ)
 	const float z = std::max(0.01f, std::min(s.z, target));
 	const float hw = 0.75f * s.mw / z, hh = 0.75f * s.mh / z;
 	float view[4] = {s.cx - hw, s.cy - hh, s.cx + hw, s.cy + hh};
-	if (toZ > 0 && toZ <= g_cam.zMin * 1.01f) {
+	const bool whole = Whole(target);
+	// How far it is for what shows from afar only (WorldCamSample::Far).
+	const float marksZ = g_cam.classic && whole ? std::min(z, 0.25f) : z;
+	if (toZ > 0 && whole) {
 		view[0] = static_cast<float>(g_cam.bounds.left);
 		view[1] = static_cast<float>(g_cam.bounds.top);
 		view[2] = static_cast<float>(g_cam.bounds.right);
@@ -884,7 +910,7 @@ void Capture(bool now, float toZ)
 	const bool minimap = MinimapShows(target);
 	std::shared_ptr<const WorldScene> scene;
 	try {
-		scene = WorldObjectsCapture(view, z < kWorldZonesFromZ && GetConfig().ownerOutlines, minimap);
+		scene = WorldObjectsCapture(view, marksZ < kWorldZonesFromZ && GetConfig().ownerOutlines, minimap);
 	}
 	catch (const std::bad_alloc &) {
 		static int logged = 0;
@@ -908,9 +934,9 @@ void Capture(bool now, float toZ)
 	if (minimap) {
 		frame->minimap = g_mini.at;
 		RefreshMarks();
-		std::copy_if(g_routes.begin(), g_routes.end(), std::back_inserter(frame->minimapRoutes), [](const SupplyRoute &r) { return r.own && r.flows; });
+		if (GetConfig().minimapRoutes) std::copy_if(g_routes.begin(), g_routes.end(), std::back_inserter(frame->minimapRoutes), [](const SupplyRoute &r) { return r.own && r.flows; });
 	}
-	if (std::min(s.z, target) < kWorldMarksFromZ) {
+	if (marksZ < kWorldMarksFromZ) {
 		RefreshMarks();
 		frame->routes = g_routes;
 		frame->timers = g_timers;
@@ -921,6 +947,8 @@ void Capture(bool now, float toZ)
 	frame->placingFollows = CursorOverMap(cursorX, cursorY);
 	RefreshUnitRoutes();
 	frame->unitRoutes = g_unitRoutes;
+	frame->unitRoutesEnds = GetConfig().unitRoutes == kUnitRoutesEnds;
+	frame->unitRoutesOnMinimap = GetConfig().minimapRoutes;
 	bool ready = true;
 	if (std::max(s.z, target) >= kWorldNearFromZ) {
 		const float nz = std::max(kWorldNearFromZ, z);
@@ -1113,12 +1141,38 @@ bool OverGameView()
 	return Game() && DisplayGameCursor(x, y) && GameMapWindowAt(x, y);
 }
 
+// The classic way of playing: Ctrl and the wheel. From the whole map it goes in, at once, to the point under the cursor.
+void ClassicZoom(int x, int y, int steps)
+{
+	if (ViewLocked() || !WorldSilenceOn()) return;
+	const int64_t now = WorldCamNow();
+	const float from = WorldCamTarget();
+	if (Whole(from)) {
+		if (steps < 0) return;
+		const float z = WorldCamNearTarget(0, 0, 100, g_cam.zMin);
+		WorldCamZoomNow(static_cast<float>(x), static_cast<float>(y), z, now);
+		Capture(true, z);
+		return;
+	}
+	const float target = WorldCamNearTarget(from, steps, GetConfig().zoomSpeed, g_cam.zMin);
+	if (target == from) return;
+	WorldCamZoomAt(static_cast<float>(x), static_cast<float>(y), target, now);
+	Capture(true);
+}
+
 bool Wheel(HWND hwnd, WPARAM wp)
 {
 	const unsigned short vk = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? kVkWheelUp : kVkWheelDown;
-	if (!g_cam.on) {
+	if (!g_cam.on || g_cam.classic) {
 		// The game's, unless the player gave it an action.
-		const MouseUse use = OverGameView() ? ControlsMouseUse(vk) : kMouseFree;
+		const bool over = OverGameView();
+		const MouseUse use = over ? ControlsMouseUse(vk) : kMouseFree;
+		if (g_cam.on && over && use == kMouseFree && (GET_KEYSTATE_WPARAM(wp) & (MK_CONTROL | MK_SHIFT)) == MK_CONTROL) {
+			int x = 0, y = 0;
+			const int steps = WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp));
+			if (steps && DisplayGameCursor(x, y) && InsideMap(x, y)) ClassicZoom(x, y, steps);
+			return true;
+		}
 		if (use != kMouseKey && use != kMouseWholeMap) return false;
 		if (const int steps = std::abs(WheelSteps(g_cam.wheelRest, GET_WHEEL_DELTA_WPARAM(wp)))) PressMouseKey(hwnd, vk, steps);
 		return true;
@@ -1174,7 +1228,7 @@ bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MBUTTONDOWN:
 	case WM_MBUTTONDBLCLK:
 		// Dragged, the middle button moves the camera; a click of it is seen when it is let go. The game never sees it.
-		if (!g_cam.on || !InsideMap(x, y) || !GameMapWindowAt(x, y) || ViewLocked()) return false;
+		if (!g_cam.on || g_cam.classic || !InsideMap(x, y) || !GameMapWindowAt(x, y) || ViewLocked()) return false;
 		g_middleOurs = true;
 		g_cam.drag = true;
 		g_cam.dragMoved = false;
@@ -1272,7 +1326,11 @@ void WorldZoomViewAgain()
 		g_resume.camera = true;
 		g_resume.cx = s.cx;
 		g_resume.cy = s.cy;
-		g_resume.z = WorldCamTarget();
+		// The whole map may have another z in the view to come.
+		g_resume.z = g_cam.classic && Whole(WorldCamTarget()) ? 0 : WorldCamTarget();
+		g_resume.backX = g_cam.backX;
+		g_resume.backY = g_cam.backY;
+		g_resume.backZ = g_cam.backZ;
 	}
 	WorldSilenceDrop();
 	Stop("the game makes its view again");
@@ -1298,9 +1356,15 @@ void WorldZoomGameTick(bool outermost)
 	g_updates++;
 	if (!Game()) ForgetMatch("the match ended");
 	if (!outermost) return;
+	if (g_cardLost.exchange(false)) {
+		WorldTerrainForget();
+		WorldObjectsForget();
+		g_lastScene.reset();
+	}
 	const char *why = nullptr;
 	const bool ok = Eligible(why);
 	if (g_cam.on && !ok) Stop(why);
+	else if (g_cam.on && g_cam.classic == ControlsModern()) Stop("the other way of playing");
 	else if (g_cam.on && GameMap() != g_cam.gameMap) ForgetMatch("another map");
 	if (!g_cam.on && ok && !BigMapShown()) Start();
 	if (!LoadCurtainUp()) {
@@ -1318,13 +1382,13 @@ void WorldZoomGameTick(bool outermost)
 			PostPointerMove(now);
 			RefreshCursor(now);
 		}
-		const MinimapBox placed = g_cam.on && g_mini.at.on && GetConfig().minimap ? g_mini.at.outer : MinimapBox();
+		const MinimapBox placed = g_cam.on && g_mini.at.on && MinimapOn() ? g_mini.at.outer : MinimapBox();
 		if (!g_mini.move && memcmp(&placed, &g_mini.placed, sizeof(placed)) != 0) {
 			g_mini.placed = placed;
 			WorldScoreboardPlace();
 		}
 	}
-	WorldSelectionBoxRead();
+	WorldSelectionBoxTick();
 	Report();
 }
 
@@ -1347,7 +1411,7 @@ bool WorldZoomMinimapPoint(int x, int y, float &wx, float &wy)
 
 int WorldZoomCornerTaken(int w, int h)
 {
-	return g_cam.on && g_mini.at.on && GetConfig().minimap ? MinimapClears(BoxOf(g_cam.map), g_mini.at.outer, w, h, kScoreboardGap) : 0;
+	return g_cam.on && g_mini.at.on && MinimapOn() ? MinimapClears(BoxOf(g_cam.map), g_mini.at.outer, w, h, kScoreboardGap) : 0;
 }
 
 bool WorldZoomMinimapOrder(int x, int y, short local[2])
@@ -1430,8 +1494,8 @@ bool WorldZoomToScreen(float px, float py, float &sx, float &sy)
 {
 	if (!g_cam.on) return false;
 	const WorldCamSample s = WorldCamAt(WorldCamNow());
-	sx = s.mcx + (px - s.cx) * s.z;
-	sy = s.mcy + (py - s.cy) * s.z;
+	sx = s.mcx + (px - s.cx) * s.zx;
+	sy = s.mcy + (py - s.cy) * s.zy;
 	return true;
 }
 
@@ -1449,7 +1513,7 @@ bool WorldZoomFootprint(int rect[4])
 	if (!ReadRectsRaw(r)) return false;
 	const WorldCamSample s = WorldCamAt(WorldCamNow());
 	if (s.z <= 0) return false;
-	const float hw = 0.5f * s.mw / s.z, hh = 0.5f * s.mh / s.z;
+	const float hw = 0.5f * s.mw / s.zx, hh = 0.5f * s.mh / s.zy;
 	rect[0] = std::max(static_cast<int>(std::floor(s.cx - hw)), static_cast<int>(r.bounds.left));
 	rect[1] = std::max(static_cast<int>(std::floor(s.cy - hh)), static_cast<int>(r.bounds.top));
 	rect[2] = std::min(static_cast<int>(std::ceil(s.cx + hw)) - 1, static_cast<int>(r.bounds.right) - 1);
@@ -1471,13 +1535,21 @@ bool WorldZoomTakeBigMap()
 {
 	if (!g_cam.on) return false;
 	if (!WorldSilenceOn()) return true;
+	if (g_cam.classic) WorldSelectionBoxFinish();
 	Ours ours;
 	const int64_t now = WorldCamNow();
 	const WorldCamSample s = WorldCamAt(now);
 	// Out to the whole map at once, in the middle of the view; asked again while there, back in to the z it had, where
 	// the cursor is.
 	const float target = WorldCamTarget();
-	if (target <= g_cam.zMin * 1.01f) {
+	if (Whole(target)) {
+		if (g_cam.classic) {
+			// As the big map: closed, the view is where it was, or where the game centred it since (a hero, a group).
+			WorldCamRestore(g_cam.backX, g_cam.backY, g_cam.backZ, now);
+			g_cam.external = false;
+			Capture(true, g_cam.backZ);
+			return true;
+		}
 		int x = static_cast<int>(s.mcx), y = static_cast<int>(s.mcy);
 		if (!DisplayGameCursor(x, y) || !InsideMap(x, y)) {
 			x = static_cast<int>(s.mcx);
@@ -1488,7 +1560,9 @@ bool WorldZoomTakeBigMap()
 	}
 	else {
 		// Less than a step of the wheel from the whole map would hardly be coming back.
-		g_cam.backZ = target > g_cam.zMin * 1.25f ? target : 1.0f;
+		g_cam.backZ = g_cam.classic || target > g_cam.zMin * 1.25f ? target : 1.0f;
+		g_cam.backX = s.cx;
+		g_cam.backY = s.cy;
 		Capture(true, g_cam.zMin);
 		const RECT &b = g_cam.bounds;
 		WorldCamRestore(static_cast<float>(b.left + b.right) * 0.5f, static_cast<float>(b.top + b.bottom) * 0.5f, g_cam.zMin, WorldCamNow());
@@ -1496,11 +1570,19 @@ bool WorldZoomTakeBigMap()
 	return true;
 }
 
+bool WorldZoomMapKeyLetGo()
+{
+	if (!g_cam.on) return false;
+	if (g_cam.classic && Whole(WorldCamTarget())) WorldZoomTakeBigMap();
+	return true;
+}
+
 bool WorldZoomFar()
 {
 	if (!g_cam.on || ViewLocked() || !WorldSilenceOn()) return false;
 	const float z = WorldCamTarget();
-	return z < kWorldArmiesFromZ || (z < kFarOnSmallMap && z <= g_cam.zMin * 1.01f);
+	if (g_cam.classic) return Whole(z);
+	return z < kWorldArmiesFromZ || (z < kFarOnSmallMap && Whole(z));
 }
 
 void WorldZoomComeNear()
@@ -1508,8 +1590,9 @@ void WorldZoomComeNear()
 	int at[2];
 	if (!WorldZoomPointer(at)) return;
 	Ours ours;
-	WorldCamRestore(static_cast<float>(at[0]), static_cast<float>(at[1]), 1.0f, WorldCamNow());
-	Capture(true, 1.0f);
+	const float z = g_cam.classic ? g_cam.backZ : 1.0f;
+	WorldCamRestore(static_cast<float>(at[0]), static_cast<float>(at[1]), z, WorldCamNow());
+	Capture(true, z);
 }
 
 void WorldZoomScrollBegin()
@@ -1543,6 +1626,13 @@ void WorldZoomNoteCenterOn(const int *pos)
 	if (t_ours > 0 || !g_cam.on) return;
 	Rects r;
 	if (!ReadRectsRaw(r)) return;
+	if (g_cam.classic && Whole(WorldCamTarget())) {
+		// The whole map stays; closed, it leaves the camera there.
+		g_cam.backX = static_cast<float>(pos[0]);
+		g_cam.backY = static_cast<float>(pos[1]);
+		g_cam.lastView = r.view;
+		return;
+	}
 	WorldCamGlideTo(static_cast<float>(pos[0]), static_cast<float>(pos[1]), WorldCamNow());
 	g_cam.lastView = r.view;
 	g_cam.external = true;
@@ -1582,6 +1672,11 @@ WorldShown WorldZoomShown(const WorldCamSample &cam, int64_t now)
 uint64_t WorldZoomMatchSerial()
 {
 	return g_matchSerial.load();
+}
+
+void WorldZoomCardLost()
+{
+	g_cardLost = true;
 }
 
 void WorldZoomNoteRandomDraw(const void *caller)
