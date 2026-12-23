@@ -13,6 +13,7 @@
 #include <mutex>
 #include <vector>
 
+#include "app/frametexture.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
 #include "core/framefreeze.h"
@@ -341,6 +342,7 @@ struct Gpu {
 	ID3D11Buffer *cb = nullptr;
 	int texW = 0, texH = 0, bbW = 0, bbH = 0;
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_10_0;
+	bool wholeImage = false;
 };
 
 // All there is of it: a new one can be made, or the window is left to GDI.
@@ -393,6 +395,7 @@ bool CreateGpu(Gpu &g)
 		return false;
 	}
 	g.featureLevel = featureLevel;
+	g.wholeImage = FrameTextureGoesWhole(g.dev);
 	IDXGIFactory *factory = nullptr;
 	if (SUCCEEDED(g.swap->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void **>(&factory)))) {
 		factory->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
@@ -423,6 +426,7 @@ bool CreateGpu(Gpu &g)
 
 	LogI("render", "Direct3D 11 ready (backbuffer %dx%d)", g.bbW, g.bbH);
 	LogGpu(g.dev, featureLevel);
+	if (g.wholeImage) LogI("render", "the game's picture goes to the card whole each time (Intel)");
 	LogOverlayStatus("at Direct3D creation");
 	return true;
 }
@@ -463,29 +467,14 @@ void FitTexture(Gpu &g, int fw, int fh)
 	g_upload.AddAll();
 	SafeRelease(g.srv);
 	SafeRelease(g.tex);
-	D3D11_TEXTURE2D_DESC td = {};
-	td.Width = fw;
-	td.Height = fh;
-	td.MipLevels = 1;
-	td.ArraySize = 1;
-	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-	td.SampleDesc.Count = 1;
-	td.Usage = D3D11_USAGE_DEFAULT;
-	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &g.tex)) || !g.tex) return;
-	g.dev->CreateShaderResourceView(g.tex, nullptr, &g.srv);
+	if (!MakeFrameTexture(g.dev, fw, fh, g.wholeImage, g.tex, g.srv)) return;
 	g.texW = fw;
 	g.texH = fh;
 }
 
-void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw)
+void UploadImage(Gpu &g, const std::vector<uint32_t> &image, int fw, int fh)
 {
-	if (!g.tex) return;
-	g_upload.Runs([&](int left, int top, int right, int bottom) {
-		const D3D11_BOX box = {static_cast<UINT>(left), static_cast<UINT>(top), 0, static_cast<UINT>(right), static_cast<UINT>(bottom), 1};
-		g.ctx->UpdateSubresource(g.tex, 0, &box, &image[static_cast<size_t>(top) * fw + left], static_cast<UINT>(fw) * 4, 0);
-	});
-	g_upload.Clear();
+	if (g.tex && UploadFrameTexture(g.ctx, g.tex, g.wholeImage, image, fw, fh, g_upload)) g_upload.Clear();
 }
 
 // The cursor is mapped with the same scale and margins (displaymode.cpp), so the two must not differ.
@@ -981,7 +970,7 @@ DWORD WINAPI RenderThread(LPVOID)
 			FitBackBuffer(gpu);
 			FitTexture(gpu, fw, fh);
 			if (newFrame && world && g_cleanW == fw && g_cleanH == fh && g_clean.size() == local.size()) OpaquePainted(local, g_clean, fw, world->map, ui && mapCleared);
-			if (newFrame) UploadImage(gpu, local, fw);
+			if (newFrame) UploadImage(gpu, local, fw, fh);
 			drawPicture(world.get(), cam);
 			// With vertical sync the monitor sets the pace and the limit is left out.
 			const int limit = vsync ? 0 : GetConfig().fpsLimit;
