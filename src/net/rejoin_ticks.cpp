@@ -120,7 +120,9 @@ void __fastcall HookMsgExecute(void *cmd)
 			g_session.role = kOther;
 			g_session.host = RoomOwner();
 			g_session.slot = slot;
-			g_session.deadline = GetTickCount() + 180000;
+			// Longer than the host's whole wait after the stop (30 s to stop, 60 s to save, 120 s for the player to be ready): giving up
+			// first would ignore the host's go, and this game alone would leave the returning player out of its turns.
+			g_session.deadline = GetTickCount() + 300000;
 			UiToast("A player is rejoining the game: it pauses for a few seconds while they join.");
 		}
 		LogD("rejoin", "stop order received (slot %d); stopping at tick %d", slot, g_session.freezeTick);
