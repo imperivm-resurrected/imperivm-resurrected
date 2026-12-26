@@ -386,6 +386,13 @@ void KeyAndTags()
 	CHECK(!LeagueParseRoomTag("ranked:0", kind, id));
 	CHECK(!LeagueParseRoomTag("clan:5", kind, id));
 	CHECK(!LeagueParseRoomTag("", kind, id));
+	for (const char *tag : {"ranked:123", "tournament:7"}) {
+		CHECK(LeagueRoomListed(tag, true, true));
+		CHECK(!LeagueRoomListed(tag, true, false));
+		CHECK(!LeagueRoomListed(tag, false, true));
+	}
+	CHECK(LeagueRoomListed("", false, false));
+	CHECK(LeagueRoomListed("", true, false));
 	CHECK_EQ(std::string(LeagueMatchKindId(LeagueMatchKind::Tournament)), std::string("tournament"));
 }
 

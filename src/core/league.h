@@ -329,6 +329,8 @@ enum class LeagueMatchKind { Normal, Ranked, Tournament };
 const char *LeagueMatchKindId(LeagueMatchKind k);
 // The tag a ranked or tournament room carries in its lobby data, "irm=<kind>:<id>". False for anything else.
 bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &matchId);
+// Whether the list of rooms shows one with that tag: any room, but that of a ranked or cup match only while its game can be watched.
+bool LeagueRoomListed(const std::string &tag, bool playing, bool watchable);
 
 struct LeagueMapFacts {
 	std::string name, type, size;

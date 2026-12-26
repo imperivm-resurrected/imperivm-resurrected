@@ -229,6 +229,7 @@ OnlineLobby ReadLobby(uint64 id)
 	l.started = ParseLobbyTimestamp(Data(id, "t0"));
 	l.startedMs = ParseLobbyTimestamp(Data(id, "t0ms"));
 	l.leagueTag = Data(id, "irm");
+	l.listTag = l.spectate ? Data(id, "irs") : l.leagueTag;
 	l.dropAi = Data(id, "drop") == "ai";
 	l.players = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, id);
 	l.maxPlayers = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(g_steam.mm, id);

@@ -742,6 +742,13 @@ bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &
 	return true;
 }
 
+bool LeagueRoomListed(const std::string &tag, bool playing, bool watchable)
+{
+	LeagueMatchKind kind = LeagueMatchKind::Normal;
+	int64_t matchId = 0;
+	return !LeagueParseRoomTag(tag, kind, matchId) || (playing && watchable);
+}
+
 LeagueMapFacts LeagueMapFromOptions(const std::string &optionsText, const std::string &lobbyMap)
 {
 	LeagueMapFacts m;

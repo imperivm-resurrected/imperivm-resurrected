@@ -86,6 +86,9 @@ struct OnlineLobby {
 	long long startedMs = 0;
 	// "irm": what a ranked or tournament room is for the league server, "ranked:<id>" or "tournament:<id>".
 	std::string leagueTag;
+	// The same for the list of rooms only, where a ranked game shows through its spectators' room ("irs"): that room has no "irm", which
+	// would have those who watch taken for its players.
+	std::string listTag;
 	// "drop" = "ai": the game is under the league's drop rules (the AI plays for whoever drops while they come back). The spectators'
 	// room copies it, so a broadcast replays the drops as the game ran them.
 	bool dropAi = false;

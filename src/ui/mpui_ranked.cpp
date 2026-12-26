@@ -729,6 +729,13 @@ bool RankedRoomLocked(const State &st)
 	return st.room.id && LeagueParseRoomTag(st.room.info.leagueTag, kind, id) && kind == LeagueMatchKind::Ranked;
 }
 
+bool RankedLobby(const OnlineLobby &g)
+{
+	LeagueMatchKind kind = LeagueMatchKind::Normal;
+	int64_t id = 0;
+	return LeagueParseRoomTag(g.listTag, kind, id) && kind == LeagueMatchKind::Ranked;
+}
+
 bool RankedRoomAction(int action, int arg)
 {
 	if (!RankedRoomLocked(g_s)) return false;

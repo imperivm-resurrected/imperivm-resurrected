@@ -784,7 +784,15 @@ void PaintList(Painter &p, const State &st)
 				lockW += 120;
 				p.Font(1);
 			}
-			p.Text(cx[0] + 2 + lockW, nameY, cx[1] - cx[0] - 12 - lockW, nameH, g.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			// The host names it "Ranked: ..." in their own language: the badge says so in this player's.
+			std::string name = g.name;
+			if (RankedLobby(g)) {
+				PaintBadge(p, cx[0] + 2 + lockW, nameY + (nameH - 22) / 2, 64, 22, "LEAGUE", pal::red, pal::onRed);
+				lockW += 72;
+				p.Font(1);
+				if (const size_t colon = name.find(": "); colon != std::string::npos) name.erase(0, colon + 2);
+			}
+			p.Text(cx[0] + 2 + lockW, nameY, cx[1] - cx[0] - 12 - lockW, nameH, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			p.Font(3);
 			p.raw = true;
 			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

@@ -867,6 +867,8 @@ bool RankedReturnPending();
 void RankedRoomLeftByUser();
 // The room is the Steam room of a ranked match: its options, slots and seats are the server's.
 bool RankedRoomLocked(const State &st);
+// A ranked game of the list of rooms.
+bool RankedLobby(const OnlineLobby &g);
 // Whether the room gives its players the colours of their teams: the host's choice, which the guests read from the room; never in the
 // room of a saved game, whose colours are the save's.
 bool TeamColorsOn(const State &st, const GameRoomSnapshot &g);

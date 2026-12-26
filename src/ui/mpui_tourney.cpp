@@ -2507,7 +2507,7 @@ bool TourneyBlocksAction(int action, int arg)
 
 bool TourneyLobby(const OnlineLobby &g)
 {
-	return TourneyMatchOfTag(g.leagueTag) != 0;
+	return TourneyMatchOfTag(g.listTag) != 0;
 }
 
 bool TourneyLobbyWatchOnly(const OnlineLobby &g)
