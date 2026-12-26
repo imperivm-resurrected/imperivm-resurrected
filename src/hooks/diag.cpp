@@ -26,7 +26,7 @@ SetPaused_t g_origSetPaused = nullptr;
 void __fastcall HookSetPaused(void *game, void *edx, int paused)
 {
 	const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
-	if (ret == addr::kAdvanceTickCaller && TweaksOnlyHumanOnline(game)) {
+	if (ret == addr::kAdvanceTickCaller && TweaksOnlyHumanOnline(game) && !TweaksTurnMayPause()) {
 		static int ignored = 0;
 		if (ignored++ < 10) {
 			const char *t = *reinterpret_cast<char **>(addr::kTransport);

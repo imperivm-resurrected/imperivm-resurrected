@@ -95,12 +95,27 @@ struct LeagueFrame {
 // A season number, {season, tier?, seasonName?} or null.
 LeagueFrame LeagueFrameFromJson(const Json *v);
 
+enum class ClanRole { None, Member, Officer, Leader };
+ClanRole ClanRoleFrom(const std::string &s);
+// The clan a player is in, as it shows beside their name. `emblem` is a code of core/clanemblem.h.
+struct ClanMark {
+	int id = 0;
+	std::string tag, name, emblem;
+	ClanRole role = ClanRole::None;
+	// Whether the player has the tag after the emblem.
+	bool showTag = false;
+	bool Shown() const { return id > 0 && !tag.empty(); }
+};
+// {id, tag, name, emblem, role?, showTag?} or null.
+ClanMark ClanMarkFromJson(const Json *v);
+
 // One player of GET /v1/players/lookup.
 struct LeagueLookupEntry {
 	std::string patronTier;
 	int patronPlace = 0;
 	LeagueBadge badge;
 	LeagueFrame frame;
+	ClanMark clan;
 	// The player has linked the game to the league: a friend can invite them to a duo.
 	bool linked = false;
 };
@@ -239,6 +254,15 @@ struct LeagueRecap {
 	int vexGames = 0, vexWins = 0, frameGames = 0, frameWins = 0;
 };
 
+// What the player keeps from showing beside their name, with the laurel (as the server names it) and the clan themselves: no lookup
+// tells them any more. `known` is false for a server that cannot hide them, and `tagKnown` for one that cannot choose the clan's tag.
+struct LeagueHidden {
+	bool known = false, patron = false, clan = false, tagKnown = false, tag = true;
+	std::string patronTier;
+	int patronPlace = 0;
+	ClanMark mark;
+};
+
 struct LeagueMe {
 	std::string steamId, name;
 	// The standing in the duel and in the 2v2 queue (`ranked2v2`, absent from a server without it), and the queues the season plays.
@@ -256,6 +280,7 @@ struct LeagueMe {
 	LeagueCeremony ceremony;
 	// The seasons whose frame and title the player wears; -1 for none.
 	int equippedFrame = -1, equippedTitle = -1;
+	LeagueHidden hidden;
 	// The last finished cups, newest first; `cupsKnown` is false for a server before the list.
 	bool cupsKnown = false;
 	std::vector<LeagueCup> cups;
@@ -333,6 +358,9 @@ struct LeagueReport {
 	int64_t dropAtMs = -1;
 	std::vector<LeagueReportPlayer> players;
 	std::vector<uint32_t> hashes;
+	// The players of the game that are not in `players`: the AI's, and people whose account could not be told. A battle between clans
+	// only counts without any; negative when it is not known, and then not sent.
+	int ai = -1;
 	// Ranked and tournament games: every player's values at ticks of the game (LeagueStatsJson); null otherwise, and then not sent.
 	Json stats;
 };

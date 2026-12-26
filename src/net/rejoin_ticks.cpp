@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "core/perfstats.h"
+#include "core/simrounding.h"
 #include "net/leagueclient.h"
 #include "net/netdrop.h"
 #include "net/nettune.h"
@@ -62,6 +63,8 @@ void *__fastcall AdvanceTickInner(void *tp)
 namespace rejoin_impl {
 void *__fastcall HookAdvanceTick(void *tp)
 {
+	// The orders of the turn run in it.
+	SimRounding rounding;
 	if (!TurnBeforeAdvance(static_cast<char *>(tp))) {
 		*reinterpret_cast<int *>(static_cast<char *>(tp) + 0x20) = 0;
 		return nullptr;
@@ -88,7 +91,7 @@ void __stdcall HookDesync(unsigned tick, unsigned hash, unsigned compared)
 {
 	perf::NoteEvent(perf::kEventDesync);
 	// Before the game's own report: it shows a box that holds the game thread until the player closes it.
-	DesyncReport(tick, hash, compared);
+	DesyncReport(tick, hash, compared, 0);
 	LeagueMatchDesync();
 	WriteDesyncFiles(tick);
 	g_orig.desync(tick, hash, compared);
@@ -128,6 +131,7 @@ void __fastcall HookMsgExecute(void *cmd)
 	}
 	if (text && size == 5 && memcmp(text, kAgainPrefix, 4) == 0) {
 		NetDropAiAgain(text[4] - '0');
+		if (!reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) TurnWaitAgain();
 		return;
 	}
 	if (text && size > 7 && CheatsHandleCommand(cmd, text, size)) return;

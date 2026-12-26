@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/clanemblem_data.h"
 #include "core/leaguemaps.h"
 #include "core/leagueseasons.h"
 #include "i18n/tr.h"
@@ -24,6 +26,8 @@
 #include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/clanemblemart.h"
+#include "ui/clanroleart.h"
 #include "ui/fullscreen.h"
 #include "ui/leagueemblem.h"
 #include "ui/leaguerankart.h"
@@ -217,6 +221,15 @@ std::string ChoiceLabel(const LeagueBadgeChoice &c)
 	return Tr("None");
 }
 
+// How far (x, y) is from the line between two points.
+double ToLine(double x, double y, double ax, double ay, double bx, double by)
+{
+	const double dx = bx - ax, dy = by - ay, t = std::max(0.0, std::min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+	return std::hypot(x - ax - dx * t, y - ay - dy * t);
+}
+
+bool InTick(double x, double y) { return std::min(ToLine(x, y, 0.12, 0.54, 0.38, 0.8), ToLine(x, y, 0.38, 0.8, 0.88, 0.24)) <= 0.09; }
+
 // The badge shown to the right of the name, one row per badge of the player's. Returns how tall it came out.
 int PaintBadgeChoice(Painter &p, int x, int y, int w, const LeagueMe &me, int action, int mx, int my)
 {
@@ -228,19 +241,19 @@ int PaintBadgeChoice(Painter &p, int x, int y, int w, const LeagueMe &me, int ac
 	const int rowH = 34;
 	for (size_t i = 0; i < choices.size(); i++) {
 		const LeagueBadgeChoice &c = choices[i];
-		const bool hot = !ranked.badgeBusy && !c.chosen && p.Hover(x, cy, w, rowH, mx, my);
+		const bool hot = !c.chosen && p.Hover(x, cy, w, rowH, mx, my);
 		if (c.chosen || hot) p.Fill(x, cy, w, rowH, c.chosen ? pal::selected : pal::raised);
 		if (c.chosen) p.Fill(x, cy, 3, rowH, pal::red);
-		if (c.look.Shown()) DrawLeagueBadge(p, x + 12, cy + (rowH - kLeagueBadgeSize) / 2, kLeagueBadgeSize, c.look);
-		else p.Frame(x + 14, cy + (rowH - 16) / 2, 16, 16, pal::edge);
+		PaintChoiceBox(p, x + 14, cy, rowH, c.chosen, hot);
+		const int tx = x + (c.look.Shown() ? 76 : 46);
+		if (c.look.Shown()) DrawLeagueBadge(p, x + 46, cy + (rowH - kLeagueBadgeSize) / 2, kLeagueBadgeSize, c.look);
 		p.Font(c.chosen ? 1 : 0);
-		TextAsIs(p, x + 44, cy, w - 52, rowH, ChoiceLabel(c), c.chosen ? pal::text : pal::body);
-		if (!c.chosen && !ranked.badgeBusy) p.AddHit(x, cy, w, rowH, action, static_cast<int>(i));
+		TextAsIs(p, tx, cy, x + w - 8 - tx, rowH, ChoiceLabel(c), c.chosen ? pal::text : pal::body);
+		if (!c.chosen) p.AddHit(x, cy, w, rowH, action, static_cast<int>(i));
 		cy += rowH + 2;
 	}
 	p.Font(3);
-	if (ranked.badgeBusy) Busy(p, x, cy + 4, w, "Saving...");
-	else if (!ranked.badgeError.empty()) Wrapped(p, x, cy + 4, w, ranked.badgeError, pal::bad);
+	if (!ranked.badgeError.empty()) Wrapped(p, x, cy + 4, w, ranked.badgeError, pal::bad);
 	else Wrapped(p, x, cy + 4, w, "Others see it in rooms, in the list of games and in the chat.", pal::caption);
 	cy += 28;
 	return cy - y;
@@ -362,6 +375,14 @@ void PaintRays(Painter &p, int cx, int cy, int radius, COLORREF c, int alpha)
 	});
 }
 
+void PaintChoiceBox(Painter &p, int x, int y, int h, bool chosen, bool hot)
+{
+	const int cy = y + (h - 18) / 2;
+	p.Fill(x, cy, 18, 18, chosen ? pal::red : pal::field);
+	p.Frame(x, cy, 18, 18, chosen ? pal::redText : hot ? pal::edgeHot : pal::edge);
+	if (chosen) p.Shape(x + 2, cy + 2, 14, 14, InTick, pal::onRed);
+}
+
 void LeagueChooseBadgeAt(int index)
 {
 	const LeagueMeView me = LeagueMeState();
@@ -448,6 +469,201 @@ uint64_t LeagueBadgeClickedId(int arg)
 	return i >= 0 && i < static_cast<int>(g_clicks.shown.size()) ? g_clicks.shown[i] : 0;
 }
 
+int ClanEmblemWidth(int h)
+{
+	return (h * kClanBoxW + kClanBoxH / 2) / kClanBoxH;
+}
+
+namespace {
+
+struct ClanTip {
+	bool show = false;
+	int x = 0, y = 0, over = 0;
+	ClanMark clan;
+};
+ClanTip g_clanTip;
+// The emblem in the editor, sharp and as it is while something is held, and the last one drawn at each of the small sizes.
+ClanEmblemSheet g_edited[2];
+std::map<int, ClanEmblemSheet> g_smallEmblems;
+const int kSmallEmblem = 96;
+int g_clanAction = -1, g_clanArg = 0;
+
+// The canvas pixels of an emblem `h` tall, and its picture there.
+void PaintEmblemPixels(Painter &p, int x, int y, int h, const std::vector<uint32_t> &px, int pw, int ph)
+{
+	const int left = p.S(x), top = p.S(y) + (p.S(h) - ph) / 2;
+	const RECT at = {left, top, left + pw, top + ph};
+	// Scrolled out of sight, or painted only to be measured.
+	if (!RectVisible(p.dc, &at) || BlendPixels(p.dc, left, top, px.data(), pw, ph)) return;
+	uint32_t *bits = nullptr;
+	HBITMAP bmp = NewDib(pw, ph, bits);
+	if (!bmp) return;
+	std::copy(px.begin(), px.end(), bits);
+	Blit(p, bmp, left, top, pw, ph);
+	DeleteObject(bmp);
+}
+
+int ClanTagFont(int h) { return h >= 30 ? 15 : h >= 24 ? 14 : 12; }
+int ClanTagEmblem(int h) { return std::max(14, std::min(30, h - 4)); }
+
+int ClanTextWidth(Painter &p, int h, const ClanMark &clan)
+{
+	const HGDIOBJ old = SelectObject(p.dc, BrandFont(BrandFace::UiStrong, ClanTagFont(h), p.s));
+	const bool raw = p.raw;
+	p.raw = true;
+	const int w = p.TextWidth("[" + clan.tag + "]");
+	p.raw = raw;
+	SelectObject(p.dc, old);
+	return w;
+}
+
+}
+
+void DrawClanEmblem(Painter &p, int x, int y, int h, const ClanEmblem &emblem, bool quick)
+{
+	const int ph = std::max(8, p.S(h)), pw = std::max(7, ClanEmblemWidth(ph));
+	std::lock_guard<std::mutex> lock(g_cacheMx);
+	PaintEmblemPixels(p, x, y, h, g_edited[quick].Paint(emblem, pw, ph, quick), pw, ph);
+	// Ready for the next time something is held, which else would start with everything to draw.
+	if (!quick) g_edited[1].Paint(emblem, pw, ph, true);
+}
+
+void DropEditedEmblem()
+{
+	std::lock_guard<std::mutex> lock(g_cacheMx);
+	for (ClanEmblemSheet &s : g_edited) s.Drop();
+	g_smallEmblems.clear();
+}
+
+void DrawClanSymbol(Painter &p, int x, int y, int size, int symbol, uint32_t ink, uint32_t under)
+{
+	static std::map<std::tuple<int, uint32_t, uint32_t, int>, std::vector<uint32_t>> kept;
+	const int n = std::max(8, p.S(size));
+	std::lock_guard<std::mutex> lock(g_cacheMx);
+	if (kept.size() > 400) kept.clear();
+	std::vector<uint32_t> &px = kept[std::make_tuple(symbol, ink, under, n)];
+	if (px.empty()) px = ClanSymbolPixels(symbol, ink, under, n);
+	PaintEmblemPixels(p, x, y, size, px, n, n);
+}
+
+void DrawClanSymbol(Painter &p, int x, int y, int size, const char *symbol, uint32_t ink, uint32_t under)
+{
+	for (int i = 0; i < kClanSymbolCount; i++) {
+		if (!std::strcmp(kClanSymbols[i].id, symbol)) {
+			DrawClanSymbol(p, x, y, size, i, ink, under);
+			return;
+		}
+	}
+}
+
+const char *ClanRoleName(ClanRole role) { return role == ClanRole::Leader ? "Leader" : role == ClanRole::Officer ? "Officer" : "Member"; }
+
+void DrawClanRole(Painter &p, int x, int y, int size, ClanRole role)
+{
+	if (role != ClanRole::Leader && role != ClanRole::Officer) return;
+	static std::map<std::pair<ClanRole, int>, std::vector<uint32_t>> kept;
+	const int n = std::max(8, p.S(size));
+	std::lock_guard<std::mutex> lock(g_cacheMx);
+	std::vector<uint32_t> &px = kept[std::make_pair(role, n)];
+	if (px.empty()) px = ClanRolePixels(role, n);
+	PaintEmblemPixels(p, x, y, size, px, n, n);
+}
+
+void DrawClanGlow(Painter &p, int cx, int cy, int r)
+{
+	static std::vector<uint32_t> px;
+	static int made = 0;
+	const int n = std::max(8, p.S(2 * r));
+	std::lock_guard<std::mutex> lock(g_cacheMx);
+	if (made != n) {
+		made = n;
+		px.assign(static_cast<size_t>(n) * n, 0);
+		for (int y = 0; y < n; y++) {
+			for (int x = 0; x < n; x++) {
+				const double dx = (x + 0.5) / n * 2 - 1, dy = (y + 0.5) / n * 2 - 1, d = std::sqrt(dx * dx + dy * dy);
+				if (d >= 1) continue;
+				const uint32_t a = static_cast<uint32_t>((1 - d) * (1 - d) * (1 + 2 * d) * 46);
+				px[static_cast<size_t>(y) * n + x] = a << 24 | (0xf0 * a / 255) << 16 | (0xd0 * a / 255) << 8 | (0xa8 * a / 255);
+			}
+		}
+	}
+	PaintEmblemPixels(p, cx - r, cy - r, 2 * r, px, n, n);
+}
+
+void DrawClanEmblem(Painter &p, int x, int y, int h, const std::string &code)
+{
+	struct Kept {
+		std::vector<uint32_t> px;
+		unsigned used = 0;
+	};
+	static std::map<std::pair<std::string, int>, Kept> kept;
+	static unsigned clock = 0;
+	const int ph = std::max(8, p.S(h)), pw = std::max(7, ClanEmblemWidth(ph));
+	std::vector<uint32_t> px;
+	{
+		std::lock_guard<std::mutex> lock(g_cacheMx);
+		const auto key = std::make_pair(code, ph);
+		auto it = kept.find(key);
+		if (it == kept.end()) {
+			if (kept.size() >= 128) {
+				kept.erase(std::min_element(kept.begin(), kept.end(), [](const auto &a, const auto &b) { return a.second.used < b.second.used; }));
+			}
+			ClanEmblem e;
+			ParseClanEmblem(code, e);
+			// The small ones beside the editor change with it, a little each time.
+			it = kept.emplace(key, Kept{ph <= kSmallEmblem ? g_smallEmblems[ph].Paint(e, pw, ph) : ClanEmblemPixels(e, pw, ph), 0}).first;
+		}
+		it->second.used = ++clock;
+		px = it->second.px;
+	}
+	PaintEmblemPixels(p, x, y, h, px, pw, ph);
+}
+
+// Its leaves do not reach the edges of its square.
+int NameLaurelSize(int h) { return ClanTagEmblem(h) * 9 / 8 + 1; }
+
+int ClanTagRoom(Painter &p, int w, int h, const ClanMark &clan, int need)
+{
+	if (!clan.Shown()) return 0;
+	const int emblem = ClanEmblemWidth(ClanTagEmblem(h)) + 6;
+	if (!clan.showTag) return need + emblem <= w || w >= 120 ? emblem : 0;
+	const int full = emblem + ClanTextWidth(p, h, clan) + 6;
+	if (need + full <= w || w >= 220) return full;
+	return need + emblem <= w || w >= 120 ? emblem : 0;
+}
+
+int DrawClanTag(Painter &p, int x, int y, int w, int h, const ClanMark &clan, int need, int mx, int my)
+{
+	const int room = ClanTagRoom(p, w, h, clan, need);
+	if (!room) return 0;
+	const int eh = ClanTagEmblem(h), ew = ClanEmblemWidth(eh), ey = y + (h - eh) / 2;
+	const bool hot = p.Hover(x, ey, room - 4, eh, mx, my);
+	DrawClanEmblem(p, x, ey, eh, clan.emblem);
+	if (room > ew + 6) {
+		const HGDIOBJ old = SelectObject(p.dc, BrandFont(BrandFace::UiStrong, ClanTagFont(h), p.s));
+		const bool raw = p.raw;
+		p.raw = true;
+		p.Text(x + ew + 6, y, room - ew - 6, h, "[" + clan.tag + "]", hot && g_clanAction >= 0 ? pal::text : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+		p.raw = raw;
+		SelectObject(p.dc, old);
+	}
+	if (g_clanAction >= 0) p.AddHit(x, ey, room - 4, eh, g_clanAction, clan.id << 8 | g_clanArg);
+	if (hot) {
+		g_clanTip.show = true;
+		g_clanTip.x = x;
+		g_clanTip.y = ey + eh + 6;
+		g_clanTip.over = eh + 12;
+		g_clanTip.clan = clan;
+	}
+	return room;
+}
+
+void ClanTagClicks(int action, int click)
+{
+	g_clanAction = action;
+	g_clanArg = click;
+}
+
 std::string LeagueRankLabel(LeagueTier tier, int division)
 {
 	return LeagueRankText(Tr(LeagueTierName(tier)), division);
@@ -488,8 +704,40 @@ COLORREF LeagueTierInk(LeagueTier tier)
 	return Ref(LeagueTierColors(tier).text);
 }
 
+namespace {
+void PaintClanTip(Painter &p, int screenW, int screenH)
+{
+	if (!g_clanTip.show) return;
+	g_clanTip.show = false;
+	const ClanMark &c = g_clanTip.clan;
+	const int eh = 76, ew = ClanEmblemWidth(eh), mark = 24;
+	const std::string tag = "[" + c.tag + "]", role = c.role == ClanRole::None ? std::string() : Tr(ClanRoleName(c.role));
+	p.raw = true;
+	p.Font(3);
+	const int tagW = p.TextWidth(tag) + 2, markW = c.role == ClanRole::Leader || c.role == ClanRole::Officer ? mark + 6 : 0;
+	const int under = tagW + (role.empty() ? 0 : 12 + markW + p.TextWidth(role) + 2);
+	p.Font(1);
+	const int tw = std::max(p.TextWidth(c.name) + 4, under);
+	const int w = 12 + ew + 14 + tw + 16, h = eh + 24;
+	const int x = std::max(4, std::min(g_clanTip.x, screenW - w - 4));
+	int y = g_clanTip.y;
+	if (y + h > screenH - 4) y = std::max(4, y - g_clanTip.over - h);
+	p.Fill(x, y, w, h, pal::panel);
+	p.Frame(x, y, w, h, pal::edgeHot);
+	DrawClanEmblem(p, x + 12, y + 12, eh, c.emblem);
+	const int tx = x + 12 + ew + 14, ty = y + (h - 50) / 2;
+	p.Text(tx, ty, tw, 24, c.name, pal::text);
+	p.Font(3);
+	p.Text(tx, ty + 27, tagW, 22, tag, pal::caption);
+	DrawClanRole(p, tx + tagW + 12, ty + 27 + (22 - mark) / 2, mark, c.role);
+	if (!role.empty()) p.Text(tx + tagW + 12 + markW, ty + 27, tw - tagW - 12 - markW, 22, role, pal::textDim);
+	p.raw = false;
+}
+}
+
 void PaintLeagueBadgeTip(Painter &p, int screenW, int screenH)
 {
+	PaintClanTip(p, screenW, screenH);
 	if (!g_tip.show) return;
 	g_tip.show = false;
 	const LeagueBadge &b = g_tip.badge;

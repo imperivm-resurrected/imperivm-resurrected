@@ -37,6 +37,7 @@ bool Session::Start(const Room &room, unsigned tick, uint64_t now)
 	}
 	if (!receiver_.Start(mask_, tick)) return Fail("invalid roster");
 	wireMask_ = initial_ = mask_;
+	initial_ |= room.out & ((1u << kSeats) - 1);
 	// Nobody publishes the first one.
 	publishedFrom_ = tick + 1;
 	nextState_.fill(tick);
@@ -127,6 +128,7 @@ std::array<unsigned, kSeats> Session::Silent() const
 {
 	std::array<unsigned, kSeats> out{};
 	const auto since = [this](uint64_t at) { return static_cast<unsigned>((std::min<uint64_t>)(time_ - at, 60000)); };
+	if (split_.tick) return out;
 	if (!running_) {
 		for (unsigned i = 0; Started() && !alone_ && i < kSeats; ++i) {
 			if (mask_ & ~ready_ & ~gone_ & ~absent_ & (1u << i)) out[i] = since(0);
@@ -186,7 +188,7 @@ void Session::Abort(const std::string &reason)
 	if (Removed() || !error_.empty()) return;
 	error_ = reason.empty() ? "session aborted" : reason;
 	// Where the games differ, the others see it by themselves with the last state of this one.
-	const bool different = divergedMine_.tick != 0;
+	const bool different = diverged_ && (divergedMine_.tick || split_.tick);
 	if (!different) output_.clear();
 	if (mask_) {
 		Packet p;
@@ -214,6 +216,7 @@ unsigned Session::Recipients(const std::string &wire) const
 	const Kind kind = wire.size() >= 24 ? static_cast<Kind>(wire[5]) : Kind::Abort;
 	if (kind == Kind::Exclude || kind == Kind::Freeze || kind == Kind::Open)
 		return static_cast<uint8_t>(wire[7]);
+	if (kind == Kind::Split || kind == Kind::Verdict) return mask_;
 	return Removed() ? 0 : Destinations();
 }
 
@@ -252,7 +255,7 @@ bool Session::Exclude(const Packet &p)
 		awaitingDirect_[i].clear();
 	}
 	for (auto it = checks_.begin(); it != checks_.end();) {
-		if ((it->second.seen & mask_) == mask_) {
+		if (!split_.tick && (it->second.seen & mask_) == mask_) {
 			++checked_;
 			it = checks_.erase(it);
 		} else ++it;
@@ -313,7 +316,8 @@ bool Session::AdvanceClock(uint64_t now)
 	time_ += std::min<uint64_t>(now - last_, kStepMs);
 	last_ = now;
 	const uint64_t idle = time_ - progress_;
-	if (!running_) return true;
+	// Stopped on purpose: nobody is late.
+	if (!running_ || split_.tick) return true;
 	if (!begun_) {
 		// The others play without this computer, which cannot run the first turn.
 		if (idle > kLostMs) {
@@ -371,6 +375,11 @@ bool Session::Receive(uint64_t peer, const std::string &wire, uint64_t now)
 		if (p.kind != Kind::Exclude || (p.remaining & (1u << room_.local))) return Defer(peer, wire);
 		LeaveLocally();
 		return true;
+	}
+	if (split_.tick || p.kind == Kind::Split || p.kind == Kind::Verdict) {
+		if (!AdvanceClock(now)) return false;
+		heardAt_[p.seat] = time_;
+		return Missed(std::move(p));
 	}
 	if (move_.source != kSeats && !(move_.remaining & bit)) return true;
 	// Its turns are no longer taken once this computer stopped to agree on another coordinator, and who it left out goes with them.
@@ -451,12 +460,12 @@ bool Session::Accept(Packet p, uint64_t now)
 
 bool Session::HasInputCredit() const
 {
-	return begun_ && running_ && !Migrating() && error_.empty() && inputs_[room_.local].size() < kInFlight;
+	return begun_ && running_ && !split_.tick && !Migrating() && error_.empty() && inputs_[room_.local].size() < kInFlight;
 }
 
 bool Session::Submit(Input input, uint64_t now)
 {
-	if (!running_ || !begun_ || Migrating() || !error_.empty() || !AdvanceClock(now) || Removed()) return false;
+	if (!running_ || !begun_ || split_.tick || Migrating() || !error_.empty() || !AdvanceClock(now) || Removed()) return false;
 	Packet p;
 	p.seat = room_.local;
 	p.kind = Kind::Input;
@@ -484,8 +493,10 @@ bool Session::Next(uint64_t now, Frame &frame)
 {
 	if (!Started() || Removed() || !error_.empty() || !AdvanceClock(now) || !Decide() || !running_) return false;
 	if (inTick_) return Fail("missing local state");
-	if (Migrating() && !Migrate(now)) return false;
-	if (begun_ && !Migrating() && election_.seat == room_.local && frames_.empty() && queue_.Due(time_)) {
+	if (split_.tick) {
+		if (!Settle() || receiver_.Next() > split_.tick) return false;
+	} else if (Migrating() && !Migrate(now)) return false;
+	if (begun_ && !split_.tick && !Migrating() && election_.seat == room_.local && frames_.empty() && queue_.Due(time_)) {
 		if (!CheckDeadline()) return false;
 		Packet p;
 		p.kind = Kind::Frame;
@@ -521,33 +532,37 @@ bool Session::CheckState(unsigned seat, SyncSnapshot state)
 	// The players the sender counts are not part of the match: two computers may hear at different moments that somebody left.
 	state.mask = 0;
 	if (state.tick < 0 || static_cast<unsigned>(state.tick) != nextState_[seat]++) return Fail("state sequence");
-	if (static_cast<unsigned>(state.tick) < unchecked_) return true;
+	if (static_cast<unsigned>(state.tick) < unchecked_ || (split_.tick && static_cast<unsigned>(state.tick) > split_.tick)) return true;
 	auto &check = checks_[state.tick];
 	// Other senders can overtake the coordinator's roster notification. Two players who cannot reach each other still play while both reach
 	// the coordinator, which compares everybody's.
-	if (checks_.size() > kWindow + kInputCredit) {
+	if (!split_.tick && checks_.size() > kWindow + kInputCredit) {
 		if (room_.local == Coordinator()) return Fail("unconfirmed states");
 		unchecked_ = checks_.begin()->first + 1;
 		checks_.erase(checks_.begin());
 		if (static_cast<unsigned>(state.tick) < unchecked_) return true;
 	}
-	if (!check.seen) {
-		check.state = state;
+	check.states[seat] = state;
+	const bool first = !check.seen;
+	check.seen |= 1u << seat;
+	if (first) {
 		check.firstSeat = seat;
 	} else {
-		const std::string diff = SyncSnapshotDiff(check.state, state);
+		const SyncSnapshot &other = check.states[check.firstSeat];
+		const std::string diff = SyncSnapshotDiff(other, state);
 		if (!diff.empty()) {
 			std::string why = "state mismatch on tick " + std::to_string(state.tick) + " in " + diff +
 				" (seats " + std::to_string(check.firstSeat) + " and " + std::to_string(seat);
-			if (check.state.counters[5] != state.counters[5])
-				why += ", netcmds " + std::to_string(check.state.counters[5]) + " and " + std::to_string(state.counters[5]);
-			divergedMine_ = check.state;
-			divergedOther_ = state;
-			return Diverge(why + ")");
+			if (other.counters[5] != state.counters[5])
+				why += ", netcmds " + std::to_string(other.counters[5]) + " and " + std::to_string(state.counters[5]);
+			if (!split_.tick || static_cast<unsigned>(state.tick) < split_.tick) {
+				divergedMine_ = other;
+				divergedOther_ = state;
+			}
+			return Part(static_cast<unsigned>(state.tick), why + ")");
 		}
 	}
-	check.seen |= 1u << seat;
-	if ((check.seen & mask_) == mask_) {
+	if (!split_.tick && (check.seen & mask_) == mask_) {
 		++checked_;
 		checks_.erase(state.tick);
 	}

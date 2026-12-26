@@ -417,6 +417,24 @@ LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points)
 	return a;
 }
 
+ClanRole ClanRoleFrom(const std::string &s)
+{
+	return s == "leader" ? ClanRole::Leader : s == "officer" ? ClanRole::Officer : s == "member" ? ClanRole::Member : ClanRole::None;
+}
+
+ClanMark ClanMarkFromJson(const Json *v)
+{
+	ClanMark m;
+	if (!v || v->type != Json::Object) return m;
+	m.id = std::max(0, v->GetInt("id"));
+	m.tag = v->GetString("tag");
+	m.name = v->GetString("name");
+	m.emblem = v->GetString("emblem");
+	m.role = ClanRoleFrom(v->GetString("role"));
+	m.showTag = v->GetBool("showTag");
+	return m;
+}
+
 bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntry> &out)
 {
 	const Json *list = &j;
@@ -433,6 +451,7 @@ bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntr
 		e.badge = LeagueBadgeFromJson(kv.second.Get("badge"));
 		e.frame = LeagueFrameFromJson(kv.second.Get("frame"));
 		e.linked = kv.second.GetBool("linked");
+		e.clan = ClanMarkFromJson(kv.second.Get("clan"));
 		out[id] = e;
 	}
 	return true;
@@ -530,6 +549,18 @@ bool LeagueParseMe(const Json &j, LeagueMe &out)
 	if (const Json *e = j.Get("equipped"); e && e->type == Json::Object) {
 		out.equippedFrame = SeasonNumber(e->Get("frame"));
 		out.equippedTitle = SeasonNumber(e->Get("title"));
+	}
+	if (const Json *h = j.Get("hidden"); h && h->type == Json::Object) {
+		out.hidden.known = true;
+		out.hidden.patron = h->GetBool("patron");
+		out.hidden.clan = h->GetBool("clan");
+		out.hidden.tagKnown = h->Get("tag") != nullptr;
+		out.hidden.tag = h->GetBool("tag", true);
+		if (const Json *laurel = h->Get("laurel"); laurel && laurel->type == Json::Object) {
+			out.hidden.patronTier = laurel->GetString("tier");
+			out.hidden.patronPlace = std::max(0, laurel->GetInt("place"));
+		}
+		out.hidden.mark = ClanMarkFromJson(h->Get("mark"));
 	}
 	out.queueBanUntil = j.GetInt64("queueBanUntil");
 	if (const Json *ban = j.Get("ban"); ban && ban->type == Json::Object) {
@@ -758,6 +789,7 @@ Json LeagueReportJson(const LeagueReport &r)
 	Json hashes = Json::MakeArray();
 	for (uint32_t h : r.hashes) hashes.arr.push_back(Json::MakeNumber(h));
 	o.Set("hashes", hashes);
+	if (r.ai >= 0) o.Set("ai", Json::MakeNumber(r.ai));
 	if (r.stats.type == Json::Object) o.Set("stats", r.stats);
 	return o;
 }

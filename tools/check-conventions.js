@@ -13,7 +13,9 @@ const path = require('path');
 
 const SRC = path.resolve(__dirname, '..', 'src');
 const FOLDERS = new Set(['addr', 'core', 'i18n', 'hooks', 'mods', 'game', 'net', 'ui', 'app']);
-const EXTERN_ALLOWED = new Set(['core/crashlog.h:g_crashLogQuiet', 'net/discord.h:kDiscordInviteUrl']);
+const EXTERN_ALLOWED = new Set(['core/crashlog.h:g_crashLogQuiet', 'net/discord.h:kDiscordInviteUrl',
+  // The tables of the clans' emblems, generated.
+  ...['Points', 'Runs', 'Ops', 'Shapes', 'Fields', 'Symbols'].map((t) => 'core/clanemblem_data.h:kClan' + t)]);
 const INLINE_GLOBAL_ALLOWED = new Set(['ui/textedit.h', 'ui/uikit.h']);
 const THIRD_PARTY = new Set(['MinHook.h', 'miniaudio.h', 'extras/stb_vorbis.c', 'miniz.h', 'archive.h', 'archive_entry.h']);
 const problems = [];
@@ -39,7 +41,8 @@ for (const rel of allFiles.filter((f) => /\.(cpp|c)$/.test(f))) {
 
 for (const rel of allFiles) {
   const base = path.basename(rel);
-  if (!/^[a-z0-9_]+(\.[a-z]+){1,2}$/.test(base)) problems.push(rel + ': file name must be lowercase letters, digits and underscores');
+  // A built-in patch has the path of the game file it changes, spaces and all.
+  if (!rel.startsWith('hooks/builtin/') && !/^[a-z0-9_]+(\.[a-z]+){1,2}$/.test(base)) problems.push(rel + ': file name must be lowercase letters, digits and underscores');
   if (!/\.(cpp|h|c|inc)$/.test(base)) continue;
   const buf = fs.readFileSync(path.join(SRC, rel));
   const full = buf.toString('utf8');

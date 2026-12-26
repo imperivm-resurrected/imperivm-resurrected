@@ -12,6 +12,8 @@
 #include "addr/net.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "core/simrounding.h"
+#include "hooks/handleguard.h"
 #include "hooks/hookcount.h"
 
 // A player's order goes to CVXCmdPump's local list (AddLocalCommand 004f6e30). Every command turn, CVXCmdPump::Tick (004f79d0)
@@ -105,6 +107,8 @@ int __fastcall HookSingle(void *game)
 int __fastcall HookAdventure(void *game)
 {
 	int result;
+	// Not from an update inside another: there a script may be walking the squads.
+	if (game && g_solo == 0 && !Replaying()) ForgetMissingUnits(game);
 	{
 		SoloScope scope;
 		result = g_origAdventure(game);
@@ -115,6 +119,7 @@ int __fastcall HookAdventure(void *game)
 
 void __fastcall HookTick(void *pump)
 {
+	SimRounding rounding;
 	g_turns.fetch_add(1, std::memory_order_relaxed);
 	// An order given between this frame's update and the turn (by a script, say) still runs on this turn.
 	if (g_solo > 0 && pump && !Replaying()) reinterpret_cast<Pump_t>(addr::kCmdPumpExecuteQueued)(pump);

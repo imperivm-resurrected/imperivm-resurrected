@@ -62,7 +62,7 @@ const Spec kSingleSpecs[] = {
 
 const int kIdAdditionalContent = 0x1041, kIdMultiplayer = 0x1003, kIdGreatBattles = 0x1009;
 // What is played with the player's own content: out of a campaign's.
-const int kOwnContentIds[] = {kMultiRooms, kMultiRanked, kMultiTournaments, kIdMultiplayer, 0x1002, 0x1010, 0x1060};
+const int kOwnContentIds[] = {kMultiRooms, kMultiRanked, kMultiTournaments, kMultiClans, kIdMultiplayer, 0x1002, 0x1010, 0x1060};
 // A screen asked for a group's submenu to be open when the menu comes back (the multiplayer screen's Back).
 std::atomic<int> g_groupWanted{1};
 const DWORD kLabelsEveryMs = 1000;
@@ -237,7 +237,7 @@ void Sync(void *dlg, bool onShow)
 		group.label = Tr("Single-player");
 		main.insert(main.begin(), group);
 	}
-	// Multiplayer opens its own submenu: the rooms, the ranked mode and the tournaments.
+	// Multiplayer opens its own submenu: the rooms, the ranked mode, the tournaments and the clans.
 	std::vector<Item> multi;
 	for (Item &item : main) {
 		if (item.id != kIdMultiplayer) continue;
@@ -245,7 +245,7 @@ void Sync(void *dlg, bool onShow)
 		const struct {
 			int id;
 			const char *label;
-		} rows[] = {{kMultiRooms, "Rooms"}, {kMultiRanked, "Ranked"}, {kMultiTournaments, "Tournaments"}};
+		} rows[] = {{kMultiRooms, "Rooms"}, {kMultiRanked, "Ranked"}, {kMultiTournaments, "Tournaments"}, {kMultiClans, "Clans"}};
 		for (const auto &row : rows) {
 			Item sub2;
 			sub2.id = row.id;
@@ -311,8 +311,8 @@ void Click(int id)
 		return;
 	}
 	// A row of the multiplayer group: the game's Multiplayer button, and the screen opens on that section.
-	if (id == kMultiRooms || id == kMultiRanked || id == kMultiTournaments) {
-		MpUiOpenSection(id == kMultiRanked ? MpSection::Ranked : id == kMultiTournaments ? MpSection::Tournaments : MpSection::Rooms);
+	if (id == kMultiRooms || id == kMultiRanked || id == kMultiTournaments || id == kMultiClans) {
+		MpUiOpenSection(id == kMultiRanked ? MpSection::Ranked : id == kMultiTournaments ? MpSection::Tournaments : id == kMultiClans ? MpSection::Clans : MpSection::Rooms);
 		id = kIdMultiplayer;
 	}
 	// The game's dialog can close itself and call back into the mod: no lock here.

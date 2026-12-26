@@ -22,21 +22,22 @@ struct Leaf {
 	double cx, cy, angle, a, b;
 };
 
-// The same laurel as the website, built from pointed leaves along two arcs so it stays sharp at any size.
+const double kLaurelRadius = 0.36, kLaurelFrom = 86, kLaurelTo = 226;
+
+// The only laurel of the game, after the one of the mark: slim pointed leaves in pairs along a stem that thins towards the tip. The clans'
+// symbol (tools/clan-emblems/parts.js) has the same numbers.
 std::vector<Leaf> LaurelLeaves()
 {
 	std::vector<Leaf> leaves;
-	const double cx = 0.5, cy = 0.5, r = 0.36;
-	for (int i = 0; i < 6; i++) {
-		const double t = (112 + i * 24) * kPi / 180, s = 1 - i * 0.06;
-		const double px = cx + r * std::cos(t), py = cy + r * std::sin(t);
-		const double nx = std::cos(t), ny = std::sin(t), dx = -std::sin(t), dy = std::cos(t);
-		const double along = std::atan2(dy, dx);
-		leaves.push_back({px + nx * 0.075 + dx * 0.03, py + ny * 0.075 + dy * 0.03, along + 0.62, 0.1 * s, 0.052 * s});
-		leaves.push_back({px - nx * 0.065 + dx * 0.03, py - ny * 0.065 + dy * 0.03, along - 0.62, 0.08 * s, 0.044 * s});
+	const double r = kLaurelRadius;
+	for (int i = 0; i < 7; i++) {
+		const double t = (104 + i * 20) * kPi / 180, s = 1 - i * 0.035;
+		const double nx = std::cos(t), ny = std::sin(t), dx = -ny, dy = nx, along = std::atan2(dy, dx);
+		leaves.push_back({0.5 + nx * (r + 0.062) + dx * 0.045, 0.5 + ny * (r + 0.062) + dy * 0.045, along - 0.62, 0.098 * s, 0.037 * s});
+		leaves.push_back({0.5 + nx * (r - 0.052) + dx * 0.05, 0.5 + ny * (r - 0.052) + dy * 0.05, along + 0.6, 0.08 * s, 0.031 * s});
 	}
-	const double t = 250 * kPi / 180;
-	leaves.push_back({cx + r * std::cos(t), cy + r * std::sin(t), std::atan2(std::cos(t), -std::sin(t)), 0.075, 0.034});
+	const double t = (kLaurelTo + 11) * kPi / 180;
+	leaves.push_back({0.5 + r * std::cos(t), 0.5 + r * std::sin(t), std::atan2(std::cos(t), -std::sin(t)), 0.085, 0.031});
 	return leaves;
 }
 
@@ -46,7 +47,8 @@ bool InsideLaurel(const std::vector<Leaf> &leaves, double x, double y)
 	const double dx = x - 0.5, dy = y - 0.5;
 	double deg = std::atan2(dy, dx) * 180 / kPi;
 	if (deg < 0) deg += 360;
-	if (deg >= 100 && deg <= 238 && std::fabs(std::sqrt(dx * dx + dy * dy) - 0.36) < 0.028) return true;
+	const double wide = 0.015 - 0.008 * (deg - kLaurelFrom) / (kLaurelTo - kLaurelFrom);
+	if (deg >= kLaurelFrom && deg <= kLaurelTo && std::fabs(std::sqrt(dx * dx + dy * dy) - kLaurelRadius) < wide) return true;
 	for (const Leaf &l : leaves) {
 		const double ux = x - l.cx, uy = y - l.cy;
 		const double u = ux * std::cos(l.angle) + uy * std::sin(l.angle), v = -ux * std::sin(l.angle) + uy * std::cos(l.angle);
@@ -186,11 +188,6 @@ void DrawPatron(ui::Painter &p, int x, int y, int size, int nameX, int nameY, in
 		p.Text(nameX, nameY, nameW, nameH, name, PatronBlend(c.name, c.light, pass.percent), fmt);
 		RestoreDC(p.dc, saved);
 	}
-}
-
-int PatronLaurelSize(PatronTier tier)
-{
-	return PatronShines(tier) ? 26 : 22;
 }
 
 namespace {

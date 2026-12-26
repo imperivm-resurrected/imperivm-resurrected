@@ -113,22 +113,6 @@ std::vector<SteamFriendInfo> FriendsShown(const State &st)
 	return out;
 }
 
-struct PresenceLook {
-	std::string label;
-	COLORREF dot, ink;
-};
-
-PresenceLook PresenceLookOf(FriendPresence presence)
-{
-	switch (presence) {
-	case FriendPresence::Playing: return {Tr("Playing Imperivm"), pal::ok, pal::ok};
-	case FriendPresence::Online: return {Tr("Connected"), pal::ok, pal::textDim};
-	case FriendPresence::Away: return {Tr("Away"), pal::warn, pal::caption};
-	case FriendPresence::Busy: return {Tr("Busy"), pal::warn, pal::caption};
-	default: return {Tr("Offline"), pal::disabled, pal::disabled};
-	}
-}
-
 struct InviteLayout {
 	Dialog d;
 	int listY = 0, rows = 0;
@@ -196,13 +180,15 @@ void PaintTeamCard(Painter &p, const State &st, int x, int y, int w, int h, cons
 	Body(p, 20);
 	p.raw = true;
 	p.raw = false;
-	int mx = PaintPlayerName(p, st, nx, y + 12, nw - marksW, 28, IdOf(c.steamId), name) + 6;
+	const int voice = VoiceMarkRoom(st, IdOf(c.steamId), p.Hover(x, y, w, h, st.mouseX, st.mouseY));
+	int mx = PaintPlayerName(p, st, nx, y + 12, nw - marksW - voice, 28, IdOf(c.steamId), name) + 6;
 	for (const auto &m : marks) {
 		const int cw = ChipWidth(p, m.first, 44);
 		if (mx + cw > x + w - 16) break;
 		FitChip(p, mx, y + 16, cw, 20, m.first, m.second, m.second == pal::redText ? RGB(0x3a, 0x12, 0x14) : pal::hairline);
 		mx += cw + 6;
 	}
+	if (voice) PaintVoiceMark(p, st, mx, y + 27, IdOf(c.steamId));
 	p.Font(3);
 	const std::string record = c.standing ? RecordText(c) : Tr(c.tier == LeagueTier::None ? "Placement games" : "Ranked 2 vs 2");
 	RawText(p, nx, y + 40, nw, 22, record, pal::caption);
@@ -547,6 +533,7 @@ void RankedTeamGameThreadTick()
 {
 	// What happened with the duo shows in whatever menu the player is: an invitation got, a friend who accepted or left.
 	for (const LeagueDuoNotice &n : LeagueDuoTakeNotices()) ModUiToast(n.text, n.bad);
+	ClansGameThreadTick();
 }
 
 }

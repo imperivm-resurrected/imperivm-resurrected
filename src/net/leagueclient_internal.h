@@ -13,6 +13,7 @@
 #include "core/json.h"
 #include "core/league.h"
 #include "core/leagueranked.h"
+#include "core/leagueteam.h"
 #include "game/gamestats.h"
 
 namespace leagueclient_impl {
@@ -104,6 +105,10 @@ void RankedGameStarted(int64_t matchId);
 void RankedGameEnded(int64_t matchId);
 // The ticket of the ranked match being followed, when it is that one.
 bool RankedTicketOf(int64_t matchId, LeagueMatchTicket &out);
+
+// The clans, run from RankedTick; and what the duo's poll says waits for the player's answer.
+void ClansTick(bool linked);
+void ClansCounted(const ClanCounts &counts);
 
 // The duo, run from RankedTick: polled at its pace while the account is linked.
 void PartyTick(bool linked);

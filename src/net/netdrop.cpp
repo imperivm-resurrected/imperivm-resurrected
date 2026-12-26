@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "net/netdrop.h"
+#include "net/dropwait.h"
 #include "net/leagueclient.h"
 #include "net/spectator.h"
 #include "net/turnplay.h"
@@ -31,10 +32,13 @@
 #include "core/uiport.h"
 #include "game/gamelayout.h"
 #include "game/gamestats.h"
+#include "game/scriptevents.h"
 #include "net/steamnet.h"
 
 namespace {
 const unsigned kGameConsole = 0x44cc;
+// In NetDropRecord: they left by themselves, and the AI keeps their army.
+const uint32_t kQuitRecord = UINT32_MAX;
 
 typedef void(__fastcall *Split_t)(void *cmd);
 typedef void(__cdecl *CreateAI_t)(int player, char *profile, short difficulty);
@@ -59,6 +63,7 @@ void __fastcall HookQueueCommand(void *game, void *edx, int *cmd)
 		LogI("match", "online game: the window is closing; no leave notice is sent (the others will see it as a drop)");
 		return;
 	}
+	if (cmd) rejoin_impl::TurnOrderQueued(cmd);
 	g_origQueue(game, edx, cmd);
 }
 
@@ -104,12 +109,17 @@ std::string ReadString(const char *s)
 	return text && size < 256 ? std::string(text, size) : std::string();
 }
 
+std::string WithoutAiSuffix(const std::string &name)
+{
+	const size_t open = name.find_last_of('(');
+	return open == std::string::npos || name.back() != ')' || name.size() - open > 6 ? name : name.substr(0, open);
+}
+
 std::string StripAiSuffix(char *s)
 {
 	const std::string name = ReadString(s);
-	const size_t open = name.find_last_of('(');
-	if (open == std::string::npos || name.back() != ')' || name.size() - open > 6) return name;
-	std::string clean = name.substr(0, open);
+	std::string clean = WithoutAiSuffix(name);
+	if (clean.size() == name.size()) return name;
 	const unsigned cap = *reinterpret_cast<const unsigned *>(s + 0x18);
 	char *text = cap < 0x10 ? s + 4 : *reinterpret_cast<char *const *>(s + 4);
 	text[clean.size()] = 0;
@@ -159,12 +169,15 @@ void __fastcall HookSplit(void *cmd)
 		*reinterpret_cast<unsigned *>(static_cast<char *>(cmd) + 0xc), static_cast<unsigned>(before) & 0xff, static_cast<unsigned>(after) & 0xff);
 }
 
+void TellFarewell(int player);
+
 void __fastcall HookWantsToQuit(void *cmd)
 {
 	const int player = *reinterpret_cast<const int *>(static_cast<const char *>(cmd) + 0x10);
 	// Lent a full mask (see HookSplit), the player who leaves is the only one missing, on every computer alike.
 	uint8_t *mask = LentMask();
 	const uint8_t before = mask ? *mask : 0;
+	TellFarewell(player);
 	if (mask) *mask = 0xff;
 	g_inQuit++;
 	g_origWantsToQuit(cmd);
@@ -186,6 +199,30 @@ void ConsoleMessage(const std::string &text)
 	char *game = *reinterpret_cast<char **>(addr::kGame);
 	void *console = game ? *reinterpret_cast<void **>(game + kGameConsole) : nullptr;
 	if (console) reinterpret_cast<ConsolePrintf_t>(addr::kConsolePrintf)(console, "%s", text.c_str());
+}
+
+// Who had lost already when they left: told once.
+std::set<int> g_farewells;
+bool g_surrendering = false;
+
+void TellFarewell(int player)
+{
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	if (!game || player < 0 || player >= 8 || reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
+	const char *p = layout::PlayerAt(game, player);
+	if (p == Field<const char *>(game, 0x12c8) || Field<int>(p, layout::kPlayerState) == layout::kStatePlaying) return;
+	const std::string name = NetDropPlayerName(player);
+	if (name.empty() || !g_farewells.insert(player).second) return;
+	LogI("match", "online game: player %d left, out of the match already", player);
+	ConsoleMessage(name + Tr(" has left the game."));
+}
+
+void OnDefeat(int player)
+{
+	// A surrender has its own line.
+	if (g_surrendering || !*reinterpret_cast<void **>(addr::kTransport) || reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
+	const std::string name = NetDropPlayerName(player);
+	if (!name.empty()) ConsoleMessage(TrFmt("%s has been defeated.", {name}));
 }
 
 // The other player of that one's alliance, from the game's state; -1 when there is none.
@@ -246,8 +283,20 @@ void __fastcall HookSurrender(void *cmd)
 		LeagueMatchSurrendered(index);
 		ConsoleMessage((name.empty() ? std::string("A player") : name) + Tr(" has surrendered."));
 	}
+	g_surrendering = true;
 	g_origSurrender(cmd);
+	g_surrendering = false;
 	SurrenderTeam(index, demo);
+}
+
+// The match waits for the player whom the game calls like this.
+bool Awaited(const char *name)
+{
+	const unsigned seats = rejoin_impl::TurnWaitState().seats;
+	for (int i = 0; name && i < 8; i++) {
+		if ((seats & (1u << i)) && PlayerName(i) == name) return true;
+	}
+	return false;
 }
 
 char *__cdecl HookLocFormat(void *db, char *out, const char *key, ...)
@@ -264,6 +313,7 @@ char *__cdecl HookLocFormat(void *db, char *out, const char *key, ...)
 		const bool rules = TeamRules(false);
 		std::string text;
 		if (g_inQuit > 0) text = name + Tr(rules && !LeagueMatchRankedTeam() ? " has left the game." : " has left the game; their army is controlled by the AI.");
+		else if (Awaited(raw)) text = TrFmt("%s has dropped: the game waits for them up to %s.", {name, LeagueClockText(turns::DropWait::kMs)});
 		else if (rules) text = TrFmt("%s has dropped: the AI controls them. They have %s to come back.", {name, LeagueClockText(kLeagueTeamDropWaitMs)});
 		else text = TrFmt(SteamCurrentRoom().id ? "%s has dropped: the AI controls their army. They can rejoin the game from Multiplayer." :
 			"%s has dropped: the AI controls their army.", {name});
@@ -317,7 +367,7 @@ void __cdecl HookCreateAI(int player, char *profile, short difficulty)
 		if (first) {
 			LogI("match", "%s game: player %d (%s) %s; the AI plays for them%s", rules ? "league" : "online", player, name.c_str(),
 				g_inSplit > 0 ? "dropped" : "left", g_inSplit > 0 ? " until they come back" : "");
-			if (!rules && !demo) UiToast(TrFmt("%s has dropped: the AI controls their army.", {name.empty() ? std::string("A player") : name}));
+			if (!rules && !demo && !(rejoin_impl::TurnWaitState().seats & (1u << player))) UiToast(TrFmt("%s has dropped: the AI controls their army.", {name.empty() ? std::string("A player") : name}));
 		}
 		g_origCreateAI(player, profile, difficulty);
 		return;
@@ -353,28 +403,49 @@ bool NetDropHooksReady()
 	return g_hooksReady;
 }
 
-void NetDropQueue(unsigned seats)
+std::string NetDropPlayerName(int player)
+{
+	std::string name = WithoutAiSuffix(PlayerName(player));
+	while (!name.empty() && name.back() == ' ') name.pop_back();
+	return name;
+}
+
+void NetDropPlaying(unsigned &playing, unsigned &people)
+{
+	playing = people = 0;
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	for (int i = 0; game && i < 8; i++) {
+		const char *p = layout::PlayerAt(game, i);
+		if (Field<int>(p, layout::kPlayerState) != layout::kStatePlaying) continue;
+		playing |= 1u << i;
+		if (!Field<void *>(p, layout::kPlayerAi)) people |= 1u << i;
+	}
+}
+
+unsigned NetDropQueue(unsigned seats)
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
 	char *transport = *reinterpret_cast<char **>(addr::kTransport);
 	void *pump = transport ? *reinterpret_cast<void **>(transport + 0x28) : nullptr;
-	if (!g_hooksReady || !game || !pump) return;
+	if (!g_hooksReady || !game || !pump) return 0;
 	// As CNetTransport::SplitNetwork does: only who was still playing, and by themselves.
-	unsigned playing = 0;
+	unsigned playing = 0, people = 0;
+	NetDropPlaying(playing, people);
+	const unsigned told = seats & people;
 	for (int i = 0; i < 8; i++) {
-		const char *p = layout::PlayerAt(game, i);
-		if ((seats & (1u << i)) && Field<int>(p, layout::kPlayerState) == layout::kStatePlaying && !Field<void *>(p, layout::kPlayerAi)) playing |= 1u << i;
+		if (seats & (1u << i)) TellFarewell(i);
 	}
-	if (!playing) return;
+	if (!told) return 0;
 	int *cmd = static_cast<int *>(reinterpret_cast<void *(__cdecl *)(unsigned)>(addr::kOperatorNew)(0x10));
-	if (!cmd) return;
+	if (!cmd) return 0;
 	cmd[0] = static_cast<int>(addr::kNetworkSplitVtable);
 	cmd[1] = 0;
 	cmd[2] = -1;
 	cmd[3] = 0;
 	reinterpret_cast<void(__fastcall *)(void *, void *, void *)>((*reinterpret_cast<void ***>(cmd))[3])(cmd, nullptr, layout::PlayerAt(game, 0));
-	cmd[3] = static_cast<int>(playing);
+	cmd[3] = static_cast<int>(told);
 	reinterpret_cast<void(__fastcall *)(void *, void *, int *)>(addr::kInsertCommandFront)(pump, nullptr, cmd);
+	return told;
 }
 
 void NetDropReset()
@@ -384,6 +455,7 @@ void NetDropReset()
 	g_dropAi.clear();
 	g_dropClock.clear();
 	g_returning.clear();
+	g_farewells.clear();
 }
 
 void NetDropAwaited(int player, unsigned seconds)
@@ -401,7 +473,7 @@ void NetDropRecord(uint32_t drops[8])
 	std::lock_guard<std::mutex> lock(g_lock);
 	for (int i = 0; i < 8; i++) {
 		const auto at = g_dropClock.find(i);
-		drops[i] = g_dropAi.count(i) && at != g_dropClock.end() ? at->second + 1 : 0;
+		drops[i] = g_dropAi.count(i) && at != g_dropClock.end() ? at->second + 1 : g_dropped.count(i) && !g_dropAi.count(i) ? kQuitRecord : 0;
 	}
 }
 
@@ -412,6 +484,7 @@ void NetDropRestore(const uint32_t drops[8])
 	for (int i = 0; i < 8; i++) {
 		if (!drops[i]) continue;
 		g_dropped.insert(i);
+		if (drops[i] == kQuitRecord) continue;
 		g_dropAi.insert(i);
 		g_dropClock[i] = drops[i] - 1;
 	}
@@ -527,6 +600,7 @@ bool NetDropGoneCommand(void *cmd, const char *text, unsigned size)
 void InstallNetDrop(bool knownExe)
 {
 	if (!knownExe) return;
+	SetDefeatListener(&OnDefeat);
 	void *split = reinterpret_cast<void *>(addr::kNetworkSplitExecute);
 	void *create = reinterpret_cast<void *>(addr::kCreatePlayerAI);
 	void *endDlg = reinterpret_cast<void *>(addr::kShowEndMultiplayerDlg);

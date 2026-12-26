@@ -13,7 +13,7 @@ void MpUiRejoinInGame();
 
 void InstallMpUi(bool knownExe);
 // The section the multiplayer screen opens on next, from the main menu's Multiplayer submenu.
-enum class MpSection { Rooms, Ranked, Tournaments };
+enum class MpSection { Rooms, Ranked, Tournaments, Clans };
 void MpUiOpenSection(MpSection section);
 bool MpUiIsOpen();
 // The player is out of their room in the main menu, with how many are in it and how many fit.

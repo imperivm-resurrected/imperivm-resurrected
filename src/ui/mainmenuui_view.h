@@ -26,7 +26,7 @@ constexpr unsigned kMenuAnimMs = 400;
 
 // The groups that open a submenu, as the id of their row; and the rows of the multiplayer group, which open its screen on a section.
 constexpr int kGroupSingle = 0, kGroupMulti = -1;
-constexpr int kMultiRooms = -10, kMultiRanked = -11, kMultiTournaments = -12;
+constexpr int kMultiRooms = -10, kMultiRanked = -11, kMultiTournaments = -12, kMultiClans = -13;
 inline bool IsGroup(int id) { return id == kGroupSingle || id == kGroupMulti; }
 
 struct Item {

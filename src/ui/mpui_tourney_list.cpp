@@ -11,6 +11,7 @@
 #include "net/leagueclient.h"
 #include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_tourney_internal.h"
@@ -138,12 +139,15 @@ void PaintFeatured(Painter &p, const State &st, const TourneySummary *t, const T
 	const int mx = st.mouseX, my = st.mouseY;
 	PaintGlassCard(p, x, y, w, h);
 	const int logoW = 150, rightW = std::min(330, w / 3), pad = 32;
-	PaintIsotype(p, x + pad + logoW / 2, y + h / 2 - 18, std::min(120, h - 90), 255);
-	if (!t) {
+	const int logo = std::min(120, h - 90);
+	if (t) PaintIsotype(p, x + pad + logoW / 2, y + h / 2 - 18, logo, 255);
+	else {
+		// The mark is on the empty list under it: here, what these cups are played for.
+		DrawLeaguePhalera(p, x + pad + (logoW - logo) / 2, y + (h - logo) / 2, logo, LeagueMetal::Gold);
 		const int tx = x + pad + logoW + pad;
-		PaintCaps(p, tx, y + 40, w - tx + x - pad, 20, "Official cups", pal::redText);
+		PaintCaps(p, tx, y + h / 2 - 44, w - tx + x - pad, 20, "Official cups", pal::redText);
 		UseDisplay(p, 46);
-		p.TextCaps(tx, y + 66, w - tx + x - pad, 56, "No cup open right now", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		p.TextCaps(tx, y + h / 2 - 18, w - tx + x - pad, 56, "No cup open right now", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 		return;
 	}
 	const int tagW = TagWidth(p, t->official ? "Official" : "Community");
@@ -377,12 +381,11 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 		return;
 	}
 	if (rows.empty()) {
-		p.Font(0);
 		const char *empty = !lists.loaded ? "No connection to the league."
 			: !all.empty()	? "No tournament matches these filters."
 			: u.filter == 0 ? "No open tournaments."
 							: "No tournament has finished yet.";
-		p.TextWrapped(x + 24, top + 20, w - 48, 80, empty, pal::textDim);
+		PaintEmptyState(p, x, top, w, viewH, Tr(empty), mx, my, lists.loaded ? EmptyButton() : EmptyButton{"Try again", kTourney, ArgOf(kSubRefresh, 0)});
 		return;
 	}
 	// The rows' buttons stay clickable only where they show.
@@ -527,11 +530,7 @@ int PaintLiveCard(Painter &p, const State &st, const TourneyListsView &lists, in
 	const std::vector<TourneyMember> as = TourneyPlayersOf(m->a), bs = TourneyPlayersOf(m->b);
 	const int aw = PaintSideDiscs(p, x + pad, cy, 32, as), bw = SideDiscsWidth(32, bs.size());
 	p.Font(1);
-	if (t->Teams()) {
-		p.raw = true;
-		p.Text(x + pad + aw + 10, cy, half - aw - 10, 32, m->a.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.raw = false;
-	}
+	if (t->Teams()) PaintTeamName(p, x + pad + aw + 10, cy, half - aw - 10, 32, m->a.name, m->a.clan, pal::text, mx, my);
 	else PaintName(p, x + pad + 42, cy, half - 42, 32, m->a.name, m->a.steamId, pal::text, mx, my);
 	UseDisplay(p, 26);
 	p.TextCaps(x + pad + half, cy, 50, 32, "Vs", pal::redText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
@@ -688,9 +687,7 @@ void PaintChampionsCard(Painter &p, const State &st, const TourneyListsView &lis
 		const int tx = x + pad + 44, tagW = 30;
 		p.Font(1);
 		if (champ && t.Teams()) {
-			p.raw = true;
-			p.Text(tx, cy, w - pad - tx + x - tagW, 22, champ->name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
+			PaintTeamName(p, tx, cy, w - pad - tx + x - tagW, 22, champ->name, champ->clan, pal::text, mx, my);
 			for (const TourneyMember &pl : TourneyPlayersOf(*champ)) ids.push_back(pl.steamId);
 		}
 		else if (champ) {
@@ -709,6 +706,7 @@ void PaintChampionsCard(Painter &p, const State &st, const TourneyListsView &lis
 		cy += 58;
 		shown++;
 	}
+	if (!shown && lists.loaded) PaintEmptyState(p, x, y + 46, w, h - 46, Tr("No champions yet"), -1, -1, {}, EmptyArt::Podium);
 }
 
 }

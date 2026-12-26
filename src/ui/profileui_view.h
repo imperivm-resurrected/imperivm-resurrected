@@ -13,6 +13,7 @@
 #include "game/playerini.h"
 #include "net/leagueclient_profile.h"
 #include "net/patrons.h"
+#include "ui/leaguerewards.h"
 #include "net/steamnet.h"
 #include "ui/scrollpane.h"
 #include "ui/uikit.h"
@@ -80,9 +81,11 @@ struct View {
 	std::shared_ptr<const OnlineAvatar> avatar;
 	PatronInfo patron;
 	LeagueBadge badge;
+	ClanMark clan;
 	// The league account of the player in use: its standing, its rewards and the frame and title it wears.
 	bool linked = false, meLoaded = false;
 	LeagueMe me;
+	LeagueNameMarks marks;
 	// The league account's dialog is open over the screen.
 	bool leagueOpen = false;
 	// The tab shown: the player's games (kTabGeneral) or their league (kTabLeague), which only the player in use has.
@@ -110,7 +113,7 @@ struct View {
 enum Action {
 	kActNone = 0, kActPick, kActUse, kActBack, kActPatron, kActMetric, kActChartMode, kActChartRange, kActOutcome, kActBar, kActGame,
 	kActHistory, kActLeague, kActLeagueClose, kActLeagueLink, kActLeagueOpen, kActLeagueCancel, kActLeagueUnlink, kActLeagueBadge,
-	kActLeagueFrame, kActLeagueTitle, kActTab, kActCiv, kActGloryQueue, kActGloryRange, kActCivScroll,
+	kActLeagueFrame, kActLeagueTitle, kActLeagueMark, kActTab, kActCiv, kActGloryQueue, kActGloryRange, kActCivScroll,
 };
 
 constexpr int kTabGeneral = 0, kTabLeague = 1, kTabCivs = 2;

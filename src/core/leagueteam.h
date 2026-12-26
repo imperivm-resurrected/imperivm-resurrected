@@ -40,9 +40,16 @@ struct LeaguePartyInvite {
 	std::string id, fromId, fromName;
 	int64_t expiresAt = 0;
 };
+// How much of the player's clan waits for their answer, told with the duo so that no menu asks for it apart: invitations to a clan, and
+// the requests and the challenges of the clan they run.
+struct ClanCounts {
+	int invites = 0, requests = 0, challenges = 0;
+	int Total() const { return invites + requests + challenges; }
+};
 struct LeaguePartyState {
 	LeagueParty party;
 	std::vector<LeaguePartyInvite> invites;
+	ClanCounts clan;
 };
 // {party, invites}, and the {party} the invitation answers with. False when it is not an object.
 bool LeagueParseParty(const Json &j, LeaguePartyState &out);
@@ -58,9 +65,10 @@ enum class LeagueDuoRole { Solo, Waiting, Leader, Member };
 LeagueDuoRole LeagueDuoRoleOf(const LeagueParty &p, const std::string &me);
 // The invitations not in `seen` (their ids), for the notice of a new one.
 std::vector<LeaguePartyInvite> LeagueNewInvites(const std::vector<LeaguePartyInvite> &now, const std::vector<std::string> &seen);
-// How often to ask for the duo (GET /v1/league/party), which every linked player does in every menu: every 5 s while the 2v2 is on
-// screen or an invitation waits for an answer, every minute in a duo and every 2 alone (an invitation lasts 5); while the player is
-// `away`, every minute with an invitation waiting, 5 in a duo and 10 alone; every 10 from a server without the duo (`missing`).
+// How often to ask for the duo (GET /v1/league/party), which every linked player does in every menu: every 5 s while an
+// invitation waits for an answer, every 15 with the 2v2 on screen, every minute in a duo and every 2 alone (an invitation lasts 5);
+// while the player is `away`, every minute with an invitation waiting, 5 in a duo and 10 alone; every 10 from a server without the duo
+// (`missing`).
 int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away);
 // How often the partner of a duo, not searching, asks the queue whether the leader started (the server's party does not say): the
 // match found then has 20 s to be accepted. Every 5 s with the 2v2 on screen, 10 in the other menus, 15 with the game behind other

@@ -136,6 +136,7 @@ void PollThread(unsigned gen, bool away)
 	if (g_duo.seenInvites.size() > 64) g_duo.seenInvites.erase(g_duo.seenInvites.begin(), g_duo.seenInvites.begin() + 32);
 	g_duo.state = s;
 	g_duo.loaded = true;
+	ClansCounted(s.clan);
 }
 
 // After a request of the player: the duo is asked again at once, unless the polls are failing.

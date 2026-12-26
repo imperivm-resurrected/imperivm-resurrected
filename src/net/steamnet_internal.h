@@ -58,7 +58,7 @@
 
 // Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
 #define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime) \
-	X(SteamAPI_ISteamUser_BLoggedOn)
+	X(SteamAPI_ISteamUser_BLoggedOn) X(SteamAPI_ISteamFriends_SetInGameVoiceSpeaking)
 
 namespace steamnet_impl {
 
@@ -209,6 +209,9 @@ extern OnlineCreateSettings g_creating;
 void PublishMods(const std::string &scenModId);
 void DispatchCallbacks();
 const int kShareChannel = 2;
+const int kVoiceChannel = 3;
+// The voice chat (net/voice.h), on each turn of the Steam thread.
+void VoicePump();
 
 const int kShareChunk = 64 * 1024;
 
@@ -217,8 +220,9 @@ constexpr uint8_t kShPov = 16;
 static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShPov), "content messages out of their range");
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
-enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel };
-static_assert(kRoomMessages.Has(kRmCountdownCancel), "room messages out of their range");
+// Any player to the others: "1" while writing in the chat, "0" when done.
+enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel, kRmTyping };
+static_assert(kRoomMessages.Has(kRmTyping), "room messages out of their range");
 void RoomOnMessage(uint64 peer, uint8_t type, const std::string &text);
 
 struct RejoinOut {
@@ -284,6 +288,8 @@ struct ShareState {
 	std::string scenarioValue;
 	std::map<uint64_t, std::string> mapHave;
 	std::map<uint64_t, ExtProgress> extProgress;
+	// When each one was last heard to be writing.
+	std::map<uint64_t, DWORD> typing;
 	InTransfer in;
 	OnlineModDownload download;
 	OnlineMapStatus mapStatus;

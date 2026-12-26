@@ -415,10 +415,12 @@ int FormatLeft(Form &c, int x, int y, int w)
 	if (teams) {
 		at += c.k.rowGap;
 		at += Label(c, x, at, w, Tr("Teams"));
-		Segments(c, x, at, w, c.k.fieldH, {{Tr("Chosen by the players"), CupArg(kCupTeamDraw, 0), !f.teamDraw}, {Tr("Drawn"), CupArg(kCupTeamDraw, 1), f.teamDraw}});
+		Segments(c, x, at, w, c.k.fieldH, {{Tr("Chosen by the players"), CupArg(kCupTeamDraw, 0), !f.teamDraw && !f.clanOnly}, {Tr("Of one clan"), CupArg(kCupTeamDraw, 2), f.Clans()},
+													{Tr("Drawn"), CupArg(kCupTeamDraw, 1), f.teamDraw}});
 		at += c.k.fieldH + 8;
 		at += Hint(c, x, at, w,
 			Tr(f.teamDraw ? "Everyone signs up alone. When the check-in closes the teams are drawn, the best player with the weakest, so they come out even. The maps need room for four players."
+			: f.clanOnly ? "Each team is two players of the same clan, and shows its emblem. The maps need room for four players."
 						  : "Each team is a captain and the partner they invite, a Steam friend. The maps need room for four players."));
 	}
 	at += c.k.rowGap;
@@ -1145,7 +1147,8 @@ void PaintSummary(Painter &p, const State &st, const Ui &u, const std::vector<To
 	}
 	rows.push_back({Tr("Maps"), maps, mapsBrief, 6});
 	if (!(u.cupEditId && u.cupEditOfficial)) {
-		rows.push_back({Tr("Requirements"), RequirementsText(f.requirements), RequirementsText(f.requirements), 2});
+		const std::string needs = f.Clans() && !f.requirements.Any() ? std::string(Tr("Players of a clan")) : RequirementsText(f.requirements);
+		rows.push_back({Tr("Requirements"), needs, needs, 2});
 		const std::string access = Tr(f.isPrivate ? "Private: only with its code" : "Open: it shows in the list") + " \xC2\xB7 " +
 			Tr(teams ? "your team signs up from its page" : f.play ? "you play too" : "you only organise it");
 		rows.push_back({Tr("Access"), access, access, 2});
@@ -1350,7 +1353,10 @@ void ApplyCupSetting(TourneyCupForm &f, int setting, int choice, int64_t nowMs)
 		TourneyFitCupToMode(f, LeagueTourneyMapTypes());
 		CupDropUnsuitable(f);
 		break;
-	case kCupTeamDraw: f.teamDraw = choice != 0; break;
+	case kCupTeamDraw:
+		f.teamDraw = choice == 1;
+		f.clanOnly = choice == 2;
+		break;
 	case kCupRoundDays:
 		if (TourneyRoundDaysValid(choice)) f.roundDays = choice;
 		break;

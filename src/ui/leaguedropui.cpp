@@ -6,15 +6,19 @@
 #include <algorithm>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "addr/state.h"
 #include "game/gamemenu.h"
 #include "i18n/tr.h"
 #include "net/leagueclient.h"
+#include "net/turnplay.h"
+#include "net/voice.h"
 #include "core/leagueteam.h"
 #include "ui/fullscreen.h"
 #include "ui/gamemenuui.h"
+#include "ui/voiceui.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -22,10 +26,11 @@ using namespace ui;
 namespace {
 
 constexpr int kActVoteYes = 2, kActVoteNo = 3;
-// The band at the top of the game: a line for each player who dropped, and a ranked 2v2's vote.
+// The band at the top of the game: a line while the match waits for who dropped, or for each player who dropped, and a ranked 2v2's vote.
 constexpr int kTeamW = 780, kTeamLineH = 40, kTeamVoteH = 112, kTeamPad = 10;
 struct State {
 	LeagueTeamView team;
+	rejoin_impl::TurnWait wait;
 	// The vote as the last tick saw it: one that opens closes the game's menu, which would hide it.
 	LeagueTeamVote vote = LeagueTeamVote::None;
 	std::vector<Hit> teamHits;
@@ -42,14 +47,16 @@ bool InGame()
 	return *reinterpret_cast<void **>(addr::kGame) != nullptr;
 }
 
-bool TeamShown(const LeagueTeamView &t)
+bool Shown(const State &st)
 {
-	return t.active && (!t.drops.empty() || t.vote != LeagueTeamVote::None);
+	const LeagueTeamView &t = st.team;
+	return !st.wait.names.empty() || (t.active && (!t.drops.empty() || t.vote != LeagueTeamVote::None));
 }
 
-int TeamHeight(const LeagueTeamView &t)
+int TeamHeight(const State &st)
 {
-	const int drops = static_cast<int>(std::min<size_t>(t.drops.size(), 3));
+	const LeagueTeamView &t = st.team;
+	const int drops = static_cast<int>(std::min<size_t>(t.drops.size(), 3)) + !st.wait.names.empty();
 	const int vote = t.vote == LeagueTeamVote::Asked ? kTeamVoteH : t.vote == LeagueTeamVote::Proposed ? kTeamLineH : 0;
 	return 2 * kTeamPad + drops * kTeamLineH + vote;
 }
@@ -67,10 +74,17 @@ void TeamLine(Painter &p, int y, const std::string &text, COLORREF mark)
 	p.raw = false;
 }
 
-void PaintTeam(Painter &p, const LeagueTeamView &t, int h, int mx, int my)
+void PaintTeam(Painter &p, const State &st, int h, int mx, int my)
 {
+	const LeagueTeamView &t = st.team;
 	PaintWindowFrame(p, kTeamW, h);
 	int y = kTeamPad;
+	if (!st.wait.names.empty()) {
+		std::string names;
+		for (const std::string &name : st.wait.names) names += (names.empty() ? "" : ", ") + name;
+		TeamLine(p, y, TrFmt("Waiting for %s: %s", {names, LeagueClockText(int64_t{st.wait.leftMs} + 999)}), pal::warn);
+		y += kTeamLineH;
+	}
 	for (size_t i = 0; i < t.drops.size() && i < 3; i++) {
 		const LeagueTeamDrop &d = t.drops[i];
 		TeamLine(p, y, TrFmt("%s has dropped: the AI controls them. They have %s to come back.", {d.name, LeagueClockText(d.leftMs + 999)}),
@@ -102,12 +116,12 @@ void PaintTeam(Painter &p, const LeagueTeamView &t, int h, int mx, int my)
 // The band at the menus' scale, at the top of the screen under the game's own bar, without dimming it: the game goes on under it.
 void TeamDraw(uint32_t *buf, int w, int h, const State &st)
 {
-	const int bandH = TeamHeight(st.team);
+	const int bandH = TeamHeight(st);
 	PanelRender r(g_canvas, buf, w, h);
 	if (!r.Begin(kTeamW, bandH, 0, false, ScreenViewFor(w, h).s)) return;
 	r.oy = r.p.oy = std::max(0, static_cast<int>(64 * r.s));
 	r.Press(st.teamHits, st.mouseDown, {st.mouseX, st.mouseY});
-	PaintTeam(r.p, st.team, bandH, st.mouseX, st.mouseY);
+	PaintTeam(r.p, st, bandH, st.mouseX, st.mouseY);
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.teamHits = std::move(r.hits);
@@ -140,12 +154,16 @@ bool TeamHandleMessage(UINT msg, POINT at)
 
 void LeagueDropUiGameTick()
 {
-	const LeagueTeamView team = LeagueTeamState();
+	LeagueTeamView team = LeagueTeamState();
+	rejoin_impl::TurnWait wait = rejoin_impl::TurnWaitState();
+	// Their time to come back starts once the match stops waiting for them.
+	team.drops.erase(std::remove_if(team.drops.begin(), team.drops.end(), [&](const LeagueTeamDrop &d) { return (wait.seats & (1u << d.seat)) != 0; }), team.drops.end());
 	bool voteOpened = false;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s.team = team;
-		if (!TeamShown(team)) {
+		g_s.wait = std::move(wait);
+		if (!Shown(g_s)) {
 			g_s.teamHits.clear();
 			g_s.mouseDown = false;
 		}
@@ -156,13 +174,20 @@ void LeagueDropUiGameTick()
 	if (voteOpened && InGame() && GameMenuVisible()) ToggleGameMenu();
 }
 
-bool LeagueDropUiNeedsDraw()
+namespace {
+bool BandOnScreen()
 {
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (!TeamShown(g_s.team)) return false;
+		if (!Shown(g_s)) return false;
 	}
 	return InGame() && !GameMenuUiNeedsDraw();
+}
+}
+
+bool LeagueDropUiNeedsDraw()
+{
+	return BandOnScreen() || (InGame() && !GameMenuUiNeedsDraw() && !VoiceMatchSpeakers().empty());
 }
 
 void LeagueDropUiDraw(uint32_t *buf, int w, int h)
@@ -172,7 +197,8 @@ void LeagueDropUiDraw(uint32_t *buf, int w, int h)
 		std::lock_guard<std::mutex> lock(g_lock);
 		st = g_s;
 	}
-	if (TeamShown(st.team)) TeamDraw(buf, w, h, st);
+	if (Shown(st)) TeamDraw(buf, w, h, st);
+	PaintVoiceList(buf, w, h, VoiceMatchSpeakers());
 }
 
 bool LeagueDropUiHandleMessage(UINT msg, WPARAM, LPARAM lp)
@@ -189,7 +215,7 @@ bool LeagueDropUiHandleMessage(UINT msg, WPARAM, LPARAM lp)
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s.swallowUp = false;
 	}
-	if (!LeagueDropUiNeedsDraw()) return false;
+	if (!BandOnScreen()) return false;
 	const POINT at = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
 	return TeamHandleMessage(msg, at);
 }

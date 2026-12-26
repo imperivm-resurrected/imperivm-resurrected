@@ -11,6 +11,7 @@
 #include "mods/lang.h"
 #include "i18n/tr.h"
 #include "core/log.h"
+#include "core/winpath.h"
 #include "mods/features.h"
 #include "mods/patch.h"
 #include "addr/engine.h"
@@ -157,6 +158,16 @@ void LogValueClashes(const ModProfile &p)
 	}
 }
 
+// Shift kept down, not a capital letter being typed somewhere else while the game opens.
+bool ShiftHeld()
+{
+	for (int i = 0; i < 12; i++) {
+		if (!(GetAsyncKeyState(VK_SHIFT) & 0x8000)) return false;
+		Sleep(50);
+	}
+	return true;
+}
+
 void MountProfileLayers(void *list)
 {
 	ModsApplyPendingSwaps();
@@ -167,7 +178,8 @@ void MountProfileLayers(void *list)
 	CampaignDropReplaced();
 	ModsPruneMissing();
 	std::string name = ModsActiveProfileName();
-	if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
+	if (ShiftHeld()) {
+		LogI("content", "Shift held at startup: asking for the content profile");
 		name = ShowStartupPicker(name);
 		ModsSetActiveProfileName(name);
 	}
@@ -447,44 +459,47 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		g_picker->done = true;
 		return 0;
 	}
-	return DefWindowProcA(hwnd, msg, wp, lp);
+	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 std::string ShowStartupPicker(const std::string &current)
 {
 	const std::vector<std::string> names = ModsProfileNames();
-	WNDCLASSA wc = {};
+	const auto text = [](const char *key) { return winpath::WidenLenient(Tr(key), CP_UTF8); };
+	WNDCLASSW wc = {};
 	wc.lpfnWndProc = PickerProc;
 	wc.hInstance = GetModuleHandleA(nullptr);
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
 	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-	wc.lpszClassName = "ImperivmModPicker";
-	RegisterClassA(&wc);
+	wc.lpszClassName = L"ImperivmModPicker";
+	RegisterClassW(&wc);
 	const int w = 380, h = 330;
-	HWND hwnd = CreateWindowExA(WS_EX_TOPMOST, wc.lpszClassName, Tr("Imperivm - Content profile").c_str(),
+	HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, text("Imperivm - Content profile").c_str(),
 		WS_CAPTION | WS_SYSMENU | WS_VISIBLE, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
 		(GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, wc.hInstance, nullptr);
 	if (!hwnd) {
 		return current;
 	}
-	HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+	NONCLIENTMETRICSW metrics = {sizeof(metrics)};
+	SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+	HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
 	PickerState st;
 	g_picker = &st;
-	HWND label = CreateWindowA("STATIC", Tr("Choose which content profile to start with:").c_str(), WS_CHILD | WS_VISIBLE, 12, 10, 340,
+	HWND label = CreateWindowW(L"STATIC", text("Choose which content profile to start with:").c_str(), WS_CHILD | WS_VISIBLE, 12, 10, 340,
 		20, hwnd, nullptr, nullptr, nullptr);
-	st.list = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY, 12, 34,
+	st.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY, 12, 34,
 		340, 210, hwnd, reinterpret_cast<HMENU>(10), nullptr, nullptr);
-	HWND ok = CreateWindowA("BUTTON", Tr("Play").c_str(), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 152, 252, 96, 28, hwnd,
+	HWND ok = CreateWindowW(L"BUTTON", text("Play").c_str(), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 152, 252, 96, 28, hwnd,
 		reinterpret_cast<HMENU>(1), nullptr, nullptr);
-	HWND cancel = CreateWindowA("BUTTON", Tr("No changes").c_str(), WS_CHILD | WS_VISIBLE, 256, 252, 96, 28, hwnd,
+	HWND cancel = CreateWindowW(L"BUTTON", text("No changes").c_str(), WS_CHILD | WS_VISIBLE, 256, 252, 96, 28, hwnd,
 		reinterpret_cast<HMENU>(2), nullptr, nullptr);
 	for (HWND c : {label, st.list, ok, cancel}) {
 		SendMessageA(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
 	}
 	int sel = 0;
 	for (size_t i = 0; i < names.size(); i++) {
-		const std::string label = ModsProfileLabel(names[i]);
-		SendMessageA(st.list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+		const std::wstring name = winpath::WidenLenient(ModsProfileLabel(names[i]), CP_UTF8);
+		SendMessageW(st.list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
 		if (names[i] == current) {
 			sel = static_cast<int>(i);
 		}
@@ -493,13 +508,14 @@ std::string ShowStartupPicker(const std::string &current)
 	SetForegroundWindow(hwnd);
 	SetFocus(st.list);
 	MSG m;
-	while (!st.done && GetMessageA(&m, nullptr, 0, 0) > 0) {
-		if (!IsDialogMessageA(hwnd, &m)) {
+	while (!st.done && GetMessageW(&m, nullptr, 0, 0) > 0) {
+		if (!IsDialogMessageW(hwnd, &m)) {
 			TranslateMessage(&m);
-			DispatchMessageA(&m);
+			DispatchMessageW(&m);
 		}
 	}
 	DestroyWindow(hwnd);
+	DeleteObject(font);
 	g_picker = nullptr;
 	if (st.result >= 0 && st.result < static_cast<int>(names.size())) {
 		LogD("content", "profile chosen at startup: %s", names[st.result].c_str());

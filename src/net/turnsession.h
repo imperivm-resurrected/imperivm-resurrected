@@ -29,6 +29,13 @@ struct Room {
 	LinkCosts costs{};
 	// A match of the league: the coordinator's own orders wait what everybody else's take to go and come back.
 	bool even = false;
+	// When the players' games differ, everybody stops until all of them load the same copy, instead of closing the match: how many times it
+	// was done already, and the game's clock of the last one.
+	bool repair = false;
+	unsigned repairs = 0;
+	uint32_t repairedAt = 0;
+	// Whose army nobody plays in the match that was loaded again, since they left while it stopped: they are told as dropped.
+	unsigned out = 0;
 };
 
 class Session {
@@ -80,6 +87,28 @@ public:
 	// The turn on which they did, and the two states; its tick is 0 when it was not the states that differed.
 	const SyncSnapshot &DivergedMine() const { return divergedMine_; }
 	const SyncSnapshot &DivergedOther() const { return divergedOther_; }
+	// Not 0: the players' games differ on that turn. Each computer stops after running it, without leaving the match or taking anybody out,
+	// until everybody loads the same copy.
+	unsigned SplitTick() const { return split_.tick; }
+	struct Copy {
+		// 0 until it is decided; it grows when another player has to give it. The seats that have it, who gives it and who decided it.
+		unsigned round = 0, group = 0, donor = kSeats, decider = kSeats;
+	};
+	const Copy &Chosen() const { return split_.copy; }
+	unsigned Local() const { return room_.local; }
+	// It ran here already: this computer's game does not move any more.
+	bool Halted() const { return split_.tick && !inTick_ && receiver_.Next() > split_.tick; }
+	// Who can still load the match again, this computer included.
+	unsigned Staying() const { return mask_ & ~gone_; }
+	// How the game of each player was on that turn, of those who said it.
+	unsigned SplitStates(std::array<SyncSnapshot, kSeats> &states) const;
+	const std::string &SplitReason() const { return split_.why; }
+	// Why the match was closed instead, on the computer that decided it.
+	const char *Refusal() const { return split_.refusal; }
+	// This computer could not give its copy: somebody else has to.
+	void Unable();
+	// There is no way to repair it: the match closes, as when it cannot be repaired.
+	void GiveUp(const std::string &reason);
 	// This player left by an order of the match, run by everyone on the same turn: no need to wait for the room to say it.
 	void Retire(unsigned seat);
 	// The orders received and not run yet, by seat and in the order each player gave them.
@@ -90,8 +119,17 @@ public:
 
 private:
 	struct Check {
-		SyncSnapshot state;
+		std::array<SyncSnapshot, kSeats> states;
 		unsigned seen = 0, firstSeat = 0;
+	};
+	struct Split {
+		unsigned tick = 0, players = 0, failed = 0;
+		// Since when somebody has to decide: first, or again because who gave the copy was lost.
+		uint64_t since = 0;
+		bool lost = false;
+		Copy copy;
+		std::string why;
+		const char *refusal = "";
 	};
 	bool Fail(const std::string &reason);
 	bool Diverge(const std::string &reason);
@@ -113,6 +151,10 @@ private:
 	bool Begin();
 	bool CheckState(unsigned seat, SyncSnapshot state);
 	bool CheckDeadline();
+	bool Part(unsigned tick, const std::string &why);
+	bool Missed(Packet p);
+	bool Settle();
+	bool Choose(const Packet &p);
 	bool Exclude(const Packet &p);
 	void LeaveLocally();
 	bool AdvanceClock(uint64_t now);
@@ -142,6 +184,7 @@ private:
 	std::array<Proof, kSeats> publicKeys_{};
 
 	Migration move_;
+	Split split_;
 	std::deque<Frame> history_;
 	uint64_t digest_ = 14695981039346656037ull;
 	unsigned observed_ = 0, owner_ = 0, firstHost_ = 0;

@@ -48,6 +48,16 @@ bool Session::Observe(unsigned mask, unsigned owner, uint64_t now)
 	if (Removed()) return true;
 	const unsigned me = 1u << room_.local;
 	if (!(mask & me)) return Fail("invalid Steam membership");
+	if (split_.tick) {
+		if (owner < kSeats && (mask & (1u << owner))) owner_ = owner;
+		const unsigned missing = Staying() & ~mask;
+		if (missing != observed_) {
+			observed_ = missing;
+			since_ = now;
+		}
+		if (missing && now - since_ >= kGraceMs) gone_ |= missing;
+		return Settle();
+	}
 	// Steam may still list who already left the match, and lists again who is coming back to it: neither plays this one.
 	mask &= (Migrating() ? move_.remaining : mask_) & ~gone_;
 	if (owner < kSeats && (mask & (1u << owner))) owner_ = owner;

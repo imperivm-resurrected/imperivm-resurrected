@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "core/versioncmp.h"
+#include "ui/emptystate.h"
 #include "ui/modui_internal.h"
 #include "ui/widgets.h"
 
@@ -600,12 +601,9 @@ void PaintExplore(Painter &p, const State &st)
 	}
 	if (io.mods.empty()) {
 		PaintGlassCard(p, gx, gy, gw, gh);
-		p.Font(0);
-		std::string text = !io.error.empty() ? Tr("Could not connect to GameBanana: ") + Tr(io.error)
-			: !st.ioSearch.empty() || nFilters ? "No content matches the search."
-												: "There is no content published for Imperivm on GameBanana yet. Be the first to upload some!";
-		p.TextWrapped(gx + 28, gy + 28, gw - 56, 80, text, io.error.empty() ? pal::textDim : pal::bad);
-		if (!io.error.empty() && !io.loading) p.Button(gx + 28, gy + 110, 200, kBarH, "Retry", kIoRetry, 0, mx, my);
+		const std::string text = !io.error.empty() ? Tr("Could not connect to GameBanana: ") + Tr(io.error)
+			: Tr(!st.ioSearch.empty() || nFilters ? "No content matches the search." : "No content published yet");
+		PaintEmptyState(p, gx, gy, gw, gh, text, mx, my, !io.error.empty() && !io.loading ? EmptyButton{"Retry", kIoRetry} : EmptyButton());
 		return;
 	}
 	for (size_t i = 0; i < io.mods.size() && i < static_cast<size_t>(kIoPerPage); i++) {
@@ -1489,17 +1487,7 @@ void PaintInstalled(Painter &p, const State &st)
 	// As many rows as fit with every group's band showing, so the last page never loses a row under them.
 	const int rows = std::max(1, (listH - bands * kGroupH) / kModRowH);
 	g_installedRows = rows;
-	if (st.rows.empty()) {
-		p.Font(0);
-		p.TextWrapped(listX + 20, listY + 18, listW - 40, 140,
-			"No content installed. Find it in the Browse content tab, install a .zip with \"Install file\", or "
-			"copy each pack into its own folder inside \"mods\" (in the game folder): it appears here by itself.",
-			pal::textDim);
-	}
-	else if (view.empty()) {
-		p.Font(0);
-		p.TextWrapped(listX + 20, listY + 18, listW - 40, 80, "No content matches the search or filter.", pal::textDim);
-	}
+	if (view.empty()) PaintEmptyState(p, listX, listY, listW, listH, Tr(st.rows.empty() ? "No content installed" : "No content matches the search or filter."));
 	int y = listY, lastGroup = -1;
 	for (int v = st.list.scroll; v < static_cast<int>(view.size()) && v < st.list.scroll + rows; v++) {
 		const int i = view[v];

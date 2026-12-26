@@ -64,6 +64,17 @@ void Ghost(Painter &p, int x, int y, int w, int h, const std::string &label, int
 	if (enabled) p.AddHit(x, y, w, h, kRankedAct, arg);
 }
 
+PresenceLook PresenceLookOf(FriendPresence presence)
+{
+	switch (presence) {
+	case FriendPresence::Playing: return {Tr("Playing Imperivm"), pal::ok, pal::ok};
+	case FriendPresence::Online: return {Tr("Connected"), pal::ok, pal::textDim};
+	case FriendPresence::Away: return {Tr("Away"), pal::warn, pal::caption};
+	case FriendPresence::Busy: return {Tr("Busy"), pal::warn, pal::caption};
+	default: return {Tr("Offline"), pal::disabled, pal::disabled};
+	}
+}
+
 void Chip(Painter &p, int x, int y, int w, int h, const std::string &text, COLORREF ink, COLORREF back)
 {
 	p.Fill(x, y, w, h, back);
@@ -295,20 +306,23 @@ void PaintPlayerAvatar(Painter &p, int x, int y, int size, uint64_t id, const st
 	else if (!PaintAvatar(p, x, y, size, id)) p.Fill(x, y, size, size, pal::hairline);
 }
 
-int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name)
+int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name, bool clan)
 {
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	const bool person = id && !TourneyIsTestBot(id);
 	const PatronInfo patron = person ? PatronOf(id) : PatronInfo();
 	const LeagueBadge badge = person ? PlayerBadgeOf(id) : LeagueBadge();
-	const int laurel = patron.tier != PatronTier::None ? std::min(h, PatronLaurelSize(patron.tier)) : 0;
-	const int nx = x + (laurel ? laurel + 4 : 0);
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(h) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	int nx = x;
 	p.raw = true;
+	if (person && clan) nx += DrawClanTag(p, nx, y, x + w - nx, h, PlayerClanOf(id), p.TextWidth(name) + 4 + laurelRoom + LeagueBadgeRoom(badge), st.mouseX, st.mouseY);
+	const int laurelX = nx;
+	nx += laurelRoom;
 	const int nameW = std::max(20, std::min(x + w - nx - LeagueBadgeRoom(badge), p.TextWidth(name) + 4));
 	if (laurel) {
 		const int ly = y + (h - laurel) / 2;
-		DrawPatron(p, x, ly, laurel, nx, y, nameW, h, name, patron.tier, fmt);
-		PatronHotspot(p, x, ly, laurel, patron, st.mouseX, st.mouseY, kPatronLink);
+		DrawPatron(p, laurelX, ly, laurel, nx, y, nameW, h, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, laurel, patron, st.mouseX, st.mouseY, kPatronLink);
 	}
 	else p.Text(nx, y, nameW, h, name, pal::text, fmt);
 	if (person) {

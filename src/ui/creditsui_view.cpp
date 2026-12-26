@@ -363,8 +363,7 @@ void DrawLine(Painter &p, const Row &r, int centerX, int top)
 		x += (laurel + gap) / 2;
 		SetTextColor(p.dc, c.name);
 		if (r.tiers[0] != PatronTier::None) {
-			const RECT lr = {x - gap - laurel, top + (p.S(r.h) - laurel) / 2, x - gap, top + (p.S(r.h) - laurel) / 2 + laurel};
-			Blit(p, OrnamentBitmap(kOrnamentLaurel, laurel, laurel, false, c.laurel), laurel, laurel, lr);
+			PaintWreath(p, static_cast<int>((x - gap - laurel) / p.s + 0.5f), static_cast<int>((top + (p.S(r.h) - laurel) / 2) / p.s + 0.5f), 20, c.laurel);
 		}
 	}
 	RECT rc = {x, top, x + r.width + p.S(r.spacing) + 2, top + p.S(r.h)};

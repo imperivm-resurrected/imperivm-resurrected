@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -69,7 +70,10 @@ struct LeagueMeView {
 LeagueMeView LeagueMeState();
 // The same view shared, never changed once given (an answer makes a new one): for what reads it every frame, without a copy.
 std::shared_ptr<const LeagueMeView> LeagueMeShared();
-// GET /v1/league/me in the background, at most once a minute unless forced.
+// What the player has just chosen, shown before the server answers: `change` is made on what is known of them.
+void LeagueMeChange(const std::function<void(LeagueMe &)> &change);
+// GET /v1/league/me in the background, at most once a minute unless forced. Forced while one is on its way, that one is asked again: it
+// may have been answered before what changed.
 void LeagueMeRefresh(bool force = false);
 
 // What the multiplayer screen knows of the online game being played. The kind of game comes from the room's "irm" tag, which ranked
@@ -98,6 +102,8 @@ void LeagueMatchEnded();
 bool LeagueLastGameOver();
 void LeagueMatchSurrendered(int player);
 void LeagueMatchDesync();
+// Everybody loaded the same copy after their games differed: what this computer's own said of who won or lost is read again.
+void LeagueMatchRepaired();
 // The online game being played is a ranked one (its room's tag says so).
 bool LeagueMatchRanked();
 // A ranked game cannot be surrendered yet: its clock is under minute 5.
@@ -116,6 +122,7 @@ bool LeagueTeamDropOpen(int player);
 // The players of the 2v2 who dropped and still have time to come back, and the team's vote to surrender, for the notices over the game.
 struct LeagueTeamDrop {
 	std::string name;
+	int seat = 0;
 	bool partner = false;
 	uint32_t leftMs = 0;
 };

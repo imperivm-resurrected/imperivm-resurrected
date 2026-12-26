@@ -14,8 +14,11 @@
 #include "net/leagueclient_seasons.h"
 #include "net/steamnet.h"
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/leagueemblem.h"
 #include "ui/leagueui.h"
+#include "ui/patronui.h"
+#include "ui/widgets.h"
 
 using namespace ui;
 
@@ -59,8 +62,32 @@ bool ChoiceRow(Painter &p, int x, int y, int w, int h, bool chosen, bool enabled
 	const bool hot = enabled && !chosen && p.Hover(x, y, w, h, mx, my);
 	if (chosen || hot) p.Fill(x, y, w, h, chosen ? pal::selected : pal::raised);
 	if (chosen) p.Fill(x, y, 3, h, pal::red);
+	PaintChoiceBox(p, x + 14, y, h, chosen, hot);
 	if (enabled && !chosen) p.AddHit(x, y, w, h, action, arg);
 	return hot;
+}
+
+// A click on a mark that is on hides it.
+int MarkArg(LeagueNameMark mark, bool on) { return static_cast<int>(mark) | (on ? 4 : 0); }
+
+// "[TAG]" in the middle of a box, in the largest type that fits.
+void PaintTag(Painter &p, int x, int y, int w, int h, const std::string &tag, COLORREF ink)
+{
+	const std::string text = "[" + tag + "]";
+	p.raw = true;
+	for (int size = 16; size >= 9; size--) {
+		SelectObject(p.dc, BrandFont(BrandFace::UiStrong, size, p.s));
+		if (p.TextWidth(text) <= w) break;
+	}
+	p.Text(x, y, w, h, text, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+	p.raw = false;
+}
+
+std::string MarkLabel(const LeagueNameMarks &marks, LeagueNameMark mark)
+{
+	if (mark == LeagueNameMark::Tag) return Tr("Clan tag");
+	if (mark == LeagueNameMark::Clan) return "[" + marks.clan.tag + "] " + marks.clan.name;
+	return Tr(marks.patron.tier == PatronTier::Dev ? "Developer's laurel" : "Patron's laurel");
 }
 
 }
@@ -148,35 +175,86 @@ LeagueBadge LeagueVexillumBadge(LeagueTier tier, bool founder, int season)
 	return b;
 }
 
-int PaintLeagueShowcase(Painter &p, int x, int y, int w, int cell, const LeagueMe &me, int action, int mx, int my)
+int PaintLeagueShowcase(Painter &p, int x, int y, int w, int cell, const LeagueMe &me, const LeagueNameMarks &marks, int action, int markAction, int mx, int my)
 {
-	const bool busy = action < 0 || LeagueRankedState().badgeBusy;
+	const bool own = action >= 0;
 	const std::vector<LeagueBadgeChoice> choices = LeagueBadgeChoices(me);
-	const int gap = 8, fit = std::max(0, (w + gap) / (cell + gap));
+	const int gap = 8, fit = std::max(0, (w + gap) / (cell + gap)), art = cell - 16;
 	int shown = 0;
-	for (size_t i = 0; i < choices.size() && shown < fit; i++) {
+	const auto tile = [&](bool on, bool enabled, int act, int arg) {
+		const int cx = x + shown++ * (cell + gap);
+		const bool hot = enabled && p.Hover(cx, y, cell, cell, mx, my);
+		p.Fill(cx, y, cell, cell, on ? pal::selected : hot ? pal::raised : pal::panel);
+		p.Frame(cx, y, cell, cell, on ? pal::redText : hot ? pal::edgeHot : pal::hairline);
+		if (on) p.Fill(cx + 1, y + cell - 4, cell - 2, 3, pal::red);
+		if (enabled) p.AddHit(cx, y, cell, cell, act, arg);
+		return cx;
+	};
+	if (own) {
+		const auto tip = [&](int cx, const std::string &title, bool on) {
+			p.raw = true;
+			HoverTip(p, cx, y, cell, cell, mx, my, title, Tr(on ? "Click to take it off your name" : "Click to wear it next to your name"));
+			p.raw = false;
+		};
+		if (marks.patron.tier != PatronTier::None && shown < fit) {
+			const bool on = !marks.patronHidden;
+			const int cx = tile(on, true, markAction, MarkArg(LeagueNameMark::Laurel, on));
+			PaintWreath(p, cx + 8, y + 8, art, PatronColorsOf(marks.patron.tier).laurel);
+			tip(cx, MarkLabel(marks, LeagueNameMark::Laurel), on);
+		}
+		if (marks.clan.Shown() && shown < fit) {
+			const bool on = !marks.clanHidden;
+			const int cx = tile(on, true, markAction, MarkArg(LeagueNameMark::Clan, on));
+			DrawClanEmblem(p, cx + (cell - ClanEmblemWidth(art)) / 2, y + 8, art, marks.clan.emblem);
+			tip(cx, MarkLabel(marks, LeagueNameMark::Clan), on);
+		}
+		if (marks.HasTag() && shown < fit) {
+			const bool on = !marks.tagHidden;
+			const int cx = tile(on, true, markAction, MarkArg(LeagueNameMark::Tag, on));
+			PaintTag(p, cx + 3, y, cell - 6, cell, marks.clan.tag, on ? pal::text : pal::textDim);
+			tip(cx, MarkLabel(marks, LeagueNameMark::Tag), on);
+		}
+	}
+	const int none = static_cast<int>(choices.size()) - 1;
+	for (int i = 0; i < none && shown < fit; i++) {
 		const LeagueBadgeChoice &c = choices[i];
-		if (c.kind != "season" && c.kind != "trophy") continue;
-		const int cx = x + shown * (cell + gap);
-		const bool hot = !busy && !c.chosen && p.Hover(cx, y, cell, cell, mx, my);
-		p.Fill(cx, y, cell, cell, c.chosen ? pal::selected : hot ? pal::raised : pal::panel);
-		p.Frame(cx, y, cell, cell, c.chosen ? pal::redText : hot ? pal::edgeHot : pal::hairline);
-		const int art = cell - 16;
+		if (!c.look.Shown() || (c.kind == "rank" && !own)) continue;
+		const int cx = tile(c.chosen, own, action, c.chosen ? none : i);
 		DrawLeagueBadge(p, cx + 8, y + 8, art, c.look);
 		DrawLeagueBadgeCount(p, cx + 8, y + 8, art, c.look);
-		if (c.chosen) p.Fill(cx + 1, y + cell - 4, cell - 2, 3, pal::red);
 		HoverLeagueBadge(p, cx, y, cell, c.look, mx, my);
-		if (!busy && !c.chosen) p.AddHit(cx, y, cell, cell, action, static_cast<int>(i));
-		shown++;
 	}
 	return shown;
+}
+
+int PaintLeagueMarkChoices(Painter &p, int x, int y, int w, const LeagueNameMarks &marks, int action, int mx, int my)
+{
+	const bool laurel = marks.patron.tier != PatronTier::None, clan = marks.clan.Shown();
+	if (!laurel && !clan) return 0;
+	const int rowH = 44, art = 28;
+	int cy = y;
+	PaintSectionLabel(p, x, cy, w, 22, "Before your name");
+	cy += 30;
+	for (const LeagueNameMark mark : {LeagueNameMark::Laurel, LeagueNameMark::Clan, LeagueNameMark::Tag}) {
+		if (mark == LeagueNameMark::Laurel ? !laurel : mark == LeagueNameMark::Clan ? !clan : !marks.HasTag()) continue;
+		const bool on = !(mark == LeagueNameMark::Laurel ? marks.patronHidden : mark == LeagueNameMark::Clan ? marks.clanHidden : marks.tagHidden), hot = p.Hover(x, cy, w, rowH, mx, my);
+		if (hot) p.Fill(x, cy, w, rowH, pal::raised);
+		if (mark == LeagueNameMark::Laurel) PaintWreath(p, x + 12, cy + (rowH - art) / 2, art, PatronColorsOf(marks.patron.tier).laurel);
+		else if (mark == LeagueNameMark::Tag) PaintTag(p, x + 6, cy, art + 12, rowH, marks.clan.tag, on ? pal::text : pal::textDim);
+		else DrawClanEmblem(p, x + 12 + (art - ClanEmblemWidth(art)) / 2, cy + (rowH - art) / 2, art, marks.clan.emblem);
+		p.Font(0);
+		TextAsIs(p, x + 52, cy, w - 120, rowH, MarkLabel(marks, mark), on ? pal::text : pal::textDim);
+		PaintBigToggle(p, x + w - 58, cy + (rowH - kBigToggleH) / 2, on, true, hot);
+		p.AddHit(x, cy, w, rowH, action, MarkArg(mark, on));
+		cy += rowH + 2;
+	}
+	return cy + 14 - y;
 }
 
 int PaintLeagueCosmeticChoices(Painter &p, int x, int y, int w, const LeagueMe &me, int frameAction, int titleAction, int mx, int my)
 {
 	const LeagueSeasonsView sv = LeagueSeasonsState();
 	const std::vector<LeagueReward> won = LeagueTitleRewards(me);
-	const bool enabled = !sv.cosmeticsBusy;
 	int cy = y;
 	PaintSectionLabel(p, x, cy, w, 22, "Avatar frame");
 	cy += 30;
@@ -189,35 +267,34 @@ int PaintLeagueCosmeticChoices(Painter &p, int x, int y, int w, const LeagueMe &
 	}
 	const uint64_t own = SteamOwnId();
 	const int rowH = 44;
-	ChoiceRow(p, x, cy, w, rowH, me.equippedFrame < 0, enabled, frameAction, -1, mx, my);
-	p.Frame(x + 12, cy + 8, 28, 28, pal::edge);
+	ChoiceRow(p, x, cy, w, rowH, me.equippedFrame < 0, true, frameAction, -1, mx, my);
 	p.Font(me.equippedFrame < 0 ? 1 : 0);
-	p.Text(x + 52, cy, w - 60, rowH, "No frame", me.equippedFrame < 0 ? pal::text : pal::body);
+	p.Text(x + 46, cy, w - 54, rowH, "No frame", me.equippedFrame < 0 ? pal::text : pal::body);
 	cy += rowH + 2;
 	for (const LeagueReward &r : won) {
 		const LeagueFrame f = LeagueFrameOfReward(r);
 		const bool chosen = me.equippedFrame == r.season;
-		ChoiceRow(p, x, cy, w, rowH, chosen, enabled, frameAction, r.season, mx, my);
-		PaintFramedAvatar(p, x + 10, cy + 6, 32, own, SteamOnlinePlayerName(), f);
+		ChoiceRow(p, x, cy, w, rowH, chosen, true, frameAction, r.season, mx, my);
+		PaintFramedAvatar(p, x + 44, cy + 6, 32, own, SteamOnlinePlayerName(), f);
 		p.Font(chosen ? 1 : 0);
-		TextAsIs(p, x + 52, cy, w - 60, rowH, LeagueFrameLabel(f) + "  \xC2\xB7  " + TrFmt("Season %s", {LeagueRoman(r.season)}), chosen ? pal::text : pal::body);
+		TextAsIs(p, x + 88, cy, w - 96, rowH, LeagueFrameLabel(f) + "  \xC2\xB7  " + TrFmt("Season %s", {LeagueRoman(r.season)}), chosen ? pal::text : pal::body);
 		cy += rowH + 2;
 	}
 	cy += 14;
 	PaintSectionLabel(p, x, cy, w, 22, "Title under your name");
 	cy += 30;
 	const int titleH = 36;
-	ChoiceRow(p, x, cy, w, titleH, me.equippedTitle < 0, enabled, titleAction, -1, mx, my);
+	ChoiceRow(p, x, cy, w, titleH, me.equippedTitle < 0, true, titleAction, -1, mx, my);
 	p.Font(me.equippedTitle < 0 ? 1 : 0);
-	p.Text(x + 16, cy, w - 24, titleH, "No title", me.equippedTitle < 0 ? pal::text : pal::body);
+	p.Text(x + 46, cy, w - 54, titleH, "No title", me.equippedTitle < 0 ? pal::text : pal::body);
 	cy += titleH + 2;
 	for (const LeagueReward &r : won) {
 		const LeagueFrame t = LeagueFrameOfReward(r);
 		const bool chosen = me.equippedTitle == r.season;
-		ChoiceRow(p, x, cy, w, titleH, chosen, enabled, titleAction, r.season, mx, my);
+		ChoiceRow(p, x, cy, w, titleH, chosen, true, titleAction, r.season, mx, my);
 		p.Font(4);
 		p.raw = true;
-		p.TextCaps(x + 16, cy, w - 24, titleH, LeagueTitleLabel(t), LeagueFrameInk(t), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
+		p.TextCaps(x + 46, cy, w - 54, titleH, LeagueTitleLabel(t), LeagueFrameInk(t), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
 		p.raw = false;
 		cy += titleH + 2;
 	}

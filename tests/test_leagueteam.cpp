@@ -179,7 +179,8 @@ void PollPace()
 {
 	CHECK_EQ(LeaguePartyPollMs(true, true, true, true, false), 600000);
 	CHECK_EQ(LeaguePartyPollMs(false, true, false, false, false), 5000);
-	CHECK_EQ(LeaguePartyPollMs(false, false, true, true, false), 5000);
+	CHECK_EQ(LeaguePartyPollMs(false, false, true, true, false), 15000);
+	CHECK_EQ(LeaguePartyPollMs(false, true, true, true, false), 5000);
 	CHECK_EQ(LeaguePartyPollMs(false, false, false, true, false), 60000);
 	CHECK_EQ(LeaguePartyPollMs(false, false, false, false, false), 120000);
 	CHECK_EQ(LeaguePartyPollMs(false, true, true, false, true), 60000);

@@ -30,7 +30,8 @@ void Chip(Painter &p, int x, int y, int w, int h, const std::string &text, COLOR
 // Steam profile on a click; none of that for a practice bot. The name takes the font already chosen.
 void PaintPlayerAvatar(Painter &p, int x, int y, int size, uint64_t id, const std::string &name);
 // Returns the x where the name and its emblem end.
-int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name);
+// `clan`: with their clan before it, which its own page leaves out.
+int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name, bool clan = true);
 // A button of a bar that picks one of a few, lit while it is the one on, which takes no click.
 void Segment(Painter &p, int x, int y, int w, int h, const std::string &label, bool on, int arg, int mx, int my, int spacing = 2);
 // "Summary", the tool bar's button back to the hub, 44 tall: only its arrow when it is narrower than 100.
@@ -45,6 +46,13 @@ struct RankedBoardFrame {
 RankedBoardFrame RankedBoardFrameFor(int viewW, int viewH);
 // The avatar, or the first letters of the name on a plain square.
 void Avatar(Painter &p, int x, int y, int size, uint64_t id, const std::string &name);
+
+// How a Steam friend's presence is told: its words, and the colours of its dot and of them.
+struct PresenceLook {
+	std::string label;
+	COLORREF dot, ink;
+};
+PresenceLook PresenceLookOf(FriendPresence presence);
 
 // The colour of a rank, the caption's before there is one.
 COLORREF Ink(LeagueTier t);

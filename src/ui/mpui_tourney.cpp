@@ -117,6 +117,15 @@ bool TeamsCup(int64_t tournament)
 	return next.present && next.tournamentId == tournament && next.Teams();
 }
 
+// Under g_lock: a cup only for clans.
+bool ClansCup(int64_t tournament)
+{
+	const TourneyListsView lists = LeagueTourneyLists();
+	if (const TourneySummary *t = SummaryOf(lists, tournament)) return t->clanOnly;
+	const auto page = LeagueTourneyPage(g_tourney.slug, 60000);
+	return page->loaded && page->detail.id == tournament && page->detail.clanOnly;
+}
+
 // The room and the spectators' room of a match, from the pages read for the tab.
 bool FindMatchRooms(int64_t match, uint64_t &lobby, uint64_t &spec)
 {
@@ -904,7 +913,7 @@ std::string FormatText(const TourneySummary &t)
 {
 	return Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
 		Tr(t.Teams() ? "2 vs 2" : "1 vs 1") +
-		(t.teamDraw ? " \xC2\xB7 " + Tr("drawn teams") : std::string());
+		(t.teamDraw ? " \xC2\xB7 " + Tr("drawn teams") : t.clanOnly ? " \xC2\xB7 " + Tr("for clans") : std::string());
 }
 
 std::string ContentText(const TourneySummary &t)
@@ -992,6 +1001,7 @@ std::string ResultText(const TourneyOpResult &r)
 	}
 	const std::string &e = r.error;
 	if (e == "partner_not_linked") return Tr("Your partner has not linked the game to the league yet: they link it from Multiplayer, in the game, and then you invite them again.");
+	if (e == "same_clan") return Tr("This cup is for clans: the two of you have to be of the same one.");
 	if (e == "partner_taken") return Tr("Your partner is already in another team of this cup.");
 	if ((r.op == TourneyOp::Accept || r.op == TourneyOp::Decline) && (r.status == 404 || r.status == 410 || e == "expired" || e == "not_found")) {
 		return Tr("That invitation is no longer waiting for an answer: it expired or was cancelled.");
@@ -1309,23 +1319,62 @@ void PaintDashedFrame(Painter &p, int x, int y, int w, int h, COLORREF c)
 	}
 }
 
+int NameRoom(Painter &p, int w, int h, const std::string &name, uint64_t id)
+{
+	const int laurel = id && PatronOf(id).tier != PatronTier::None ? NameLaurelSize(h) + kNameLaurelGap : 0;
+	const int need = p.TextWidth(name) + 2 + laurel + LeagueBadgeRoom(id ? PlayerBadgeOf(id) : LeagueBadge());
+	return need + ClanTagRoom(p, w, h, id ? PlayerClanOf(id) : ClanMark(), need);
+}
+
+// A clan that plays a cup as such, not a player's: its tag always shows.
+ClanMark TeamMark(const ClanMark &clan, bool tag)
+{
+	ClanMark m = clan;
+	m.showTag = tag;
+	return m;
+}
+
+int TeamNameRoom(Painter &p, int w, int h, const std::string &name, const ClanMark &clan)
+{
+	const bool raw = p.raw;
+	p.raw = true;
+	const int need = p.TextWidth(name) + 2, room = need + ClanTagRoom(p, w, h, TeamMark(clan, true), need);
+	p.raw = raw;
+	return room;
+}
+
+int PaintTeamName(Painter &p, int x, int y, int w, int h, const std::string &name, const ClanMark &clan, COLORREF ink, int mx, int my, bool tag)
+{
+	const bool raw = p.raw;
+	p.raw = true;
+	const int nx = x + DrawClanTag(p, x, y, w, h, TeamMark(clan, tag), p.TextWidth(name) + 2, mx, my);
+	p.Text(nx, y, x + w - nx, h, name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	p.raw = raw;
+	return nx;
+}
+
 int PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, COLORREF ink, int mx, int my)
 {
 	const LeagueBadge badge = id ? PlayerBadgeOf(id) : LeagueBadge();
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	p.raw = true;
+	const ClanMark clan = id ? PlayerClanOf(id) : ClanMark();
+	const int need = p.TextWidth(name) + LeagueBadgeRoom(badge);
 	if (patron.tier != PatronTier::None) {
-		const int size = std::max(12, std::min(20, h - 2)), ly = y + (h - size) / 2, nx = x + size + 4;
+		const int size = NameLaurelSize(h), ly = y + (h - size) / 2;
+		const int laurelX = x + DrawClanTag(p, x, y, w, h, clan, need + size + kNameLaurelGap, mx, my), nx = laurelX + size + kNameLaurelGap;
 		const int nameW = std::max(20, w - (nx - x) - LeagueBadgeRoom(badge));
-		DrawPatron(p, x, ly, size, nx, y, nameW, h, name, patron.tier, fmt);
-		PatronHotspot(p, x, ly, size, patron, mx, my, kPatronLink);
+		DrawPatron(p, laurelX, ly, size, nx, y, nameW, h, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, size, patron, mx, my, kPatronLink);
 		SteamProfileHotspot(p, nx, y, nameW, h, name, id, mx, my);
 		DrawBadgeAfterName(p, nx, y, nameW, h, name, badge, mx, my, id);
 		p.raw = false;
 		return nx;
 	}
-	const int nameW = std::max(20, w - LeagueBadgeRoom(badge));
+	const int tag = DrawClanTag(p, x, y, w, h, clan, need, mx, my);
+	x += tag;
+	const int nameW = std::max(20, w - tag - LeagueBadgeRoom(badge));
 	p.Text(x, y, nameW, h, name, ink, fmt);
 	SteamProfileHotspot(p, x, y, nameW, h, name, id, mx, my);
 	DrawBadgeAfterName(p, x, y, nameW, h, name, badge, mx, my, id);
@@ -1496,7 +1545,7 @@ void TourneyAction(int arg)
 	case kSubTeamOpen:
 		if (!LeagueLinked()) Toast("Link your league account first.");
 		else if (ModsBlocked(CupMods(value))) break;
-		else if (sub == kSubTeamOpen || TeamsCup(value)) OpenTeamDialog(u, value);
+		else if (sub == kSubTeamOpen || TeamsCup(value)) OpenTeamDialog(u, value, ClansCup(value));
 		else LeagueTourneySignUp(value);
 		break;
 	case kSubTeamPick: {
@@ -2286,7 +2335,7 @@ void TourneyFieldEnter(int field)
 	}
 	if (field == kTeamSearchField) {
 		// Return picks the only friend left, or moves on to the team's name.
-		const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch);
+		const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch, u.teamClans);
 		if (friends.size() == 1) {
 			u.teamPartner = friends[0].id;
 			u.teamPartnerName = friends[0].name;

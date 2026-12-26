@@ -322,6 +322,7 @@ void SteamTick()
 		lastLeagueWake = now;
 		UiWakeGameThread();
 	}
+	VoicePump();
 	VnetPump(1);
 }
 }

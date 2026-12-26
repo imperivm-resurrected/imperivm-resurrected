@@ -56,7 +56,7 @@ void RunGameQueue()
 		TweaksResolutionTick();
 		MpUiGameThreadTick();
 		GameMenuUiSyncStatisticsControls();
-		ProfileUiPublicTick();
+		ProfileUiGameTick();
 		MainMenuUiGameTick();
 		RejoinMenuTick();
 		SpectatorGameThreadTick();

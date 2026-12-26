@@ -67,6 +67,7 @@ TourneyCard CardFromJson(const Json *v)
 	c.seed = v->GetInt("seed");
 	c.members = TourneyMembersFromJson(v->Get("members"));
 	c.name = TeamNameOf(c.name, c.members);
+	c.clan = ClanMarkFromJson(v->Get("clan"));
 	return c;
 }
 
@@ -121,6 +122,7 @@ TourneyNextSide SideFromJson(const Json *v)
 	s.inRoom = v->GetBool("inRoom");
 	s.members = TourneyMembersFromJson(v->Get("members"));
 	s.name = TeamNameOf(s.name, s.members);
+	s.clan = ClanMarkFromJson(v->Get("clan"));
 	return s;
 }
 
@@ -700,6 +702,7 @@ bool TourneyParseSummary(const Json &j, TourneySummary &out)
 	out.roundEndsAt = Int64(j, "roundEndsAt");
 	out.mode = TourneyModeFromId(Text(j, "mode"));
 	out.teamDraw = out.Teams() && j.GetBool("teamDraw");
+	out.clanOnly = out.Teams() && !out.teamDraw && j.GetBool("clanOnly");
 	return true;
 }
 
@@ -855,6 +858,7 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 			x.members = TourneyMembersFromJson(e.Get("members"));
 			x.teamName = Text(e, "teamName");
 			x.partner = MemberFromJson(e.Get("partner"));
+			x.clan = ClanMarkFromJson(e.Get("clan"));
 			// A team waiting for its partner lists only its captain: the partner is apart.
 			if (x.teamName.empty() && x.members.size() == 2) x.name = TeamNameOf(x.name, x.members);
 			else if (x.teamName.empty() && x.partner.steamId) {
@@ -926,7 +930,9 @@ bool TourneyParseDetail(const Json &j, TourneyDetail &out)
 			x.steamId = Id64(s.Get("steamId"));
 			x.members = TourneyMembersFromJson(s.Get("members"));
 			x.name = TeamNameOf(Text(s, "name"), x.members);
+			x.clan = ClanMarkFromJson(s.Get("clan"));
 			if (const TourneyEntrant *e = TourneyEntrantOf(out, x.entryId)) {
+				if (!x.clan.Shown()) x.clan = e->clan;
 				if (x.members.empty()) x.members = e->members;
 				x.name = x.name.empty() ? e->name : TeamNameOf(x.name, x.members);
 				if (!x.steamId) x.steamId = e->steamId;
@@ -1979,6 +1985,8 @@ Json TourneyCupJson(const TourneyCupForm &f, bool edit)
 	body.Set("minEntries", Json::MakeNumber(f.minEntries));
 	body.Set("mode", Json::MakeString(TourneyModeId(f.mode)));
 	body.Set("teamDraw", Json::MakeBool(f.mode == TourneyMode::Teams && f.teamDraw));
+	// Said only when it matters: a league without clans never hears of it.
+	if (f.Clans() || (edit && f.mode == TourneyMode::Teams)) body.Set("clanOnly", Json::MakeBool(f.Clans()));
 	body.Set("format", Json::MakeString(TourneyFormatId(f.format)));
 	if (f.format == TourneyFormat::Groups) body.Set("groups", Json::MakeNumber(std::max(2, f.groups)));
 	// The Swiss's rounds, null for the automatic count and outside a Swiss; the days of a round, null when it is played live.
@@ -2052,6 +2060,7 @@ TourneyCupForm TourneyCupFormOf(const TourneyDetail &d)
 	f.minEntries = d.minEntries;
 	f.mode = d.mode;
 	f.teamDraw = d.teamDraw;
+	f.clanOnly = d.clanOnly;
 	f.bestOf = d.bestOf;
 	f.finalBestOf = d.finalBestOf;
 	f.seeding = Lower(d.seeding) == "random" ? TourneySeeding::Random : Lower(d.seeding) == "manual" ? TourneySeeding::Manual : TourneySeeding::Rating;

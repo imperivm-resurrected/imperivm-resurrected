@@ -13,6 +13,7 @@
 #include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/leagueui.h"
@@ -142,13 +143,9 @@ void PaintSide(Painter &p, Ctx &c, const TourneyMatch &m, const TourneyCard &car
 		p.raw = true;
 		const int textW = std::min(nw - youW, p.TextWidth(card.name) + 2);
 		p.raw = false;
-		if (c.d.Teams()) {
-			p.raw = true;
-			p.Text(nx, nameY, nw - youW - (extra.empty() ? 0 : 70), nameH, card.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
-		}
 		int at = nx;
-		if (!c.d.Teams()) at = PaintName(p, nx, y, nw - youW - (extra.empty() ? 0 : 70), h, card.name, card.steamId, ink, c.mx, c.my);
+		if (c.d.Teams()) at = PaintTeamName(p, nx, nameY, nw - youW - (extra.empty() ? 0 : 70), nameH, card.name, card.clan, ink, c.mx, c.my, false);
+		else at = PaintName(p, nx, y, nw - youW - (extra.empty() ? 0 : 70), h, card.name, card.steamId, ink, c.mx, c.my);
 		const int shownW = std::min(textW, nw - youW - (at - nx));
 		// Out of the match: the name struck through.
 		if (lost && m.status != TourneyMatchStatus::Bye) p.Fill(at - 2, nameY + nameH / 2, shownW + 4, 1, pal::caption);
@@ -592,11 +589,7 @@ void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut
 		const int place = EntrantPlace(d, e), placeW = offer ? 76 : place ? 40 : 0, nw = x + w - nx - placeW - 4;
 		UseFace(p, e.entryId == c.me ? BrandFace::UiStrong : BrandFace::Body, 15);
 		const COLORREF ink = e.entryId == c.me ? pal::redText : e.status == TourneyEntryStatus::Out ? pal::caption : pal::text;
-		if (teams) {
-			p.raw = true;
-			p.Text(nx, ry + 4, nw, 22, e.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
-		}
+		if (teams) PaintTeamName(p, nx, ry + 4, nw, 22, e.name, e.clan, ink, c.mx, c.my);
 		else PaintName(p, nx, ry + 4, nw, 22, e.name, e.steamId, ink, c.mx, c.my);
 		AddIds(c, players);
 		const char *status = "Signed up";
@@ -642,10 +635,7 @@ void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut
 		}
 		ry += rowH;
 	}
-	if (d.entrants.empty()) {
-		p.Font(3);
-		p.Text(x, top + 8, w, 24, teams ? "No team has signed up yet." : "Nobody has signed up yet.", pal::textDim);
-	}
+	if (d.entrants.empty()) PaintEmptyState(p, x, top, w, viewH, Tr(teams ? "No team has signed up yet." : "Nobody has signed up yet."));
 	p.Unclip();
 	if (maxY > 0) PaintScrollbar(p, kBarSide, x + w + 6, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
 }
@@ -855,12 +845,12 @@ void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		const int youW = mine ? TagWidth(p, "You") + 10 : 0, room = nameW - (nx - nameX) - youW;
 		UseFace(p, mine ? BrandFace::UiStrong : BrandFace::Body, 17);
 		p.raw = true;
-		const int textW = std::min(room, p.TextWidth(s.name) + 2 + (teams ? 0 : LeagueBadgeRoom(s.steamId ? PlayerBadgeOf(s.steamId) : LeagueBadge())));
+		const int textW = std::min(room, teams ? TeamNameRoom(p, room, 24, s.name, s.clan) : NameRoom(p, room, rowH, s.name, s.steamId));
 		p.raw = false;
 		const std::string under = teams ? TeamPlayersLine(s.name, players) : std::string();
 		if (teams) {
 			p.raw = true;
-			p.Text(nx, under.empty() ? ry : ry + 6, room, under.empty() ? rowH : 24, s.name, mine ? pal::redText : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			PaintTeamName(p, nx, under.empty() ? ry : ry + 6, room, under.empty() ? rowH : 24, s.name, s.clan, mine ? pal::redText : pal::text, c.mx, c.my);
 			if (!under.empty()) {
 				p.Font(3);
 				p.Text(nx, ry + 30, nameW - (nx - nameX), 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -974,9 +964,7 @@ void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &o
 		const int room = nameW - (nx - nameX);
 		if (teams) {
 			UseFace(p, mine ? BrandFace::UiStrong : BrandFace::Body, 17);
-			p.raw = true;
-			p.Text(nx, ry, room, rowH, s.name, mine ? pal::redText : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
+			PaintTeamName(p, nx, ry, room, rowH, s.name, s.clan, mine ? pal::redText : pal::text, c.mx, c.my);
 		}
 		else PaintName(p, nx, ry, room, rowH, s.name, s.steamId, mine ? pal::redText : pal::text, c.mx, c.my);
 		AddIds(c, players);
@@ -1124,8 +1112,8 @@ void PaintPairingSide(Painter &p, Ctx &c, const TourneyMatch &m, const TourneyCa
 	const COLORREF ink = mine ? pal::redText : won ? pal::text : lost ? pal::caption : pal::textDim;
 	UseFace(p, won || mine ? BrandFace::UiStrong : BrandFace::Body, 17);
 	p.raw = true;
-	const int nameW = std::min(avail, p.TextWidth(card.name) + 2 + (d.Teams() ? 0 : LeagueBadgeRoom(card.steamId ? PlayerBadgeOf(card.steamId) : LeagueBadge())));
-	if (d.Teams()) p.Text(right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const int nameW = std::min(avail, d.Teams() ? TeamNameRoom(p, avail, 26, card.name, card.clan) : NameRoom(p, avail, 26, card.name, card.steamId));
+	if (d.Teams()) PaintTeamName(p, right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, card.clan, ink, c.mx, c.my);
 	p.raw = false;
 	if (!d.Teams()) PaintName(p, right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, card.steamId, ink, c.mx, c.my);
 	UseFace(p, BrandFace::Ui, 13);
@@ -1279,8 +1267,7 @@ void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out
 			const int nx = x + 70 + PaintSideDiscs(p, x + 70, ry + (rowH - 28) / 2, 28, players) + 12, nw = x + w / 2 + 30 - nx;
 			const std::string under = TeamPlayersLine(e.name, players);
 			p.raw = true;
-			p.Text(nx, under.empty() ? ry : ry + 6, nw, under.empty() ? rowH : 24, e.name, e.entryId == c.me ? pal::redText : pal::text,
-				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			PaintTeamName(p, nx, under.empty() ? ry : ry + 6, nw, under.empty() ? rowH : 24, e.name, e.clan, e.entryId == c.me ? pal::redText : pal::text, c.mx, c.my);
 			if (!under.empty()) {
 				p.Font(3);
 				p.Text(nx, ry + 29, nw, 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1338,10 +1325,7 @@ void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out
 		}
 		ry += rowH;
 	}
-	if (d.entrants.empty()) {
-		p.Font(0);
-		p.Text(x, top + 10, w, 30, teams ? "No team has signed up yet." : "Nobody has signed up yet.", pal::textDim);
-	}
+	if (d.entrants.empty()) PaintEmptyState(p, x, top, w, viewH, Tr(teams ? "No team has signed up yet." : "Nobody has signed up yet."));
 	view.End();
 	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
 }
@@ -1371,7 +1355,7 @@ void PaintRules(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 		row(Tr("Check-in and room"), Tr("Each player checks in; side A's captain, the stronger of the pair, opens the room"));
 	}
 	else if (d.Teams()) {
-		row(Tr("Teams"), Tr("A captain and the partner they invite; if either withdraws, the team withdraws"));
+		row(Tr("Teams"), Tr(d.clanOnly ? "Two players of the same clan; if either withdraws, the team withdraws" : "A captain and the partner they invite; if either withdraws, the team withdraws"));
 		row(Tr("Check-in and room"), Tr("Either player checks the team in; side A's captain opens the room"));
 	}
 	if (TourneyIsRoundRobin(d)) {
@@ -1732,9 +1716,7 @@ int PaintStatusCard(Painter &p, Ctx &c, int x, int y, int w)
 		UseFace(p, BrandFace::UiStrong, 18);
 		if (d.Teams()) {
 			const int dw = PaintSideDiscs(p, x + pad, cy, 32, TourneyPlayersOf(*card)) + 12;
-			p.raw = true;
-			p.Text(x + pad + dw, cy, w - 2 * pad - dw - 90, 32, card->name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
+			PaintTeamName(p, x + pad + dw, cy, w - 2 * pad - dw - 90, 32, card->name, card->clan, pal::text, mx, my);
 		}
 		else {
 			PaintPlayerDisc(p, x + pad, cy, 32, card->steamId, card->name);

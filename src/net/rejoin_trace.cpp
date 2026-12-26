@@ -5,6 +5,7 @@
 #include <windows.h>
 #include "MinHook.h"
 #include "core/guard.h"
+#include "core/syncdiag.h"
 #include "net/steamnet.h"
 #include "addr/net.h"
 #include "game/worldzoom.h"
@@ -94,6 +95,16 @@ void MovePush(char kind, void *obj, uint32_t before, void *from)
 	const char *o = static_cast<const char *>(obj);
 	RecordMove(t ? *reinterpret_cast<int *>(t + 0x54) : -1, *reinterpret_cast<const uint16_t *>(o + 8), kind, *reinterpret_cast<const uint32_t *>(o),
 		*reinterpret_cast<const uint32_t *>(o + 0x24), *reinterpret_cast<const uint32_t *>(o + 0x28), from, after);
+}
+
+void TakeMoves(int from, int to, SyncDossier &out)
+{
+	const size_t first = (g_movesNext + kMovesRing - g_movesCount) % kMovesRing;
+	for (size_t k = 0; k < g_movesCount; k++) {
+		const MoveRec &r = g_moves[(first + k) % kMovesRing];
+		if (r.tick < from || r.tick > to || out.opsTotal++ >= kSyncMaxOps) continue;
+		out.ops.push_back({r.tick, r.handle, r.kind, r.vt, r.x, r.y, r.from, r.hash});
+	}
 }
 
 bool WriteMoves(int from)

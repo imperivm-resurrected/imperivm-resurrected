@@ -10,7 +10,7 @@
 
 namespace diplomacyui {
 
-enum Action { kActNone, kActPreset, kActToggle, kActAccept, kActAllied, kActApply, kActCancel, kActMuteChat, kActMuteMarks };
+enum Action { kActNone, kActPreset, kActToggle, kActAccept, kActAllied, kActApply, kActCancel, kActMuteChat, kActMuteMarks, kActMuteVoice };
 
 constexpr int kBarCards = 0;
 
@@ -23,6 +23,9 @@ struct Card {
 	// The player's index in the match, and what this computer hides of them (the chat's /mute and /mutepings).
 	int player = -1;
 	bool mutedChat = false, mutedMarks = false;
+	// Their Steam account, while they are of the player's team and can be heard; 0 for the rest.
+	uint64_t voice = 0;
+	bool mutedVoice = false;
 };
 
 struct View {

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,9 @@ bool PaintBackdrop(Canvas &canvas);
 
 // Starts a frame on the whole screen, in the units of `view`, with the engraved map (or the page colour without it) under everything.
 bool BeginFullScreen(PanelRender &r, const ScreenView &view);
+
+// A premultiplied picture over the canvas at a canvas pixel, without a bitmap made for it. False where only GDI can keep to the clipping.
+bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h);
 
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity = 224);

@@ -16,6 +16,7 @@
 #include "game/mappreview.h"
 #include "i18n/tr.h"
 #include "net/leagueclient_tourney.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/leaguemapthumb.h"
 #include "ui/leagueui.h"
@@ -350,10 +351,7 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 				!fit.Usable() || (s.bytes > static_cast<uint64_t>(kTourneyScenarioMaxBytes) && !s.game), tagBack);
 			if (!on) p.AddHit(listX + 2, ry, listW - 16, rowH, kTourney, ArgOf(kSubChooserRow, i));
 		}
-		if (rows.empty() && tabRows > 0) {
-			p.Font(0);
-			p.Text(listX + 16, listY + 12, listW - 32, 28, Tr("No map matches the search."), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		}
+		if (rows.empty() && tabRows > 0) PaintEmptyState(p, listX, listY, listW, listH, Tr("No map matches the search."));
 		else if (rows.empty()) {
 			p.Font(0);
 			// Every scenario for two or more is listed, those this cup cannot use with the reason.

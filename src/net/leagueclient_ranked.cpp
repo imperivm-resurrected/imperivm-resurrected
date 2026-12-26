@@ -11,6 +11,8 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <memory>
+#include <tuple>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -168,6 +170,8 @@ struct Dispute {
 struct Badge {
 	bool busy = false;
 	std::string error;
+	// Chosen while another was being sent: it goes after it.
+	std::unique_ptr<std::pair<std::string, std::string>> next;
 };
 
 std::mutex g_mx;
@@ -1070,21 +1074,21 @@ void PollResultThread(int64_t id)
 
 void BadgeThread(std::string kind, std::string id)
 {
-	Json body = Json::MakeObject();
-	body.Set("kind", Json::MakeString(kind));
-	// A rank names its queue ("2v2"); a season or a trophy is a number.
-	if (!id.empty()) body.Set("id", kind == "rank" ? Json::MakeString(id) : Json::MakeNumber(static_cast<double>(_strtoi64(id.c_str(), nullptr, 10))));
-	const Answer a = Call("PUT", "/v1/league/me/badge", body.Dump(), true);
-	{
+	for (bool more = true; more;) {
+		Json body = Json::MakeObject();
+		body.Set("kind", Json::MakeString(kind));
+		// A rank names its queue ("2v2"); a season or a trophy is a number.
+		if (!id.empty()) body.Set("id", kind == "rank" ? Json::MakeString(id) : Json::MakeNumber(static_cast<double>(_strtoi64(id.c_str(), nullptr, 10))));
+		const Answer a = Call("PUT", "/v1/league/me/badge", body.Dump(), true);
+		if (a.r.Ok()) LogI("league", "badge next to the name: %s", kind.c_str());
+		else LogW("league", "could not change the badge (%s)", a.r.Describe().c_str());
 		std::lock_guard<std::mutex> lock(g_mx);
-		g_badge.busy = false;
 		g_badge.error = a.r.Ok() ? std::string() : std::string(FailureText(a.r));
+		const auto next = std::move(g_badge.next);
+		more = g_badge.busy = next != nullptr;
+		if (more) std::tie(kind, id) = *next;
 	}
-	if (!a.r.Ok()) {
-		LogW("league", "could not change the badge (%s)", a.r.Describe().c_str());
-		return;
-	}
-	LogI("league", "badge next to the name: %s", kind.c_str());
+	// Also after a failure: what the screen already shows as chosen goes back to what the server has.
 	LeagueMeRefresh(true);
 	PatronsForget(SteamOwnId());
 	PatronsWatch({SteamOwnId()});
@@ -1104,6 +1108,7 @@ void RankedTick()
 		linked = LeagueLinked();
 	}
 	PartyTick(linked);
+	ClansTick(linked);
 	const bool member = linked && LeagueDuoOwnRole() == LeagueDuoRole::Member;
 	const DWORD memberEvery = member ? static_cast<DWORD>(LeagueDuoQueuePollMs(PartyScreenOpen(), GameInFront())) : 0;
 	const bool inGame = InGame();
@@ -1819,9 +1824,16 @@ void LeagueRankedClearNotice()
 
 void LeagueBadgeChoose(const std::string &kind, const std::string &id)
 {
+	LeagueMeChange([&](LeagueMe &me) {
+		me.badgeKind = kind;
+		me.badgeId = id;
+	});
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
-		if (g_badge.busy) return;
+		if (g_badge.busy) {
+			g_badge.next = std::make_unique<std::pair<std::string, std::string>>(kind, id);
+			return;
+		}
 		g_badge.busy = true;
 		g_badge.error.clear();
 	}

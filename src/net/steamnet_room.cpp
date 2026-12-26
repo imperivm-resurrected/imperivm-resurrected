@@ -501,6 +501,7 @@ void AddChatLine(uint64_t id, const std::string &who, const std::string &text)
 	l.minute = now.wHour * 60 + now.wMinute;
 	l.at = GetTickCount();
 	std::lock_guard<std::mutex> lock(g_lock);
+	g_share.typing.erase(id);
 	g_room.chat.push_back(l);
 	g_room.chatSerial++;
 	if (g_room.chat.size() > 300) g_room.chat.erase(g_room.chat.begin());
@@ -733,7 +734,32 @@ void RoomOnMessage(uint64 peer, uint8_t type, const std::string &text)
 		GameRoomCountdownReceived(seq, -1);
 		UiWakeGameThread();
 	}
+	else if (type == kRmTyping) {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (text == "1") g_share.typing[peer] = GetTickCount();
+		else g_share.typing.erase(peer);
+	}
 }
+}
+
+namespace {
+void SendToMembers(uint8_t type, const std::string &data)
+{
+	const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
+	for (int i = 0; i < n; i++) {
+		const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
+		if (m != g_steam.me) g_share.rejoinOut.push_back({m, type, data});
+	}
+	PumpRejoinOut();
+}
+}
+
+void SteamSendTyping(bool on)
+{
+	if (!SteamOnlineReady()) return;
+	Post([on] {
+		if (g_lobby) SendToMembers(kRmTyping, on ? "1" : "0");
+	});
 }
 
 bool SteamSendRoomCountdown(unsigned seq, int ms)
@@ -749,13 +775,7 @@ bool SteamSendRoomCountdown(unsigned seq, int ms)
 	const uint8_t type = ms >= 0 ? kRmCountdown : kRmCountdownCancel;
 	const std::string data = text;
 	Post([type, data] {
-		if (!OwnLobby()) return;
-		const int n = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, g_lobby);
-		for (int i = 0; i < n; i++) {
-			const uint64 m = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(g_steam.mm, g_lobby, i);
-			if (m != g_steam.me) g_share.rejoinOut.push_back({m, type, data});
-		}
-		PumpRejoinOut();
+		if (OwnLobby()) SendToMembers(type, data);
 	});
 	return true;
 }

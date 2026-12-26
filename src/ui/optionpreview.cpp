@@ -26,12 +26,15 @@
 #include "game/viewprefs.h"
 #include "game/worldzoom.h"
 #include "hooks/displaymode.h"
+#include "net/voice.h"
+#include "net/voicelogic.h"
 #include "ui/chatui_view.h"
 #include "ui/desktopart.h"
 #include "ui/gamesprites.h"
 #include "ui/keycaps.h"
 #include "ui/leagueui.h"
 #include "ui/loading.h"
+#include "ui/voiceui.h"
 
 using namespace ui;
 
@@ -673,7 +676,7 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 }
 
 // From kSpeed on, those drawn anew each time as they move (PaintPreview); the others are a picture (PictureOf).
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kScreens, kSpeed, kScroll, kZoomSteps, kTrap, kAway, kCalled };
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kScreens, kSpeed, kScroll, kZoomSteps, kTrap, kAway, kCalled, kTalk, kWho, kLoud, kSense, kMicro };
 
 Kind KindOf(int id)
 {
@@ -693,6 +696,11 @@ Kind KindOf(int id)
 	case kTrapMouse: return kTrap;
 	case kPauseInBackground: return kAway;
 	case kAlertFront: return kCalled;
+	case kVoiceMode: return kTalk;
+	case kVoiceEnemies: return kWho;
+	case kVoiceVolume: return kLoud;
+	case kVoiceSensitivity: return kSense;
+	case kVoiceMicrophone: case kVoiceTest: return kMicro;
 	case kMonitor: case kWindowed: return kScreens;
 	case kShowPerf: case kShowNet: case kPanelCompact: case kPanelCorner: case kPanelScale: case kPanelOpacity: case kPerfWindow: return kPanel;
 	default: return kNone;
@@ -1466,6 +1474,208 @@ void PaintTrap(Painter &p, int x, int y, int w, int h, const Arts &arts, const V
 	Cursor(p, cx, sy + screenH / 2 - 10, cx >= sx + screenW);
 }
 
+// A voice, 0 to 100, going up and down with its words; `loud` is how high they reach.
+int VoiceAt(double t, int loud)
+{
+	const double word = std::fabs(std::sin(t * 5.3)) * 0.65 + std::fabs(std::sin(t * 13.7 + 1)) * 0.35;
+	return static_cast<int>(loud * (0.35 + 0.65 * word));
+}
+
+const int kHeardMs = 60;
+
+// How loud the player has been while trying the microphone, the newest first, one each kHeardMs.
+const std::vector<int> &Heard(const Values &v)
+{
+	static std::vector<int> heard(160);
+	static double at = 0;
+	const double now = Seconds();
+	if (now - at > 1) std::fill(heard.begin(), heard.end(), 0);
+	if (now - at >= kHeardMs / 1000.0) {
+		std::copy_backward(heard.begin(), heard.end() - 1, heard.end());
+		heard[0] = v.voiceTest && !VoiceMicrophoneFailed() ? std::clamp(VoiceTestLoudness(), 0, 100) : 0;
+		at = now;
+	}
+	return heard;
+}
+
+// What the microphone hears going by, with the line it has to reach to be sent, and in red what goes out: the player's own voice while
+// they try it, else the noise around and somebody talking low and then loud.
+void PaintSense(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int threshold = voice::Threshold(Number(v.scrolls, kVoiceSensitivity, 50)), each = 6, count = (w - 20) / each;
+	// Before the first one shown, those that may still be keeping it open.
+	const int lead = static_cast<int>(voice::Gate::kHangMs) / kHeardMs + 2;
+	const int64_t last = static_cast<int64_t>(Seconds() * 1000 / kHeardMs) + count + lead;
+	const int top = y + 52, tall = h - 52 - 12;
+	const std::vector<int> &own = Heard(v);
+	const auto heard = [&](int ago) {
+		if (v.voiceTest) return ago < static_cast<int>(own.size()) ? own[ago] : 0;
+		const int64_t i = last - ago;
+		const double t = i * kHeardMs / 1000.0, at = std::fmod(t, 7.0);
+		const int noise = 8 + static_cast<int>(9 * Noise(static_cast<float>(i % 4096) * 0.9f, 3));
+		return std::max(noise, at < 2 ? VoiceAt(t, 48) : at > 3.4 && at < 5.6 ? VoiceAt(t, 88) : 0);
+	};
+	voice::Gate gate;
+	bool sent = false;
+	for (int ago = count + lead - 1; ago >= 0; ago--) {
+		const int loudness = heard(ago), k = count - 1 - ago, high = std::max(2, tall * loudness / 100);
+		sent = gate.Step(loudness, threshold, static_cast<uint32_t>((count + lead - ago) * kHeardMs));
+		if (k >= 0) p.Fill(x + 10 + k * each, top + tall - high, each - 2, high, sent ? pal::red : pal::textDim);
+	}
+	p.Fill(x + 6, top + tall - tall * threshold / 100, w - 12, 2, pal::text);
+	if (!sent) return;
+	const VoiceSpeaker you = {Tr("You"), ColorOf(v, kMine, 0), false, false, heard(0)};
+	PaintVoiceRow(p, x + 8, y + 8, VoiceRowWidth(p, you), you);
+}
+
+bool InMicrophone(double x, double y)
+{
+	const double dx = std::fabs(x - 0.5);
+	// The head, round at both ends.
+	const double end = y < 0.23 ? 0.23 - y : y > 0.45 ? y - 0.45 : 0;
+	if (dx * dx + end * end <= 0.15 * 0.15) return true;
+	// The arm under it, the foot and the base.
+	const double r = std::sqrt(dx * dx + (y - 0.45) * (y - 0.45));
+	if (y >= 0.45 && r >= 0.21 && r <= 0.27) return true;
+	return (dx <= 0.03 && y >= 0.7 && y <= 0.9) || (dx <= 0.17 && y >= 0.87 && y <= 0.93);
+}
+
+// The microphone and the loudspeaker, and between them what it hears, which only moves while the player is trying it: in red what the others
+// would hear.
+void PaintMicro(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int count = 18, lead = static_cast<int>(voice::Gate::kHangMs) / kHeardMs + 2;
+	const bool failed = v.voiceTest && VoiceMicrophoneFailed();
+	const std::vector<int> &heard = Heard(v);
+	const int size = std::min({h * 50 / 100, w * 26 / 100, 110}), cy = y + h / 2, gap = 14;
+	const int left = x + w * 6 / 100, right = x + w - w * 6 / 100 - size, from = left + size + gap, room = right - gap - from;
+	const int threshold = Number(v.combos, kVoiceMode, 1) == 2 ? voice::Threshold(Number(v.scrolls, kVoiceSensitivity, 50)) : 1;
+	voice::Gate gate;
+	int out = 0;
+	for (int i = count + lead - 1; i >= 0; i--) {
+		const bool sent = gate.Step(heard[i], threshold, static_cast<uint32_t>((count + lead - i) * kHeardMs));
+		if (i == count - 1) out = sent ? heard[i] : 0;
+		if (i >= count) continue;
+		const int tall = std::max(3, h * 45 / 100 * heard[i] / 100);
+		p.Fill(from + room * i / count, cy - tall / 2, std::max(2, room / count - 2), tall, sent && heard[i] ? pal::red : pal::textDim);
+	}
+	const COLORREF ink = failed ? pal::redText : v.voiceTest ? pal::text : pal::textDim;
+	p.Shape(left, cy - size / 2, size, size, InMicrophone, ink);
+	PaintVoiceIcon(p, right, cy, failed ? VoiceMark::Muted : v.voiceTest ? VoiceMark::Talking : VoiceMark::Idle, ink, out, size);
+}
+
+// A line across what is turned off.
+bool InSlash(double x, double y) { return x + y >= 0.3 && x + y <= 1.7 && std::fabs(x - y) <= 0.05; }
+bool AroundSlash(double x, double y) { return std::fabs(x - y) <= 0.12; }
+
+// One of the `N` waves of a voice, which goes out from the middle of the left side, or of the right one.
+template <int I, int N, bool Left> bool InWave(double x, double y)
+{
+	const double dx = Left ? 1 - x : x, dy = (y - 0.5) * 0.85, radius = (I + 1) / (N + 0.5);
+	return std::fabs(std::sqrt(dx * dx + dy * dy) - radius) <= 0.16 / N && std::fabs(dy) <= dx * 0.47;
+}
+
+COLORREF Mix(COLORREF a, COLORREF b, double k)
+{
+	const auto one = [&](int from, int to) { return static_cast<int>(from + (to - from) * k); };
+	return RGB(one(GetRValue(a), GetRValue(b)), one(GetGValue(a), GetGValue(b)), one(GetBValue(a), GetBValue(b)));
+}
+
+void PaintMicrophone(Painter &p, int cx, int cy, int size, bool on, COLORREF ink)
+{
+	p.Shape(cx - size / 2, cy - size / 2, size, size, InMicrophone, ink);
+	if (on) return;
+	p.Shape(cx - size / 2, cy - size / 2, size, size, AroundSlash, pal::bg);
+	p.Shape(cx - size / 2, cy - size / 2, size, size, InSlash, pal::redText);
+}
+
+// Three waves out of (x, cy), to `reach` from it.
+template <bool Left> void PaintWaves(Painter &p, int x, int cy, int reach, double t, COLORREF ink)
+{
+	bool (*const kWaves[])(double, double) = {InWave<0, 3, Left>, InWave<1, 3, Left>, InWave<2, 3, Left>};
+	const int h = reach * 85 / 100;
+	for (int i = 0; i < 3; i++) p.Shape(Left ? x - reach : x, cy - h / 2, reach, h, kWaves[i], Mix(pal::bg, ink, VoiceAt(t - i * 0.12, 100) / 100.0));
+}
+
+// When the player is heard: while the key is held, or always until the key turns the microphone off.
+void PaintTalk(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int mode = Number(v.combos, kVoiceMode, 1), size = std::min(h * 50 / 100, 130), cy = y + h / 2;
+	const ControlKey key = ControlsModKey(kModKeyVoice);
+	const double t = Seconds(), at = std::fmod(t, 6.0);
+	const bool held = mode == 1, keyed = mode != 0 && key.vk;
+	const bool pressed = keyed && (held ? at > 1.2 && at < 4.8 : (at > 3 && at < 3.3) || (at > 5.6 && at < 5.9));
+	const bool on = mode != 0 && (held ? pressed || !key.vk : at < 3.1 || at > 5.7);
+	int cx = x + w / 2;
+	if (keyed) {
+		const std::string label = ControlsKeyLabel(key);
+		const int capH = std::min(h * 26 / 100, 64), room = w * 38 / 100;
+		p.Font(2);
+		if (p.TextWidth(label) + 28 > room) p.Font(4);
+		const int capW = std::clamp(p.TextWidth(label) + 28, capH, room), left = x + w * 27 / 100 - capW / 2, top = cy - capH / 2, lip = 5;
+		p.RoundRect(left, top + lip, capW, capH, 9, pal::hairline);
+		const int down = pressed ? lip - 1 : 0;
+		p.RoundBox(left, top + down, capW, capH, 9, pressed ? pal::redText : pal::edgeHot, pal::raised);
+		p.Text(left + 4, top + down, capW - 8, capH, label, pressed ? pal::redText : pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		cx = x + w * 70 / 100;
+	}
+	PaintMicrophone(p, cx, cy, size, on, on ? pal::red : pal::textDim);
+	if (!on) return;
+	const int reach = std::min(size * 78 / 100, x + w - cx - 8), from = size * 20 / 100;
+	PaintWaves<false>(p, cx + from, cy - size * 16 / 100, reach - from, t, pal::red);
+	PaintWaves<true>(p, cx - from, cy - size * 16 / 100, reach - from, t, pal::red);
+}
+
+bool InPerson(double x, double y)
+{
+	const double dx = x - 0.5, head = y - 0.27, body = (y - 0.95) / 0.42;
+	return dx * dx + head * head <= 0.2 * 0.2 || (y <= 0.95 && dx * dx / (0.38 * 0.38) + body * body <= 1);
+}
+
+// Who hears the player in a match: their team, and the enemies only if so chosen.
+void PaintWho(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const double t = Seconds();
+	const int size = std::min(h * 46 / 100, 120), cy = y + h / 2, mic = x + w * 15 / 100;
+	PaintMicrophone(p, mic, cy, size, true, pal::red);
+	const int left = x + w * 40 / 100, right = x + w - w * 5 / 100, from = mic + size * 20 / 100;
+	PaintWaves<false>(p, from, cy - size * 16 / 100, left - 10 - from, t, pal::red);
+	const int rowH = std::min(h * 32 / 100, 72), gap = 12, person = std::min(rowH * 48 / 100, (right - left) / 7);
+	const struct { Side side; int player; const char *name; bool hears; } rows[] = {
+		{kAllied, 1, "Allies", true}, {kHostile, 3, "Enemies", Number(v.combos, kVoiceEnemies, 0) == 1}};
+	int top = cy - gap / 2 - rowH;
+	for (const auto &row : rows) {
+		const uint32_t c = ColorOf(v, row.side, row.player);
+		const COLORREF own = RGB(c >> 16 & 255, c >> 8 & 255, c & 255);
+		p.Fill(left, top, right - left, rowH, pal::panel);
+		p.Frame(left, top, right - left, rowH, row.hears ? pal::edgeHot : pal::hairline);
+		p.Fill(left, top, 4, rowH, own);
+		for (int i = 0; i < 3; i++) p.Shape(left + 14 + i * (person + 2), top + rowH * 10 / 100, person, person, InPerson, own);
+		p.Font(4);
+		p.Text(left + 14, top + rowH * 60 / 100, right - left - 24, rowH * 34 / 100, row.name, row.hears ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		const int icon = rowH * 58 / 100;
+		PaintVoiceIcon(p, right - icon - 10, top + rowH / 2, row.hears ? VoiceMark::Talking : VoiceMark::Muted, row.hears ? pal::text : pal::redText, VoiceAt(t, 90), icon);
+		top += rowH + gap;
+	}
+}
+
+// How far the voices of the others reach the player.
+void PaintLoud(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	constexpr int kCount = 7;
+	static bool (*const kWaves[kCount])(double, double) = {InWave<0, kCount, false>, InWave<1, kCount, false>, InWave<2, kCount, false>,
+		InWave<3, kCount, false>, InWave<4, kCount, false>, InWave<5, kCount, false>, InWave<6, kCount, false>};
+	const int volume = std::clamp(Number(v.scrolls, kVoiceVolume, 50), 0, 100), size = std::min(h * 52 / 100, 140), cy = y + h / 2;
+	const int left = x + w * 7 / 100, from = left + size * 42 / 100, reach = x + w - w * 6 / 100 - from, tall = std::min(reach * 85 / 100, h * 92 / 100);
+	PaintVoiceIcon(p, left, cy, volume ? VoiceMark::Talking : VoiceMark::Muted, volume ? pal::text : pal::redText, 0, size);
+	if (!volume) return;
+	const double t = Seconds(), heard = volume * kCount / 100.0;
+	for (int i = 0; i < kCount; i++) {
+		const double share = std::clamp(heard - i, 0.0, 1.0);
+		p.Shape(from, cy - tall / 2, reach, tall, kWaves[i], Mix(pal::hairline, pal::text, share * (0.3 + 0.7 * VoiceAt(t - i * 0.09, 100) / 100)));
+	}
+}
+
 // What the wheel and Space do in each way of the controls, on the land: six seconds, the wheel the first three and Space the rest.
 // `modern`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space opens the strategic map.
 void PaintWayPreviewOn(Painter &p, int x, int y, int w, int h, bool modern, const Arts &arts)
@@ -1575,9 +1785,19 @@ void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &
 	const Kind kind = KindOf(id);
 	if (kind == kNone || w <= 0 || h <= 0) return;
 	p.Fill(x, y, w, h, pal::bg);
-	const std::shared_ptr<const Arts> arts = TakeArts();
+	// Those of the voice chat need none of the game's pictures.
+	const bool drawn = kind >= kTalk;
+	const std::shared_ptr<const Arts> arts = drawn ? nullptr : TakeArts();
 	const Box box = {x, y, w, h};
-	if (!arts) PaintWaiting(p, x, y, w, h);
+	if (drawn) {
+		g_movedAt = GetTickCount();
+		if (kind == kTalk) PaintTalk(p, x, y, w, h, v);
+		else if (kind == kWho) PaintWho(p, x, y, w, h, v);
+		else if (kind == kLoud) PaintLoud(p, x, y, w, h, v);
+		else if (kind == kSense) PaintSense(p, x, y, w, h, v);
+		else PaintMicro(p, x, y, w, h, v);
+	}
+	else if (!arts) PaintWaiting(p, x, y, w, h);
 	else if (kind >= kSpeed) {
 		g_movedAt = GetTickCount();
 		if (kind == kSpeed) PaintSpeed(p, x, y, w, h, *arts, v);

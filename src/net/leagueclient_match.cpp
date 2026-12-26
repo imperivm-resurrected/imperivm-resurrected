@@ -576,6 +576,7 @@ bool BuildReport(const Match &m, LeagueReport &r, std::string &why)
 	}
 	const LeagueOutcome outcome = LeagueResolve(seats, m.desync, rules);
 	r.players = LeagueReportPlayers(seats, outcome);
+	r.ai = static_cast<int>(seats.size() - r.players.size());
 	// A 2v2's teams are the ticket's sides, whichever player has the lower index in the game.
 	if (m.team && ticket.id) {
 		const std::vector<LeagueMatchTeam> sides = LeagueTicketTeams(ticket);
@@ -631,7 +632,7 @@ void MatchTick()
 		rankedId = g_match.rankedId;
 		over = g_match.decided || g_match.desync;
 	}
-	PauseTick(ranked, rankedId, false, over);
+	PauseTick(ranked, rankedId, rejoin_impl::TurnWaiting(), over);
 	TeamTick();
 	ReportIfDecided();
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -751,6 +752,8 @@ void ReportIfDecided()
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		Match &m = g_match;
+		// Decided on this computer, whose game may not be the one that goes on.
+		if (rejoin_impl::RepairUnderWay()) return;
 		if (!m.active || !m.decided || m.reported || m.desync || !m.decidedTick || GetTickCount() - m.decidedTick < kDecidedSettleMs) return;
 		Poll(m);
 		std::string why;
@@ -830,6 +833,31 @@ void LeagueMatchDesync()
 {
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (g_match.active) g_match.desync = true;
+}
+
+void LeagueMatchRepaired()
+{
+	std::vector<StatsLivePlayer> live;
+	uint32_t clock = 0;
+	if (!GameStatsLive(live, clock)) return;
+	std::lock_guard<std::mutex> lock(g_mx);
+	Match &m = g_match;
+	if (!m.active || m.reported) return;
+	m.decided = m.dropDecided = false;
+	m.decidedMs = 0;
+	m.decidedTick = 0;
+	for (const StatsLivePlayer &p : live) {
+		const auto it = m.seats.find(p.info.index);
+		if (it == m.seats.end()) continue;
+		Seat &s = it->second;
+		// Still loading.
+		if (p.state < 1 || p.state > 3) continue;
+		s.state = p.state;
+		s.leftAt = (std::min)(s.leftAt, clock);
+		if (p.state != 1) continue;
+		s.surrendered = false;
+		m.surrendered.erase(s.index);
+	}
 }
 
 bool LeagueMatchRanked()

@@ -81,6 +81,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 				else if (!g_s.scrolls.Apply(g_s.paneAreas, to)) TourneyScrollTo(to.id, to.pos);
 			}
 			if (g_s.view == kViewTournaments) TourneyPanMove(at, wp);
+			if (g_s.view == kViewClans && g_s.mouseDown) ClansMouseMove(at);
 		}
 		if (g_s.syncConfirm || g_s.view == kViewCreate) {
 			const POINT at = {g_s.mouseX, g_s.mouseY};
@@ -143,6 +144,10 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 					g_s.colorTry = colorwheel::Pick(h.action == kGColorValue, h.r, pt.x, pt.y, g_s.colorTry);
 					break;
 				}
+				if (ClansMouseDown(h, pt)) {
+					g_s.focus = kNoField;
+					break;
+				}
 				DoAction(h.action, h.arg);
 				if (h.action == kGSpeedSlider && g_s.speedDrag) {
 					g_s.speedRect = h.r;
@@ -186,6 +191,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			return true;
 		}
 		if (g_s.view == kViewCreate && !g_s.dropOpen && ListWheel(g_s.createModsList, g_s.createModsGeom, POINT{g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) return true;
+		if (g_s.view == kViewClans && ClansWheel({g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0, g_s.hits)) return true;
 		if (g_s.view == kViewTournaments && !g_s.dropOpen && !g_s.room.id && TourneyWheel(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0, (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0)) return true;
 	}
 		{
@@ -221,6 +227,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		g_s.edit.dragging = false;
 		g_s.mouseDown = false;
 		g_s.colorDrag = 0;
+		ClansMouseUp();
 		// The speed is given to the room when the slider is let go; at the game's normal speed the room leaves it to the game.
 		if (g_s.speedDrag) {
 			g_s.speedDrag = false;
@@ -260,7 +267,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			if (!shown) g_s.tabAction = -1;
 		}
 		if (wp == VK_TAB) {
-			TabStep((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+			if (!TabTalks(g_s)) TabStep((GetKeyState(VK_SHIFT) & 0x8000) != 0);
 		}
 		else if (g_s.passPrompt && wp == VK_ESCAPE) {
 			DoAction(kPassCancel, 0);
@@ -279,6 +286,8 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		}
 		else if (g_s.focus != kNoField) {
 			FieldKey(msg, wp);
+		}
+		else if (g_s.view == kViewClans && (!g_s.room.id || RoomAway(g_s)) && !LinkOfferShown(g_s) && ClansKey(wp, (GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
 		}
 		else if (g_s.tabAction >= 0 && (wp == VK_RETURN || wp == VK_SPACE)) {
 			const int action = g_s.tabAction, arg = g_s.tabArg;

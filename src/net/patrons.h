@@ -17,18 +17,26 @@ struct PatronInfo {
 	PatronTier tier = PatronTier::None;
 };
 
+// The tier the server names "gold", "dev"...
+PatronTier PatronTierFrom(const std::string &name);
+
 // Called from UpdateRoom while it holds the room lock: these never take it.
 PatronInfo PatronOf(uint64_t id);
 // The badge the player shows to the right of their name, from the same lookup (the league server's players lookup).
 LeagueBadge PlayerBadgeOf(uint64_t id);
 // The season's frame the player wears around their avatar, from the same lookup.
 LeagueFrame PlayerFrameOf(uint64_t id);
+// The clan the player is in, from the same lookup; and what is known of the player's own at once, without another.
+ClanMark PlayerClanOf(uint64_t id);
+void PlayerClanSet(uint64_t id, const ClanMark &clan);
+// Whether the player keeps their clan from showing beside their name, and whether its tag goes with it: PlayerClanSet follows them.
+void PlayerClanLook(uint64_t id, bool hide, bool tag);
 // Whether the player has linked the game to the league, from the same lookup.
 bool PlayerLinkedOf(uint64_t id);
 // Looks up the ids that are not known yet, or were looked up too long ago, in the background: the league server's players lookup,
 // or the honour roll's own when that one fails.
 void PatronsWatch(const std::vector<uint64_t> &ids);
-// Drops what is known of a player, so the next PatronsWatch asks again: their badge changed.
+// What a player shows changed: the next PatronsWatch asks again, and past the server's cache. What was known stays until then.
 void PatronsForget(uint64_t id);
 // For a player who has just joined and whose lookup has not finished: the notice is posted to the room when it does.
 void PatronsAnnounceLater(uint64_t room, uint64_t id, const std::string &name);

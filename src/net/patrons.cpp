@@ -15,6 +15,7 @@
 #include "net/leagueclient.h"
 #include "net/steamnet.h"
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -35,6 +36,7 @@ struct Entry {
 	PatronInfo info;
 	LeagueBadge badge;
 	LeagueFrame frame;
+	ClanMark clan;
 	bool linked = false;
 	DWORD at = 0;
 	bool known = false;
@@ -51,6 +53,8 @@ std::map<uint64_t, Pending> g_announce;
 bool g_busy = false;
 DWORD g_failedAt = 0;
 DWORD g_playersRouteFailedAt = 0;
+// The player whose marks changed after the last lookup of theirs began, and the one who hides their clan; 0 for none.
+uint64_t g_forgotten = 0, g_clanHidden = 0, g_clanTagged = 0;
 
 std::vector<PatronRollEntry> g_roll;
 int g_rollState = 0;
@@ -109,17 +113,6 @@ void ReadRoll()
 	}
 }
 
-PatronTier TierFromName(const std::string &s)
-{
-	if (s == "gold") return PatronTier::Gold;
-	if (s == "silver") return PatronTier::Silver;
-	if (s == "bronze") return PatronTier::Bronze;
-	if (s == "top10") return PatronTier::Top10;
-	if (s == "patron") return PatronTier::Patron;
-	if (s == "dev") return PatronTier::Dev;
-	return PatronTier::None;
-}
-
 // The league server's lookup: patrons and badges. False when it can't be used.
 bool LookupPlayers(const std::string &list, std::map<uint64_t, LeagueLookupEntry> &out)
 {
@@ -157,10 +150,12 @@ bool LookupPatrons(const std::string &list, std::map<uint64_t, LeagueLookupEntry
 	return true;
 }
 
-void Lookup(std::vector<uint64_t> ids)
+void Lookup(std::vector<uint64_t> ids, bool fresh)
 {
 	std::string list;
 	for (size_t i = 0; i < ids.size(); i++) list += (i ? "," : "") + std::to_string(ids[i]);
+	// The server keeps each answer a minute by its address.
+	if (fresh) list += "&at=" + std::to_string(GetTickCount());
 	std::map<uint64_t, LeagueLookupEntry> found;
 	const bool badges = LookupPlayers(list, found);
 	bool ok = badges || LookupPatrons(list, found);
@@ -189,20 +184,23 @@ void Lookup(std::vector<uint64_t> ids)
 			Entry &e = g_cache[id];
 			const LeagueBadge badge = e.badge;
 			const LeagueFrame frame = e.frame;
+			const ClanMark clan = e.clan;
 			const bool linked = e.linked;
 			e = Entry();
 			e.at = now;
-			e.known = true;
+			e.known = id != g_forgotten;
 			e.badge = badges ? LeagueBadge() : badge;
 			e.frame = badges ? LeagueFrame() : frame;
+			e.clan = badges ? ClanMark() : clan;
 			e.linked = !badges && linked;
 			auto p = found.find(id);
 			if (p != found.end()) {
 				e.info.place = p->second.patronPlace;
-				e.info.tier = TierFromName(p->second.patronTier);
+				e.info.tier = PatronTierFrom(p->second.patronTier);
 				if (badges) {
 					e.badge = p->second.badge;
 					e.frame = p->second.frame;
+					e.clan = p->second.clan;
 					e.linked = p->second.linked;
 				}
 			}
@@ -217,6 +215,17 @@ void Lookup(std::vector<uint64_t> ids)
 	if (!notices.empty()) UiSoundPlay(3);
 }
 
+}
+
+PatronTier PatronTierFrom(const std::string &name)
+{
+	if (name == "gold") return PatronTier::Gold;
+	if (name == "silver") return PatronTier::Silver;
+	if (name == "bronze") return PatronTier::Bronze;
+	if (name == "top10") return PatronTier::Top10;
+	if (name == "patron") return PatronTier::Patron;
+	if (name == "dev") return PatronTier::Dev;
+	return PatronTier::None;
 }
 
 PatronInfo PatronOf(uint64_t id)
@@ -240,6 +249,33 @@ LeagueFrame PlayerFrameOf(uint64_t id)
 	return it == g_cache.end() ? LeagueFrame() : it->second.frame;
 }
 
+ClanMark PlayerClanOf(uint64_t id)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	const auto it = g_cache.find(id);
+	return it == g_cache.end() ? ClanMark() : it->second.clan;
+}
+
+void PlayerClanSet(uint64_t id, const ClanMark &clan)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (!id) return;
+	ClanMark &own = g_cache[id].clan;
+	own = id == g_clanHidden ? ClanMark() : clan;
+	own.showTag = id == g_clanTagged;
+}
+
+void PlayerClanLook(uint64_t id, bool hide, bool tag)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	g_clanHidden = hide ? id : 0;
+	g_clanTagged = tag ? id : 0;
+	const auto it = g_cache.find(id);
+	if (it == g_cache.end()) return;
+	if (hide) it->second.clan = ClanMark();
+	it->second.clan.showTag = tag;
+}
+
 bool PlayerLinkedOf(uint64_t id)
 {
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -250,6 +286,7 @@ bool PlayerLinkedOf(uint64_t id)
 void PatronsWatch(const std::vector<uint64_t> &ids)
 {
 	std::vector<uint64_t> wanted;
+	bool fresh = false;
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		const DWORD now = GetTickCount();
@@ -262,14 +299,18 @@ void PatronsWatch(const std::vector<uint64_t> &ids)
 		if (wanted.empty()) return;
 		g_busy = true;
 		g_failedAt = 0;
+		fresh = g_forgotten && std::find(wanted.begin(), wanted.end(), g_forgotten) != wanted.end();
+		if (fresh) g_forgotten = 0;
 	}
-	SafeThread(Lookup, wanted).detach();
+	SafeThread(Lookup, wanted, fresh).detach();
 }
 
 void PatronsForget(uint64_t id)
 {
 	std::lock_guard<std::mutex> lock(g_mx);
-	g_cache.erase(id);
+	const auto it = g_cache.find(id);
+	if (it != g_cache.end()) it->second.known = false;
+	g_forgotten = id;
 }
 
 void PatronsRollRefresh()

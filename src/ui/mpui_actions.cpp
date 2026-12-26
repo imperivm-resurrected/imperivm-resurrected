@@ -16,6 +16,7 @@
 #include "mods/modoptions.h"
 #include "net/rejoin.h"
 #include "net/vnet.h"
+#include "net/voice.h"
 
 #include "ui/mainmenuui.h"
 #include "ui/mpui_internal.h"
@@ -30,7 +31,7 @@ std::atomic<int> g_openSection{-1};
 // The room's chat, Steam's or the local network's.
 bool SendToRoom(const std::string &text)
 {
-	if (text.empty()) return false;
+	if (text.find_first_not_of(' ') == std::string::npos) return false;
 	const bool lan = !g_s.room.id && g_s.lan && GameRoomActive();
 	if (!g_s.room.id && !lan) return false;
 	if (lan) GameRoomSendChat(g_s.player, text);
@@ -45,6 +46,7 @@ void ApplyOpenSection()
 	const int section = g_openSection.exchange(-1);
 	if (section == static_cast<int>(MpSection::Ranked)) DoAction(kRanked, 0);
 	else if (section == static_cast<int>(MpSection::Tournaments)) DoAction(kTourney, kTourneyShowArg);
+	else if (section == static_cast<int>(MpSection::Clans)) DoAction(kClanAct, kClShow);
 	else g_s.view = kViewList;
 }
 
@@ -68,7 +70,8 @@ void DoAction(int action, int arg)
 	if (action != kChatFocus && action != kEmojiOpen && action != kEmojiClose && action != kEmojiTab && action != kEmojiPick && action != kEmojiForget && action != kFieldName && action != kFieldPass && action != kChatSend &&
 		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName && action != kFieldTourney &&
 		action != kFieldCupName && action != kFieldCupDescription && action != kFieldCupCode && action != kFieldRanked && action != kFieldTeamName &&
-		action != kFieldTeamSearch && action != kFieldCupTime) {
+		action != kFieldTeamSearch && action != kFieldCupTime && action != kFieldClanSearch && action != kFieldClanFriend && action != kFieldClanName &&
+		action != kFieldClanTag && !(action == kClanAct && (arg & 0xff) == kClInvite)) {
 		g_s.focus = kNoField;
 	}
 	switch (action) {
@@ -104,6 +107,14 @@ void DoAction(int action, int arg)
 		FocusField(kCupTimeField);
 		break;
 	case kFieldRanked: FocusField(kRankedField); break;
+	case kClanAct:
+		ClansAction(arg);
+		if (arg == kClShow) OfferLink();
+		break;
+	case kFieldClanSearch:
+	case kFieldClanFriend:
+	case kFieldClanName:
+	case kFieldClanTag: FocusField(FieldOfAction(action)); break;
 	case kCreate:
 		if (g_s.nameInput.empty()) g_s.nameInput = Tr("Game of ") + g_s.player;
 		g_s.view = kViewCreate;
@@ -142,6 +153,7 @@ void DoAction(int action, int arg)
 			g_s.syncConfirm = false;
 			break;
 		}
+		if (g_s.view == kViewClans && (!g_s.room.id || RoomAway(g_s)) && ClansBack()) break;
 		// Away from the room the list is the main menu's Multiplayer: back goes to the main menu, the room kept.
 		if (RoomAway(g_s)) {
 			if (g_s.view == kViewList) {
@@ -722,6 +734,12 @@ void DoAction(int action, int arg)
 		SteamOpenProfile(who);
 		break;
 	}
+	case kVoiceMute:
+		// Its argument is the account's number, the low half of the SteamID.
+		for (const OnlineMember &m : g_s.room.members) {
+			if (static_cast<uint32_t>(m.id) == static_cast<uint32_t>(arg)) VoiceSetMuted(m.id, !VoiceMuted(m.id));
+		}
+		break;
 	case kGKick: {
 		const std::string name = g_s.game.slots[arg & 7].name;
 		const uint64_t victim = MemberIdByName(g_s, name, true);
@@ -981,6 +999,10 @@ std::string &FocusedText()
 	case kTeamSearchField:
 	case kCupTimeField: return TourneyFieldText(g_s.focus);
 	case kRankedField: return RankedFieldText();
+	case kClanSearchField:
+	case kClanFriendField:
+	case kClanNameField:
+	case kClanTagField: return ClansFieldText(g_s.focus);
 	default: return g_s.passInput;
 	}
 }
@@ -992,7 +1014,8 @@ int FieldOfAction(int action)
 		: action == kFieldPickSearch ? kPickSearchField : action == kFieldRoomName ? kRoomNameField : action == kFieldTourney ? kTourneyField : action == kFieldCupName ? kCupNameField
 		: action == kFieldCupDescription ? kCupDescriptionField : action == kFieldCupCode ? kCupCodeField : action == kFieldRanked ? kRankedField
 		: action == kFieldTeamName ? kTeamNameField : action == kFieldTeamSearch ? kTeamSearchField : action == kFieldCupTime ? kCupTimeField
-		: action == kFieldSetupName ? kSetupNameField : kNoField;
+		: action == kFieldClanSearch ? kClanSearchField : action == kFieldClanFriend ? kClanFriendField : action == kFieldClanName ? kClanNameField
+		: action == kFieldClanTag ? kClanTagField : action == kFieldSetupName ? kSetupNameField : kNoField;
 }
 
 int ActionOfField(int field)
@@ -1002,7 +1025,8 @@ int ActionOfField(int field)
 		: field == kPickSearchField ? kFieldPickSearch : field == kRoomNameField ? kFieldRoomName : field == kTourneyField ? kFieldTourney : field == kCupNameField ? kFieldCupName
 		: field == kCupDescriptionField ? kFieldCupDescription : field == kCupCodeField ? kFieldCupCode : field == kRankedField ? kFieldRanked
 		: field == kTeamNameField ? kFieldTeamName : field == kTeamSearchField ? kFieldTeamSearch : field == kCupTimeField ? kFieldCupTime
-		: field == kSetupNameField ? kFieldSetupName : -1;
+		: field == kClanSearchField ? kFieldClanSearch : field == kClanFriendField ? kFieldClanFriend : field == kClanNameField ? kFieldClanName
+		: field == kClanTagField ? kFieldClanTag : field == kSetupNameField ? kFieldSetupName : -1;
 }
 
 void FocusField(int field)
@@ -1051,12 +1075,13 @@ void FieldKey(UINT msg, WPARAM wp)
 {
 	std::string &text = FocusedText();
 	const int field = g_s.focus;
-	const size_t limit = TourneyOwnsField(field) ? TourneyFieldBytes(field) : field == kSetupNameField ? 48 : 200;
+	const size_t limit = TourneyOwnsField(field) ? TourneyFieldBytes(field) : field == kSetupNameField ? 48 : ClansOwnField(field) ? 96 : 200;
 	if (msg == WM_CHAR) {
 		const bool typed = EditChar(text, g_s.edit, wp, limit);
 		if (typed && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
 		if (typed && g_s.focus == kSearchField) SearchChanged();
 		if (typed && TourneyOwnsField(field)) TourneyFieldEdited(field);
+		if (typed && ClansOwnField(field)) ClansFieldEdited(field);
 	}
 	else if (g_s.focus == kPickSearchField && (wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR || wp == VK_NEXT)) {
 		// The cup's map chooser shares the field: the room selector's list is not on screen.
@@ -1070,6 +1095,7 @@ void FieldKey(UINT msg, WPARAM wp)
 		else if (g_s.focus == kSetupNameField) DoAction(kSetupSave, 0);
 		else if (TourneyOwnsField(g_s.focus)) TourneyFieldEnter(g_s.focus);
 		else if (g_s.focus == kRankedField) RankedFieldEnter();
+		else if (ClansOwnField(g_s.focus)) ClansFieldEnter(g_s.focus);
 		else if (g_s.focus == kRoomNameField) {
 			if (!g_s.roomNameInput.empty() && g_s.roomNameInput != g_s.room.info.name) RenameRoom(g_s.roomNameInput);
 			g_s.focus = kNoField;
@@ -1091,6 +1117,7 @@ void FieldKey(UINT msg, WPARAM wp)
 		if (edited == 2 && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
 		if (edited == 2 && g_s.focus == kSearchField) SearchChanged();
 		if (edited == 2 && TourneyOwnsField(field)) TourneyFieldEdited(field);
+		if (edited == 2 && ClansOwnField(field)) ClansFieldEdited(field);
 	}
 }
 

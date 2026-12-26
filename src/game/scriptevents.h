@@ -4,6 +4,8 @@
 #pragma once
 
 void InstallScriptEvents(bool knownExe);
+// Called on every defeat, with the player's index, once the game counts them out.
+void SetDefeatListener(void (*listener)(int player));
 
 int ModAttackDamage();
 void ModSetAttackDamage(int damage);

@@ -27,6 +27,7 @@
 #include "net/steamnet.h"
 #include "ui/fullscreen.h"
 #include "ui/leaguemastery.h"
+#include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
@@ -103,6 +104,47 @@ bool ReadText(const std::string &path, std::string &out)
 	while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out.size() < 16u * 1024 * 1024) out.append(buf, n);
 	fclose(f);
 	return true;
+}
+
+// What the player can show before their name, shown or hidden. While a change goes round neither answer has it for a moment, and what
+// was there stays. Only the game thread calls it.
+LeagueNameMarks NameMarks(const LeagueHidden &hidden, const PatronInfo &patron, const ClanMark &clan)
+{
+	const DWORD kGoingRoundMs = 10000;
+	static PatronInfo lastPatron;
+	static ClanMark lastClan;
+	static DWORD patronAt = 0, clanAt = 0;
+	LeagueNameMarks m;
+	if (!hidden.known) return m;
+	const DWORD now = GetTickCount();
+	m.patron = patron;
+	m.patronHidden = hidden.patron;
+	if (m.patron.tier == PatronTier::None) m.patron = {hidden.patronPlace, PatronTierFrom(hidden.patronTier)};
+	if (m.patron.tier != PatronTier::None) {
+		lastPatron = m.patron;
+		patronAt = now;
+	}
+	else if (now - patronAt < kGoingRoundMs) m.patron = lastPatron;
+	m.clan = clan.Shown() ? clan : hidden.mark;
+	m.clanHidden = hidden.clan;
+	if (m.clan.Shown()) {
+		lastClan = m.clan;
+		clanAt = now;
+	}
+	else if (now - clanAt < kGoingRoundMs) m.clan = lastClan;
+	m.canTag = hidden.tagKnown;
+	m.tagHidden = hidden.tag || hidden.clan;
+	m.clan.showTag = !m.tagHidden;
+	return m;
+}
+
+// The badge just chosen, before the lookup of the player tells it.
+LeagueBadge ChosenBadge(const LeagueMe &me, const LeagueBadge &known)
+{
+	for (const LeagueBadgeChoice &c : LeagueBadgeChoices(me)) {
+		if (c.chosen && (c.look.Shown() || c.kind == "none")) return c.look;
+	}
+	return known;
 }
 
 Card BuildCard(const ProfileSlot &slot, const std::vector<RankStep> &ranks)
@@ -227,9 +269,11 @@ void Refresh()
 	const PatronInfo patron = me ? PatronOf(me) : PatronInfo();
 	if (me) PatronsWatch({me});
 	const LeagueBadge badge = me ? PlayerBadgeOf(me) : LeagueBadge();
+	const ClanMark clan = me ? PlayerClanOf(me) : ClanMark();
 	const bool linked = me && LeagueLinked();
 	if (linked) LeagueMeRefresh();
 	const LeagueMeView league = linked ? LeagueMeState() : LeagueMeView();
+	const LeagueNameMarks marks = league.loaded ? NameMarks(league.me.hidden, patron, clan) : LeagueNameMarks();
 
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (fresh) {
@@ -249,11 +293,14 @@ void Refresh()
 	v.cards = std::move(cards);
 	v.selected = native.selected;
 	v.avatar = avatar;
-	v.patron = patron;
-	v.badge = badge;
+	// The player's own name shows what they choose at once, without waiting for the server.
+	v.patron = marks.patron.tier == PatronTier::None ? patron : marks.patronHidden ? PatronInfo() : marks.patron;
+	v.badge = league.loaded ? ChosenBadge(league.me, badge) : badge;
+	v.clan = !marks.clan.Shown() ? clan : marks.clanHidden ? ClanMark() : marks.clan;
 	v.linked = linked;
 	v.meLoaded = league.loaded;
 	v.me = league.me;
+	v.marks = marks;
 	v.rankCount = static_cast<int>(g_s.ranks.size());
 	SYSTEMTIME now;
 	GetLocalTime(&now);
@@ -415,6 +462,7 @@ void PublicTick()
 	PublicBuilt b;
 	if (rebuild && pv.profile) b = BuildPublic(*pv.profile, name);
 	const LeagueBadge badge = pv.profile && pv.profile->badge.Shown() ? pv.profile->badge : PlayerBadgeOf(id);
+	const ClanMark clan = PlayerClanOf(id);
 
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_pub.open || g_pub.steamId != steamId) return;
@@ -442,6 +490,7 @@ void PublicTick()
 	v.avatar = avatar;
 	v.patron = patron;
 	v.badge = badge;
+	v.clan = clan;
 	SYSTEMTIME now;
 	GetLocalTime(&now);
 	v.todayYear = now.wYear;
@@ -525,6 +574,7 @@ void Act(View &v, int action, int arg, Command &cmd)
 	case kActLeagueBadge:
 	case kActLeagueFrame:
 	case kActLeagueTitle:
+	case kActLeagueMark:
 		cmd.action = action;
 		cmd.arg = arg;
 		break;
@@ -571,7 +621,6 @@ void Execute(const Command &cmd)
 	switch (cmd.action) {
 	case kActPick:
 		ProfileDialogSelect(cmd.arg);
-		Refresh();
 		break;
 	case kActUse:
 	case kActBack: {
@@ -602,8 +651,11 @@ void Execute(const Command &cmd)
 	case kActLeagueBadge: LeagueChooseBadgeAt(cmd.arg); break;
 	case kActLeagueFrame: LeagueCosmeticsSet(true, cmd.arg, false, -1); break;
 	case kActLeagueTitle: LeagueCosmeticsSet(false, -1, true, cmd.arg); break;
-	default: break;
+	case kActLeagueMark: LeagueMarkHide(static_cast<LeagueNameMark>(cmd.arg & 3), (cmd.arg & 4) != 0); break;
+	default: return;
 	}
+	// What was chosen shows at the click: with its dialog open the game may draw no frame, and so run no tick, for a good while.
+	if (cmd.action != kActUse && cmd.action != kActBack) Refresh();
 }
 
 // Back from another player's profile is the multiplayer screen as it was left.
@@ -786,11 +838,6 @@ void ProfileUiOpenPublic(uint64_t steamId, const std::string &name)
 	LogI("profile", "public profile of a player opened");
 }
 
-void ProfileUiPublicTick()
-{
-	PublicTick();
-}
-
 void ProfileUiGameTick()
 {
 	PublicTick();
@@ -823,7 +870,7 @@ void ProfileUiDraw(uint32_t *buf, int w, int h)
 {
 	View view;
 	std::vector<Hit> previous;
-	bool mouseDown = false, pub = false;
+	bool mouseDown = false, pub = false, wake = false;
 	std::string sid;
 	void *dlg = nullptr;
 	{
@@ -842,7 +889,10 @@ void ProfileUiDraw(uint32_t *buf, int w, int h)
 		view = st.view;
 		previous = st.hits;
 		mouseDown = st.mouseDown;
+		wake = !pub && !st.closedAt && GetTickCount() - st.lastRead >= kReadEveryMs;
 	}
+	// Read again without waiting for a frame of the game.
+	if (wake) MpUiWakeGameThread();
 	if (pub) DrawScreen(g_pub.screen, [sid] { return g_pub.open && g_pub.steamId == sid; }, buf, w, h, std::move(view), std::move(previous), mouseDown);
 	else DrawScreen(g_s, [dlg] { return g_s.dlg == dlg; }, buf, w, h, std::move(view), std::move(previous), mouseDown);
 }

@@ -19,13 +19,20 @@
 #include "game/playerpov_capture.h"
 #include "net/spectator.h"
 #include "net/vnet.h"
+#include "net/voice.h"
 #include "game/roomhold.h"
 #include "game/worldcam.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 
+#include "ui/chatui.h"
+#include "ui/controlsui.h"
+#include "ui/creditsui.h"
+#include "ui/helpui.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_tourney.h"
+#include "ui/savesui.h"
+#include "ui/support.h"
 
 using namespace mpui_impl;
 
@@ -50,6 +57,16 @@ void PublishPlayerPov(bool online)
 	PlayerPovCollect(::Field<uint32_t>(game, layout::kGameClock), width, height, frames);
 	for (const PlayerPovFrame &frame : frames) SpectatorPublishPov(slot, frame);
 }
+
+// The room's chat has the keyboard from the start: with nothing written in it, only a key that would write there is not the voice's.
+VoiceTyping Typing()
+{
+	if (ControlsUiNeedsDraw() || ChatUiWriting()) return {true, true};
+	if (ModUiIsOpen() || SavesUiIsOpen() || HelpUiNeedsDraw() || SupportPanelOpen() || CreditsUiNeedsDraw()) return {true, false, true};
+	if (*reinterpret_cast<void **>(addr::kGame)) return {};
+	std::lock_guard<std::mutex> lock(g_lock);
+	return {g_s.focus != kNoField, g_s.focus != kChatField || !g_s.chatInput.empty(), !TabTalks(g_s)};
+}
 }
 
 void MpUiGameThreadTick()
@@ -60,6 +77,7 @@ void MpUiGameThreadTick()
 	struct Leave {
 		~Leave() { inside = false; }
 	} leave;
+	VoiceGameTick(Typing());
 	if (g_mainMenu && g_menuRefresh.exchange(false)) RunMenuRefresh(g_mainMenu);
 	if (g_flow.nameSwapPending) {
 		g_flow.nameSwapPending = false;

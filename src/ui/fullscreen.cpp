@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/fullscreen.h"
 
+#include <emmintrin.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -88,6 +89,52 @@ void ScaleBackdrop(Backdrop &b, int w, int h)
 			out[x] = px;
 		}
 	}
+}
+
+// The canvas, and what of `r` the painting may touch there: nothing of it leaves it empty. False where it is kept to more than a rectangle.
+bool OpenClipped(HDC dc, RECT &r, Surface &s)
+{
+	RECT clip = {};
+	const int kind = GetClipBox(dc, &clip);
+	if (kind == ERROR || kind == COMPLEXREGION || !s.Open(dc)) return false;
+	LPtoDP(dc, reinterpret_cast<POINT *>(&r), 2);
+	LPtoDP(dc, reinterpret_cast<POINT *>(&clip), 2);
+	r = {std::max<LONG>({0, r.left, clip.left}), std::max<LONG>({0, r.top, clip.top}), std::min<LONG>({s.w, r.right, clip.right}), std::min<LONG>({s.h, r.bottom, clip.bottom})};
+	return true;
+}
+
+// The channels of two pixels, 16 bits each, divided by 255 and rounded; they come with the half that rounds already added.
+inline __m128i Per255(__m128i v) { return _mm_srli_epi16(_mm_add_epi16(v, _mm_srli_epi16(v, 8)), 8); }
+
+// `n` pixels of `px` replaced, four at a time, by what `mix` makes of them. The last ones go through a copy.
+template <class Mix> void Fours(uint32_t *px, int n, Mix mix)
+{
+	int x = 0;
+	for (; x + 4 <= n; x += 4) {
+		__m128i *at = reinterpret_cast<__m128i *>(px + x);
+		_mm_storeu_si128(at, mix(_mm_loadu_si128(at), x, 4));
+	}
+	if (x == n) return;
+	uint32_t rest[4] = {};
+	std::copy(px + x, px + n, rest);
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(rest), mix(_mm_loadu_si128(reinterpret_cast<const __m128i *>(rest)), x, n - x));
+	std::copy(rest, rest + (n - x), px + x);
+}
+
+// GdiAlphaBlend of one colour, written on the canvas: many times as fast, and the cards take up most of a screen.
+bool Glaze(HDC dc, RECT r, uint32_t c, uint32_t alpha)
+{
+	Surface s;
+	if (!OpenClipped(dc, r, s)) return false;
+	const __m128i zero = _mm_setzero_si128(), rest = _mm_set1_epi16(static_cast<short>(255 - alpha));
+	const __m128i add = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(c)), zero), _mm_set1_epi16(static_cast<short>(alpha))), _mm_set1_epi16(128));
+	for (int y = r.top; y < r.bottom && r.left < r.right; y++) {
+		Fours(s.bits + static_cast<ptrdiff_t>(y) * s.stride + r.left, r.right - r.left, [&](__m128i px, int, int) {
+			const __m128i low = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(px, zero), rest), add), high = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(px, zero), rest), add);
+			return _mm_packus_epi16(Per255(low), Per255(high));
+		});
+	}
+	return true;
 }
 
 HBITMAP NewDot(uint32_t *&bits)
@@ -210,15 +257,42 @@ bool BeginFullScreen(PanelRender &r, const ScreenView &view)
 	return true;
 }
 
+bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h)
+{
+	RECT r = {x, y, x + w, y + h}, all = r;
+	Surface s;
+	if (!OpenClipped(dc, r, s)) return false;
+	LPtoDP(dc, reinterpret_cast<POINT *>(&all), 2);
+	const __m128i zero = _mm_setzero_si128(), full = _mm_set1_epi16(255), half = _mm_set1_epi16(128);
+	for (int py = r.top; py < r.bottom && r.left < r.right; py++) {
+		const uint32_t *line = from + static_cast<ptrdiff_t>(py - all.top) * w + (r.left - all.left);
+		Fours(s.bits + static_cast<ptrdiff_t>(py) * s.stride + r.left, r.right - r.left, [&](__m128i px, int at, int n) {
+			uint32_t few[4] = {};
+			if (n < 4) std::copy(line + at, line + at + n, few);
+			const __m128i over = _mm_loadu_si128(reinterpret_cast<const __m128i *>(n < 4 ? few : line + at));
+			// Each pixel's own alpha in its four channels.
+			const __m128i a = _mm_srli_epi32(over, 24), a2 = _mm_or_si128(a, _mm_slli_epi32(a, 16));
+			const __m128i low = _mm_mullo_epi16(_mm_unpacklo_epi8(px, zero), _mm_sub_epi16(full, _mm_unpacklo_epi32(a2, a2)));
+			const __m128i high = _mm_mullo_epi16(_mm_unpackhi_epi8(px, zero), _mm_sub_epi16(full, _mm_unpackhi_epi32(a2, a2)));
+			return _mm_add_epi8(over, _mm_packus_epi16(Per255(_mm_add_epi16(low, half)), Per255(_mm_add_epi16(high, half))));
+		});
+	}
+	return true;
+}
+
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 {
+	const RECT r = p.R(x, y, w, h);
+	if (Glaze(p.dc, r, PixelOf(pal::panel), opacity)) {
+		p.Frame(x, y, w, h, pal::hairline);
+		return;
+	}
 	static uint32_t *bits = nullptr;
 	static HBITMAP dot = NewDot(bits);
 	if (!dot) {
 		PaintCard(p, x, y, w, h);
 		return;
 	}
-	const RECT r = p.R(x, y, w, h);
 	GdiFlush();
 	*bits = PixelOf(pal::panel);
 	HDC mem = CreateCompatibleDC(p.dc);

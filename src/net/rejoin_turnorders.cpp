@@ -8,6 +8,7 @@
 #include "addr/state.h"
 #include "game/gamelayout.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -173,6 +174,14 @@ bool Capture(char *t, unsigned seat, bool pause, turns::Input &input)
 	return true;
 }
 
+std::string MessageText(const void *cmd)
+{
+	const char *s = static_cast<const char *>(cmd) + 0xc;
+	const unsigned size = Field<unsigned>(s, 0x14);
+	const char *text = Field<unsigned>(s, 0x18) < 0x10 ? s + 4 : Field<const char *>(s, 4);
+	return text && size < 256 ? std::string(text, size) : std::string();
+}
+
 struct Staged {
 	void *objects[turns::kSeats * turns::kMaxCommands];
 	unsigned count = 0, transferred = 0;
@@ -225,7 +234,7 @@ bool DecodeInput(void *registry, const turns::Input &input, Staged &out)
 	return ok;
 }
 
-bool Apply(char *t, const turns::Frame &frame, Staged &out)
+bool Apply(char *t, const turns::Frame &frame, Staged &out, turns::DropWait::Order &order)
 {
 	if (!t || !Game() || frame.inputs.size() > turns::kSeats) return false;
 	auto pump = Field<char *>(t, 0x28);
@@ -239,6 +248,7 @@ bool Apply(char *t, const turns::Frame &frame, Staged &out)
 	for (const auto &in : frame.inputs) {
 		if (in.commands && !DecodeInput(registry, in, out)) return false;
 	}
+	for (unsigned i = 0; i < out.count; ++i) order = (std::max)(order, TurnOrderKind(out.objects[i]));
 	// The engine owns an object as soon as it enters AddCommand. A rejected
 	// record above leaves the live execution queue completely untouched.
 	while (out.transferred < out.count) {
@@ -247,6 +257,15 @@ bool Apply(char *t, const turns::Frame &frame, Staged &out)
 	}
 	return true;
 }
+}
+
+turns::DropWait::Order TurnOrderKind(const void *cmd)
+{
+	using Order = turns::DropWait::Order;
+	const uintptr_t slot = Field<uintptr_t>(cmd, 0) + 0x10;
+	if (slot == addr::kCmdMessageExecSlot) return MessageText(cmd).compare(0, strlen(kMagicPrefix), kMagicPrefix) == 0 ? Order::Back : Order::Runs;
+	const uintptr_t execute = *reinterpret_cast<const uintptr_t *>(slot);
+	return execute == addr::kWantsToQuitExecute || execute == addr::kSurrenderExecute || execute == addr::kChatMessageExecute ? Order::Runs : Order::None;
 }
 
 bool InstallTurnOrders()
@@ -279,12 +298,12 @@ bool JoinTurnOrders(turns::Input &first, const turns::Input &second)
 	return true;
 }
 
-bool ApplyTurnOrders(char *t, const turns::Frame &frame)
+bool ApplyTurnOrders(char *t, const turns::Frame &frame, turns::DropWait::Order &order)
 {
 	Staged staged;
 	__try {
 		__try {
-			return Apply(t, frame, staged);
+			return Apply(t, frame, staged, order);
 		}
 		__finally {
 			while (staged.transferred < staged.count) Release(staged.objects[staged.transferred++]);

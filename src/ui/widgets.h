@@ -232,7 +232,7 @@ inline void PaintTipBox(Painter &p, int x, int y, int over, const std::string &t
 	p.Frame(x, y, w, h, ink);
 	if (!title.empty()) {
 		p.Font(1);
-		p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
+		p.Text(x + 12, y + 5, w - 20, 26, title, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	}
 	p.Font(3);
 	int ly = y + (title.empty() ? 9 : 31);
@@ -348,6 +348,8 @@ struct TabSpec {
 	int arg = 0;
 	bool active = false;
 	bool enabled = true;
+	// A red dot after its name: something in it waits for an answer.
+	bool dot = false;
 };
 
 constexpr int kTabH = 46;
@@ -361,6 +363,7 @@ inline void PaintTabs(Painter &p, int x, int y, const std::vector<TabSpec> &tabs
 		p.Font(font);
 		p.TextCaps(x, y, tabW, h - 3, t.label, !t.enabled ? pal::disabled : t.active || hov ? pal::text : pal::caption,
 			DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		if (t.dot) p.Ellipse(std::min(x + tabW - 9, x + (tabW + p.CapsWidth(t.label, 1)) / 2 + 5), y + h / 2 - 14, 8, 8, pal::red);
 		if (t.active) p.Fill(x, y + h - 3, tabW, 3, pal::red);
 		if (t.enabled && !t.active) p.AddHit(x, y, tabW, h, t.action, t.arg);
 		x += tabW + 6;

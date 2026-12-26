@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #define NOMINMAX
 #include <windows.h>
+#include <algorithm>
 #include <set>
 #include "MinHook.h"
 #include "game/autosave.h"
@@ -40,7 +41,7 @@ void HostCancel(const std::string &why)
 	if (g_session.phase == kHWaitFreeze && !g_session.frozen) g_session.ignoreFreezeUntil = GetTickCount() + 120000;
 	for (uint64_t m : OtherMembers()) SteamRejoinSend(m, kRjCancel, why);
 	if (g_session.peer) SteamRejoinSend(g_session.peer, kRjCancel, why);
-	UiToast(Tr("Couldn't bring the player back into the game: ") + why, true);
+	if (!TurnRepairing()) UiToast(Tr("Couldn't bring the player back into the game: ") + why, true);
 	Unfreeze();
 	ResetRole();
 }
@@ -55,6 +56,7 @@ void HostOnRequest(uint64_t peer, int number)
 		ResetRole();
 	}
 	if (g_session.role == kBack) return HostDeny(peer, std::string(kDenyOut) + "is not in the game either");
+	if (TurnRepairing()) return HostDeny(peer, std::string(kDenyBusy) + "the game is about to be loaded again for everybody");
 	if (g_session.role != kNoRole || g_reload.phase != kRNone) return HostDeny(peer, std::string(kDenyBusy) + "another player is already rejoining");
 	if (!InOnlineGame()) return HostDeny(peer, std::string(kDenyOut) + "the host is no longer in that game");
 	const OnlineRoom room = SteamCurrentRoom();
@@ -69,7 +71,7 @@ void HostOnRequest(uint64_t peer, int number)
 		return HostDeny(peer, std::string(kDenyOut) + "the host is no longer in that game");
 	}
 	void *game = Game();
-	if (reinterpret_cast<IntThis_t>(Vt(game)[kSlotIsPaused])(game)) {
+	if (!TurnWaiting() && reinterpret_cast<IntThis_t>(Vt(game)[kSlotIsPaused])(game)) {
 		return HostDeny(peer, "the game is paused; ask them to resume it and try again");
 	}
 	char *t = Transport();
@@ -156,7 +158,7 @@ void UnattendedTick()
 	char *t = Transport();
 	const unsigned local = t ? Field<unsigned>(t, 0x4c) : 8;
 	const unsigned others = ConnectedSeats(t);
-	const int slot = g_session.role == kNoRole && g_reload.phase == kRNone && local < 8 && !(others & ((1u << local) - 1)) &&
+	const int slot = g_session.role == kNoRole && g_reload.phase == kRNone && !TurnRepairing() && local < 8 && !(others & ((1u << local) - 1)) &&
 		!reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() ? NetDropUnattended(others | (1u << local)) : -1;
 	if (slot < 0) {
 		since = 0;
@@ -164,12 +166,12 @@ void UnattendedTick()
 	}
 	if (!since) since = GetTickCount() | 1;
 	// The others may still be stopped: what is left of the return gets there first.
-	if (GetTickCount() - since < 3000) return;
+	if (static_cast<int>(GetTickCount() - since) < 3000) return;
 	since = 0;
 	if (QueueSlotCommand(kAgainPrefix, slot)) LogI("rejoin", "slot %d is nobody's: asking for the AI", slot);
 }
 
-std::string BuildState(const std::string &saveData)
+std::string BuildState(const std::string &saveData, unsigned round)
 {
 	char *t = Transport();
 	WireState ws = {};
@@ -178,13 +180,20 @@ std::string BuildState(const std::string &saveData)
 	ws.hash58 = *reinterpret_cast<uint32_t *>(t + 0x58);
 	ws.rules = CurrentRules();
 	NetDropRecord(ws.drops);
+	const int back = round ? -1 : g_session.slot;
+	const turns::DropWait::Record waits = TurnWaitSave(back);
+	ws.waited = waits.used;
+	ws.several = waits.several;
+	std::copy(waits.left.begin(), waits.left.end(), ws.waitLeft);
 	const int hostIndex = *reinterpret_cast<int *>(t + 0x4c);
-	ws.mask = (ConnectedSeats(t) | (1u << hostIndex)) & ~(1u << g_session.slot);
-	ws.slot = g_session.slot;
+	ws.mask = ConnectedSeats(t) | (1u << hostIndex);
+	if (back >= 0) ws.mask &= ~(1u << back);
+	ws.slot = back;
 	if (char *gs = *reinterpret_cast<char **>(addr::kGameSettings)) memcpy(ws.multi, gs + 0xdb8, sizeof(ws.multi));
 	for (const OnlineMember &m : SteamCurrentRoom().members) {
 		if (m.me && m.number && hostIndex >= 0 && hostIndex < 8) ws.multi[4 + hostIndex] = 0x7f4d0000u | static_cast<uint32_t>(m.number);
 	}
+	RepairFillState(ws, round);
 	std::string settings;
 	ReadFileAll(DiskPath("profiles/lastsettings.usr"), settings);
 	ws.settingsSize = static_cast<uint32_t>(settings.size());
@@ -247,6 +256,28 @@ void HostTick()
 		ReloadBroadcast(save, cams, g_session.peerName, g_session.peer);
 		ResetRole();
 	}
+}
+
+bool SaysBusy(const std::string &why)
+{
+	return why.compare(0, strlen(kDenyBusy), kDenyBusy) == 0;
+}
+
+void BackWait()
+{
+	// Out of the room meanwhile: whoever is in it and not in the match would be counted with the players.
+	if (g_session.phase == kBWaitData) {
+		SteamRejoinJoinEnd();
+		SteamLeaveLobby();
+	}
+	Unfreeze();
+	g_session.phase = kBWaitAccept;
+	g_session.joinTries = 0;
+	g_session.joinRetryAt = 0;
+	g_session.deadline = GetTickCount() + 180000;
+	g_session.lastRequest = GetTickCount();
+	LogI("rejoin", "%s is busy with the match; asking again until it is over", g_session.peerName.c_str());
+	SetStatus(g_session.peerName + Tr(" is bringing another player into the game; as soon as they finish, you will join."));
 }
 
 void BackFail(const std::string &why)

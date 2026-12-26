@@ -7,6 +7,7 @@
 
 #include "core/league.h"
 #include "core/leagueseasons.h"
+#include "net/patrons.h"
 #include "ui/uikit.h"
 
 // What a season leaves next to a player, drawn: the avatar frame (3-clasificatoria-pantallas.md §3.7), the title, and the showcase and
@@ -29,10 +30,24 @@ LeagueFrame LeagueOwnCosmetic(const LeagueMe &me, int season);
 // The vexillum of a season as a badge: the rank's, or the Founder's in the test season.
 LeagueBadge LeagueVexillumBadge(LeagueTier tier, bool founder, int season);
 
-// The profile's showcase: every vexillum and phalera the player won, in squares of `cell` from (x, y) along `w`, the one worn marked.
-// A click wears it next to the name (`action`, with its place in LeagueBadgeChoices; negative for another player's, only looked at).
-// Returns how many fit.
-int PaintLeagueShowcase(ui::Painter &p, int x, int y, int w, int cell, const LeagueMe &me, int action, int mx, int my);
+// The laurel and the clan a player can show before their name, and whether each is hidden; none of those they don't have.
+struct LeagueNameMarks {
+	PatronInfo patron;
+	ClanMark clan;
+	bool patronHidden = false, clanHidden = false, tagHidden = true;
+	// The clan's tag goes after its emblem, never alone: a click on it brings the emblem out too.
+	bool canTag = false;
+	bool HasTag() const { return canTag && clan.Shown(); }
+};
+
+// The profile's showcase: the player's laurel, their clan, their rank and every vexillum and phalera won, in squares of `cell` from
+// (x, y) along `w`, those beside the name marked. A click puts one there or takes it off: `action` with its place in
+// LeagueBadgeChoices, `markAction` with a LeagueNameMark and, 2 bits above it, whether to hide it. With `action` negative it is another
+// player's: what they won, only looked at. Returns how many fit.
+int PaintLeagueShowcase(ui::Painter &p, int x, int y, int w, int cell, const LeagueMe &me, const LeagueNameMarks &marks, int action, int markAction, int mx,
+	int my);
+// The laurel, the clan and its tag with a switch each, for the league's dialog. Returns how tall it came out: 0 without either.
+int PaintLeagueMarkChoices(ui::Painter &p, int x, int y, int w, const LeagueNameMarks &marks, int action, int mx, int my);
 // The frame and the title the player wears, picked among those won: `frameAction` and `titleAction` with the season (-1: none).
 // Returns how tall it came out.
 int PaintLeagueCosmeticChoices(ui::Painter &p, int x, int y, int w, const LeagueMe &me, int frameAction, int titleAction, int mx, int my);

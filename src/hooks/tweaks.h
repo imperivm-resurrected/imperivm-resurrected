@@ -40,6 +40,12 @@ bool TweaksGamePaused(void *game);
 // Asked on the game thread before this computer's request to pause an online game with other players goes out: false keeps it
 // here. The league limits each player's pauses in a ranked game (net/leagueclient_match.cpp); without a gate every request goes.
 void TweaksSetPauseGate(bool (*mayPause)());
+// An online match may be stopped for a player who dropped: whether it is, and what the only player left asks for meanwhile (true when it is
+// kept for later). The game's pause sign stays hidden.
+void TweaksSetPauseWait(bool (*waiting)(), bool (*keep)(bool paused));
+// With one player left the network has no say in the pause (hooks/diag.cpp), except on the turns on which that wait starts or ends.
+void TweaksLetTurnPause(bool let);
+bool TweaksTurnMayPause();
 // Asks every computer of an online game to resume it, as closing the game's menu does.
 void TweaksRequestUnpause(void *game);
 // The game window goes to the background or comes back (WM_ACTIVATEAPP), on the game thread.

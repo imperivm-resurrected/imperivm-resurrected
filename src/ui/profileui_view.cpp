@@ -18,6 +18,7 @@
 #include "core/leagueseasons.h"
 #include "net/leagueclient.h"
 #include "ui/fullscreen.h"
+#include "ui/hovertip.h"
 #include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
@@ -256,7 +257,7 @@ void PaintFrameLink(Painter &p, const View &v, int right, int y, int maxW)
 	p.AddHit(lx, y - 6, lw, 32, kActLeague, 0);
 }
 
-// The league's showcase at the right of the identity card: the vexilla and phalerae won, one click to wear one next to the name.
+// The league's showcase at the right of the identity card: what the player can show beside their name, one click to wear it or take it off.
 void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 {
 	p.Fill(x - 20, y + 16, 1, kIdentityH - 32, pal::hairline);
@@ -268,7 +269,7 @@ void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 		return;
 	}
 	// Another player's showcase is only looked at.
-	const int shown = PaintLeagueShowcase(p, x, y + 44, w, 56, v.me, v.pub.on ? -1 : kActLeagueBadge, v.mouseX, v.mouseY);
+	const int shown = PaintLeagueShowcase(p, x, y + 44, w, 56, v.me, v.marks, v.pub.on ? -1 : kActLeagueBadge, kActLeagueMark, v.mouseX, v.mouseY);
 	p.Font(3);
 	if (!shown && !v.pub.on) {
 		const char *text = "No rewards yet.";
@@ -284,7 +285,7 @@ void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 		p.raw = false;
 		return;
 	}
-	if (!v.pub.on) p.Text(x, y + 104, w, 18, "Click one to wear it next to your name.", kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	if (!v.pub.on) p.Text(x, y + 104, w, 18, "Click one to wear it next to your name or to take it off.", kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 bool PublicShowcase(const View &v)
@@ -364,20 +365,23 @@ void PaintIdentity(Painter &p, const View &v, const Card &c, const Area &a, cons
 	p.Font(2);
 	const PatronTier tier = own ? v.patron.tier : PatronTier::None;
 	const LeagueBadge badge = own ? v.badge : LeagueBadge();
-	const int laurelW = tier != PatronTier::None ? PatronLaurelSize(tier) + 8 : 0;
-	const int nameW = right - tx - laurelW - LeagueBadgeRoom(badge);
+	const int laurel = NameLaurelSize(nameH), laurelRoom = tier != PatronTier::None ? laurel + 6 : 0;
+	p.raw = true;
+	const int laurelX = tx + (own ? DrawClanTag(p, tx, nameY, right - tx, nameH, v.clan, p.TextWidth(c.name) + laurelRoom + LeagueBadgeRoom(badge), v.mouseX, v.mouseY) : 0);
+	const int nameX = laurelX + laurelRoom;
+	p.raw = false;
+	const int nameW = right - nameX - LeagueBadgeRoom(badge);
 	if (tier != PatronTier::None) {
-		const int laurel = PatronLaurelSize(tier);
 		p.raw = true;
-		DrawPatron(p, tx, nameY + 2 + (40 - laurel) / 2, laurel, tx + laurelW, nameY, nameW, nameH, c.name, tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		DrawPatron(p, laurelX, nameY + (nameH - laurel) / 2, laurel, nameX, nameY, nameW, nameH, c.name, tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.raw = false;
-		PatronHotspot(p, tx, nameY + 2 + (40 - laurel) / 2, laurel, v.patron, v.mouseX, v.mouseY, kActPatron);
+		PatronHotspot(p, laurelX, nameY + (nameH - laurel) / 2, laurel, v.patron, v.mouseX, v.mouseY, kActPatron);
 	}
 	else {
-		TextAsIs(p, tx, nameY, nameW, nameH, c.name, pal::text);
+		TextAsIs(p, nameX, nameY, nameW, nameH, c.name, pal::text);
 	}
 	p.raw = true;
-	DrawBadgeAfterName(p, tx + laurelW, nameY, nameW, nameH, c.name, badge, v.mouseX, v.mouseY);
+	DrawBadgeAfterName(p, nameX, nameY, nameW, nameH, c.name, badge, v.mouseX, v.mouseY);
 	p.raw = false;
 	if (titled) {
 		p.Font(4);
@@ -2174,6 +2178,7 @@ void PaintProfileScreen(Painter &p, const View &v)
 	PaintTip(p, v, tip);
 	PaintPatronTip(p, v.screenW, v.screenH);
 	PaintLeagueBadgeTip(p, v.screenW, v.screenH);
+	PaintHoverTip(p, v.screenW, v.screenH);
 	if (!v.leagueOpen) return;
 	// Linked, the account and the badge on the left and the season's frame and title on the right.
 	const bool linked = LeagueLinked();
@@ -2183,7 +2188,10 @@ void PaintProfileScreen(Painter &p, const View &v)
 	const LeagueLinkActions actions{kActLeagueLink, kActLeagueOpen, kActLeagueCancel, kActLeagueUnlink, kActLeagueBadge};
 	auto left = [&](int y) { return PaintLeagueAccount(p, d.BodyX(), y, leftW, actions, v.mouseX, v.mouseY); };
 	auto right = [&](int y) {
-		if (v.meLoaded) return PaintLeagueCosmeticChoices(p, rx, y, rw, v.me, kActLeagueFrame, kActLeagueTitle, v.mouseX, v.mouseY);
+		if (v.meLoaded) {
+			const int h = PaintLeagueMarkChoices(p, rx, y, rw, v.marks, kActLeagueMark, v.mouseX, v.mouseY);
+			return h + PaintLeagueCosmeticChoices(p, rx, y + h, rw, v.me, kActLeagueFrame, kActLeagueTitle, v.mouseX, v.mouseY);
+		}
 		p.Font(3);
 		p.Text(rx, y, rw, 24, "Reading your season rewards...", pal::caption);
 		return 24;

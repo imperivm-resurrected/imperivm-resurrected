@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include "ui/emojipanel.h"
+#include "ui/mpui_clans.h"
 #include "ui/fullscreen.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
@@ -51,7 +52,7 @@ enum Action {
 	kGOptToggle, kGColor, kGSlotType, kSort, kColResize, kFieldSearch, kSyncAccept, kSyncUpdate, kSyncCancel,
 	kPickRow, kPickOk, kPickCancel,
 	kRecoverYes, kRecoverNo, kRejoinCancel, kRejoinClose,
-	kGKick, kGKickJoining, kPassOk, kPassCancel, kGSeat, kGMove, kGMoveTo, kGSwapAsk, kSwapAccept, kSwapDecline, kDropYes, kDropNo, kPassShow, kGSiteToggle, kGRuleToggle, kSpectate, kReturnGame,
+	kGKick, kGKickJoining, kVoiceMute, kPassOk, kPassCancel, kGSeat, kGMove, kGMoveTo, kGSwapAsk, kSwapAccept, kSwapDecline, kDropYes, kDropNo, kPassShow, kGSiteToggle, kGRuleToggle, kSpectate, kReturnGame,
 	kFieldPickSearch, kPickDelete, kPickDeleteYes, kPickDeleteNo, kGResync, kPatronLink, kProfile, kSteamProfile, kGTab, kFieldRoomName,
 	kLeagueLink, kLeagueOpen, kLeagueCancel, kLeagueUnlink,
 	kRankedAct,
@@ -64,11 +65,13 @@ enum Action {
 	// The list's filter tabs: the filter is the argument.
 	kRoomFilter, kRoomAway, kBackToRoom,
 	// The host's saved room setups: the dialogs that save one (with its name field) and load one, and their buttons.
-	kSetupOpenSave, kSetupOpenLoad, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
+	kSetupOpenSave, kSetupOpenLoad, kSetupOpenClan, kFieldSetupName, kSetupSave, kSetupLoad, kSetupDelete, kSetupCancel,
 	// The room's game speed: pressed on its slider, which is then dragged (mpui_input).
 	kGSpeedSlider, kTransferOpen, kTransferChoose, kTransferRetry, kGRequestReady,
 	// The panel of emojis and gestures over the room's chat: open or close it, and one of each.
 	kEmojiOpen, kEmojiClose, kEmojiTab, kEmojiPick, kEmojiForget,
+	// The Clans tab (mpui_clans.h): what is asked is the argument. Its fields.
+	kClanAct, kFieldClanSearch, kFieldClanFriend, kFieldClanName, kFieldClanTag,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -105,10 +108,10 @@ struct JoinFlowState {
 	bool nameSwapPending = false;
 };
 extern JoinFlowState g_flow;
-enum View { kViewList, kViewRanked, kViewCreate, kViewTournaments };
+enum View { kViewList, kViewRanked, kViewCreate, kViewTournaments, kViewClans };
 
 enum Field { kNoField, kChatField, kNameField, kPassField, kJoinPassField, kSearchField, kPickSearchField, kRoomNameField, kTourneyField, kCupNameField, kCupDescriptionField, kCupCodeField, kRankedField,
-	kTeamNameField, kTeamSearchField, kCupTimeField, kSetupNameField };
+	kTeamNameField, kTeamSearchField, kCupTimeField, kSetupNameField, kClanSearchField, kClanFriendField, kClanNameField, kClanTagField };
 
 enum { kPredTeam, kPredRace, kPredAi, kPredReady, kPredOptSel, kPredOptVal, kPredColor };
 
@@ -327,7 +330,7 @@ struct State {
 	bool passWatch = false;
 	// The host's saved setups, read when the room opens; the dialog that saves one, and the one being put in the room.
 	std::vector<RoomSetup> setups;
-	// 0, or the dialog open: kSetupOpenSave or kSetupOpenLoad. In the second, the first row shown and the row whose delete asks again.
+	// 0, or the dialog open: kSetupOpenSave, kSetupOpenLoad, kTransferOpen or kSetupOpenClan. In the second, the first row shown and the row whose delete asks again.
 	int setupDialog = 0;
 	int setupScroll = 0;
 	int setupDeleteAsk = -1;
@@ -527,6 +530,7 @@ struct State {
 	int readyUltimatumLeftMs = -1;
 	std::string roomNameInput;
 	RankedScreen ranked;
+	ClansScreen clans;
 	// The offer to link the account over Ranked or Tournaments: open now, and already made in this session.
 	bool linkOffer = false, linkOffered = false;
 	// The items of a menu the Tournaments tab opened (kDropTourney) and the one chosen now.
@@ -623,8 +627,9 @@ const int kDropRows = 12;
 // Every pane of the multiplayer screens, one id each: their scrolls share State::scrolls. Clear of the tournament bars (kBarList and up).
 constexpr int kPaneLobbyRooms = ui::kPaneIdBase + 0x20, kPaneRoomTable = ui::kPaneIdBase + 0x21, kPaneLeagueCard = ui::kPaneIdBase + 0x22,
 			  kPaneTourneyAccount = ui::kPaneIdBase + 0x30;
-constexpr int kPaneGuideKeeps = ui::kPaneIdBase + 0x40, kPaneGuideWay = ui::kPaneIdBase + 0x41, kPaneGuideGlory = ui::kPaneIdBase + 0x42,
-			  kPaneGuideFair = ui::kPaneIdBase + 0x43, kPaneGuideSeasons = ui::kPaneIdBase + 0x44;
+constexpr int kPaneClanBoard = ui::kPaneIdBase + 0x60, kPaneClanMembers = ui::kPaneIdBase + 0x61, kPaneClanNews = ui::kPaneIdBase + 0x62,
+			  kPaneClanFriends = ui::kPaneIdBase + 0x63, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65;
+constexpr int kPaneGuideKeeps = ui::kPaneIdBase + 0x40;
 // Where the lobby's list of rooms was scrolled to in the frame just painted: the arrows' selection moves it.
 extern int g_lobbyScrollOut;
 
@@ -711,7 +716,7 @@ bool SlotChangeBlocked(int slot, int newType);
 void AbortJoin();
 void DoAction(int action, int arg);
 void PaintField(Painter &p, const State &st, int x, int y, int w, int h, const std::string &text, const std::string &placeholder,
-	bool focused, int action, bool secret = false);
+	bool focused, int action, bool secret = false, int buttonsW = 0);
 bool PaintAvatar(Painter &p, int x, int y, int size, uint64_t id);
 std::string SaveSlotNameFromOptions(const std::string &opts, int i);
 uint64_t MemberIdByName(const State &st, const std::string &name, bool skipMe = false);
@@ -720,7 +725,20 @@ const int kProfileLobbySlot = 0, kProfileLobbyName = 0x1000, kProfileRoomSlot = 
 void ProfileHotspot(ui::Painter &p, const State &st, int x, int y, int w, int h, const std::string &name, int arg);
 // A player's name drawn at (x, y) in a box w wide: a click on it opens their Steam profile, and it is underlined under the pointer.
 // Only a person's account (not a staging test player's).
+// Smooth lines with round ends, for the small icons: each is x0, y0, x1, y1 in a box `size` wide whose corner is (x, y).
+struct Stroke {
+	float x0, y0, x1, y1;
+};
+void PaintStrokes(Painter &p, int x, int y, int size, const std::vector<Stroke> &strokes, float width, COLORREF c);
 void SteamProfileHotspot(ui::Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, int mx, int my);
+// The voice chat's loudspeaker after the name of a player of the room: while they talk, always once muted, and with the pointer `over` their
+// row or card; a click mutes them. VoiceMarkRoom is the width it takes now, 0 while it is not shown.
+const int kVoiceMarkW = 34;
+int VoiceMarkRoom(const State &st, uint64_t who, bool over);
+// In the room, with nothing open over it nor another field in use, Tab talks when it is the voice chat's key: it does not go through the
+// buttons.
+bool TabTalks(const State &st);
+void PaintVoiceMark(ui::Painter &p, const State &st, int x, int cy, uint64_t who);
 // The lobby's table of rooms is this wide in a frame of viewW x viewH; the widths of its columns are kept in units of a table
 // kColumnBaseW wide, so the ones the player dragged follow the screen.
 int LobbyTableWidth(int viewW, int viewH);

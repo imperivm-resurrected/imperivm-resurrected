@@ -94,7 +94,7 @@ void PaintCivMenu(Painter &p, const State &st, const Ui &u, int x, int y, int w,
 }
 
 // The name is bound to the column (`w`): a long one takes a smaller type before it is shortened.
-int PaintPlayerColumn(Painter &p, int cx, int y, int h, int w, uint64_t id, const std::string &name, bool me, int seed, const std::string &before,
+int PaintPlayerColumn(Painter &p, const State &st, int cx, int y, int h, int w, uint64_t id, const std::string &name, bool me, int seed, const std::string &before,
 	const std::string &state, bool stateOk, int extraH = 0)
 {
 	const int disc = h >= 400 ? 132 : 108;
@@ -110,7 +110,8 @@ int PaintPlayerColumn(Painter &p, int cx, int y, int h, int w, uint64_t id, cons
 	const int laurel = patron.tier != PatronTier::None ? (h >= 400 ? 52 : 44) : 0, laurelRoom = laurel ? laurel + 8 : 0;
 	// The vexillum or phalera after the name, about as tall as its capitals: the 20 px of the rows' names would be lost by these.
 	const int badgeMost = h >= 400 ? 48 : 40, room = badge.Shown() ? badgeMost + 10 : 0;
-	const int most = std::max(40, std::min(560, w - room - laurelRoom));
+	// Half of the loudspeaker's room at each side, always: a centred name does not move when its player talks.
+	const int most = std::max(40, std::min(560, w - room - laurelRoom - kVoiceMarkW));
 	int size = h >= 400 ? 64 : 52;
 	UseDisplay(p, size);
 	p.raw = true;
@@ -130,7 +131,7 @@ int PaintPlayerColumn(Painter &p, int cx, int y, int h, int w, uint64_t id, cons
 			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 	else p.TextCaps(left, cy, nameW, 66, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
-	// The name opens the player's Steam profile (the hit only: the column is drawn without the pointer).
+	// The name opens the player's Steam profile (the hit only).
 	if ((id >> 32) == 0x01100001ULL) p.AddHit(left + laurelRoom, cy + 8, nameW, 50, kSteamProfile, static_cast<int>(static_cast<uint32_t>(id)));
 	p.raw = false;
 	if (badge.Shown()) {
@@ -138,6 +139,8 @@ int PaintPlayerColumn(Painter &p, int cx, int y, int h, int w, uint64_t id, cons
 		DrawLeagueBadge(p, bx, by, badgeSize, badge);
 		DrawLeagueBadgeCount(p, bx, by, badgeSize, badge);
 	}
+	if (VoiceMarkRoom(st, id, p.Hover(cx - w / 2, y, w, h, st.mouseX, st.mouseY)))
+		PaintVoiceMark(p, st, left + laurelRoom + nameW + badgeRoom + 8, cy + 34, id);
 	cy += 72;
 	p.Font(0);
 	p.raw = true;
@@ -156,13 +159,20 @@ int PaintPlayerColumn(Painter &p, int cx, int y, int h, int w, uint64_t id, cons
 // A team's side of the match: its name, its seed and how it got here, and its two players, each with their picture and whether they are
 // in the room (not while the game is played).
 void PaintTeamColumn(Painter &p, const State &st, const TourneyNext &n, int cx, int y, int w, int h, const std::string &name, int seed,
-	const std::vector<TourneyMember> &members, bool mine, const std::string &before, bool live)
+	const std::vector<TourneyMember> &members, bool mine, const std::string &before, bool live, const ClanMark &clan)
 {
 	const bool roomy = h >= 400;
 	const int rowH = roomy ? 76 : 62, disc = roomy ? 56 : 46, nameH = roomy ? 58 : 48;
-	const int blockH = 20 + 6 + nameH + 4 + 22 + 14 + 2 * rowH;
+	const int rest = 20 + 6 + nameH + 4 + 22 + 14 + 2 * rowH;
+	// In a cup for clans, the clan's emblem over it all, as large as fits.
+	const int emblem = clan.Shown() ? std::min(130, h - rest - 52) : 0, blockH = rest + (emblem >= 48 ? emblem + 16 : 0);
 	int cy = y + std::max(12, (h - blockH) / 2);
 	const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+	if (emblem >= 48) {
+		DrawClanGlow(p, cx, cy + emblem / 2, emblem * 5 / 8);
+		DrawClanEmblem(p, cx - ClanEmblemWidth(emblem) / 2, cy, emblem, clan.emblem);
+		cy += emblem + 16;
+	}
 	PaintCaps(p, cx - w / 2, cy, w, 20, mine ? "Your team" : "Opponents", mine ? pal::redText : pal::caption, center);
 	cy += 26;
 	const std::string title = !name.empty() ? name : MembersText(members);
@@ -191,11 +201,13 @@ void PaintTeamColumn(Painter &p, const State &st, const TourneyNext &n, int cx, 
 		const std::string who = m.name.empty() ? Tr("A player") : m.name;
 		UseFace(p, me ? BrandFace::UiStrong : BrandFace::Body, roomy ? 22 : 19);
 		p.raw = true;
-		const int nameW = std::min(tw - youW, p.TextWidth(who) + 4);
+		const int voice = VoiceMarkRoom(st, m.steamId, p.Hover(rx, cy, rowW, rowH, st.mouseX, st.mouseY));
+		const int nameW = std::min(tw - youW - voice, p.TextWidth(who) + 4);
 		const int top = live ? cy + (rowH - 28) / 2 : cy + rowH / 2 - 27;
 		p.Text(tx, top, nameW, 28, who, me ? pal::redText : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.raw = false;
 		if (me) PaintTag(p, tx + nameW + 8, top + 3, "You", pal::red, pal::onRed);
+		if (voice) PaintVoiceMark(p, st, tx + nameW + 6 + youW, top + 15, m.steamId);
 		if (!live) {
 			const bool sideIn = me ? n.me.inRoom : mine ? n.team.inRoom : n.opponent.inRoom;
 			const bool in = MemberInRoom(st, n.match, m, sideIn);
@@ -769,10 +781,10 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const bool live = n.status == TourneyMatchStatus::Live;
 	if (teams) {
 		PaintTeamColumn(p, st, n, m + sideW / 2, cy, sideW - 40, cardH, n.team.name.empty() && meE ? meE->name : n.team.name, n.me.seed, ours, true,
-			meE ? PreviousText(page.detail, meE->entryId, n.round) : std::string(), live);
+			meE ? PreviousText(page.detail, meE->entryId, n.round) : std::string(), live, n.team.clan.Shown() || !meE ? n.team.clan : meE->clan);
 		if (n.hasOpponent) {
 			PaintTeamColumn(p, st, n, m + sideW + centerW + sideW / 2, cy, sideW - 40, cardH, n.opponent.name, n.opponent.seed, theirs, false,
-				themE ? PreviousText(page.detail, themE->entryId, n.round) : std::string(), live);
+				themE ? PreviousText(page.detail, themE->entryId, n.round) : std::string(), live, n.opponent.clan.Shown() || !themE ? n.opponent.clan : themE->clan);
 		}
 		else {
 			p.Font(0);
@@ -783,11 +795,11 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		// In the room and ready as the room has them, at once (as the game's own room shows it); the league's word when not in it.
 		const int meRoom = MemberRoomState(st, n.match, SteamOwnId()), themRoom = MemberRoomState(st, n.match, n.opponent.steamId);
 		const bool meIn = meRoom < 0 ? n.me.inRoom : meRoom > 0, themIn = themRoom < 0 ? n.opponent.inRoom : themRoom > 0;
-		PaintPlayerColumn(p, m + sideW / 2, cy, cardH, sideW - 40, SteamOwnId(), st.player, true, n.me.seed,
+		PaintPlayerColumn(p, st, m + sideW / 2, cy, cardH, sideW - 40, SteamOwnId(), st.player, true, n.me.seed,
 			meE ? PreviousText(page.detail, meE->entryId, n.round) : std::string(),
 			live ? std::string() : Tr(meRoom == 2 ? "Ready" : meIn ? "In the room" : "You're not in the room yet"), meIn);
 		if (n.hasOpponent) {
-			PaintPlayerColumn(p, m + sideW + centerW + sideW / 2, cy, cardH, sideW - 40, n.opponent.steamId, n.opponent.name, false, n.opponent.seed,
+			PaintPlayerColumn(p, st, m + sideW + centerW + sideW / 2, cy, cardH, sideW - 40, n.opponent.steamId, n.opponent.name, false, n.opponent.seed,
 				themE ? PreviousText(page.detail, themE->entryId, n.round) : std::string(),
 				live ? std::string() : Tr(themRoom == 2 ? "Ready" : themIn ? "In the room" : "Not in the room yet"), themIn);
 		}

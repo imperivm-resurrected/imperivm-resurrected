@@ -148,6 +148,7 @@ const Action kActions[] = {
 	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
 	{"replay_follow", kPageMod, "Broadcast: follow the next player", "their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
 	{"minimap_size", kPageMod, "Minimap size", "normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
+	{"voice_talk", kPageMod, "Voice chat", "hold it down to talk; with the microphone always on, it turns it off and on", VK_TAB, 0, kMod, kRuleHeld, 0, VK_XBUTTON1},
 };
 // What the mouse does with no key to change, each after the row it goes with, and in which way of playing.
 enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic, kClassicLiveMap };
@@ -167,6 +168,7 @@ const Gesture kGestures[] = {
 
 // The way of playing (ControlsModern). The classic one has the game's own keys, and no minimap.
 bool g_modern = true;
+bool g_gridMode = false;
 
 bool WayNow(Way way)
 {
@@ -196,7 +198,9 @@ KeySpec DefaultOf(const Action &a, int slot)
 {
 	KeySpec k;
 	if (OffNow(a)) return k;
-	if (slot) k.vk = g_modern ? a.ourVk2 : 0;
+	// The keys by position give Tab to the info tab.
+	if (g_gridMode && a.kind == kMod && a.defVk == VK_TAB) k.vk = slot ? 0 : a.ourVk2;
+	else if (slot) k.vk = g_modern || a.kind == kMod ? a.ourVk2 : 0;
 	else {
 		k.vk = g_modern && a.ourVk ? a.ourVk : a.defVk;
 		k.mods = a.defMods;
@@ -205,7 +209,7 @@ KeySpec DefaultOf(const Action &a, int slot)
 }
 
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
-const int kFirstModAction = kActionCount - (kModKeyMinimapSize + 1);
+const int kFirstModAction = kActionCount - kModKeyCount;
 
 // The action's kind and place among those of its kind, or false when it is not of the hero's panel.
 bool HeroAction(int action, HeroKeyKind &kind, int &index)
@@ -280,7 +284,6 @@ std::vector<FileRange> g_fileRanges;
 uintptr_t g_loadingRegistry = 0;
 std::vector<Order> g_orders;
 
-bool g_gridMode = false;
 bool g_barLetters = true;
 int g_pingClickMode = kPingClickAlt;
 const char *const kPingClickNames[kPingClickModes] = {"alt", "off"};
@@ -591,6 +594,9 @@ void LoadControls()
 		char wheel[16];
 		GetPrivateProfileStringA("General", "Wheel", "", wheel, sizeof(wheel), path.c_str());
 		g_modern = _stricmp(wheel, "classic") != 0;
+		char mode[32];
+		GetPrivateProfileStringA("General", "Layout", "", mode, sizeof(mode), path.c_str());
+		g_gridMode = _stricmp(mode, "grid") == 0;
 	}
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
@@ -627,9 +633,18 @@ void LoadControls()
 			else if (!taken && g_bind[i].vk && !g_bind2[i].vk) g_bind2[i] = own;
 		}
 	}
-	char mode[32];
-	GetPrivateProfileStringA("General", "Layout", "", mode, sizeof(mode), path.c_str());
-	g_gridMode = _stricmp(mode, "grid") == 0;
+	// The keys to talk are newer than the file may be: they give way to whatever the player has on them.
+	for (int i = 0; i < kActionCount; i++) {
+		char own[4];
+		if (kActions[i].kind != kMod || kActions[i].rule != kRuleHeld) continue;
+		if (GetPrivateProfileStringA("Keys", kActions[i].id, "\x01", own, sizeof(own), path.c_str()), own[0] != '\x01') continue;
+		for (KeySpec *k : {&g_bind[i], &g_bind2[i]}) {
+			bool taken = false;
+			for (int j = 0; j < kActionCount; j++) taken = taken || (j != i && (g_bind[j] == *k || g_bind2[j] == *k));
+			if (taken) *k = KeySpec();
+		}
+		NormalizePair(g_bind[i], g_bind2[i]);
+	}
 	g_barLetters = GetPrivateProfileIntA("General", "LettersOnBar", 1, path.c_str()) != 0;
 	{
 		char click[16];
@@ -1066,7 +1081,7 @@ bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 
 bool ControlsModKeyPressed(int id, unsigned vk)
 {
-	if (id < kModKeyPanel || id > kModKeyMinimapSize) return false;
+	if (id < kModKeyPanel || id >= kModKeyCount) return false;
 	const int index = kFirstModAction + id;
 	const unsigned char mods = CurrentMods();
 	for (const KeySpec *k : {&g_bind[index], &g_bind2[index]}) {
@@ -1077,9 +1092,15 @@ bool ControlsModKeyPressed(int id, unsigned vk)
 
 ControlKey ControlsModKey(int id)
 {
-	if (id < kModKeyPanel || id > kModKeyMinimapSize) return {};
+	if (id < kModKeyPanel || id >= kModKeyCount) return {};
 	const int index = kFirstModAction + id;
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
+}
+
+ControlKey ControlsModKeyAt(int id, int slot)
+{
+	if (id < kModKeyPanel || id >= kModKeyCount) return {};
+	return (slot ? g_bind2 : g_bind)[kFirstModAction + id];
 }
 
 std::string ControlsCommandFile(size_t index)
@@ -1393,12 +1414,12 @@ void ControlsResetRow(const std::string &id, bool order)
 
 void ControlsResetAll()
 {
+	g_gridMode = false;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
 	g_orderOverrides.clear();
-	g_gridMode = false;
 	g_barLetters = true;
 	g_pingClickMode = kPingClickAlt;
 	ApplyOrders();
@@ -1506,18 +1527,23 @@ bool ControlsLiveMap()
 	return g_modern || GetConfig().liveMap;
 }
 
-void ControlsSetModern(bool on)
+// What the defaults go by changes: a row the player changed stays as it is.
+static void ChangeDefaults(bool &what, bool on)
 {
-	if (on == g_modern) return;
-	// A row the player changed stays as it is.
 	bool own[kActionCount];
 	for (int i = 0; i < kActionCount; i++) own[i] = g_bind[i] != DefaultOf(kActions[i], 0) || g_bind2[i] != DefaultOf(kActions[i], 1);
-	g_modern = on;
+	what = on;
 	for (int i = 0; i < kActionCount; i++) {
 		if (own[i]) continue;
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
+}
+
+void ControlsSetModern(bool on)
+{
+	if (on == g_modern) return;
+	ChangeDefaults(g_modern, on);
 	SaveControls();
 	LogI("controls", "the %s way of playing", on ? "modern" : "classic");
 }
@@ -1530,7 +1556,7 @@ bool ControlsGridMode()
 std::string ControlsSetGridMode(bool on)
 {
 	if (on == g_gridMode) return "";
-	g_gridMode = on;
+	ChangeDefaults(g_gridMode, on);
 	std::string note;
 	struct Move {
 		const char *id;

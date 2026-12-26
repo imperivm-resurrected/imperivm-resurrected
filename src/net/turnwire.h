@@ -12,8 +12,8 @@
 
 namespace turns {
 // Ready says that a player is there and brings their key and links. Open says who plays, once one of them has heard the others: whoever gets
-// it passes it on.
-enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort, Open, Freeze, Replay, Resume, Exclude };
+// it passes it on. Split says that the players' games are no longer the same, and Verdict whose copy everybody loads; both are passed on too.
+enum class Kind : uint8_t { Ready = 1, Input, Frame, State, Abort, Open, Freeze, Replay, Resume, Exclude, Split, Verdict };
 
 struct Packet {
 	Kind kind = Kind::Ready;
@@ -34,6 +34,10 @@ struct Packet {
 	SyncSnapshot state;
 	// With an Abort: the sender saw that the players' games differ, which ends the match for everybody.
 	bool diverged = false;
+	// Split: the turn of the difference is `next`, and whether the sender could not give their copy. Verdict: `remaining` is who has the
+	// copy chosen, `coordinator` who gives it (kSeats: nobody, and the match closes), and `round` grows with each donor.
+	bool failed = false;
+	unsigned round = 0;
 };
 
 // Header, the seats a replay is for, tick, who is out and count, then one length-prefixed batch per seat.

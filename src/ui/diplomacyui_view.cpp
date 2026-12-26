@@ -135,14 +135,18 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 	p.Font(3);
 	Raw(p, true);
 	int right = ix + iw;
-	// A human's messages and marks can be hidden on this computer: two small switches, crossed out while muted.
+	// A human's messages, marks and voice can be hidden on this computer: small switches, crossed out while muted.
 	if (!c.ai) {
 		const struct {
 			const char *label;
 			bool muted;
 			int action;
-		} mutes[2] = {{"Marks", c.mutedMarks, kActMuteMarks}, {"Chat", c.mutedChat, kActMuteChat}};
+			const char *hide, *show;
+		} mutes[] = {{"Marks", c.mutedMarks, kActMuteMarks, "Hide this player's marks on the map, only on your screen", "Show this player's marks again"},
+			{"Chat", c.mutedChat, kActMuteChat, "Hide this player's messages, only on your screen", "Show this player's messages again"},
+			{"Voice", c.mutedVoice, kActMuteVoice, "Stop hearing this player", "Hear this player again"}};
 		for (const auto &m : mutes) {
+			if (m.action == kActMuteVoice && !c.voice) continue;
 			const std::string label = Tr(m.label);
 			const int bw = p.TextWidth(label) + 18, bx = right - bw, by = y + 12;
 			const bool hot = p.Hover(bx, by, bw, 24, v.mouseX, v.mouseY);
@@ -151,8 +155,7 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 			if (m.muted) p.Line(bx + 6, by + 12, bx + bw - 6, by + 12, pal::redText, 1);
 			p.AddHit(bx, by, bw, 24, m.action, index);
 			if (hot) {
-				tip.text = m.muted ? (m.action == kActMuteChat ? "Show this player's messages again" : "Show this player's marks again")
-								   : (m.action == kActMuteChat ? "Hide this player's messages, only on your screen" : "Hide this player's marks on the map, only on your screen");
+				tip.text = m.muted ? m.show : m.hide;
 				tip.x = bx;
 				tip.y = by + 28;
 			}

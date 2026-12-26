@@ -312,6 +312,7 @@ LeagueTeamView LeagueTeamState()
 		if (s.local || s.connected || s.gone) continue;
 		LeagueTeamDrop d;
 		d.name = NameOf(&s, "A player");
+		d.seat = s.index;
 		d.partner = me && s.team == me->team;
 		d.leftMs = LeagueTeamDropLeftMs(s.leftAt, g.clockMs);
 		v.drops.push_back(d);

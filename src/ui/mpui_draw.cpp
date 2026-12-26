@@ -11,6 +11,8 @@
 #include "net/lanbeacon.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
+#include "net/steamnet.h"
+#include "net/typing.h"
 #include "net/leagueclient_tourney.h"
 #include "addr/state.h"
 
@@ -126,6 +128,9 @@ void ReadCurrentRoom()
 	const uint64_t lastRoom = g_s.room.id;
 	const uint32_t lastSerial = g_s.room.chatSerial;
 	g_s.room = SteamCurrentRoom();
+	static TypingNotice typing;
+	const TypingNotice::Say say = typing.Step(g_s.room.id, g_s.chatInput, GetTickCount());
+	if (say != TypingNotice::Say::Nothing) SteamSendTyping(say == TypingNotice::Say::Started);
 	if (!RoomAway(g_s) || g_s.room.id != lastRoom || g_s.room.chatSerial <= lastSerial) return;
 	const size_t fresh = std::min<size_t>(g_s.room.chat.size(), g_s.room.chatSerial - lastSerial);
 	for (size_t i = g_s.room.chat.size() - fresh; i < g_s.room.chat.size(); i++) {
@@ -316,6 +321,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		const std::string notice = SteamTakeNotice();
 		if (!notice.empty()) ModUiToast(notice);
 		RankedFrame();
+		ClansFrame();
 		st = g_s;
 		st.reconnectingHost = !st.game.active && HostRoomReconnecting(st);
 	}
@@ -349,7 +355,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	st.mapTypeHover = HoveredMapType(r.p, st);
 	PaintScreen(r.p, st);
 	LeagueBadgeClicksEnd();
-	if (OverlayActive(st) || st.dropOpen || st.speedDrag) ClearHoverTip();
+	// The clan's card has its own.
+	if ((OverlayActive(st) && st.setupDialog != kSetupOpenClan) || st.dropOpen || st.speedDrag) ClearHoverTip();
 	PaintHoverTip(r.p, st.viewW, st.viewH);
 	PaintPatronTip(r.p, st.viewW, st.viewH);
 	PaintLeagueBadgeTip(r.p, st.viewW, st.viewH);

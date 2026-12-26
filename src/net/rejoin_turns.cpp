@@ -16,8 +16,10 @@
 #include "core/syncdiag.h"
 #include "core/uiport.h"
 #include "game/gamelayout.h"
+#include "hooks/tweaks.h"
 #include "i18n/tr.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -66,7 +68,7 @@ struct GameTurns {
 	unsigned tick = 0, sent = 0, applied = 0;
 	unsigned advancedEarly = 0, lastRecoveryLog = 0, announcedExcluded = 0;
 	// Who left by an order of the match, which told it already. Released: on which turn the game tells about the others.
-	unsigned quit = 0, leftTick = 0;
+	unsigned quit = 0, leftTick = 0, waitTick = 0;
 	// Until which second each player who does not answer was told of.
 	std::array<unsigned, turns::kSeats> awaited{};
 	// Not 0 in a match everybody loaded again (turns::Room::run).
@@ -83,8 +85,15 @@ struct GameTurns {
 	bool recoveryLogged = false;
 	bool recovering = false;
 	bool advancing = false, captured = false, failed = false, exiting = false, skipped = false;
+	// The players' games differ and this computer ran the last turn it will (Session::Halted). For which one its data was written.
+	bool stopped = false;
+	unsigned reported = 0;
 };
 GameTurns g_turns;
+// Apart from the turns: what the match loaded again needs of the one before.
+turns::DropWait g_wait;
+// Alone, what this computer ordered and the next turn finds.
+turns::DropWait::Order g_queued = turns::DropWait::Order::None;
 
 // Written by the game's thread, read by the performance panel.
 struct Lags {
@@ -141,12 +150,43 @@ void TellWhoIsAwaited()
 }
 
 // Alone, the turns do not say who left any more: the one after those that run the last orders does, a farewell among them perhaps.
-void TellWhoLeft(unsigned tick)
+unsigned TellWhoLeft(unsigned tick)
 {
 	auto &g = g_turns;
-	if (!g.leftTick || tick < g.leftTick) return;
+	if (!g.leftTick || tick < g.leftTick) return 0;
 	g.leftTick = 0;
-	NetDropQueue((g.session.Untold() | g.session.Mask()) & ~(g.quit | (1u << g.room.local)));
+	return NetDropQueue((g.session.Untold() | g.session.Mask()) & ~(g.quit | (1u << g.room.local)));
+}
+
+// Before a turn runs: the game's own request to pause, or to go on, says what the wait decides together with the players.
+void StepWait(char *t, unsigned tick, unsigned dropped, turns::DropWait::Order order)
+{
+	auto &g = g_turns;
+	if (g.waitTick == tick) return;
+	g.waitTick = tick;
+	turns::DropWait::Turn turn;
+	turn.tick = tick;
+	turn.paused = TweaksGamePaused(g.game);
+	turn.toggled = Field<int>(t, 0x90) != 0;
+	turn.dropped = dropped;
+	NetDropPlaying(turn.playing, turn.people);
+	turn.several = (g.others & (g.others - 1)) != 0;
+	turn.alone = g.released;
+	turn.order = order;
+	const unsigned before = g_wait.Seats();
+	const bool toggle = g_wait.Step(turn) != turn.paused;
+	const unsigned after = g_wait.Seats();
+	if (before != after) {
+		LogI("net", "coordinated turns: the match waits for players %02x at tick %u (before, %02x), %u ms left%s", after, tick, before,
+			g_wait.Left(tick) * turns::kStepMs, order == turns::DropWait::Order::Back ? "; one comes back" : "");
+	}
+	TweaksLetTurnPause(before || after);
+	if (!before && !after) return;
+	At<int>(t, 0x90) = toggle;
+	At<int>(t, 0x94) = 0;
+	// Nobody paused the match, nor can make it go on.
+	g.pausers = 0;
+	g.pauseTold = false;
 }
 
 void RecoverLocalTurn()
@@ -223,7 +263,7 @@ void Release(const char *why)
 	for (auto &in : pending) {
 		// Two of them, on turns that will not run apart any more, leave the game as it was.
 		if (in.Pauses()) At<int>(g.transport, 0x90) ^= 1;
-		if (!ApplyTurnOrders(g.transport, {g.tick, {in}})) LogW("net", "coordinated turns: an order of seat %u could not be run", in.seat);
+		if (!ApplyTurnOrders(g.transport, {g.tick, {in}}, g_queued)) LogW("net", "coordinated turns: an order of seat %u could not be run", in.seat);
 	}
 	if (g.pause) At<int>(g.transport, 0x3f8) = 1;
 	g.leftTick = Field<unsigned>(g.transport, 0x54) + 1;
@@ -266,6 +306,11 @@ bool Collect()
 	TakePauseRequest();
 	if (!CaptureTurnOrders(g.transport, g.room.local, g.pause, input)) return Fail("cannot capture native orders");
 	g.pause = false;
+	// Stopped until everybody loads the same copy, which has none of the orders given meanwhile.
+	if (g.session.SplitTick()) {
+		SendAll();
+		return true;
+	}
 	if (input.Valid()) {
 		if (g.held.empty() || !JoinTurnOrders(g.held.back(), input)) {
 			if (g.held.size() >= kMaxHeldBatches) return Fail("local input backlog");
@@ -288,7 +333,7 @@ bool Pump()
 {
 	auto &g = g_turns;
 	const uint64_t now = GetTickCount64();
-	if (Held()) g.session.Hold(now);
+	if (Held() && !g.session.SplitTick()) g.session.Hold(now);
 	else if (now - g.lastCheck >= 250) {
 		g.lastCheck = now;
 		unsigned mask, owner;
@@ -345,6 +390,8 @@ CountPlayers_t g_origCountPlayers = nullptr;
 int __fastcall HookCountPlayers(void *transport)
 {
 	if (!g_turns.taken || transport != g_turns.transport) return g_origCountPlayers(transport);
+	// Stopped, no order to leave would run.
+	if (TurnRepairing()) return 0;
 	int count = 0;
 	for (unsigned seats = ConnectedSeats(transport); seats; seats &= seats - 1) ++count;
 	return count;
@@ -354,6 +401,8 @@ int __fastcall HookCountPlayers(void *transport)
 void Farewell()
 {
 	auto &g = g_turns;
+	// Everybody else is loading the same match again.
+	if (g_reload.round && ReloadCommitted()) return;
 	if (!g.transport || !g.session.Started() || g.exiting || g.failed || g.released || g.session.Removed()) return;
 	g.session.Abort("left the match");
 	SendAll();
@@ -388,8 +437,102 @@ void TurnPlayerQuit(int player)
 	if (!g.released) g.session.Retire(static_cast<unsigned>(player));
 }
 
+void TurnOrderQueued(const void *cmd)
+{
+	if (TurnsTaken() && g_turns.released) g_queued = (std::max)(g_queued, TurnOrderKind(cmd));
+}
+
+bool TurnWaiting()
+{
+	return TurnsTaken() && g_wait.Waiting();
+}
+
+TurnWait TurnWaitState()
+{
+	TurnWait out;
+	if (!TurnWaiting()) return out;
+	out.seats = g_wait.Seats();
+	for (int i = 0; i < static_cast<int>(turns::kSeats); ++i) {
+		if (out.seats & (1u << i)) out.names.push_back(NetDropPlayerName(i));
+	}
+	out.leftMs = g_wait.Left(g_turns.waitTick) * turns::kStepMs;
+	return out;
+}
+
+void TurnWaitStart(const turns::DropWait::Record &kept)
+{
+	g_wait.Restore(kept);
+}
+
+turns::DropWait::Record TurnWaitSave(int back)
+{
+	return g_wait.Save(back < 0 ? turns::kSeats : static_cast<unsigned>(back), g_turns.waitTick);
+}
+
+turns::Session *TurnSession()
+{
+	auto &g = g_turns;
+	return g.taken && g.session.Started() && !g.failed && !g.exiting && !g.released && !g.session.Removed() && g.game == Game() && g.transport == Transport() ?
+		&g.session : nullptr;
+}
+
+bool TurnRepairing()
+{
+	const auto *session = TurnSession();
+	return session && session->SplitTick();
+}
+
+bool TurnStopped()
+{
+	return TurnRepairing() && g_turns.stopped;
+}
+
+void TurnCatchUp()
+{
+	if (TurnSession() && !g_turns.advancing) Pump();
+}
+
+void TurnGiveUp(const char *why)
+{
+	if (!TurnRepairing()) return;
+	g_turns.session.GiveUp(why);
+	Fail(why);
+}
+
+unsigned TurnQuitSeats()
+{
+	return g_turns.quit;
+}
+
+void TurnReportDesync()
+{
+	auto &g = g_turns;
+	const unsigned tick = g.session.SplitTick() ? g.session.SplitTick() : static_cast<unsigned>(g.session.DivergedMine().tick);
+	if (!tick || g.reported == tick) return;
+	g.reported = tick;
+	uint32_t mine = g.session.DivergedMine().Hash(), other = g.session.DivergedOther().Hash();
+	std::array<SyncSnapshot, turns::kSeats> states;
+	const unsigned told = g.session.SplitStates(states);
+	if (told & (1u << g.room.local)) {
+		mine = states[g.room.local].Hash();
+		for (unsigned i = 0; i < turns::kSeats; ++i) {
+			if ((told & (1u << i)) && !SyncSnapshotDiff(states[i], states[g.room.local]).empty()) other = states[i].Hash();
+		}
+	}
+	// Told by the others, this computer may not have run it.
+	const unsigned ran = Field<unsigned>(g.transport, 0x54) - 1;
+	DesyncReport((std::min)(tick, ran), mine, other, g.room.match ^ g.room.run);
+	WriteDesyncFiles(tick);
+}
+
+void TurnWaitAgain()
+{
+	g_wait.Again();
+}
+
 void TurnInstall(bool ready)
 {
+	TweaksSetPauseWait(&TurnWaiting, [](bool paused) { return TurnsTaken() && g_wait.Hold(paused); });
 	g_installed = ready && InstallTurnOrders() &&
 		HookAt(addr::kCountOtherPlayers, reinterpret_cast<void *>(&HookCountPlayers), reinterpret_cast<void **>(&g_origCountPlayers));
 	LogAt(g_installed ? kLogInfo : kLogError, "net", "coordinated turns: %s", g_installed ? "ready" : "hooks unavailable");
@@ -415,9 +558,12 @@ bool TurnRecovering(const void *game)
 void TurnReset()
 {
 	Farewell();
+	RepairStop(true);
 	TurnLanStop();
 	ForgetLags();
 	g_turns = GameTurns{};
+	g_queued = turns::DropWait::Order::None;
+	TweaksLetTurnPause(false);
 	g_turns.run = ReloadRun();
 	std::lock_guard<std::mutex> lock(g_inboxLock);
 	g_inbox = Inbox{};
@@ -452,7 +598,10 @@ bool TurnBeforeAdvance(char *t)
 	if (!t || g.skipped || !Game()) return true;
 	const unsigned tick = Field<unsigned>(t, 0x54);
 	if (g.released) {
-		if (g.taken && g.transport == t) TellWhoLeft(tick);
+		// Stopped there for a player who comes back, the turn does not run yet.
+		if (!g.taken || g.transport != t || g_session.freezeTick == static_cast<int>(tick)) return true;
+		const unsigned dropped = TellWhoLeft(tick);
+		StepWait(t, tick, dropped, std::exchange(g_queued, turns::DropWait::Order::None));
 		return true;
 	}
 	if (!g.game) {
@@ -471,6 +620,9 @@ bool TurnBeforeAdvance(char *t)
 		const bool alone = !Field<uint8_t>(g.gate, 0x108);
 		if (alone && !started) {
 			LogI("net", "coordinated turns: nobody else is in the match");
+			// No turn will tell it.
+			if (const unsigned absent = RepairAbsent()) NetDropQueue(absent);
+			RepairRunning();
 			g.skipped = true;
 			return true;
 		}
@@ -492,8 +644,12 @@ bool TurnBeforeAdvance(char *t)
 		turns::Room room;
 		if (!TurnReadRoom(t, g.others, room)) return GetTickCount64() - g.started >= kBindMs ? Fail("the room does not answer") : false;
 		room.run = g.run;
+		if (!TurnLan()) RepairFillRoom(room);
 		g.room = room;
 		if (!g.session.Start(g.room, tick, GetTickCount64())) return Fail("invalid room");
+		// Nobody can come back to a match of the local network.
+		if (TurnLan()) g_wait.Off();
+		DesyncCaseMatch(room.match ^ room.run);
 		{
 			std::lock_guard<std::mutex> lock(g_lags.lock);
 			g_lags.board.Start(tick, g.room.local);
@@ -503,7 +659,7 @@ bool TurnBeforeAdvance(char *t)
 	}
 	if (!Pump()) return g.released;
 	// The game stops by itself on this turn, and nobody's turns go on past it.
-	if (Held()) return true;
+	if (Held() && !g.session.SplitTick()) return true;
 	if (!Collect()) return false;
 	turns::Frame frame;
 	const bool advanced = g.session.Next(GetTickCount64(), frame);
@@ -516,6 +672,7 @@ bool TurnBeforeAdvance(char *t)
 		g.migratingSince = 0;
 	}
 	if (!advanced) {
+		g.stopped = g.session.Halted();
 		g.waited = true;
 		return false;
 	}
@@ -528,10 +685,12 @@ bool TurnBeforeAdvance(char *t)
 		LogI("net", "coordinated turns: owner seat %u, coordinator seat %u", g.session.Owner(), g.session.Coordinator());
 		LogI("net", "coordinated turns: election reason: %s", g.session.ElectionReason());
 		TurnForgetLobby();
+		RepairRunning();
 	}
-	if (!ApplyTurnOrders(t, frame)) return Fail("invalid native order");
+	auto order = turns::DropWait::Order::None;
+	if (!ApplyTurnOrders(t, frame, order)) return Fail("invalid native order");
 	// Before the orders of the turn. Whoever gave the order to leave did it on an earlier one, the same everywhere.
-	if (frame.dropped & ~g.quit) NetDropQueue(frame.dropped & ~g.quit);
+	const unsigned dropped = frame.dropped & ~g.quit ? NetDropQueue(frame.dropped & ~g.quit) : 0;
 	g.pausers = g.pauseCarried;
 	g.pauseCarried = 0;
 	for (const auto &input : frame.inputs) {
@@ -544,6 +703,7 @@ bool TurnBeforeAdvance(char *t)
 		At<int>(t, 0x90) = 1;
 		At<int>(t, 0x94) = 0;
 	}
+	StepWait(t, tick, dropped, order);
 	g.advancing = true;
 	g.captured = false;
 	return true;
@@ -618,9 +778,15 @@ void TurnGameThreadTick()
 		TurnReset();
 		return;
 	}
-	if (g.released) TurnLanStop();
-	if (g.exiting || g.advancing || g.released) return;
+	if (g.released) {
+		TurnLanStop();
+		RepairStop();
+	}
+	// Leaving to load the same copy as everybody, nothing here counts any more.
+	if (g.exiting || g.advancing || g.released || (g_reload.round && ReloadCommitted())) return;
 	if (!g.failed && !g.session.Removed() && g.session.Started()) Pump();
+	if (TurnRepairing()) RepairTick();
+	else RepairStop();
 	if (g.session.Removed()) {
 		g.exiting = true;
 		g.recovering = false;
@@ -634,11 +800,12 @@ void TurnGameThreadTick()
 	} else if (g.failed) {
 		g.exiting = true;
 		// The league does not give a match to anybody when the games differ.
-		if (g.session.Diverged()) LeagueMatchDesync();
-		if (const auto &mine = g.session.DivergedMine(); mine.tick) {
-			DesyncReport(mine.tick, mine.Hash(), g.session.DivergedOther().Hash());
-			WriteDesyncFiles(mine.tick);
+		if (g.session.Diverged()) {
+			LeagueMatchDesync();
+			TurnReportDesync();
+			if (g.session.SplitTick()) RepairRefused(g.session);
 		}
+		RepairStop();
 		UiToast(g.session.Diverged() ? Tr("The game was no longer the same for every player and cannot go on.") :
 			TurnLan() ? Tr(TurnLanMet() ? "You lost touch with the other players." : kLanBlocked) :
 			Tr("You lost touch with the other players. You can rejoin the game from Multiplayer."), true);

@@ -38,6 +38,12 @@ inline constexpr uintptr_t kInitCounterUnits = 0x0041c690;
 inline constexpr uintptr_t kOnUnitRemoved = 0x0041eee0;
 // maybe_SquadHasUnitOutsideHolder (GAIKA.AllEnemiesInHolder): its call to GetFirstUnit, whose answer it reads unchecked.
 inline constexpr uintptr_t kOutsideHolderFirstUnit = 0x00422eb7;
+// Squad::HasFreedom and the count of a class of units in a squad (GAIKA.Count): what reads each unit (ecx, eax) unchecked and where they go for
+// the next one.
+inline constexpr uintptr_t kSquadHasFreedomUnit = 0x00427b29;
+inline constexpr uintptr_t kSquadHasFreedomNext = 0x00427b43;
+inline constexpr uintptr_t kSquadCountTypeUnit = 0x00428039;
+inline constexpr uintptr_t kSquadCountTypeNext = 0x00428053;
 inline constexpr uintptr_t kAddSquadUnitsIsDead = 0x0042832c;
 // Where the AI asks for the order a unit follows (GetCommand) and takes none for an answer: Squad.TakeNearbyItems, FoodComing and SendFoodWagon;
 // below, CalcGoAround, SquadList::Train and the search of a ship to go on.
@@ -58,6 +64,8 @@ inline constexpr uintptr_t kDoSiege = 0x004383c0;
 inline constexpr uintptr_t kBestProtPosFirstUnit = 0x0043a6f5;
 inline constexpr uintptr_t kBestProtPosFirstUnitAgain = 0x0043a704;
 inline constexpr uintptr_t kFindTransportCommand = 0x00441806;
+// CVXUnit::CalcEval (__cdecl): what a unit is worth for the AI, of which its squad adds the low 16 bits.
+inline constexpr uintptr_t kUnitCalcEval = 0x004439d0;
 inline constexpr uintptr_t kGetFirstUnit = 0x00443df0;
 inline constexpr uintptr_t kGetSquad = 0x00444190;
 inline constexpr uintptr_t kGetClassCount = 0x004441e0;

@@ -72,6 +72,7 @@ void MeAdditions()
 	CHECK_EQ(me.ceremony.finalDivision, 1);
 	CHECK_EQ(me.equippedFrame, 1);
 	CHECK_EQ(me.equippedTitle, -1);
+	CHECK(!me.hidden.known);
 	CHECK(LeagueRewardOf(me, 0) && LeagueRewardOf(me, 0)->games == 12);
 	CHECK(!LeagueRewardOf(me, 5));
 	const std::vector<LeagueReward> titles = LeagueTitleRewards(me);
@@ -89,6 +90,23 @@ void MeAdditions()
 	CHECK_EQ(old.ranked.peak.glory, 250);
 	CHECK_EQ(old.equippedFrame, 0);
 	CHECK_EQ(old.equippedTitle, 0);
+	LeagueMe shy;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":true,"clan":true,"laurel":{"tier":"gold","place":1},
+		"mark":{"id":4,"tag":"LDR","name":"Lobos","emblem":"1|x","role":"leader"}}})"),
+		shy));
+	CHECK(shy.hidden.known && shy.hidden.patron && shy.hidden.clan);
+	CHECK_EQ(shy.hidden.patronTier, std::string("gold"));
+	CHECK_EQ(shy.hidden.patronPlace, 1);
+	CHECK(!shy.hidden.tagKnown && shy.hidden.tag);
+	CHECK(shy.hidden.mark.Shown());
+	CHECK_EQ(shy.hidden.mark.tag, std::string("LDR"));
+	LeagueMe open;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":false,"clan":false,"laurel":null,"mark":null}})"), open));
+	CHECK(open.hidden.known && !open.hidden.patron && !open.hidden.clan && !open.hidden.mark.Shown());
+	LeagueMe tagged;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":false,"clan":false,"tag":false,"laurel":null,"mark":null}})"), tagged));
+	CHECK(tagged.hidden.tagKnown && !tagged.hidden.tag);
+	CHECK(ClanMarkFromJson(&static_cast<const Json &>(Parse(R"({"id":3,"tag":"LDR","showTag":true})"))).showTag);
 	LeagueMe bare;
 	CHECK(LeagueParseMe(Parse(R"({"steamId":"7"})"), bare));
 	CHECK_EQ(bare.equippedFrame, -1);

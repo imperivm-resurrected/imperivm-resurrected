@@ -82,6 +82,7 @@ struct State {
 	PaneScrolls emojiScroll;
 	// The league badges of the room's players by name, for the lines they write.
 	std::vector<std::pair<std::string, LeagueBadge>> badges;
+	std::vector<std::pair<std::string, ClanMark>> clans;
 	// And the patrons among them, with their tier, for the laurel.
 	std::vector<std::pair<std::string, PatronTier>> patrons;
 };
@@ -491,8 +492,8 @@ bool HandleMouse(UINT msg, WPARAM wp, POINT at)
 			ChatCenterOn(arg >> 16, arg & 0xffff);
 			return true;
 		}
-		if (action == kActPin) {
-			Send(true);
+		if (action == kActPin || action == kActSend) {
+			Send(action == kActPin);
 			return true;
 		}
 		if (action == kActGrip) {
@@ -806,6 +807,12 @@ Line LineOf(const ChatEntry &e, int alpha)
 		for (const auto &b : g_s.badges) {
 			if (!l.badge.Shown() && PlayerNameMatches(b.first, e.name)) l.badge = b.second;
 		}
+		for (const auto &c : g_s.clans) {
+			if (SamePlayerName(c.first, e.name)) l.clan = c.second;
+		}
+		for (const auto &c : g_s.clans) {
+			if (!l.clan.Shown() && PlayerNameMatches(c.first, e.name)) l.clan = c.second;
+		}
 		for (const auto &pt : g_s.patrons) {
 			if (SamePlayerName(pt.first, e.name)) l.patron = pt.second;
 		}
@@ -816,8 +823,9 @@ Line LineOf(const ChatEntry &e, int alpha)
 	return l;
 }
 
-// The room's players and their badges, as the room shows them, none when the options hide them; and their patron's laurels.
-std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pair<std::string, PatronTier>> &patrons)
+// The room's players and their badges and clans, as the room shows them, none when the options hide them; and their patron's laurels.
+std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pair<std::string, PatronTier>> &patrons,
+	std::vector<std::pair<std::string, ClanMark>> &clans)
 {
 	std::vector<std::pair<std::string, LeagueBadge>> out;
 	const OnlineRoom room = SteamCurrentRoom();
@@ -833,6 +841,8 @@ std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pai
 		if (tier != PatronTier::None) patrons.push_back({m.name, tier});
 		const LeagueBadge badge = PlayerBadgeOf(m.id);
 		if (badge.Shown() && GetConfig().chatBadges) out.push_back({m.name, badge});
+		const ClanMark clan = PlayerClanOf(m.id);
+		if (clan.Shown() && GetConfig().chatBadges) clans.push_back({m.name, clan});
 	}
 	return out;
 }
@@ -860,9 +870,10 @@ void ChatUiGameTick()
 	const bool readBadges = now - g_badgesAt >= kBadgesEveryMs;
 	std::vector<std::pair<std::string, LeagueBadge>> badges;
 	std::vector<std::pair<std::string, PatronTier>> patrons;
+	std::vector<std::pair<std::string, ClanMark>> clans;
 	if (readBadges) {
 		g_badgesAt = now;
-		badges = ReadBadges(patrons);
+		badges = ReadBadges(patrons, clans);
 	}
 	const uint32_t fresh = ChatLogSerial();
 	std::vector<ChatEntry> lines;
@@ -874,6 +885,7 @@ void ChatUiGameTick()
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (readBadges) {
 		g_s.badges = std::move(badges);
+		g_s.clans = std::move(clans);
 		g_s.patrons = std::move(patrons);
 	}
 	if (newLines) {
@@ -1033,6 +1045,12 @@ bool HandleHistoryBar(UINT msg, WPARAM wp, LPARAM lp)
 	if (!took || msg == WM_MOUSEMOVE) return false;
 	g_swallowLeftUp = msg != WM_LBUTTONUP;
 	return true;
+}
+
+bool ChatUiWriting()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.open;
 }
 
 bool ChatUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)

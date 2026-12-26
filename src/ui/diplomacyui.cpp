@@ -11,6 +11,7 @@
 #include "game/chat.h"
 #include "game/diplomacy.h"
 #include "game/diplomacyrules.h"
+#include "net/voice.h"
 #include "ui/diplomacyui_view.h"
 #include "ui/fullscreen.h"
 #include "ui/modui.h"
@@ -50,10 +51,11 @@ void *OpenDialog()
 
 // What a click asks of the game's dialog; done outside the lock, since the dialog can close and call back.
 struct Command {
-	enum Kind { kNone, kSetMine, kSetAllied, kApply, kCancel, kMute } kind = kNone;
+	enum Kind { kNone, kSetMine, kSetAllied, kApply, kCancel, kMute, kMuteVoice } kind = kNone;
 	int row = 0;
 	unsigned flags = 0;
 	bool on = false;
+	uint64_t voice = 0;
 };
 
 // The cards' scroll bar, under the lock: a press on it, the drag that follows and its end.
@@ -106,6 +108,12 @@ Command CommandFor(const View &v, int action, int arg)
 		cmd.flags = action == kActMuteChat ? 1u : 2u;
 		cmd.on = action == kActMuteChat ? !v.cards[arg].mutedChat : !v.cards[arg].mutedMarks;
 		break;
+	case kActMuteVoice:
+		if (arg < 0 || arg >= static_cast<int>(v.cards.size())) break;
+		cmd.kind = Command::kMuteVoice;
+		cmd.voice = v.cards[arg].voice;
+		cmd.on = !v.cards[arg].mutedVoice;
+		break;
 	default: break;
 	}
 	return cmd;
@@ -125,6 +133,7 @@ void Run(void *dlg, const Command &cmd)
 		if (cmd.flags == 1u) ChatSetMuted(cmd.row, cmd.on, ChatMutedMarks(cmd.row));
 		else ChatSetMuted(cmd.row, ChatMutedMessages(cmd.row), cmd.on);
 		break;
+	case Command::kMuteVoice: VoiceSetMuted(cmd.voice, cmd.on); break;
 	default: return;
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -170,6 +179,8 @@ void DiplomacyUiGameTick()
 		c.player = row.player;
 		c.mutedChat = ChatMutedMessages(row.player);
 		c.mutedMarks = ChatMutedMarks(row.player);
+		c.voice = VoiceMatchPlayer(row.player);
+		c.mutedVoice = VoiceMuted(c.voice);
 		fresh.cards.push_back(c);
 	}
 	fresh.scroll = std::max(0, std::min(fresh.scroll, MaxScroll(fresh)));

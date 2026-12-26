@@ -56,6 +56,8 @@ struct Card {
 
 struct Cosmetics {
 	bool busy = false, ceremony = false;
+	// Chosen while a change was being sent: it goes after it.
+	Json next;
 	std::string error;
 };
 
@@ -131,39 +133,62 @@ void Changed()
 	PatronsWatch({SteamOwnId()});
 }
 
-bool PutCosmetics(bool setFrame, int frame, bool setTitle, int title, std::string &error)
+Json FrameAndTitle(bool setFrame, int frame, bool setTitle, int title)
 {
 	Json body = Json::MakeObject();
 	if (setFrame) body.Set("frame", frame >= 0 ? Json::MakeNumber(frame) : Json());
 	if (setTitle) body.Set("title", title >= 0 ? Json::MakeNumber(title) : Json());
+	return body;
+}
+
+bool PutCosmetics(const Json &body, std::string &error)
+{
 	const HttpReply r = Http("PUT", "/v1/league/me/cosmetics", body.Dump(), true);
 	if (r.Ok()) {
-		LogI("league", "cosmetics: frame %d, title %d", setFrame ? frame : -2, setTitle ? title : -2);
+		LogI("league", "cosmetics: %s", body.Dump().c_str());
 		return true;
 	}
-	LogW("league", "could not change the frame or the title (%s)", r.Describe().c_str());
+	LogW("league", "could not change the cosmetics (%s)", r.Describe().c_str());
 	error = r.status == 400 ? "That season did not give you a frame and a title." : FailureText(r);
 	return false;
 }
 
-void CosmeticsThread(bool setFrame, int frame, bool setTitle, int title)
+void CosmeticsThread(Json body)
 {
-	std::string error;
-	const bool ok = PutCosmetics(setFrame, frame, setTitle, title, error);
-	{
+	for (bool more = true; more;) {
+		std::string error;
+		PutCosmetics(body, error);
 		std::lock_guard<std::mutex> lock(g_mx);
 		g_shown.reset();
-		g_cosmetics.busy = false;
 		g_cosmetics.error = error;
+		body = std::exchange(g_cosmetics.next, Json());
+		more = g_cosmetics.busy = body.type == Json::Object;
 	}
-	if (ok) Changed();
+	// Also after a failure: what the screen already shows as chosen goes back to what the server has.
+	Changed();
+}
+
+void SendCosmetics(const Json &body)
+{
+	{
+		std::lock_guard<std::mutex> lock(g_mx);
+		if (g_cosmetics.busy) {
+			if (g_cosmetics.next.type != Json::Object) g_cosmetics.next = Json::MakeObject();
+			for (const auto &kv : body.obj) g_cosmetics.next.Set(kv.first, kv.second);
+			return;
+		}
+		g_shown.reset();
+		g_cosmetics.busy = true;
+		g_cosmetics.error.clear();
+	}
+	SafeThread(CosmeticsThread, body).detach();
 }
 
 void CeremonyThread(int season, bool equip, bool frameAndTitle, std::string queue)
 {
 	std::string error;
 	bool changed = false;
-	if (equip && frameAndTitle) changed = PutCosmetics(true, season, true, season, error);
+	if (equip && frameAndTitle) changed = PutCosmetics(FrameAndTitle(true, season, true, season), error);
 	const HttpReply r = Http("POST", LeagueCeremonySeenPath(season, queue), "", true);
 	if (r.Ok()) LogI("league", "the ceremony of season %d was seen%s", season, equip ? " and its rewards equipped" : "");
 	else LogW("league", "could not mark the ceremony of season %d seen (%s)", season, r.Describe().c_str());
@@ -284,14 +309,31 @@ void LeaguePlayerRequest(const std::string &steamId, int season, bool force, con
 void LeagueCosmeticsSet(bool setFrame, int frame, bool setTitle, int title)
 {
 	if (!setFrame && !setTitle) return;
-	{
-		std::lock_guard<std::mutex> lock(g_mx);
-		if (g_cosmetics.busy) return;
-		g_shown.reset();
-		g_cosmetics.busy = true;
-		g_cosmetics.error.clear();
-	}
-	SafeThread(CosmeticsThread, setFrame, frame, setTitle, title).detach();
+	LeagueMeChange([&](LeagueMe &me) {
+		if (setFrame) me.equippedFrame = frame;
+		if (setTitle) me.equippedTitle = title;
+	});
+	SendCosmetics(FrameAndTitle(setFrame, frame, setTitle, title));
+}
+
+void LeagueMarkHide(LeagueNameMark mark, bool hide)
+{
+	Json body = Json::MakeObject();
+	body.Set(mark == LeagueNameMark::Laurel ? "hidePatron" : mark == LeagueNameMark::Clan ? "hideClan" : "hideTag", Json::MakeBool(hide));
+	// The tag goes after the emblem: with the clan hidden, both come out.
+	LeagueHidden now;
+	bool showClan = false;
+	LeagueMeChange([&](LeagueMe &me) {
+		showClan = mark == LeagueNameMark::Tag && !hide && me.hidden.clan;
+		if (mark == LeagueNameMark::Laurel) me.hidden.patron = hide;
+		if (mark == LeagueNameMark::Clan) me.hidden.clan = hide;
+		if (mark == LeagueNameMark::Tag) me.hidden.tag = hide;
+		if (showClan) me.hidden.clan = false;
+		now = me.hidden;
+	});
+	if (showClan) body.Set("hideClan", Json::MakeBool(false));
+	if (now.known) PlayerClanLook(SteamOwnId(), now.clan, !now.tag);
+	SendCosmetics(body);
 }
 
 void LeagueCeremonyEquip(int season, bool frameAndTitle, const std::string &badgeId, const std::string &queue)

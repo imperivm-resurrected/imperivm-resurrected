@@ -88,6 +88,7 @@ ObjEvent g_onDie = {"OnObjectDie", "void, Obj victim"};
 ObjEvent g_onKill = {"OnObjectKill", "void, Obj killer, Obj victim"};
 ObjEvent g_onCapture = {"OnSettlementCaptured", "void, Obj building, int oldPlayer, int newPlayer"};
 ObjEvent g_onDefeat = {"OnPlayerDefeated", "void, int player"};
+void (*g_defeatListener)(int player) = nullptr;
 ObjEvent g_onAttack = {"OnAttackResolved", "void, Obj attacker, Obj victim, int damage"};
 
 struct AttackState {
@@ -206,6 +207,7 @@ void __cdecl HookDeclareDefeated(void *vec)
 	g_origDeclareDefeated(vec);
 	for (void *player : alive) {
 		if (Field<int>(player, layout::kPlayerState) != 2) continue;
+		if (g_defeatListener) g_defeatListener(Field<int>(player, layout::kPlayerId));
 		const unsigned w[1] = {static_cast<unsigned>(Field<int>(player, layout::kPlayerId) + 1)};
 		FireWords(g_onDefeat, w, 1);
 	}
@@ -231,6 +233,8 @@ void __fastcall HookStartVictory(void *map)
 }
 
 }
+
+void SetDefeatListener(void (*listener)(int player)) { g_defeatListener = listener; }
 
 void InstallScriptEvents(bool knownExe)
 {

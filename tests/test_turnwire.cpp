@@ -89,7 +89,7 @@ void RoundTripsAndTruncation()
 			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
 		}
 		if (kind == Kind::Abort) {
-			const char expected[] = "IRTC\x12\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11\x01";
+			const char expected[] = "IRTC\x13\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11\x01";
 			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
 		}
 		out = Example(Kind::Frame);
@@ -124,6 +124,42 @@ void MigrationMessages()
 		for (unsigned pos : {25u, 26u}) CHECK(!Decode(std::string(wire).replace(pos, 1, 1, '\x02'), out));
 		CHECK(!Decode(std::string(wire).replace(27, 4, 4, '\0'), out));
 		CHECK(!Decode(std::string(wire).replace(27, 4, 4, '\xff'), out));
+	}
+}
+
+void DifferentGames()
+{
+	Packet p = Example(Kind::Split), out;
+	p.next = 200;
+	p.failed = true;
+	const auto split = Encode(p);
+	CHECK_EQ(split.size(), 29u);
+	CHECK(Decode(split, out));
+	CHECK(out.kind == Kind::Split && out.next == 200 && out.failed);
+	CHECK_EQ(Encode(out), split);
+	CHECK(!Decode(std::string(split).replace(28, 1, 1, '\x02'), out));
+	p = Example(Kind::Verdict);
+	p.next = 200;
+	p.remaining = 0x81;
+	p.coordinator = 7;
+	p.round = 2;
+	const auto verdict = Encode(p);
+	CHECK_EQ(verdict.size(), 32u);
+	CHECK(Decode(verdict, out));
+	CHECK(out.kind == Kind::Verdict && out.next == 200 && out.remaining == 0x81 && out.coordinator == 7 && out.decider == 7 && out.round == 2);
+	CHECK_EQ(Encode(out), verdict);
+	// Nobody gives it: the match closes.
+	CHECK(Decode(std::string(verdict).replace(28, 2, std::string("\0\x08", 2)), out));
+	CHECK(out.remaining == 0 && out.coordinator == kSeats);
+	// Somebody without that copy, or who does not exist, a decider who does not either, and no round.
+	CHECK(!Decode(std::string(verdict).replace(29, 1, 1, '\x01'), out));
+	for (unsigned pos : {29u, 30u}) CHECK(!Decode(std::string(verdict).replace(pos, 1, 1, '\x09'), out));
+	CHECK(!Decode(std::string(verdict).replace(31, 1, 1, '\0'), out));
+	for (const auto &wire : {split, verdict}) {
+		for (size_t n = 0; n < wire.size(); ++n) CHECK(!Decode(wire.substr(0, n), out));
+		CHECK(!Decode(wire + 'x', out));
+		CHECK(!Decode(std::string(wire).replace(24, 4, 4, '\0'), out));
+		CHECK(!Decode(std::string(wire).replace(24, 4, 4, '\xff'), out));
 	}
 }
 
@@ -298,6 +334,7 @@ int main()
 {
 	RoundTripsAndTruncation();
 	MigrationMessages();
+	DifferentGames();
 	InvalidElectionFields();
 	BadHeadersAndRosters();
 	InvalidInputsAndFrames();

@@ -103,6 +103,7 @@ struct OnlineMember {
 	bool me = false;
 	int receiving = -1;
 	uint64_t receivingBytes = 0;
+	bool typing = false;
 };
 
 struct OnlineChatLine {
@@ -216,6 +217,8 @@ std::vector<std::string> SteamMissingScenario();
 std::string SteamScenarioModName();
 void SteamReportDownloadProgress(uint64_t got, uint64_t total);
 void SteamSendChat(const std::string &text);
+// Tells the others in the Steam room that this player started or stopped writing in its chat.
+void SteamSendTyping(bool on);
 void SteamInviteFriends();
 // The players whose invitation needs no answer: the others of the player's ranked match, whose room this computer enters by itself. Their
 // invitation is neither told nor sounded. Empty to stop.

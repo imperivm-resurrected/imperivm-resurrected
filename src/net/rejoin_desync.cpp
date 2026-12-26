@@ -21,6 +21,8 @@ using namespace rejoin_impl;
 namespace rejoin_impl {
 namespace {
 const unsigned kGameThreadManager = 0x1294;
+// The shared random generator (CRandomLcg32), its seed after the vtable.
+const unsigned kGameRandomSeed = 0x12a0 + 4;
 const char kDesyncFile[] = "logs/imperivm/rejoin/desync.txt";
 const size_t kSnapshotsKept = 64;
 
@@ -61,6 +63,7 @@ uint32_t __fastcall HookGetHash(void *state)
 	if (const char *game = static_cast<const char *>(Game())) {
 		s.speed = *reinterpret_cast<const uint32_t *>(game + 0x1244);
 		s.clock = *reinterpret_cast<const uint32_t *>(game + 0x1260);
+		s.seed = *reinterpret_cast<const uint32_t *>(game + kGameRandomSeed);
 	}
 	{
 		std::lock_guard<std::mutex> lock(g_syncMx);
@@ -114,7 +117,7 @@ std::string PeerName(uint64_t peer)
 
 std::string SnapshotLines(const std::vector<SyncSnapshot> &list)
 {
-	std::string out = "# tick slots threads pathfinder exploration scriptstate netcmds extra ai turn delay players speed clock\n";
+	std::string out = "# tick slots threads pathfinder exploration scriptstate netcmds extra ai turn delay players speed clock seed\n";
 	for (const SyncSnapshot &s : list) out += SyncSnapshotLine(s) + "\n";
 	return out;
 }
@@ -134,7 +137,7 @@ void DesyncSnapshotsReset()
 	g_localTouches = 0;
 }
 
-void DesyncReport(unsigned tick, unsigned hash, unsigned compared)
+void DesyncReport(unsigned tick, unsigned hash, unsigned compared, uint64_t match)
 {
 	const std::vector<SyncSnapshot> mine = Snapshots();
 	const SyncSnapshot *at = SyncFind(mine, static_cast<int32_t>(tick));
@@ -143,6 +146,8 @@ void DesyncReport(unsigned tick, unsigned hash, unsigned compared)
 	if (at && at->Hash() != hash) LogW("match", "desync: the counters kept for tick %u make %08x, not %08x", tick, at->Hash(), hash);
 	const std::string tune = NetTuneDescribe(), signature = NetSimSignature();
 	LogI("match", "desync: network %s; simulation %s; rules %x", tune.c_str(), signature.c_str(), ModRulesActive());
+	// The coordinated turns' has a file of its own, and the others' data finds it.
+	if (match) return DesyncCaseMine(match, static_cast<int32_t>(tick), mine);
 	std::string text = "[DESYNC]\ntick " + std::to_string(tick) + "\n";
 	char line[96];
 	sprintf_s(line, "my fingerprint %08x, the other's %08x\n", hash, compared);
@@ -212,6 +217,11 @@ void DesyncOnPeerMessage(uint64_t peer, const std::string &data)
 	WriteDesyncFile(text, fresh);
 }
 
+void DesyncOnPeerTrace(uint64_t peer, const std::string &data)
+{
+	DesyncCaseOnPeerMessage(peer, PeerName(peer), data);
+}
+
 bool LocalTimerRunning(uint16_t &handle, uint32_t &vtable)
 {
 	const char *game = static_cast<const char *>(Game());
@@ -247,7 +257,11 @@ void NoteLocalTimerTouch(const char *what, void *from)
 void RejoinNetworkStarted(void *transport)
 {
 	if (g_reload.phase != kRNone) ReloadNetworkStarted(transport);
-	else NetDropReset();
+	else {
+		NetDropReset();
+		TurnWaitStart({});
+		RepairForget();
+	}
 	TurnReset();
 	DesyncSnapshotsReset();
 }

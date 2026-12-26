@@ -17,6 +17,7 @@
 #include "ui/modui.h"
 #include "ui/mpui.h"
 #include "ui/screenscale.h"
+#include "ui/voiceui.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -84,6 +85,8 @@ struct Pill {
 	bool spinner = false;
 	std::string label, figure;
 	int action = 0, crossAction = 0;
+	// Who is talking in the room.
+	std::vector<VoiceSpeaker> speakers;
 };
 
 // The pill's width as last painted: the canvas is made that wide before the pill can measure itself.
@@ -116,6 +119,8 @@ int PaintPill(Painter &p, const Pill &pill, int mx, int my)
 	p.raw = true;
 	p.Text(textX + labelW, 0, figureW, h, pill.figure, pill.spinner ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = false;
+	const int bare = textX + labelW + figureW + endW, voiceW = VoiceLineWidth(p, pill.speakers, kPillMaxW - bare - 12);
+	PaintVoiceLine(p, textX + labelW + figureW, 0, std::min(voiceW, w - bare), h, pill.speakers);
 	if (!pill.crossAction) {
 		PaintOrnament(p, kOrnamentChevron, w - 28, h / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
 		p.AddHit(0, 0, w, h, pill.action, 0);
@@ -127,7 +132,7 @@ int PaintPill(Painter &p, const Pill &pill, int mx, int my)
 		p.AddHit(w - kPillEnd, 0, kPillEnd, h, pill.crossAction, 0);
 		p.AddHit(0, 0, w - kPillEnd, h, pill.action, 0);
 	}
-	return textX + labelW + figureW + endW;
+	return bare + (voiceW ? voiceW + 12 : 0);
 }
 
 // The cross ends the search for both of a duo.
@@ -148,6 +153,7 @@ Pill RoomPill(const State &st)
 	pill.label = "Your room";
 	pill.figure = std::to_string(st.roomPlayers) + "/" + std::to_string(st.roomMax);
 	pill.action = kActRoom;
+	pill.speakers = VoiceRoomSpeakers();
 	return pill;
 }
 

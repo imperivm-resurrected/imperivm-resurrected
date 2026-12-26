@@ -19,6 +19,7 @@
 #include "net/nettune.h"
 #include "net/patrons.h"
 #include "net/steamnet_internal.h"
+#include "net/typing.h"
 #include "core/version.h"
 
 using namespace steamnet_impl;
@@ -230,6 +231,8 @@ OnlineRoom SteamCurrentRoom()
 	std::lock_guard<std::mutex> lock(g_lock);
 	OnlineRoom room = g_room;
 	for (OnlineMember &m : room.members) {
+		const auto typing = g_share.typing.find(m.id);
+		m.typing = typing != g_share.typing.end() && GetTickCount() - typing->second < TypingNotice::kForgetMs;
 		const auto it = g_share.sendProgress.find(m.id);
 		if (it != g_share.sendProgress.end() && it->second.second) {
 			m.receiving = static_cast<int>(it->second.first * 100 / it->second.second);

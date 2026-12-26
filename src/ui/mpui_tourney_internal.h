@@ -245,6 +245,8 @@ struct Ui {
 	// The dialog of a team's sign-up (0 closed): its cup, the partner chosen among the Steam friends, the team's name, the filter of the
 	// friends, their list's scroll and what the league answered against it.
 	int64_t teamCup = 0;
+	// Its cup is for clans: the partner is one of the player's.
+	bool teamClans = false;
 	uint64_t teamPartner = 0;
 	std::string teamPartnerName, teamName, teamSearch, teamError;
 	int teamScroll = 0;
@@ -411,9 +413,9 @@ bool MemberInRoom(const State &st, int64_t match, const TourneyMember &m, bool s
 // not in it, 1 in it, 2 in it and ready.
 int MemberRoomState(const State &st, int64_t match, uint64_t steamId);
 // The Steam friends the team's dialog lists, by name with those playing the game first; only the ones whose name has `filter`.
-std::vector<SteamFriendInfo> TeamFriends(const std::string &filter);
+std::vector<SteamFriendInfo> TeamFriends(const std::string &filter, bool clan);
 // Opens the dialog of a team's sign-up for a cup.
-void OpenTeamDialog(Ui &u, int64_t tournament);
+void OpenTeamDialog(Ui &u, int64_t tournament, bool clans);
 void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out);
 // The invitation to a team, over any menu outside a room, with Accept, Decline and Later; a notice instead in a room, where a dialog would be
 // in the way, or without `ask`.
@@ -449,7 +451,12 @@ void PaintDashedFrame(Painter &p, int x, int y, int w, int h, COLORREF c);
 // A name and the badge after it, drawn as given.
 // A player's name: a patron's laurel before it (and the name in their tier's colour, as in the rooms), the league badge after it.
 // Returns where the name starts.
+// What a player's name takes whole, with its clan and its badge, in a box up to `w` wide; in the font and rawness it will be drawn with.
+int NameRoom(Painter &p, int w, int h, const std::string &name, uint64_t id);
 int PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, COLORREF ink, int mx, int my);
+// A team's name after its clan's emblem and tag, in a cup for clans; returns where the name begins.
+int TeamNameRoom(Painter &p, int w, int h, const std::string &name, const ClanMark &clan);
+int PaintTeamName(Painter &p, int x, int y, int w, int h, const std::string &name, const ClanMark &clan, COLORREF ink, int mx, int my, bool tag = true);
 // A scrolling area as the input finds it: the box painted at (x, y, w, h) and how far it scrolls.
 void SetScrollArea(Painter &p, ScrollArea &a, int x, int y, int w, int h, int max);
 

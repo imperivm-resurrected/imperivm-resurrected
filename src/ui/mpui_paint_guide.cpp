@@ -17,13 +17,13 @@
 #include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
 
+#include "ui/mpui_guide.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_ranked_kit.h"
 
 using namespace mpui_impl;
 
-// "How it works": the ranks of the league and what a season leaves, then the way from the queue to the result, the Glory and the fair play
-// rules. The numbers are the server's (glicko.ts, ranked.ts, league.ts of the league).
+// "How it works": the ranks of the league and what a season leaves; and the way from the queue to the result over the rules' figures. The numbers are the server's (glicko.ts, ranked.ts, league.ts of the league).
 namespace mpui_impl {
 namespace {
 
@@ -56,15 +56,6 @@ int Para(Painter &p, int x, int y, int w, const char *text, COLORREF c)
 {
 	const int h = p.Measure(w, text);
 	p.TextWrapped(x, y, w, h + 2, text, c);
-	return h;
-}
-
-int ParaRaw(Painter &p, int x, int y, int w, const std::string &text, COLORREF c)
-{
-	p.raw = true;
-	const int h = p.Measure(w, text);
-	p.TextWrapped(x, y, w, h + 2, text, c);
-	p.raw = false;
 	return h;
 }
 
@@ -126,104 +117,56 @@ int PaintKeepsBody(Painter &p, const State &st, const LeagueRanked &rk, int ix, 
 	return ty - top;
 }
 
-// One step of the way, with its numeral.
-int PaintStep(Painter &p, int x, int y, int w, const char *numeral, const char *name, const char *text)
+// Two ranks and what is between them.
+void PaintPair(Painter &p, int cx, int cy, int aw, int ah)
 {
-	p.Frame(x, y, 40, 40, pal::edge);
-	Display(p, 22);
-	p.TextCaps(x, y, 40, 40, numeral, pal::redText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 0);
-	const int tx = x + 56, tw = w - 56;
-	p.Font(1);
-	p.Text(tx, y, tw, 24, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	p.Font(3);
-	return std::max(40, 26 + Para(p, tx, y + 26, tw, text, pal::textDim));
+	const int size = std::min(ah, aw * 36 / 100), off = aw * 32 / 100;
+	DrawLeagueEmblem(p, cx - off - size / 2, cy - size / 2, size, LeagueTier::Centurion);
+	DrawLeagueEmblem(p, cx + off - size / 2, cy - size / 2, size, LeagueTier::Tribune);
 }
 
-int PaintWayBody(Painter &p, int ix, int top, int iw, int gap)
+void PaintWay(Painter &p, const State &st, int x, int y, int w, int h)
 {
-	struct Step {
-		const char *numeral, *name, *text;
+	const auto big = [&p](int cx, int cy, int aw, int size, const char *text, COLORREF c) {
+		Display(p, size);
+		p.raw = true;
+		p.TextCaps(cx - aw / 2, cy - size / 2 - 4, aw, size + 8, text, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		p.raw = false;
 	};
-	static const Step kSteps[] = {
-		{"I", "Search", "Pick 1 vs 1 or 2 vs 2, alone or with your duo. The league picks the map and the options of the season."},
-		{"II", "Pairing", "The league looks for players of your level and widens the range the longer you wait: after 5 minutes, anyone."},
-		{"III", "Accept", "You have 20 seconds to accept. The game makes the room with the season's options, locked."},
-		{"IV", "Play", "If someone leaves before minute 3 the game is void: no Glory for anyone, but whoever left is still locked out of the queue. Later, leaving is a loss."},
-		{"V", "Result", "Both games report the result and the league checks that they agree. If they don't, nothing counts until the team reviews the game."},
-	};
-	int ty = top + 6;
-	for (const Step &s : kSteps) ty += PaintStep(p, ix, ty, iw, s.numeral, s.name, s.text) + gap;
-	return ty - gap - top;
-}
-
-// A rule: its name on the left, what it does on the right.
-int PaintRule(Painter &p, int x, int y, int w, const char *name, const char *text)
-{
-	const int nameW = std::min(260, w * 2 / 5);
-	p.Font(3);
-	const int nh = Para(p, x, y, nameW - 16, name, pal::text);
-	const int th = Para(p, x + nameW, y, w - nameW, text, pal::textDim);
-	return std::max(nh, th);
-}
-
-int PaintGloryBody(Painter &p, const LeagueRanked &rk, int ix, int top, int iw)
-{
-	int ty = top + 4;
-	struct Rule {
-		const char *name, *text;
-	};
-	static const Rule kRules[] = {
-		{"Each game", "Between 5 and 40 Glory: about 20 against a rival of your level, more for beating a stronger one, less for a weaker one."},
-		{"Hidden level", "Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to 10 more and lose up to 10 less."},
-		{"Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
-		{"Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
-		{"Placement", "Your first 5 games of a season. You start on the cautious side of your level, at most Centurion I, and climb faster from there."},
-		{"Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
-	};
-	for (const Rule &r : kRules) ty += PaintRule(p, ix, ty, iw, r.name, r.text) + 12;
-	// Where the player stands, when they have a rank.
-	if (rk.present && rk.placementLeft <= 0 && rk.tier != LeagueTier::None) {
-		p.Fill(ix, ty, iw, 1, pal::hairline);
-		p.Font(3);
-		const std::string own = TrFmt("You: %s with %s Glory.", {LeagueRankLabel(rk.tier, rk.division), std::to_string(rk.glory)}) +
-			(rk.shield > 0 ? " " + TrFmt("Shield for %s more games.", {std::to_string(rk.shield)}) : std::string());
-		ty += 10 + ParaRaw(p, ix, ty + 10, iw, own, LeagueTierInk(rk.tier)) + 12;
-	}
-	return ty - 12 - top;
-}
-
-int PaintFairPlayBody(Painter &p, int ix, int top, int iw)
-{
-	int ty = top + 4;
-	struct Rule {
-		const char *name, *text;
-	};
-	static const Rule kRules[] = {
-		{"Declining a match", "Or letting the 20 seconds go by: 5 minutes out of the queue, twice as long for each other time that day."},
-		{"Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
-		{"Reports that disagree", "No Glory for anyone until the league's team reviews the game. You can report a problem from the result."},
-		{"Disputes", "You have 24 hours from the end of a game to report a problem with its result."},
-	};
-	for (const Rule &r : kRules) ty += PaintRule(p, ix, ty, iw, r.name, r.text) + 12;
-	return ty - 12 - top;
-}
-
-int PaintSeasonsBody(Painter &p, int ix, int top, int iw)
-{
-	int ty = top + 4;
-	struct Rule {
-		const char *name, *text;
-	};
-	static const Rule kRules[] = {
-		{"2 vs 2", "Search alone and the league finds you a partner and rivals, or invite a friend to your duo: the leader searches for both, and the two can be at most 600 Glory apart."},
-		{"Seasons", "Three months each, and the next one starts on its own. Your level moves 30 % back towards the middle and you play your placement games again."},
-		{"Maps", "Each season keeps one map of the last one and brings two new ones."},
-		{"Gameplay mods", "A season can be played with the base game or with some mods: if yours don't match, Prepare mods gets them and restarts the game."},
-		{"New accounts", "A Steam account younger than 14 days waits before the ranked queue."},
-		{"Your profile", "Anyone can open your profile from the leaderboard, a room or a cup: it shows your league and cup games, never your skirmishes."},
-	};
-	for (const Rule &r : kRules) ty += PaintRule(p, ix, ty, iw, r.name, r.text) + 12;
-	return ty - 12 - top;
+	PaintGuideRow(p, st, x, y, w, h, 28, {
+		{"Search", "1 vs 1 or 2 vs 2, alone or with your duo.",
+			"Pick 1 vs 1 or 2 vs 2, alone or with your duo. The league picks the map and the options of the season.",
+			[&](int cx, int cy, int, int ah) {
+				const int r = std::min(ah / 2, 74);
+				for (int i = 1; i <= 3; i++) PaintArc(p, cx, cy, r * i / 3, 2, i == 3 ? pal::red : pal::edge, i == 3 ? 0.3f : 1.0f);
+				PaintArc(p, cx, cy, r, 1, pal::edge, 1.0f);
+				DrawLeagueEmblem(p, cx - r / 2, cy - r / 2, r, LeagueTier::Centurion);
+			}},
+		{"Pairing", "Players of your level. After 5 minutes, anyone.",
+			"The league looks for players of your level and widens the range the longer you wait: after 5 minutes, anyone.",
+			[&](int cx, int cy, int aw, int ah) {
+				PaintPair(p, cx, cy, aw, std::min(ah, 110));
+				big(cx, cy, aw / 4, 40, "VS", pal::redText);
+			}},
+		{"Accept", "In 20 seconds. The game makes the room by itself.",
+			"You have 20 seconds to accept. The game makes the room with the season's options, locked.",
+			[&](int cx, int cy, int, int ah) {
+				const int r = std::min(ah / 2 - 4, 64);
+				PaintArc(p, cx, cy, r, 6, pal::button, 1.0f);
+				PaintArc(p, cx, cy, r, 6, pal::red, 0.75f);
+				big(cx, cy, 2 * r, r, "20", pal::text);
+			}},
+		{"Play", "Leaving before minute 3 voids the game; later, it is a loss.",
+			"If someone leaves before minute 3 the game is void: no Glory for anyone, but whoever left is still locked out of the queue. Later, leaving is a loss.",
+			[&](int cx, int cy, int, int ah) { DrawGuideSymbol(p, cx, cy, std::min(ah, 140), "espadas", 0xf1eee8); }},
+		{"Result", "Both games report it and the Glory comes at once.",
+			"Both games report the result and the league checks that they agree. If they don't, nothing counts until the team reviews the game.",
+			[&](int cx, int cy, int aw, int ah) {
+				const COLORREF gold = LeagueMetalInk(LeagueMetal::Gold);
+				PaintRays(p, cx, cy, std::min(ah, 170) / 2, gold, 70);
+				big(cx, cy, aw, std::min(ah * 60 / 100, 84), "+20", gold);
+			}},
+	}, true);
 }
 
 }
@@ -288,15 +231,31 @@ void PaintRankedGuide(Painter &p, const State &st)
 			[&](int x, int top, int w) { return PaintKeepsBody(p, st, rk, x, top, w); });
 		return;
 	}
-	const int leftW = (inner - kGap) / 2, rx = m + leftW + kGap, rw = inner - leftW - kGap;
-	// The steps on top, the duo and the seasons under them; each card scrolls when its text does not fit.
-	const int wayH = (h - kGap) * 55 / 100;
-	const int wayGap = std::max(10, std::min(22, (wayH - kCardBodyY - 16 - 5 * 80) / 5));
-	PaneCard(p, st, kPaneGuideWay, m, y0, leftW, wayH, "From the queue to the result", [&](int x, int top, int w) { return PaintWayBody(p, x, top, w, wayGap); });
-	PaneCard(p, st, kPaneGuideSeasons, m, y0 + wayH + kGap, leftW, h - wayH - kGap, "Duo and seasons", [&](int x, int top, int w) { return PaintSeasonsBody(p, x, top, w); });
-	const int gloryH = (h - kGap) * 60 / 100;
-	PaneCard(p, st, kPaneGuideGlory, rx, y0, rw, gloryH, "Glory", [&](int x, int top, int w) { return PaintGloryBody(p, rk, x, top, w); });
-	PaneCard(p, st, kPaneGuideFair, rx, y0 + gloryH + kGap, rw, h - gloryH - kGap, "Fair play", [&](int x, int top, int w) { return PaintFairPlayBody(p, x, top, w); });
+	const int wayH = std::min(360, (h - kGap) * 45 / 100), fy = y0 + wayH + kGap, fh = h - wayH - kGap;
+	PaintWay(p, st, m, y0, inner, wayH);
+	// The figures of the rules, each whole under the mouse: seven columns across the three cards.
+	const int col = (inner - 2 * kGap) / 7, gloryW = col * 3, fairW = col * 2;
+	PaintGuideFigures(p, st, m, fy, gloryW, fh, "Glory", {
+		{"\xC2\xB1" "20", "against a rival of your level", "Each game", "Between 5 and 40 Glory: about 20 against a rival of your level, more for beating a stronger one, less for a weaker one."},
+		{"\xC2\xB1" "10", "while your Glory is behind your level", "Hidden level", "Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to 10 more and lose up to 10 less."},
+		{"5", "placement games each season", "Placement", "Your first 5 games of a season. You start on the cautious side of your level, at most Centurion I, and climb faster from there."},
+		{"100", "to go up a division", "Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
+		{"75", "in the division below, when you drop", "Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
+		{"\xC2\xBD", "from the 3rd game a day against the same players", "Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
+	}, 3);
+	PaintGuideFigures(p, st, m + gloryW + kGap, fy, fairW, fh, "Fair play", {
+		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "Or letting the 20 seconds go by: 5 minutes out of the queue, twice as long for each other time that day."},
+		{TrFmt("%s min", {"10"}), "or more for leaving a game", "Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
+		{"0", "Glory while the reports disagree", "Reports that disagree", "No Glory for anyone until the league's team reviews the game. You can report a problem from the result."},
+		{"24 h", "to report a problem with a result", "Disputes", "You have 24 hours from the end of a game to report a problem with its result."},
+	}, 2);
+	const int sx = m + gloryW + fairW + 2 * kGap;
+	PaintGuideFigures(p, st, sx, fy, m + inner - sx, fh, "Duo and seasons", {
+		{"600", "Glory between the two of a duo, at most", "2 vs 2", "Search alone and the league finds you a partner and rivals, or invite a friend to your duo: the leader searches for both, and the two can be at most 600 Glory apart."},
+		{"3", "months each season", "Seasons", "Three months each, and the next one starts on its own. Your level moves 30 % back towards the middle and you play your placement games again."},
+		{"2", "new maps each season", "Maps", "Each season keeps one map of the last one and brings two new ones."},
+		{"14", "days a new Steam account waits", "New accounts", "A Steam account younger than 14 days waits before the ranked queue."},
+	}, 2);
 }
 
 }

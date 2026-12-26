@@ -79,6 +79,7 @@ void RejoinOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data)
 	}
 	// Here on the Steam thread: the computer that sent it, and maybe this one, has the game thread held by the game's desync box.
 	if (type == kRjDesync) return DesyncOnPeerMessage(peer, data);
+	if (type == kRjTrace) return DesyncOnPeerTrace(peer, data);
 	std::string extra;
 	if (type == kRjReq) extra = std::to_string(SteamLobbyNumberOf(peer));
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -156,10 +157,9 @@ void RejoinGameThreadTickInner()
 					break;
 				}
 			}
-			if (m.type == kRjDeny && g_session.role == kBack && g_session.phase == kBWaitAccept && m.peer == g_session.peer &&
-				m.data.compare(0, strlen(kDenyBusy), kDenyBusy) == 0) {
-				g_session.deadline = GetTickCount() + 180000;
-				SetStatus(g_session.peerName + Tr(" is bringing another player into the game; as soon as they finish, you will join."));
+			if (g_session.role == kBack && m.peer == g_session.peer && SaysBusy(m.data) &&
+				(g_session.phase == kBWaitAccept || (m.type == kRjCancel && g_session.phase == kBWaitData))) {
+				BackWait();
 				break;
 			}
 			if (m.type == kRjDeny && g_session.role == kBack && g_session.phase == kBWaitAccept && m.peer == g_session.peer &&
@@ -189,7 +189,7 @@ void RejoinGameThreadTickInner()
 				Unfreeze();
 				ResetRole();
 			}
-			else if (g_session.role == kNoRole && m.type == kRjCancel) {
+			else if (g_session.role == kNoRole && m.type == kRjCancel && !TurnRepairing()) {
 				g_session.ignoreFreezeUntil = GetTickCount() + 120000;
 			}
 			break;

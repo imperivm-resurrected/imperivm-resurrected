@@ -203,12 +203,17 @@ void LoadConfig()
 	g_config.fixVoices = ini.Flag("Sound", "FixVoices", true);
 	g_config.onlineAlerts = ini.Flag("Sound", "OnlineAlerts", true);
 	g_config.alertVolume = ini.Clamped("Sound", "AlertVolume", 50, 1, 100);
+	g_config.voiceVolume = ini.Clamped("Sound", "VoiceVolume", 50, 0, 100);
+	g_config.voiceMode = ini.Clamped("Sound", "VoiceMode", 1, 0, 2);
+	g_config.voiceSensitivity = ini.Clamped("Sound", "VoiceSensitivity", 65, 0, 100);
+	g_config.voiceEnemies = ini.Flag("Sound", "VoiceEnemies", false);
 	g_config.masterVolume = ini.Clamped("Sound", "MasterVolume", 100, 0, 100);
 	g_config.natureVolume = ini.Number("Sound", "NatureVolume", -1);
 	if (g_config.natureVolume < 1 || g_config.natureVolume > 100) g_config.natureVolume = -1;
 	g_config.conversationVolume = ini.Number("Sound", "ConversationVolume", 50);
 	if (g_config.conversationVolume < 1 || g_config.conversationVolume > 100) g_config.conversationVolume = 50;
 	g_config.outputDevice = ini.Text("Sound", "OutputDevice", "", kDeviceText);
+	g_config.microphone = ini.Text("Sound", "Microphone", "", kDeviceText);
 
 	g_config.scrollSpeed = static_cast<float>(atof(ini.Text("Game", "ScrollSpeed", "1.0", kShortText).c_str()));
 	if (g_config.scrollSpeed < 0.25f || g_config.scrollSpeed > 8.0f) {
@@ -393,11 +398,16 @@ void SaveConfig()
 	ini.WriteFlag("Sound", "ModernAudio", g_config.modernAudio);
 	ini.WriteFlag("Sound", "OnlineAlerts", g_config.onlineAlerts);
 	ini.WriteNumber("Sound", "AlertVolume", g_config.alertVolume);
+	ini.WriteNumber("Sound", "VoiceVolume", g_config.voiceVolume);
+	ini.WriteNumber("Sound", "VoiceMode", g_config.voiceMode);
+	ini.WriteNumber("Sound", "VoiceSensitivity", g_config.voiceSensitivity);
+	ini.WriteFlag("Sound", "VoiceEnemies", g_config.voiceEnemies);
 	ini.WriteNumber("Sound", "MasterVolume", g_config.masterVolume);
 	// Without the key, nature sounds follow the effects volume.
 	ini.WriteNumberOrRemove("Sound", "NatureVolume", g_config.natureVolume, g_config.natureVolume > 0);
 	ini.WriteNumber("Sound", "ConversationVolume", g_config.conversationVolume);
 	ini.Write("Sound", "OutputDevice", g_config.outputDevice);
+	ini.Write("Sound", "Microphone", g_config.microphone);
 	ini.WriteFlag("League", "ChatBadges", g_config.chatBadges);
 	ini.WriteFlag("League", "MatchFoundSound", g_config.matchFoundSound);
 	ini.WriteFlag("League", "AlertFront", g_config.alertFront);

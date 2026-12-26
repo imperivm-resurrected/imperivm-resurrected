@@ -20,6 +20,7 @@
 #include "net/leagueclient_seasons.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/emptystate.h"
 #include "ui/leaguemastery.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/leaguerewards.h"
@@ -187,22 +188,25 @@ std::string GameFacts(const LeagueHistoryGame &g)
 	return facts;
 }
 
-// A player's name with the patron's laurel on its left and, where asked, the badge on its right.
 // A leaderboard's name, with the badge of the civilization of the player's highest mastery after their league badge, from Legionario
 // on (everyone who played is a Novice).
 void PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, const LeagueBadge &badge, bool you, int mx, int my,
 	const std::string &masteryCiv = std::string(), const LeagueMastery &mastery = LeagueMastery())
 {
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
-	const int laurel = patron.tier != PatronTier::None ? 20 : 0;
-	const int nameX = x + (laurel ? laurel + 4 : 0);
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(h) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	int nameX = x;
 	const int youW = you ? 40 : 0;
 	const int masterySize = mastery.present && mastery.level >= 1 && !masteryCiv.empty() ? 18 : 0, masteryRoom = masterySize ? masterySize + 6 : 0;
-	const int nameW = std::max(20, w - (nameX - x) - LeagueBadgeRoom(badge) - masteryRoom - (youW ? youW + 8 : 0));
 	p.Font(0);
 	p.raw = true;
+	const int after = LeagueBadgeRoom(badge) + masteryRoom + (youW ? youW + 8 : 0);
+	if (id) nameX += DrawClanTag(p, x, y, w, h, PlayerClanOf(id), p.TextWidth(name) + laurelRoom + after, mx, my);
+	const int laurelX = nameX;
+	nameX += laurelRoom;
+	const int nameW = std::max(20, w - (nameX - x) - after);
 	const int textW = std::min(nameW, p.TextWidth(name));
-	if (laurel) DrawPatron(p, x, y + (h - laurel) / 2, laurel, nameX, y, nameW, h, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	if (laurel) DrawPatron(p, laurelX, y + (h - laurel) / 2, laurel, nameX, y, nameW, h, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	else p.Text(nameX, y, nameW, h, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	SteamProfileHotspot(p, nameX, y, nameW, h, name, id, mx, my);
 	DrawBadgeAfterName(p, nameX, y, nameW, h, name, badge, mx, my, id);
@@ -740,16 +744,6 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 
 const int kRecentRowH = 50, kRecentTop = 51;
 
-// What a card of the hub shows with nothing in it: the faint mark and one line, in the middle of the room under its titles. The three
-// cards share it, and the bars of PaintSkeletonRows while they are read.
-void PaintHubEmpty(Painter &p, int x, int y, int w, int h, const char *text)
-{
-	const int mark = std::min(64, std::max(0, h - 70)), cy = y + h / 2 - 12;
-	if (mark >= 32) PaintIsotype(p, x + w / 2, cy - mark / 2, mark, 46);
-	p.Font(0);
-	p.Text(x + 24, cy + (mark >= 32 ? 12 : -12), w - 48, 48, text, pal::caption, DT_CENTER | DT_TOP | DT_WORDBREAK);
-}
-
 // The recent games' and the mastery's rows while they are read.
 void PaintRecentSkeleton(Painter &p, int ix, int y, int iw, int cardH)
 {
@@ -803,7 +797,7 @@ void PaintMasteryList(Painter &p, const State &st, const LeagueMeView &me, int x
 	const int rows = std::min<int>(static_cast<int>(list.size()), (cardH - kRecentTop - 4) / (kRecentRowH + 1));
 	if (!rows) {
 		if (!me.loaded) PaintRecentSkeleton(p, ix, y, iw, cardH);
-		else PaintHubEmpty(p, x, y + kRecentTop, w, cardH - kRecentTop, me.me.masteryKnown ? "No wins yet." : "The league server does not count the mastery yet.");
+		else PaintEmptyState(p, x, y + kRecentTop, w, cardH - kRecentTop, Tr(me.me.masteryKnown ? "No wins yet." : "The league server does not count the mastery yet."), -1, -1, {}, EmptyArt::Crown);
 		return;
 	}
 	for (int i = 0; i < rows; i++) {
@@ -880,7 +874,7 @@ void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMe
 	const int rows = std::min<int>({static_cast<int>(v.recent.size()), kLeagueRecentGames, (cardH - kRecentTop - 4) / (kRecentRowH + 1)});
 	if (!rows) {
 		if (!v.recentLoaded && !v.recentFailed) PaintRecentSkeleton(p, ix, y, iw, cardH);
-		else PaintHubEmpty(p, x, y + kRecentTop, w, cardH - kRecentTop, v.recentLoaded ? "No games yet." : "No connection to the league.");
+		else PaintEmptyState(p, x, y + kRecentTop, w, cardH - kRecentTop, Tr(v.recentLoaded ? "No games yet." : "No connection to the league."), -1, -1, {}, EmptyArt::Swords);
 		return;
 	}
 	std::vector<uint64_t> ids;
@@ -1049,12 +1043,12 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 		p.Font(0);
 		RawText(p, ix + iw - wlW, ry, wlW, rowH, std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses), pal::caption);
 	};
-	if (!v.boardLoaded && v.boardFailed) PaintHubEmpty(p, x, y + 79, w, cardH - 79 - 60, "No connection to the league.");
+	if (!v.boardLoaded && v.boardFailed) PaintEmptyState(p, x, y + 79, w, cardH - 79 - 60, Tr("No connection to the league."));
 	else if (!v.boardLoaded) {
 		PaintSkeletonRows(p, ix, y + 82, iw, rowH, std::max(1, std::min(kLeagueHubRows, (cardH - 82 - 64) / rowH)),
 			{{ix, 40}, {ix + 40, nameW}, {ix + 40 + nameW + 16, glW}, {ix + iw - wlW, wlW}});
 	}
-	else if (v.top.rows.empty()) PaintHubEmpty(p, x, y + 79, w, cardH - 79 - 60, "Nobody ranked yet.");
+	else if (v.top.rows.empty()) PaintEmptyState(p, x, y + 79, w, cardH - 79 - 60, Tr("Nobody ranked yet."), -1, -1, {}, EmptyArt::Podium);
 	bool listed = false;
 	// As many as the card holds (the server sends kLeagueHubRows), fewer on a short screen: the player's own row and the button keep their room under them.
 	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
@@ -1182,18 +1176,22 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	const LeagueBadge badge = PlayerBadgeOf(id);
 	// A patron's laurel before the name, which takes the colour of the honour roll.
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
-	const int laurel = patron.tier != PatronTier::None ? (tight ? 26 : 30) : 0;
-	const int nameX = tx + (laurel ? laurel + 6 : 0), nameY = y + (tight ? 14 : 20);
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(34) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	const int nameY = y + (tight ? 14 : 20);
+	int nameX = tx;
 	Body(p, tight ? 22 : 24);
-	const int nameW = std::max(20, tw - (nameX - tx) - LeagueBadgeRoom(badge));
 	p.raw = true;
-	if (laurel) DrawPatron(p, tx, nameY + (34 - laurel) / 2, laurel, nameX, nameY, nameW, 34, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	if (id) nameX += DrawClanTag(p, tx, nameY, tw, 34, PlayerClanOf(id), p.TextWidth(name) + laurelRoom + LeagueBadgeRoom(badge), mx, my);
+	const int laurelX = nameX;
+	nameX += laurelRoom;
+	const int nameW = std::max(20, tw - (nameX - tx) - LeagueBadgeRoom(badge));
+	if (laurel) DrawPatron(p, laurelX, nameY + (34 - laurel) / 2, laurel, nameX, nameY, nameW, 34, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	else p.Text(nameX, nameY, nameW, 34, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	DrawBadgeAfterName(p, nameX, nameY, nameW, 34, name, badge, mx, my);
 	// The name opens the player's Steam profile, as the button under the card does.
 	if (id) p.AddHit(nameX, nameY, std::min(nameW, p.TextWidth(name)), 34, kRankedAct, kRkSteam);
 	p.raw = false;
-	if (laurel) PatronHotspot(p, tx, nameY + (34 - laurel) / 2, laurel, patron, mx, my, kPatronLink);
+	if (laurel) PatronHotspot(p, laurelX, nameY + (34 - laurel) / 2, laurel, patron, mx, my, kPatronLink);
 	const std::string title = ready ? LeagueTitleLabel(c.title) : std::string();
 	// The title of a calendar cup held now (the Crown of the month, Champion of a season), in gold after the season's title.
 	const std::string cupTitle = ready && !c.cupTitles.empty() ? c.cupTitles.front().name : std::string();
@@ -1534,8 +1532,7 @@ void PaintBoard(Painter &p, const State &st)
 		PaintSkeletonRows(p, m + 1, ry, tableW - 2, rowH, std::max(1, std::min(rows, (y0 + h - ry) / rowH)), bars);
 	}
 	else if (!v.pageLoaded) {
-		p.Font(0);
-		p.Text(m + 24, ry + 18, tableW - 48, 28, v.pageError, pal::bad);
+		PaintEmptyState(p, m, ry, tableW, y0 + h - ry, Tr(v.pageError));
 	}
 	else if (b.rows.empty()) {
 		const LeagueBoardQuery &q = v.pageQuery;
@@ -1543,10 +1540,7 @@ void PaintBoard(Painter &p, const State &st)
 			: q.friends								 ? Tr("None of your Steam friends is ranked in this season yet.")
 			: q.season >= 0							 ? Tr("Nobody was ranked in this season.")
 													 : Tr("Nobody ranked yet.");
-		p.Font(0);
-		p.raw = true;
-		p.TextWrapped(m + 24, ry + 18, tableW - 48, 60, text, pal::caption);
-		p.raw = false;
+		PaintEmptyState(p, m, ry, tableW, y0 + h - ry, text);
 	}
 	if (v.pageLoading && v.pageLoaded) p.Spinner(m + tableW - 24, y0 + 22, 7, 3, GetTickCount());
 	for (size_t i = 0; i < b.rows.size() && i < static_cast<size_t>(rows); i++) {
@@ -1815,7 +1809,7 @@ void PaintHistory(Painter &p, const State &st)
 		return;
 	}
 	if (v.history.games.empty()) {
-		PaintHubEmpty(p, m, ry, inner, 240, "No games yet.");
+		PaintEmptyState(p, m, ry, inner, y0 + h - ry, Tr("No games yet."));
 		return;
 	}
 	std::vector<uint64_t> ids;

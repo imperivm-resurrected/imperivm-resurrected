@@ -63,6 +63,11 @@ bool LeagueParseParty(const Json &j, LeaguePartyState &out)
 	if (j.type != Json::Object) return false;
 	out = LeaguePartyState();
 	out.party = LeaguePartyOf(j.Get("party"));
+	if (const Json *clan = j.Get("clan"); clan && clan->type == Json::Object) {
+		out.clan.invites = std::max(0, clan->GetInt("invites"));
+		out.clan.requests = std::max(0, clan->GetInt("requests"));
+		out.clan.challenges = std::max(0, clan->GetInt("challenges"));
+	}
 	if (const Json *list = j.Get("invites"); list && list->type == Json::Array) {
 		for (const Json &i : list->arr) {
 			if (i.type != Json::Object) continue;
@@ -114,7 +119,8 @@ int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool 
 {
 	if (missing) return 600000;
 	if (away) return waiting ? 60000 : inDuo ? 300000 : 600000;
-	if (waiting || screen) return 5000;
+	if (waiting) return 5000;
+	if (screen) return 15000;
 	return inDuo ? 60000 : 120000;
 }
 

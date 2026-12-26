@@ -553,9 +553,10 @@ void TakeStanding(LeaguePlayerCard &into, const LeaguePlayerCard &from)
 // One side of the match found: avatar, name, record, emblem, rank, Glory and place, and whether they accepted.
 // A player's side of the panel: their picture in their season's frame, the patron's laurel, the name (their Steam profile on a click)
 // with the vexillum or phalera they wear after it, the record, and the rank.
-void PaintSide(Painter &p, int x, int y, int w, int h, uint64_t id, const std::string &name, const LeaguePlayerCard &card, bool you, const char *chip, bool ok,
-	int mx, int my)
+void PaintSide(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name, const LeaguePlayerCard &card, bool you, const char *chip,
+	bool ok)
 {
+	const int mx = st.mouseX, my = st.mouseY;
 	const LeagueTier tier = card.tier;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, pal::hairline);
@@ -581,20 +582,26 @@ void PaintSide(Painter &p, int x, int y, int w, int h, uint64_t id, const std::s
 	}
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
 	const LeagueBadge badge = id ? PlayerBadgeOf(id) : LeagueBadge();
-	const int laurel = patron.tier != PatronTier::None ? PatronLaurelSize(patron.tier) : 0;
-	const int nx = tx + (laurel ? laurel + 6 : 0), ny = y + 54, nh = 32;
+	const int ny = y + 54, nh = 32;
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(nh) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	int nx = tx;
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	SelectObject(p.dc, BrandFont(BrandFace::Body, 24, p.s));
 	p.raw = true;
-	const int nameW = std::max(40, std::min(x + w - 20 - nx - LeagueBadgeRoom(badge), p.TextWidth(name) + 4));
+	const int voice = VoiceMarkRoom(st, id, p.Hover(x, y, w, h, mx, my));
+	if (id) nx += DrawClanTag(p, nx, ny, x + w - 20 - nx, nh, PlayerClanOf(id), p.TextWidth(name) + 4 + laurelRoom + LeagueBadgeRoom(badge) + voice, mx, my);
+	const int laurelX = nx;
+	nx += laurelRoom;
+	const int nameW = std::max(40, std::min(x + w - 20 - nx - LeagueBadgeRoom(badge) - voice, p.TextWidth(name) + 4));
 	if (laurel) {
 		const int ly = ny + (nh - laurel) / 2;
-		DrawPatron(p, tx, ly, laurel, nx, ny, nameW, nh, name, patron.tier, fmt);
-		PatronHotspot(p, tx, ly, laurel, patron, mx, my, kPatronLink);
+		DrawPatron(p, laurelX, ly, laurel, nx, ny, nameW, nh, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, laurel, patron, mx, my, kPatronLink);
 	}
 	else p.Text(nx, ny, nameW, nh, name, pal::text, fmt);
 	DrawBadgeAfterName(p, nx, ny, nameW, nh, name, badge, mx, my, id);
 	SteamProfileHotspot(p, nx, ny, nameW, nh, name, id, mx, my);
+	if (voice) PaintVoiceMark(p, st, nx + nameW + LeagueBadgeRoom(badge) + 6, ny + nh / 2 + 1, id);
 	p.raw = false;
 	p.Font(3);
 	if (card.standing) {
@@ -1368,12 +1375,12 @@ void PaintSearch(Painter &p, const State &st)
 	const uint64_t otherId = _strtoui64(o.steamId.c_str(), nullptr, 10);
 	if (live) {
 		const int meIn = RankedRoomStateOf(st, SteamOwnId()), otherIn = RankedRoomStateOf(st, otherId);
-		PaintSide(p, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, RoomChip(meIn), meIn > 0, st.mouseX, st.mouseY);
-		PaintSide(p, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, RoomChip(otherIn), otherIn > 0, st.mouseX, st.mouseY);
+		PaintSide(p, st, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, RoomChip(meIn), meIn > 0);
+		PaintSide(p, st, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, RoomChip(otherIn), otherIn > 0);
 	}
 	else {
-		PaintSide(p, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, accepted ? "Accepted" : "Pending", accepted, st.mouseX, st.mouseY);
-		PaintSide(p, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, otherAccepted ? "Accepted" : "Pending", otherAccepted, st.mouseX, st.mouseY);
+		PaintSide(p, st, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, accepted ? "Accepted" : "Pending", accepted);
+		PaintSide(p, st, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, otherAccepted ? "Accepted" : "Pending", otherAccepted);
 	}
 
 	const int mid = dx + dw / 2;

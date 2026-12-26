@@ -64,6 +64,14 @@ struct Config {
 	bool onlineAlerts = true;
 	// [Sound] AlertVolume: how loud the online alerts are (the horn, the chat's and the rooms' tones), 1 to 100.
 	int alertVolume = 50;
+	// [Sound] VoiceVolume: how loud the players of the voice chat are, 0 (not heard) to 100.
+	int voiceVolume = 50;
+	// [Sound] VoiceMode: 0 no voice chat, 1 the microphone is on while its key is held, 2 whenever the player talks. VoiceSensitivity: for the
+	// last one, 0 (only when loud) to 100 (with any sound).
+	int voiceMode = 1;
+	int voiceSensitivity = 65;
+	// [Sound] VoiceEnemies: in a match the player also talks with the enemies who have it on too.
+	bool voiceEnemies = false;
 
 	float scrollSpeed = 1.0f;
 	bool autosave = true;
@@ -110,6 +118,8 @@ struct Config {
 	int natureVolume = -1;
 	int conversationVolume = 50;
 	std::string outputDevice;
+	// [Sound] Microphone: the voice chat's; empty, the default one of Windows.
+	std::string microphone;
 
 	// [League]: the server's address (empty: the public one) and the account linked to this computer. The token is kept encrypted
 	// for this Windows user; here it is plain. Only the league client touches these, under its own lock.

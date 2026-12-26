@@ -12,6 +12,7 @@
 #include "game/gamehook.h"
 #include "core/json.h"
 #include "core/log.h"
+#include "core/simrounding.h"
 #include "mods/mods.h"
 #include "i18n/tr.h"
 #include "mods/features.h"
@@ -603,6 +604,7 @@ int __fastcall HookComputeNeeds(void *self, void *edx, char *player, int a, int 
 
 void *__cdecl HookGenerateRandomMap(unsigned params, int *out)
 {
+	SimRounding rounding;
 	if (params) {
 		signed char *races = reinterpret_cast<signed char *>(params + 0x30);
 		char before[64], after[64];

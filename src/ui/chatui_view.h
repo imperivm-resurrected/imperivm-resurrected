@@ -39,6 +39,8 @@ struct Line {
 	int alpha = 255;
 	// The league badge after the sender's name; none when the options hide it.
 	LeagueBadge badge;
+	// The sender's clan before it, hidden by the same option.
+	ClanMark clan;
 	// The patron's laurel before the name, as the room's chat shows it.
 	PatronTier patron = PatronTier::None;
 };
@@ -80,7 +82,7 @@ struct View {
 };
 
 // kActGoTo carries the place of a line's mark: x << 16 | y, in the map's pixels.
-enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo, kActEmojiOpen, kActEmojiBlank, kActEmojiTab, kActEmojiPick, kActEmojiForget };
+enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo, kActEmojiOpen, kActEmojiBlank, kActEmojiTab, kActEmojiPick, kActEmojiForget, kActSend };
 
 constexpr int kBarHistory = 0;
 

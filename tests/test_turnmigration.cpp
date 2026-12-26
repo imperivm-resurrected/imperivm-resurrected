@@ -45,6 +45,8 @@ struct Peer {
 	// Who each turn says is out, and all of them so far.
 	std::vector<unsigned> drops;
 	unsigned out = 0;
+	// From that turn on, its game is another one.
+	unsigned oddFrom = 0, odd = 0;
 
 	bool Step(uint64_t now, unsigned stop)
 	{
@@ -70,6 +72,7 @@ struct Peer {
 		// The game does something for each of them: on another turn, it would no longer be the same.
 		state.speed += out;
 		for (unsigned i = 0; i < kSeats; ++i) state.counters[i] = applied[i];
+		if (oddFrom && frame.tick >= oddFrom) state.counters[1] ^= odd << 20;
 		return session.Record(state);
 	}
 };
@@ -87,6 +90,9 @@ struct Match {
 	unsigned replays = 0, missing = 0, opens = 0, freezes = 0;
 	Fault fault = Fault::None;
 	std::string error;
+	// A computer that stops with an error does not end the simulation: the others are told and go on.
+	bool closes = false;
+	unsigned closed = 0, aborts = 0, divergedAborts = 0;
 	// Computers that stop answering, still in the room, until that moment, and those that need this long for each turn.
 	std::array<uint64_t, kSeats> hungUntil{}, turnMs{}, busyUntil{};
 	// Two seats that no longer reach each other, and one without a connection.
@@ -207,11 +213,11 @@ struct Match {
 					transit.emplace(hungUntil[d.to], d);
 					continue;
 				}
-				if (Alive(d.to) && !peers[d.to].session.Alone() && !peers[d.to].session.Receive(Id(d.from), d.wire, now)) return Failed(d.to);
+				if (Alive(d.to) && !(closed & (1u << d.to)) && !peers[d.to].session.Alone() && !peers[d.to].session.Receive(Id(d.from), d.wire, now) && !closes) return Failed(d.to);
 				transit.erase(transit.begin());
 			}
 			for (unsigned i = 0; i < peers.size(); ++i) {
-				if (!Alive(i) || now < hungUntil[i] || peers[i].session.Removed() || peers[i].session.Alone()) continue;
+				if (!Alive(i) || (closed & (1u << i)) || now < hungUntil[i] || peers[i].session.Removed() || peers[i].session.Alone()) continue;
 				auto &peer = peers[i];
 				auto &s = peer.session;
 				if (now % 250 == 0) {
@@ -224,12 +230,13 @@ struct Match {
 						error = "invalid player lobby";
 						return false;
 					}
-					if (!s.Observe(mask, owner, now)) return Failed(i);
+					if (!s.Observe(mask, owner, now) && !closes) return Failed(i);
 				}
 				const unsigned before = peer.next;
-				if (now >= busyUntil[i] && !peer.Step(now, stop)) return Failed(i);
+				if (now >= busyUntil[i] && !peer.Step(now, stop) && !closes) return Failed(i);
 				if (before != peer.next) busyUntil[i] = now + turnMs[i];
 				if (!stop && before != peer.next && s.HasInputCredit() && !s.Submit(Batch(i, ++peer.sent), now)) return Failed(i);
+				if (!s.Error().empty()) closed |= 1u << i;
 				for (const auto &wire : s.TakeOutput()) {
 					Packet packet;
 					CHECK(Decode(wire, packet));
@@ -237,6 +244,8 @@ struct Match {
 					if (packet.kind == Kind::Open) ++opens;
 					if (packet.kind == Kind::Freeze) ++freezes;
 					if (packet.kind == Kind::Replay) ++replays;
+					if (packet.kind == Kind::Abort) ++aborts;
+					if (packet.kind == Kind::Abort && packet.diverged) ++divergedAborts;
 					if (packet.kind == Kind::Frame) CHECK_EQ(i, s.Coordinator());
 					for (unsigned j = 0; j < peers.size(); ++j) {
 						if (j == i || !Alive(j) || i == isolated || j == isolated || cut == ((1u << i) | (1u << j)) || !(s.Recipients(wire) & (1u << j))) continue;
@@ -453,6 +462,347 @@ void DivergenceAfterHandoff()
 	match.fault = Fault::State;
 	CHECK(!match.Run(1000));
 	CHECK(match.error.find("state mismatch") != std::string::npos);
+}
+
+// The players' games are no longer the same, in a room where everybody may load the same copy again.
+struct Parted {
+	Match match;
+
+	// One letter for each seat, as from `tick` on: who has the same one plays the same game.
+	explicit Parted(const std::string &games, unsigned slow = 0, bool league = false, unsigned repairs = 0, uint32_t repairedAt = 0, unsigned tick = 60)
+		: match(slow, static_cast<unsigned>(games.size()))
+	{
+		match.closes = true;
+		for (unsigned i = 0; i < games.size(); ++i) {
+			auto &peer = match.peers[i];
+			peer.room.repair = true;
+			peer.room.even = league;
+			peer.room.repairs = repairs;
+			peer.room.repairedAt = repairedAt;
+			peer.oddFrom = tick;
+			peer.odd = static_cast<unsigned>(games[i] - 'a');
+			CHECK(peer.session.Start(peer.room, kFirst, 0));
+		}
+	}
+
+	unsigned All() const { return (1u << match.peers.size()) - 1; }
+
+	// Until everybody still there has stopped, or `ms`.
+	void Until(unsigned ms, bool chosen)
+	{
+		for (unsigned t = 0; t < ms; t += 50) {
+			CHECK(match.Run(50));
+			bool all = true;
+			for (unsigned i = 0; i < match.peers.size(); ++i) {
+				if (!match.Alive(i) || (match.closed & (1u << i))) continue;
+				const auto &s = match.peers[i].session;
+				all = all && s.SplitTick() && (!chosen || s.Chosen().round);
+			}
+			if (all) return;
+		}
+		Check(false, "not everybody stopped");
+	}
+
+	void Agreed(unsigned group, unsigned donor, unsigned round = 1, unsigned tick = 60)
+	{
+		CHECK_EQ(match.divergedAborts, 0u);
+		CHECK_EQ(match.closed, 0u);
+		for (unsigned i = 0; i < match.peers.size(); ++i) {
+			if (!match.Alive(i)) continue;
+			const auto &s = match.peers[i].session;
+			CHECK(s.Error().empty() && !s.Removed() && !s.Alone() && !s.Diverged());
+			CHECK_EQ(s.SplitTick(), tick);
+			CHECK(s.Halted());
+			CHECK_EQ(s.Chosen().round, round);
+			CHECK_EQ(s.Chosen().group, group);
+			CHECK_EQ(s.Chosen().donor, donor);
+			CHECK_EQ(s.Mask(), All());
+			const auto silent = s.Silent();
+			CHECK(silent == decltype(silent){});
+		}
+	}
+
+	void Closed()
+	{
+		for (unsigned i = 0; i < match.peers.size(); ++i) {
+			if (match.Alive(i)) CHECK(match.peers[i].session.Diverged() && !match.peers[i].session.Error().empty());
+		}
+	}
+};
+
+void OneCopyForAll()
+{
+	const auto agree = [](const char *games, unsigned group, unsigned donor, bool league = false) {
+		const unsigned count = static_cast<unsigned>(std::string(games).size());
+		for (unsigned slow = 0; slow < count; ++slow) {
+			Parted p(games, slow, league);
+			p.Until(8000, true);
+			CHECK(p.match.Run(20000));
+			p.Agreed(group, donor);
+			// All of them ran the turn of the difference; whoever noticed it late, some more.
+			for (const auto &peer : p.match.peers) CHECK(peer.next > 60 && peer.next < 75);
+			CHECK_EQ(p.match.aborts, 0u);
+		}
+	};
+	agree("aaba", 11, 0);
+	agree("baaa", 14, 1);
+	agree("abbcccda", 0x38, 3);
+	agree("ab", 1, 0);
+	agree("aabb", 3, 0);
+	agree("cbbaa", 6, 1);
+	agree("abaaaaaa", 0xfd, 0);
+	agree("aaba", 11, 0, true);
+	agree("baaa", 14, 1, true);
+	agree("aab", 3, 0, true);
+	const auto close = [](const char *games, bool league, unsigned repairs = 0, uint32_t at = 0) {
+		Parted p(games, 1, league, repairs, at);
+		CHECK(p.match.Run(12000));
+		p.Closed();
+		// Everybody knows of which turn to keep what their computer did.
+		for (const auto &peer : p.match.peers) CHECK_EQ(peer.session.SplitTick(), 60u);
+	};
+	close("ab", true);
+	close("aabb", true);
+	close("aabc", true);
+	// The turn of the difference is at 7.2 s of the game's clock.
+	close("aab", false, 1, 0);
+	close("aab", false, 3, 0);
+	// Loading it again fails on one of them: it is over for all.
+	Parted p("aab");
+	p.Until(8000, true);
+	p.match.peers[1].session.GiveUp("no room on the disk");
+	CHECK(p.match.Run(2000));
+	p.Closed();
+}
+
+// With the same game everywhere, where it can be repaired and where it cannot are the same match.
+void NothingToRepair()
+{
+	Match plain(1, 4), able(1, 4);
+	for (auto &peer : able.peers) {
+		peer.room.repair = true;
+		CHECK(peer.session.Start(peer.room, kFirst, 0));
+	}
+	CHECK(plain.Play(12000) && able.Play(12000));
+	for (unsigned i = 0; i < 4; ++i) {
+		CHECK(able.peers[i].next > kFirst + 60);
+		CHECK_EQ(able.peers[i].next, plain.peers[i].next);
+		CHECK_EQ(able.peers[i].session.Checked(), plain.peers[i].session.Checked());
+		CHECK_EQ(able.peers[i].session.SplitTick(), 0u);
+		CHECK(!able.peers[i].session.Halted());
+	}
+}
+
+// Neither the second one too soon nor the fourth, but the ones between them.
+void Again()
+{
+	for (unsigned repairs = 1; repairs <= 3; ++repairs) {
+		Parted p("aab", 0, false, repairs, 1200, 520);
+		p.match.Run(70000);
+		if (repairs == 3) p.Closed();
+		else p.Agreed(3, 0, 1, 520);
+	}
+}
+
+// Without a room where it can be done, as always.
+void NoRepair()
+{
+	Parted p("aaba");
+	for (auto &peer : p.match.peers) {
+		peer.room.repair = false;
+		CHECK(peer.session.Start(peer.room, kFirst, 0));
+	}
+	CHECK(p.match.Run(12000));
+	p.Closed();
+	CHECK(p.match.divergedAborts > 0);
+	for (const auto &peer : p.match.peers) CHECK_EQ(peer.session.SplitTick(), 0u);
+}
+
+void SomebodyLeavesMeanwhile()
+{
+	// Who gives the copy, once decided: the next one with it, and when none is left it closes.
+	Parted p("aaba");
+	p.Until(8000, true);
+	p.match.Drop(0, 1);
+	CHECK(p.match.Run(9000));
+	p.Agreed(11, 1, 2);
+	p.match.Drop(1, 2);
+	CHECK(p.match.Run(9000));
+	p.Agreed(11, 3, 3);
+	p.match.Drop(3, 2);
+	CHECK(p.match.Run(9000));
+	CHECK(p.match.peers[2].session.Alone() && p.match.peers[2].session.Error().empty());
+	{
+		Parted q("aabbb");
+		q.Until(8000, true);
+		q.Agreed(28, 2);
+		for (unsigned seat : {2u, 3u, 4u}) {
+			q.match.Drop(seat, 0);
+			CHECK(q.match.Run(5000));
+		}
+		q.Closed();
+	}
+	// It fails, without leaving.
+	{
+		Parted q("aaba", 2);
+		q.Until(8000, true);
+		q.match.peers[0].session.Unable();
+		CHECK(q.match.Run(3000));
+		q.Agreed(11, 1, 2);
+		q.match.peers[1].session.Unable();
+		q.match.peers[3].session.Unable();
+		CHECK(q.match.Run(3000));
+		q.Closed();
+	}
+	// While it is decided: whoever decides, and somebody who has not said anything.
+	for (unsigned seat = 0; seat < 4; ++seat) {
+		for (unsigned ms : {0u, 50u, 200u}) {
+			Parted q("aaab", 2);
+			q.Until(8000, false);
+			CHECK(q.match.Run(ms + 5));
+			q.match.Drop(seat, seat == 0 ? 1 : 0);
+			CHECK(q.match.Run(25000));
+			const auto &copy = q.match.peers[seat == 1 ? 2 : 1].session.Chosen();
+			CHECK(copy.round && copy.donor < kSeats && copy.donor != seat);
+			q.Agreed(copy.group, copy.donor, copy.round);
+		}
+	}
+	// By their own will.
+	{
+		Parted q("aaba", 2);
+		q.Until(8000, true);
+		q.match.peers[0].session.Abort("left the match");
+		CHECK(q.match.Run(3000));
+		CHECK_EQ(q.match.divergedAborts, 0u);
+		q.match.current.mask &= ~1u;
+		q.match.closed = 0;
+		for (unsigned i : {1u, 2u, 3u}) CHECK_EQ(q.match.peers[i].session.Chosen().donor, 1u);
+	}
+	// The other side leaves: a normal match goes on with whoever stays, and one of the league is nobody's.
+	for (bool league : {false, true}) {
+		Parted q("aab", 0, league);
+		q.Until(8000, true);
+		q.match.Drop(0, 1);
+		CHECK(q.match.Run(300));
+		q.match.Drop(1, 2);
+		CHECK(q.match.Run(9000));
+		CHECK_EQ(q.match.peers[2].session.Alone(), !league);
+		CHECK_EQ(q.match.peers[2].session.Diverged(), league);
+	}
+}
+
+void NoticedLateOrNotAtAll()
+{
+	// Two guests who cannot reach each other: what one has to know comes through the others.
+	{
+		Parted p("aaba", 0);
+		p.match.cut = (1u << 2) | (1u << 3);
+		p.Until(20000, true);
+		p.Agreed(11, 0);
+	}
+	// A computer some turns behind runs the turn of the difference before it stops, and its word counts.
+	{
+		Parted p("abab", 0, true);
+		p.match.peers[1].odd = 0;
+		p.match.turnMs[2] = 170;
+		p.Until(20000, true);
+		p.Agreed(15 & ~8u, 0);
+		CHECK_EQ(p.match.peers[2].next, 61u);
+	}
+	// One that does not answer: the others decide without it, and it knows when it wakes up.
+	{
+		Parted p("aaab", 0);
+		CHECK(p.match.Run(4600));
+		p.match.hungUntil[2] = p.match.now + 10001;
+		CHECK(p.match.Run(9000));
+		CHECK_EQ(p.match.peers[0].session.Chosen().round, 1u);
+		CHECK_EQ(p.match.peers[0].session.Chosen().group, 3u);
+		CHECK_EQ(p.match.peers[2].session.Chosen().round, 0u);
+		CHECK(p.match.Run(4000));
+		p.Agreed(3, 0);
+	}
+	// The one who decides does not answer: the next one does it.
+	{
+		Parted p("aaab", 3);
+		// Everybody has the turn of the difference, and the one who decides nothing yet of how it was for the others.
+		for (unsigned t = 0; t < 8000 && p.match.peers[0].next <= 60; t += 5) CHECK(p.match.Run(5));
+		p.match.hungUntil[0] = p.match.now + 20001;
+		CHECK(p.match.Run(12000));
+		for (unsigned i : {1u, 2u, 3u}) CHECK_EQ(p.match.peers[i].session.Chosen().decider, 1u);
+		CHECK(p.match.Run(12000));
+		p.Agreed(p.match.peers[1].session.Chosen().group, p.match.peers[1].session.Chosen().donor);
+	}
+}
+
+// The match that everybody loaded: whoever left while it was stopped is told as dropped on its first published turn.
+void LeftWhileStopped()
+{
+	Match match(1, 3);
+	for (auto &peer : match.peers) {
+		peer.room.run = 5;
+		peer.room.out = 0x28;
+		CHECK(peer.session.Start(peer.room, kFirst, 0));
+	}
+	if (!match.Play(6000)) return;
+	for (const auto &peer : match.peers) {
+		CHECK_EQ(peer.session.Mask(), 7u);
+		CHECK_EQ(peer.session.Untold(), 0u);
+		CHECK_EQ(peer.out, 0x28u);
+		CHECK_EQ(peer.drops[0], 0u);
+		CHECK_EQ(peer.drops[1], 0x28u);
+	}
+}
+
+// Any games, any moment, and players who crash meanwhile: whoever stays agrees on one copy, or it closes for all of them.
+void AnyDifference(unsigned seed)
+{
+	std::mt19937 rng(seed);
+	const auto pick = [&](unsigned n) { return static_cast<unsigned>(rng() % n); };
+	const unsigned count = 2 + pick(7);
+	std::string games;
+	for (unsigned i = 0; i < count; ++i) games += static_cast<char>('a' + (pick(3) ? 0 : 1 + pick(2)));
+	if (games.find_first_not_of(games[0]) == std::string::npos) games[pick(count)] ^= 3;
+	Parted p(games, pick(count), pick(3) == 0, 0, 0, 25 + pick(60));
+	auto &match = p.match;
+	CHECK(match.Run(1000 + pick(1600) * 5));
+	for (unsigned leavers = pick(count); leavers--;) {
+		const unsigned seat = pick(count), rest = match.current.mask & ~(1u << seat);
+		if (!match.Alive(seat) || !rest) continue;
+		unsigned owner = 0;
+		while (!(rest & (1u << owner))) ++owner;
+		std::array<uint64_t, kSeats> cut;
+		for (auto &at : cut) at = match.now + pick(60) * 5;
+		for (auto it = match.transit.begin(); it != match.transit.end();) {
+			if (it->second.from == seat && it->first >= cut[it->second.to]) it = match.transit.erase(it);
+			else ++it;
+		}
+		match.Drop(seat, owner);
+		CHECK(match.Run(5 * pick(600)));
+	}
+	CHECK(match.Run(60000));
+	unsigned left = 0, closed = 0, donor = kSeats, round = 0, lone = 0;
+	bool same = true;
+	for (unsigned i = 0; i < count; ++i) {
+		const auto &s = match.peers[i].session;
+		if (!match.Alive(i) || s.Removed()) continue;
+		left |= 1u << i;
+		if (!s.Error().empty()) {
+			Check(s.Diverged(), "seed " + std::to_string(seed) + ": " + s.Error());
+			closed |= 1u << i;
+			continue;
+		}
+		if (s.Alone()) {
+			lone |= 1u << i;
+			continue;
+		}
+		same = same && (!round || (s.Chosen().round == round && s.Chosen().donor == donor));
+		round = s.Chosen().round;
+		donor = s.Chosen().donor;
+	}
+	CHECK(same);
+	CHECK(!closed || closed == left);
+	CHECK(!lone || lone == left);
+	if (round) CHECK(match.Alive(donor));
 }
 
 // Team assignments are game data. Both teams share the same eight-seat
@@ -961,13 +1311,15 @@ void TimingMatrix()
 
 int main(int argc, char **argv)
 {
-	if (argc == 3 && (std::string(argv[1]) == "--any" || std::string(argv[1]) == "--weather" || std::string(argv[1]) == "--start")) {
+	if (argc == 3 && (std::string(argv[1]) == "--any" || std::string(argv[1]) == "--weather" || std::string(argv[1]) == "--start" || std::string(argv[1]) == "--split")) {
+		const bool split = std::string(argv[1]) == "--split";
 		const bool weather = std::string(argv[1]) == "--weather", start = std::string(argv[1]) == "--start";
 		const unsigned from = static_cast<unsigned>(std::stoul(argv[2]));
 		unsigned bad = 0;
 		for (unsigned seed = from; seed < from + (weather ? 40 : 150); ++seed) {
 			const int before = test::g_failed;
-			if (weather) BadWeather(seed);
+			if (split) AnyDifference(seed);
+			else if (weather) BadWeather(seed);
 			else if (start) CrashAtTheStart(seed);
 			else AnyDepartures(seed);
 			if (test::g_failed != before && ++bad <= 5) std::printf("seed %u\n", seed);
@@ -1003,6 +1355,14 @@ int main(int argc, char **argv)
 	EightWithSpectators(7, 0, 0, 4, 1); // Owner and coordinator together.
 	EightWithSpectators(7, 0, 6, 0, 0); // Ordinary guest.
 	NetCommandsMismatch();
+	OneCopyForAll();
+	Again();
+	NoRepair();
+	NothingToRepair();
+	SomebodyLeavesMeanwhile();
+	NoticedLateOrNotAtAll();
+	LeftWhileStopped();
+	for (unsigned seed = 1; seed <= 20; ++seed) AnyDifference(seed);
 	CoordinatorHangs();
 	SlowComputerStays();
 	LeavesByOrder();

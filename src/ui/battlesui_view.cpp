@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "game/battlelist.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/hovertip.h"
 #include "ui/medal.h"
@@ -683,12 +684,7 @@ void PaintContinue(Painter &p, int x, int y, int w, int h, const View &v)
 	const bool ready = s.open && !s.starting && !s.switching && !v.loading;
 	const int bw = 210, by = y + h - 20 - kButtonH;
 	if (!v.hasLatest) {
-		// The same empty state as the league's cards, the mark, one line and the button centred together in the card.
-		const int mark = 48, groupH = mark + 10 + 26 + 14 + kButtonH, top = y + (h - groupH) / 2;
-		PaintIsotype(p, x + w / 2, top + mark / 2, mark, 46);
-		p.Font(0);
-		p.Text(x + 24, top + mark + 10, w - 48, 26, "No adventure in progress", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Button(x + (w - bw) / 2, top + groupH - kButtonH, bw, kButtonH, "All saved games", kActAllSaves, 0, v.mouseX, v.mouseY, ready);
+		PaintEmptyState(p, x, y, w, h, Tr("No adventure in progress"), v.mouseX, v.mouseY, {"All saved games", kActAllSaves, 0, ready});
 		return;
 	}
 	const SaveInfo &g = v.latest;

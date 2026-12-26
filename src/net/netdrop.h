@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <string>
 
 void InstallNetDrop(bool knownExe);
 
@@ -12,7 +13,11 @@ void NetDropAwaited(int player, unsigned seconds);
 // These players (one bit per seat) are out of the match without having given the order to leave: queues the command the game's own network
 // uses for a drop, the first one of the turn about to run, for the coordinated turns, which the game does not know of. A command, so that
 // it runs on the same turn everywhere and the broadcast has it too.
-void NetDropQueue(unsigned seats);
+// Returns those of them the command is for: whoever was defeated or surrendered has nothing left to tell.
+unsigned NetDropQueue(unsigned seats);
+// By the game's state alone: who is neither defeated nor out, and of those whom no AI plays for.
+void NetDropPlaying(unsigned &playing, unsigned &people);
+std::string NetDropPlayerName(int player);
 // An online game's network starts (its transport is built, before its first tick): whether the league's drop rules hold for it is read
 // once now, from its Steam room's "drop", which the host set when it made the room and every player got when joining. Every computer
 // decides each drop by that, never by what reaches it later.
@@ -28,7 +33,8 @@ void NetDropAiRelease(int player);
 void NetDropAiAgain(int player);
 // A player whose AI was taken away and who is not in the game, for the computer that has to ask for it again; -1 when there is none.
 int NetDropUnattended(unsigned connected);
-// Whom the AI plays for until they come back, in a match everybody loads again: 0, or one more than the game's clock when they dropped.
+// Whom the AI plays for until they come back, in a match everybody loads again: 0, or one more than the game's clock when they dropped;
+// UINT32_MAX for who left by themselves.
 void NetDropRecord(uint32_t drops[8]);
 void NetDropRestore(const uint32_t drops[8]);
 

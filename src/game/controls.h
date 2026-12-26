@@ -35,6 +35,8 @@ enum ModKey {
 	kModKeyPerfCapture,
 	kModKeySpecFollow,
 	kModKeyMinimapSize,
+	kModKeyVoice,
+	kModKeyCount
 };
 bool ControlsModKeyPressed(int id, unsigned vk);
 // The wheel turned, as two keys Windows has no use for; the buttons have their own.
@@ -67,6 +69,8 @@ struct ControlKey {
 	bool operator!=(const ControlKey &o) const { return !(*this == o); }
 };
 ControlKey ControlsModKey(int id);
+// Its main key (0) or the second one (1), whichever there are.
+ControlKey ControlsModKeyAt(int id, int slot);
 
 enum KeyRule {
 	kRuleAny,

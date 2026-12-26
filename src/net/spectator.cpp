@@ -28,6 +28,7 @@
 #include "core/leagueseats.h"
 #include "core/buildid.h"
 #include "core/log.h"
+#include "core/simrounding.h"
 #include "mods/savelib.h"
 #include "mods/modoptions.h"
 #include "net/sharemsg.h"
@@ -1469,8 +1470,21 @@ void ViewerPump(uint8_t *game)
 	for (const Msg &m : mine) ViewerHandle(m);
 }
 
+// A change of how the game thread rounds, for a desync's report.
+void TellRounding(unsigned found)
+{
+	static unsigned told = SimRounding::kGame, times = 0;
+	if (found == told || times >= 20) return;
+	told = found;
+	times++;
+	if (found == SimRounding::kGame) LogI("match", "rounding: the game thread rounds as the game needs again");
+	else LogW("match", "rounding: something left the game thread rounding otherwise (%03x and not %03x); the match runs with the game's", found, SimRounding::kGame);
+}
+
 void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 {
+	SimRounding rounding;
+	TellRounding(rounding.Found());
 	uint8_t *game = Game();
 	if (g_v.phase == kLoading && game && IsDemo()) ViewerAdopt(game);
 	if (game && IsDemo()) ViewerPump(game);

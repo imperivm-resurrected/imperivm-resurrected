@@ -14,6 +14,7 @@
 #include "core/version.h"
 #include "game/controls.h"
 #include "game/options.h"
+#include "net/voice.h"
 #include "ui/colorwheel.h"
 #include "ui/fullscreen.h"
 #include "ui/optionpreview.h"
@@ -163,6 +164,12 @@ const char *TipOf(const Row &r)
 	case kConversationVolume: return "The dialogues of the adventures and the campaigns.";
 	case kMovieVolume: return "The videos of the campaigns.";
 	case kAlertVolume: return "The online alerts: chat messages, invitations and the horn of a match found.";
+	case kVoiceVolume: return "How loud you hear the players who talk. At 0 you do not hear them.";
+	case kVoiceMode: return "In the room everybody hears you. The key to talk is changed in Controls; with the microphone always on, it turns it off and on.";
+	case kVoiceEnemies: return "With the enemies too, you talk with those who have chosen it as well. Whoever has lost only talks with others who have lost.";
+	case kVoiceSensitivity: return "With more, you are heard talking lower, and so is the noise around you.";
+	case kVoiceMicrophone: return "The microphone the others hear you with.";
+	case kVoiceTest: return "You hear yourself as the others will. If the bars do not move, choose another microphone.";
 	case kOutputDevice: return "The speakers or headphones the game sounds through.";
 	case kMuteBackground: return "The game goes silent while you are in another program.";
 	case kMatchFoundSound: return "A horn sounds when a ranked match is found or your cup match is ready, even if you are in another program.";
@@ -397,6 +404,12 @@ void PaintInfo(Painter &p, const Metrics &m, const Page &page, const Values &v, 
 			p.Font(0);
 			p.TextWrapped(ix, iy, iw, y + h - m.infoPad - iy, TipOf(r), pal::body);
 			iy += p.Measure(iw, TipOf(r)) + gap;
+			if (v.voiceTest && (g_infoRow == kVoiceTest || g_infoRow == kVoiceSensitivity || g_infoRow == kVoiceMicrophone) && VoiceMicrophoneFailed()) {
+				const std::string why = Tr("The microphone cannot be opened. Check that it is connected and that Windows lets apps use it.");
+				const int whyH = p.Measure(iw, why);
+				p.TextWrapped(ix, iy, iw, whyH, why, pal::redText);
+				iy += whyH + gap;
+			}
 			const int room = y + h - m.infoPad - iy, tall = HasPreview(g_infoRow) ? std::min(room, iw * 2 / 3) : 0;
 			if (tall >= 80) {
 				PaintPreview(p, ix, iy, iw, tall, g_infoRow, v);
@@ -606,6 +619,19 @@ Page SoundPage(const Values &v)
 		ToggleSlider(v, "Alerts", kAlerts, kAlertVolume, 1, 100)};
 	if (Check(v, kAlerts)) AddSub(volume, {Toggle(v, "Sound when a match is found", kMatchFoundSound)});
 	page.cards.push_back({"Volume", volume});
+	Row mode = Combo(v, "Mode", kVoiceMode);
+	mode.items = {"Turned off", "Hold a key to talk", "Microphone always on"};
+	std::vector<Row> voices = {mode};
+	if (mode.selected != 0) {
+		if (mode.selected == 2) AddSub(voices, {Slider(v, "Microphone sensitivity", kVoiceSensitivity, 0, 100)});
+		Row match = Combo(v, "In a match", kVoiceEnemies);
+		match.items = {"Only my team", "The enemies too"};
+		voices.push_back(match);
+		Row test = ActionRow("Test the microphone", kVoiceTest, v.voiceTest ? "Stop" : "Hear yourself");
+		test.enabled = !Disabled(v, kVoiceTest);
+		voices.insert(voices.end(), {Slider(v, "Volume", kVoiceVolume, 0, 100), Combo(v, "Microphone", kVoiceMicrophone), test});
+	}
+	page.cards.push_back({"Voice chat", voices});
 	page.cards.push_back({"Output", {Combo(v, "Device", kOutputDevice), Toggle(v, "Mute in the background", kMuteBackground)}});
 	return page;
 }

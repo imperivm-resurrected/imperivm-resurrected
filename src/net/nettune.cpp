@@ -264,7 +264,7 @@ std::string NetSimSignature()
 	in.rejoinHooks = RejoinHooksReady();
 	in.dropHooks = NetDropHooksReady();
 	// The version of their messages and the turns of their window.
-	return SimSignatureText(in) + (rejoin_impl::TurnsReady() ? ",ct=18128" : ",ct=0");
+	return SimSignatureText(in) + (rejoin_impl::TurnsReady() ? ",ct=19128w2" : ",ct=0");
 }
 
 std::string NetRulesLevel()

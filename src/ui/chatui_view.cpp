@@ -30,7 +30,7 @@ namespace {
 
 using namespace ui;
 
-constexpr int kLaurel = 15, kLaurelGap = 3;
+constexpr int kLaurel = 18, kLaurelGap = 3, kClanEmblem = 16;
 constexpr int kWidth = 500, kBarH = 28, kRowH = 19, kGap = 6, kPad = 8, kIdleRows = 8, kTypingRows = 16, kIcon = 15, kIconGap = 4, kGripH = 12;
 constexpr COLORREF kCream = pal::text, kClock = pal::caption, kAllies = RGB(146, 214, 122), kAll = pal::warn, kPrivate = RGB(224, 156, 234),
 				   kNote = pal::body, kPanel = pal::shadow, kAttack = pal::redText, kDanger = pal::warn, kMuted = pal::textDim,
@@ -126,8 +126,8 @@ const char *TagOf(int scope) { return scope == kChatAllies ? "Allies" : scope ==
 COLORREF TagColor(int scope) { return scope == kChatAllies ? kAllies : scope == kChatPrivate ? kPrivate : kAll; }
 
 struct Measured {
-	int clockX = 0, tagX = 0, laurelX = 0, nameX = 0, badgeX = 0, toX = 0, pinX = 0, textX = 0, indent = 0;
-	std::wstring clock, tag, name, to;
+	int clockX = 0, tagX = 0, laurelX = 0, clanX = 0, nameX = 0, badgeX = 0, toX = 0, pinX = 0, textX = 0, indent = 0;
+	std::wstring clock, tag, name, to, clan;
 	bool note = false;
 	bool local = false;
 };
@@ -170,6 +170,14 @@ Measured Measure(Painter &p, const Line &l)
 	m.indent = x;
 	m.tagX = x;
 	x += WidthOf(p.dc, g_f.name, m.tag, p.s) + 6;
+	if (l.clan.Shown()) {
+		m.clanX = x;
+		x += ClanEmblemWidth(kClanEmblem) + 5;
+		if (l.clan.showTag) {
+			m.clan = W("[" + l.clan.tag + "]");
+			x += WidthOf(p.dc, g_f.name, m.clan, p.s) + 4;
+		}
+	}
 	if (l.patron != PatronTier::None) {
 		m.laurelX = x;
 		x += kLaurel + kLaurelGap;
@@ -408,6 +416,10 @@ void PaintRow(Painter &p, const View &v, const Layout &L, int r, int y)
 	ShadowLine(p, m.tagX, y, m.tag, TagColor(l.scope));
 	if (l.patron != PatronTier::None) DrawPatron(p, m.laurelX, y + (kRowH - kLaurel) / 2, kLaurel, m.laurelX, y, 0, 0, std::string(), l.patron, DT_LEFT);
 	SelectObject(p.dc, g_f.name);
+	if (l.clan.Shown()) {
+		DrawClanEmblem(p, m.clanX, y + (kRowH - kClanEmblem) / 2, kClanEmblem, l.clan.emblem);
+		if (!m.clan.empty()) ShadowLine(p, m.clanX + ClanEmblemWidth(kClanEmblem) + 4, y, m.clan, kClock);
+	}
 	const COLORREF nameColor = Readable(l.color);
 	ShadowLine(p, m.nameX, y, m.name, nameColor);
 	if (l.badge.Shown()) DrawLeagueBadge(p, m.badgeX, y + (kRowH - kBadge) / 2, kBadge, l.badge);
@@ -461,16 +473,30 @@ void PaintPinButton(Painter &p, const View &v, int x, int y, int size)
 	p.AddHit(x, y, size, size, kActPin);
 }
 
+// Inside the field, clear of its border.
 void PaintEmojiButton(Painter &p, const View &v, int x, int y, int size)
 {
 	const bool hot = p.Hover(x, y, size, size, v.mouseX, v.mouseY);
-	p.Fill(x, y, size, size, v.emojis.open ? pal::wellOn : hot ? pal::buttonHover : pal::button);
-	p.Frame(x, y, size, size, v.emojis.open || hot ? pal::edgeHot : pal::edge);
+	if (v.emojis.open || hot) p.Fill(x + 3, y + 3, size - 6, size - 6, v.emojis.open ? pal::wellOn : pal::wellHover);
 	PaintEmojiButtonFace(p, x, y, size, size, size - 9);
 	p.AddHit(x, y, size, size, kActEmojiOpen);
 }
 
-int EmojiButtonX(const Layout &L) { return L.w - kPad - 2 * kBarH - 4; }
+// Lit once there is something to send: a message, or the camera's place the bar was opened with.
+void PaintSendButton(Painter &p, const View &v, int x, int y, int size)
+{
+	const bool ready = v.withLocation || v.text.find_first_not_of(' ') != std::string::npos;
+	const COLORREF fill = !ready ? pal::button : p.Hover(x, y, size, size, v.mouseX, v.mouseY) ? pal::redPressed : pal::red;
+	p.Fill(x, y, size, size, fill);
+	p.Frame(x, y, size, size, ready ? fill : pal::edge);
+	const int icon = size - 12;
+	PaintOrnament(p, kOrnamentSend, x + (size - icon) / 2, y + (size - icon) / 2, icon, icon, ready ? pal::onRed : pal::disabled);
+	p.AddHit(x, y, size, size, ready ? kActSend : kActNone);
+}
+
+int SendButtonX(const Layout &L) { return L.w - kPad - kBarH; }
+int PinButtonX(const Layout &L) { return SendButtonX(L) - 4 - kBarH; }
+int EmojiButtonX(const Layout &L) { return PinButtonX(L) - 4 - kBarH; }
 
 void PaintBar(Painter &p, const View &v, const Layout &L)
 {
@@ -479,17 +505,17 @@ void PaintBar(Painter &p, const View &v, const Layout &L)
 	const std::string label = v.targetScope == kChatPrivate ? v.targetName : Tr(TagOf(v.targetScope));
 	const int chipW = std::min(150, std::max(64, p.TextWidth(label) + 26));
 	PaintChip(p, v, kPad, y, chipW, kBarH);
-	const int pinX = L.w - kPad - kBarH, emojiX = EmojiButtonX(L);
-	const int fieldX = kPad + chipW + 4, fieldW = emojiX - 4 - fieldX;
+	const int emojiX = EmojiButtonX(L), fieldX = kPad + chipW + 4, fieldW = emojiX + kBarH - fieldX;
 	SetGestureLook(v.ownRgb, GestureClock());
 	p.fonts[0] = g_f.text;
-	PaintEditField(p, fieldX, y, fieldW, kBarH, v.text, "", true, false, v.edit, kActField);
+	PaintEditField(p, fieldX, y, fieldW, kBarH, v.text, "", true, false, v.edit, kActField, kBarH);
 	if (v.text.empty()) {
 		p.Font(0);
-		p.Text(fieldX + 12, y, fieldW - 16, kBarH, Tr("Type a message\xe2\x80\xa6"), pal::disabled, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(fieldX + 12, y, fieldW - kBarH - 16, kBarH, Tr("Type a message\xe2\x80\xa6"), pal::disabled, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 	PaintEmojiButton(p, v, emojiX, y, kBarH);
-	PaintPinButton(p, v, pinX, y, kBarH);
+	PaintPinButton(p, v, PinButtonX(L), y, kBarH);
+	PaintSendButton(p, v, SendButtonX(L), y, kBarH);
 }
 
 void PaintPass(Painter &p, const View &v, const Layout &L, int pw, int ph, bool white)
