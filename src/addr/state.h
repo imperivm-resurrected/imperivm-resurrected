@@ -82,6 +82,8 @@ inline constexpr uintptr_t kFormDirFeedback = 0x009c092c;
 inline constexpr uintptr_t kSelectionManager = 0x009c0938;
 // Where the drag began, on the map (x, y).
 inline constexpr uintptr_t kFormDirDragStart = 0x009c093c;
+// The head node of the std::list of every formation (CVXFormObj *).
+inline constexpr uintptr_t kFormations = 0x009c0980;
 // g_pFormationDB, the formations of data/formations.xml: its default's name (std::string) at +8; FindClass in addr/world.h.
 inline constexpr uintptr_t kFormationDB = 0x009c0988;
 // The game's CDirTable, which kVectorToDir works on: a table for each count of directions, built on first use.
@@ -89,6 +91,7 @@ inline constexpr uintptr_t kDirTable = 0x009c09b0;
 // maybe_g_terrainOverlayCallbacks: null, or a list whose head node is its second dword, of functions the console and the editor hook into
 // the drawing of the land (CVXTerrain::RenderStrips calls each one). Empty in a match.
 inline constexpr uintptr_t kTerrainOverlayCallbacks = 0x009c0d14;
+// The big map (CVXZoomMap *), null until the windows of a match are made.
 inline constexpr uintptr_t kPaletteShaderCache = 0x009dcce4;
 // g_pSelectionImages, the CSelectionImages with the rings of UI/selections.
 inline constexpr uintptr_t kSelectionImages = 0x009dcce8;

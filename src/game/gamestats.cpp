@@ -451,14 +451,24 @@ std::vector<MatchNote> GameStatsNotes()
 
 void GameStatsWriteFile(const std::string &saveFile)
 {
-	const std::string file = saveFile + kFileSuffix;
+	GameStatsWriteBytes(saveFile, GameStatsBytes());
+}
+
+std::string GameStatsBytes()
+{
 	GameStatsSampleNow();
-	if (g_history.Empty()) {
+	if (g_history.Empty()) return {};
+	const std::shared_ptr<const StatsSnapshot> data = GameStatsSnapshot();
+	return StatsEncode(data->history, data->players);
+}
+
+void GameStatsWriteBytes(const std::string &saveFile, const std::string &bytes)
+{
+	const std::string file = saveFile + kFileSuffix;
+	if (bytes.empty()) {
 		DeleteFileA(file.c_str());
 		return;
 	}
-	const std::shared_ptr<const StatsSnapshot> data = GameStatsSnapshot();
-	const std::string bytes = StatsEncode(data->history, data->players);
 	FILE *f = nullptr;
 	if (fopen_s(&f, file.c_str(), "wb") != 0 || !f) {
 		LogW("saves", "could not write the history of the save");

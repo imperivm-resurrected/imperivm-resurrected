@@ -47,5 +47,8 @@ bool GameStatsRecordOf(int player, GameRecordFacts &out);
 // What this computer noted of its last games (MatchNote), oldest first: one is taken the first time the local player wins or loses a
 // game that ran on this computer.
 std::vector<MatchNote> GameStatsNotes();
+// The history of the game so far, as the saves keep it; empty when there is none.
+std::string GameStatsBytes();
+void GameStatsWriteBytes(const std::string &saveFile, const std::string &bytes);
 // Writes the history next to a save just made, as <save>.stats.
 void GameStatsWriteFile(const std::string &saveFile);

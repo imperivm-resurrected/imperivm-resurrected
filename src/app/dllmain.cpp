@@ -43,6 +43,8 @@
 #include "mods/vfs.h"
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
+#include "game/exactsave.h"
+#include "game/matchtick.h"
 #include "game/credits.h"
 #include "game/greatbattles.h"
 #include "game/options.h"
@@ -270,6 +272,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSeasonDecors(knownExe);
 		MediaInstall(knownExe);
 		InstallMpSave(knownExe);
+		InstallExactSave(knownExe);
+		InstallMatchTick(knownExe);
 		InstallOnlineSaves(knownExe);
 		InstallNetDrop(knownExe);
 		InstallLobbyGates(knownExe);

@@ -140,6 +140,7 @@ inline constexpr uintptr_t kInitMapViewEnd = 0x00521bb0;
 inline constexpr uintptr_t kRandomDrawSite = 0x005223b5;
 inline constexpr uintptr_t kDeclareDefeated = 0x00522f90;
 inline constexpr uintptr_t kDeclareTeamVictory = 0x00523260;
+inline constexpr uintptr_t kHideFogAndRefresh = 0x00523f70;
 inline constexpr uintptr_t kCreateWorldCore = 0x00526200;
 inline constexpr uintptr_t kGateUpdateVisual = 0x00529340;
 // CVXGate::GetBlockLine (__thiscall gate: two points; ret 8): the line it shuts, from end to end.
@@ -200,6 +201,8 @@ constexpr uintptr_t kCrashFixSites[] = {0x0055f500, 0x0057177c, 0x005717f6, 0x00
 inline constexpr uintptr_t kOutpostCreateTowers = 0x005641d0;
 // CVXPlayer::Serialize (__thiscall, the archive): the "Player" section of a save, its colour among it.
 inline constexpr uintptr_t kPlayerSerialize = 0x00564780;
+// CVXPlayer::SetRelation (__thiscall player: other player, relation, on).
+inline constexpr uintptr_t kPlayerSetRelation = 0x005652f0;
 inline constexpr uintptr_t kComputePlayerTotals = 0x0056a6e0;
 // CPlayerProfile::Save (__thiscall, the path or null): writes profiles/<dir>/player.ini, the last room's options among it.
 inline constexpr uintptr_t kProfileSave = 0x0056b7d0;
@@ -213,6 +216,8 @@ inline constexpr uintptr_t kFindTownTemplate = 0x00590bd0;
 inline constexpr uintptr_t kFindVillageTemplate = 0x00590ec0;
 inline constexpr uintptr_t kLoadReplayFile = 0x00596960;
 inline constexpr uintptr_t kSingleSettingsCtor = 0x00597370;
+// PersistSavedGame (__thiscall, of an object it does not use: stream): the whole match, written or read as the stream says.
+inline constexpr uintptr_t kPersistSavedGame = 0x00597cd0;
 inline constexpr uintptr_t kPersistMpCheck = 0x00597da9;
 inline constexpr uintptr_t kSaveGameToFile = 0x005983c0;
 inline constexpr uintptr_t kLoadGameFromFile = 0x005984b0;
@@ -349,6 +354,8 @@ inline constexpr uintptr_t kCreateTransport = 0x005eed90;
 inline constexpr uintptr_t kFormObjCtor = 0x005f3a80;
 // CVXFormObj::GetAllUnits (__thiscall formation, vector, 0; ret 8): the formation's units, the hero among them.
 inline constexpr uintptr_t kFormationAllUnits = 0x005f46e0;
+// CVXFormObj::Persist (__thiscall formation: stream).
+inline constexpr uintptr_t kFormationPersist = 0x005f4b80;
 // CVXFormationDB::FindClass (__thiscall db, name): a formation class, or null.
 inline constexpr uintptr_t kFormationFindClass = 0x005f6260;
 // CDirTable::VectorToDir (__thiscall on kDirTable): a (short x, short y) vector to one of n directions. It builds its table for n
@@ -493,10 +500,18 @@ inline constexpr uintptr_t kPathRetryVtable = 0x007ac4a0;
 inline constexpr uintptr_t kCounterUnitsPath = 0x007ac664;
 // The vtables of the images of an entity: CVXRLEImage (a sheet of CRLE cells) and its two proxies, which remap the row and keep the
 // sheet they show (CVXPingPongImage and CVXReverseImage).
+// The squads of the AI.
+inline constexpr uintptr_t kSquadVtable = 0x007b13c8;
 inline constexpr uintptr_t kRleImageVtable = 0x007b3c88;
+inline constexpr uintptr_t kArrowShotVtable = 0x007b9768;
 inline constexpr uintptr_t kCatapultVtable = 0x007baee0;
 // Its slot 74 (__thiscall, handle of the unit; ret 4), a unit has left the holder of its settlement: the empty kNothingRet4.
 inline constexpr uintptr_t kCatapultUnitLeft = 0x007bb008;
+// The first and the last of the vtables of the queries that keep their answer (CVXComplexQuery).
+inline constexpr uintptr_t kUnitsInSettlementQueryVtable = 0x007bcb28;
+inline constexpr uintptr_t kCircleAreaQueryVtable = 0x007bce48;
+inline constexpr uintptr_t kFireSmokeVtable = 0x007be638;
+inline constexpr uintptr_t kFireSmokePointVtable = 0x007be6b8;
 // The classes of the icons of the strategic map: a note's and a notification's.
 inline constexpr uintptr_t kNoteIconVtable = 0x007c2b98;
 inline constexpr uintptr_t kNotificationIconVtable = 0x007c2cf0;
@@ -543,6 +558,8 @@ inline constexpr uintptr_t kVisibleObjClassName = 0x008250f8;
 inline constexpr uintptr_t kAiProfilesBegin = 0x008c8dec;
 inline constexpr uintptr_t kAiProfilesEnd = 0x008c8df0;
 // g_bAIEnabled, Config.ini [system] AIEnabled: InitGlobalAI starts no AI without it (the RE used to give this name to kAiInitted).
+// A vector with the places for catapults of each settlement (a vector of x, y and building), null until somebody asks for them.
+inline constexpr uintptr_t kCatapultSites = 0x008c8e40;
 inline constexpr uintptr_t kAiEnabled = 0x008c8e50;
 inline constexpr uintptr_t kAiInitted = 0x008c8e58;
 inline constexpr uintptr_t kFakeTowerType = 0x009969a4;

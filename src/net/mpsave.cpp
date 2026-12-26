@@ -13,6 +13,7 @@
 #include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "core/log.h"
+#include "game/exactsave.h"
 #include "game/gamestats.h"
 #include "game/objectives.h"
 #include "game/worldcam.h"
@@ -242,7 +243,11 @@ std::string GameFolder()
 
 int __cdecl HookSaveGameToFile(const char *path)
 {
-	const int r = g_origSaveGameToFile(path);
+	int r = 0;
+	{
+		const ExactSaveToFile exact;
+		r = g_origSaveGameToFile(path);
+	}
 	if (r == 0 && path) {
 		std::string saved = GameFolder() + "\\" + path;
 		for (char &c : saved) {
@@ -326,6 +331,8 @@ int __fastcall HookStartNetwork(void *game, void *edx, int arg)
 		LogW("match", "online game: error restoring \"%s\" (another scenario or a damaged file?)", path.c_str());
 		return r;
 	}
+	const std::string exact = ExactSaveRead(path.c_str());
+	if (!exact.empty()) ExactSavePut(exact);
 	reinterpret_cast<ThisInt_t>(addr::kSetCurrentPlayer)(game, nullptr, local);
 	typedef void *(__fastcall * AssignCstr_t)(void *str, void *edx, const char *text);
 	typedef void(__cdecl * CreatePlayerAI_t)(int player, char *profile, short difficulty);

@@ -795,7 +795,8 @@ void __fastcall HookNoticeRect(void *notice)
 	g_origNoticeRect(notice);
 	char *n = static_cast<char *>(notice);
 	void *mgr = *reinterpret_cast<void **>(addr::kVisibleMgr);
-	if (!mgr || !Field<int>(n, kNoticeShown)) return;
+	// The notices of a save are read before the match has a view.
+	if (!mgr || !Field<int>(n, kNoticeShown) || !*reinterpret_cast<void **>(addr::kZoomMapGlobal)) return;
 	int box[4], rect[4];
 	ScrollBox(n, Field<int>(n, kNoticePlace), Field<int>(n, kNoticePlace + 4), box);
 	memcpy(rect, n + kVisualRect, sizeof(rect));

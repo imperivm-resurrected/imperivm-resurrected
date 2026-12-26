@@ -24,6 +24,7 @@ inline constexpr uintptr_t kScriptFnIsResearchedPlayer = 0x00433b70;
 inline constexpr uintptr_t kScriptFnIsResearching = 0x00434000;
 inline constexpr uintptr_t kScriptFnIsResearchingPlayer = 0x004343e0;
 inline constexpr uintptr_t kScriptFnSettlementCanResearch = 0x00434870;
+inline constexpr uintptr_t kScriptFnIsMultiplayer = 0x004c6500;
 // SetGlobalBloodlust(bool) (cdecl script stack): sets g_globalBloodlust, the free penetration of every blow (stonehenge_bloodlust.vs).
 inline constexpr uintptr_t kScriptFnSetGlobalBloodlust = 0x004c6610;
 // CVXAIHelper::RunHelper (__thiscall: name of the order, script in data/ai helpers, parameters and seven of them).

@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "game/loadcurtain.h"
 #include "game/gamehook.h"
+#include "game/matchcopy.h"
 #include "hooks/gameload.h"
 #include "hooks/gamestate.h"
 
@@ -63,10 +64,16 @@ void *__fastcall HookCreateGame(void *ecx, void *edx)
 	return g_origCreateGame(ecx, edx);
 }
 
+void *__cdecl LoadReplayOrCopy(const char *path)
+{
+	void *error = nullptr;
+	return MatchCopyLoad(path, error) ? error : g_origLoadReplay(path);
+}
+
 void *__cdecl HookLoadReplay(const char *path)
 {
 	Lower("a replay is loaded");
-	return GameLoadReplayWithRules(path, g_origLoadReplay);
+	return GameLoadReplayWithRules(path, &LoadReplayOrCopy);
 }
 
 bool __cdecl HookMainMenuLoop(void *settings, int *args)

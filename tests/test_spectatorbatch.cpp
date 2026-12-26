@@ -17,6 +17,7 @@ int main()
 		const std::string wire = SpectatorSnapshotBegin(2000, 2, 900, 1200, freeAttachment);
 		CHECK_EQ(wire.substr(0, 16), legacy + Word(1200));
 		CHECK(ReadSpectatorSnapshotBegin(wire, header));
+		CHECK(!header.copy);
 		CHECK_EQ(header.bytes, 2000u);
 		CHECK_EQ(header.buckets, 2u);
 		CHECK_EQ(header.visible, 900u);
@@ -30,6 +31,22 @@ int main()
 	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + "x", header));
 	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + Word(2), header));
 	CHECK(!ReadSpectatorSnapshotBegin(SpectatorSnapshotBegin(0, 0, 0, 0, false), header));
+
+	CHECK(ReadSpectatorSnapshotBegin(SpectatorSnapshotBegin(2000, 2, 900, 1200, false, true), header));
+	CHECK(header.copy);
+	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + Word(0) + Word(2), header));
+
+	SpectatorCopy copy;
+	const std::string packed = "0123456789";
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 0, 4)) && !copy.Whole());
+	CHECK(!copy.Add(SpectatorCopy::Part(600, 7, packed, 8, 4)));
+	CHECK(!copy.Add(SpectatorCopy::Part(601, 7, packed, 4, 4)));
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 4, 4)));
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 8, 4)) && copy.Whole());
+	CHECK(copy.data == packed && copy.tick == 600 && copy.buckets == 7);
+	CHECK(!copy.Add(SpectatorCopy::Part(600, 7, packed, 0, 4) + "too much more"));
+	CHECK(copy.Add(SpectatorCopy::Part(0, 0, "", 0, 4)) && copy.Whole() && !copy.bytes);
+	CHECK(!copy.Add("short"));
 
 	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
 	// The delay falls inside a record. Advancing to 18000 would miss its first orders.

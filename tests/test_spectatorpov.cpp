@@ -19,6 +19,8 @@ int main()
 	CHECK(!SpectatorSenderAllowed(kSpPov, true, false));
 	CHECK(SpectatorSenderAllowed(kSpHello, true, false));
 	CHECK(!SpectatorSenderAllowed(kSpResend, false, true));
+	CHECK(SpectatorSenderAllowed(kSpAskCopy, true, false) && !SpectatorSenderAllowed(kSpAskCopy, false, true));
+	CHECK(SpectatorSenderAllowed(kSpCopy, false, true) && !SpectatorSenderAllowed(kSpCopy, true, false));
 	struct Camera { uint32_t clock; };
 	std::vector<Camera> cams(604, {80});
 	cams[302].clock = 101;
