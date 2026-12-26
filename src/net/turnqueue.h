@@ -15,8 +15,10 @@ inline constexpr unsigned kMaxPacket = 0x5000;
 inline constexpr unsigned kMaxCommands = 256;
 inline constexpr unsigned kWindow = 128;
 inline constexpr unsigned kInputCredit = 32;
-// A turn takes one batch from each player, so whoever gave orders all along a wait would play that much behind from then on. Past this many
-// on their way, the next orders wait here and travel together.
+// A turn runs all the orders of a player that have arrived, up to this many batches and to what one of them may carry: given one after
+// another or held up on their way, the last one rules at once, as with the game's own turns.
+inline constexpr unsigned kMaxBatches = 16;
+// Past this many batches on their way, the next orders wait here and travel together.
 inline constexpr unsigned kInFlight = 8;
 static_assert(kInFlight <= kInputCredit);
 // While a player whose computer cannot keep up is this many turns behind and still moving, turns are spaced out so it can recover.
@@ -41,6 +43,43 @@ struct Frame {
 	// has to do it on the same turn, those that recover this one from another player included.
 	unsigned dropped = 0;
 };
+
+// What a turn has taken so far of one player. A second request to pause would undo the first, so it goes on a turn of its own.
+class Share {
+public:
+	bool Add(const Input &in)
+	{
+		const unsigned commands = commands_ + in.commands, bytes = bytes_ + static_cast<unsigned>(in.packet.size());
+		if (batches_ && (batches_ >= kMaxBatches || commands > kMaxCommands || bytes > kMaxPacket || (pauses_ && in.Pauses()))) return false;
+		++batches_;
+		commands_ = commands;
+		bytes_ = bytes;
+		pauses_ = pauses_ || in.Pauses();
+		return true;
+	}
+
+private:
+	unsigned batches_ = 0, commands_ = 0, bytes_ = 0;
+	bool pauses_ = false;
+};
+
+// The batches of a turn go by seat, each player's in the order they were given, and none takes more than its share.
+inline bool InOrder(const std::vector<Input> &inputs)
+{
+	Share share;
+	for (size_t i = 0; i < inputs.size(); ++i) {
+		const Input &in = inputs[i];
+		if (in.seat >= kSeats || !in.Valid()) return false;
+		if (i && in.seat == inputs[i - 1].seat) {
+			if (in.sequence != inputs[i - 1].sequence + 1) return false;
+		} else {
+			if (i && in.seat < inputs[i - 1].seat) return false;
+			share = Share{};
+		}
+		if (!share.Add(in)) return false;
+	}
+	return true;
+}
 
 // The coordinator timestamps arrivals. Sender clocks never participate in a deadline.
 class TurnQueue {

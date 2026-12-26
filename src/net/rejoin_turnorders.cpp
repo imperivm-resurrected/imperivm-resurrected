@@ -236,14 +236,12 @@ bool DecodeInput(void *registry, const turns::Input &input, Staged &out)
 
 bool Apply(char *t, const turns::Frame &frame, Staged &out, turns::DropWait::Order &order)
 {
-	if (!t || !Game() || frame.inputs.size() > turns::kSeats) return false;
+	if (!t || !Game() || !turns::InOrder(frame.inputs)) return false;
 	auto pump = Field<char *>(t, 0x28);
 	auto registry = *reinterpret_cast<void **>(addr::kCmdRegistry);
 	if (!pump || !registry) return false;
-	unsigned floor = 0;
 	for (const auto &in : frame.inputs) {
-		if (in.seat < floor || !Valid(in)) return false;
-		floor = in.seat + 1;
+		if (!Valid(in)) return false;
 	}
 	for (const auto &in : frame.inputs) {
 		if (in.commands && !DecodeInput(registry, in, out)) return false;

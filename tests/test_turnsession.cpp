@@ -681,7 +681,6 @@ void LastPlayerGoesOn()
 	CHECK(s.TakePending().empty());
 }
 
-// Stopped for a player who comes back, for longer than any wait allows.
 // In a match of the league nobody's orders are quicker for having been chosen to publish the turns.
 void EvenOrders(bool even)
 {
@@ -730,6 +729,57 @@ void EvenOrders(bool even)
 	else CHECK(own + 150 < other);
 }
 
+// Orders given faster than the turns come, or held up on their way, are run all together: the last one is not kept waiting behind the others.
+void OrdersInARow()
+{
+	constexpr unsigned oneWay = 40, first = 3000, clicks = 8, apart = 60, stall = 900;
+	for (const bool stalled : {false, true}) {
+		std::array<Session, 2> peers;
+		std::array<Room, 2> rooms;
+		std::array<unsigned, 2> sent{}, ran{};
+		std::array<uint64_t, 2> longest{};
+		std::array<std::map<unsigned, uint64_t>, 2> given;
+		std::multimap<uint64_t, Delivery> transit;
+		for (unsigned i = 0; i < 2; ++i) {
+			rooms[i] = Seats(i);
+			CHECK(peers[i].Start(rooms[i], kFirst, 0));
+		}
+		for (uint64_t now = 0; now < 8000; now += 5) {
+			while (!transit.empty() && transit.begin()->first <= now) {
+				const auto &d = transit.begin()->second;
+				CHECK(peers[d.to].Receive(d.from, d.wire, now));
+				transit.erase(transit.begin());
+			}
+			for (unsigned i = 0; i < 2; ++i) {
+				Frame frame;
+				if (peers[i].Next(now, frame)) {
+					for (const Input &in : frame.inputs) {
+						if (in.seat != i) continue;
+						CHECK_EQ(in.sequence, ++ran[i]);
+						if (in.sequence == clicks) longest[i] = now - given[i][in.sequence];
+					}
+					CHECK(peers[i].Record(State(frame.tick, i)));
+				}
+				if (sent[i] < clicks && now == first + sent[i] * apart) {
+					given[i][++sent[i]] = now;
+					CHECK(peers[i].HasInputCredit());
+					CHECK(peers[i].Submit(Batch(i, sent[i]), now));
+				}
+				// What leaves while the link is stopped arrives in order when it goes on.
+				const uint64_t leaves = stalled && now >= first && now < first + stall ? first + stall : now;
+				for (const auto &wire : peers[i].TakeOutput()) transit.emplace(leaves + oneWay, Delivery{rooms[i].roster[i], 1 - i, wire});
+			}
+		}
+		for (unsigned i = 0; i < 2; ++i) {
+			CHECK_EQ(ran[i], clicks);
+			// The way there and back and a turn; and what was left of the stop.
+			CHECK(longest[i] <= 2 * oneWay + 2 * kStepMs + (stalled ? stall - (clicks - 1) * apart : 0));
+			CHECK(peers[i].Error().empty());
+		}
+	}
+}
+
+// Stopped for a player who comes back, for longer than any wait allows.
 void HeldForAReturn()
 {
 	Session s;
@@ -766,6 +816,7 @@ int main()
 	LastPlayerGoesOn();
 	EvenOrders(false);
 	EvenOrders(true);
+	OrdersInARow();
 	HeldForAReturn();
 	return test::Summary("turnsession");
 }

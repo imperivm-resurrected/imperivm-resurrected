@@ -12,8 +12,8 @@
 namespace turns {
 namespace {
 constexpr char kMagic[] = "IRTC";
-constexpr unsigned kVersion = 19;
-static_assert(kSeats == 8 && kMaxCommands <= UINT16_MAX && kMaxPacket <= UINT16_MAX);
+constexpr unsigned kVersion = 20;
+static_assert(kSeats == 8 && kSeats * kMaxBatches <= UINT8_MAX && kMaxCommands <= UINT16_MAX && kMaxPacket <= UINT16_MAX);
 
 bool Active(unsigned mask, unsigned seat)
 {
@@ -63,12 +63,10 @@ bool ValidBody(const Packet &p)
 		if (p.remaining == p.mask || (p.remaining & p.mask) != p.remaining || !Active(p.remaining, p.seat)) return false;
 		[[fallthrough]];
 	case Kind::Frame: {
-		if (!p.frame.tick || p.frame.tick >= INT_MAX || p.frame.inputs.size() > kSeats || p.frame.dropped >= (1u << kSeats) ||
+		if (!p.frame.tick || p.frame.tick >= INT_MAX || !InOrder(p.frame.inputs) || p.frame.dropped >= (1u << kSeats) ||
 			Active(p.frame.dropped, p.seat)) return false;
-		unsigned floor = 0;
 		for (const Input &b : p.frame.inputs) {
-			if (b.seat < floor || !ValidBatch(b, p.mask) || Active(p.frame.dropped, b.seat)) return false;
-			floor = b.seat + 1;
+			if (!ValidBatch(b, p.mask) || Active(p.frame.dropped, b.seat)) return false;
 		}
 		return true;
 	}
@@ -269,7 +267,7 @@ bool Decode(const std::string &wire, Packet &packet)
 		p.frame.tick = in.Number(4);
 		p.frame.dropped = in.Number(1);
 		const unsigned count = in.Number(1);
-		if (count > kSeats) return false;
+		if (count > kSeats * kMaxBatches) return false;
 		p.frame.inputs.resize(count);
 		for (Input &b : p.frame.inputs) {
 			if (!in.Batch(b)) return false;

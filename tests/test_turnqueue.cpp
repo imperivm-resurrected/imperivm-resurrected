@@ -12,6 +12,7 @@
 #include <deque>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace turns;
@@ -97,17 +98,62 @@ void BurstCannotStarveAnotherSeat()
 	CHECK(host.Start(3, 1, 0));
 	for (unsigned i = 1; i <= kWindow; ++i) CHECK(host.Submit(Batch(0, i), 0));
 	CHECK(!host.Submit(Batch(0, kWindow + 1), 0));
-	for (unsigned i = 1; i <= kWindow + 1; ++i) {
+	unsigned ran = 0;
+	for (unsigned i = 1; i <= kWindow / kMaxBatches; ++i) {
 		CHECK(host.Submit(Batch(1, i), (i - 1) * kStepMs));
 		CHECK(host.Pop(i * kStepMs, frame));
-		CHECK_EQ(frame.inputs.size(), 2u);
-		if (frame.inputs.size() != 2) return;
-		for (unsigned seat = 0; seat < 2; ++seat) {
-			CHECK_EQ(frame.inputs[seat].seat, seat);
-			CHECK_EQ(frame.inputs[seat].sequence, i);
+		CHECK_EQ(frame.inputs.size(), kMaxBatches + 1);
+		if (frame.inputs.size() != kMaxBatches + 1) return;
+		for (unsigned n = 0; n < kMaxBatches; ++n) {
+			CHECK_EQ(frame.inputs[n].seat, 0u);
+			CHECK_EQ(frame.inputs[n].sequence, ++ran);
 		}
-		if (i == 1) CHECK(host.Submit(Batch(0, kWindow + 1), kStepMs));
+		CHECK_EQ(frame.inputs.back().seat, 1u);
+		CHECK_EQ(frame.inputs.back().sequence, i);
 	}
+	CHECK_EQ(ran, kWindow);
+}
+
+// A player's orders of one turn run together, whatever sent them there at once, and no more than one batch may carry.
+void ATurnTakesAllThatArrived()
+{
+	TurnQueue host;
+	Receiver client;
+	Frame frame;
+	const Input ask{0, 4, 0, std::string(6, '\0') + '\1' + "xx"}, again{0, 5, 0, ask.packet};
+	CHECK(host.Start(3, 1, 0));
+	CHECK(client.Start(3, 1));
+	for (unsigned i = 1; i <= 3; ++i) CHECK(host.Submit(Batch(0, i), i * 30));
+	CHECK(host.Submit(Batch(1, 1), 100));
+	CHECK(host.Submit(ask, 110));
+	CHECK(host.Submit(again, 110));
+	CHECK(host.Submit(Batch(0, 6), kStepMs, 1));
+	CHECK(host.Pop(kStepMs, frame));
+	CHECK(client.Accept(frame));
+	CHECK_EQ(frame.inputs.size(), 5u);
+	CHECK(host.Pop(2 * kStepMs, frame));
+	CHECK(client.Accept(frame));
+	CHECK_EQ(frame.inputs.size(), 2u);
+
+	const auto big = [](unsigned sequence, unsigned commands, unsigned bytes) { return Input{1, sequence, commands, std::string(bytes, 'x')}; };
+	CHECK(host.Submit(big(2, kMaxCommands - 1, 9), 2 * kStepMs));
+	CHECK(host.Submit(big(3, 2, 9), 2 * kStepMs));
+	CHECK(host.Submit(big(4, 1, kMaxPacket - 8), 2 * kStepMs));
+	for (unsigned i = 2; i <= 4; ++i) {
+		CHECK(host.Pop((i + 1) * kStepMs, frame));
+		CHECK(client.Accept(frame));
+		CHECK_EQ(frame.inputs.size(), 1u);
+		if (!frame.inputs.empty()) CHECK_EQ(frame.inputs[0].sequence, i);
+	}
+	CHECK(!InOrder({big(1, kMaxCommands, 9), big(2, 1, 9)}));
+	CHECK(!InOrder({big(1, 1, kMaxPacket), big(2, 1, 9)}));
+	CHECK(!InOrder({ask, again}));
+	CHECK(!InOrder({Batch(0, 1), Batch(0, 3)}));
+	std::vector<Input> many;
+	for (unsigned i = 1; i <= kMaxBatches; ++i) many.push_back(Batch(2, i));
+	CHECK(InOrder(many));
+	many.push_back(Batch(2, kMaxBatches + 1));
+	CHECK(!InOrder(many));
 }
 
 void RejectionIsAtomic()
@@ -115,7 +161,9 @@ void RejectionIsAtomic()
 	Receiver client;
 	CHECK(client.Start(7, 5));
 	CHECK(!client.Accept({6, {}}));
-	CHECK(!client.Accept({5, {Batch(0, 1), Batch(0, 2)}}));
+	CHECK(!client.Accept({5, {Batch(0, 1), Batch(0, 1)}}));
+	CHECK(!client.Accept({5, {Batch(0, 2), Batch(0, 1)}}));
+	CHECK(!client.Accept({5, {Batch(0, 1), Batch(1, 1), Batch(0, 2)}}));
 	CHECK(!client.Accept({5, {Batch(1, 1), Batch(0, 1)}}));
 	CHECK(!client.Accept({5, {Batch(0, 1), Batch(1, 1), Batch(2, 2)}}));
 	CHECK_EQ(client.Next(), 5u);
@@ -252,6 +300,7 @@ int main()
 	SessionsAndLimits();
 	DeadlinesAndCatchUp();
 	BurstCannotStarveAnotherSeat();
+	ATurnTakesAllThatArrived();
 	RejectionIsAtomic();
 	FourPlayersForThirtyMinutes();
 	UnitsKeepOnePace();

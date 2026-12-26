@@ -64,9 +64,11 @@ bool TurnQueue::Pop(uint64_t now, Frame &frame, unsigned stepMs)
 	frame.tick = next_++;
 	// Limit each player independently so one burst cannot fill a turn.
 	for (auto &queue : pending_) {
-		if (queue.empty() || queue.front().arrival > deadline_) continue;
-		frame.inputs.push_back(std::move(queue.front().input));
-		queue.pop_front();
+		Share share;
+		while (!queue.empty() && queue.front().arrival <= deadline_ && share.Add(queue.front().input)) {
+			frame.inputs.push_back(std::move(queue.front().input));
+			queue.pop_front();
+		}
 	}
 	latest_ = now;
 	deadline_ += stepMs;
@@ -91,13 +93,11 @@ bool Receiver::Reduce(unsigned mask)
 
 bool Receiver::Accept(const Frame &frame)
 {
-	if (!mask_ || frame.tick != next_ || next_ >= INT_MAX || frame.inputs.size() > kSeats) return false;
+	if (!mask_ || frame.tick != next_ || next_ >= INT_MAX || !InOrder(frame.inputs)) return false;
 	auto last = last_;
-	unsigned floor = 0;
 	for (const Input &in : frame.inputs) {
-		if (in.seat < floor || !ValidInput(in, mask_, last)) return false;
+		if (!ValidInput(in, mask_, last)) return false;
 		last[in.seat] = in.sequence;
-		floor = in.seat + 1;
 	}
 	last_ = last;
 	++next_;

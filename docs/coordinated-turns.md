@@ -42,7 +42,7 @@ Each observation uses ping in milliseconds and adds 5 ms per percentage point of
 
 ## Protocol
 
-The simulation signature carries `ct=19128w2` (`w2`: the two minutes for whoever drops) and the wire version is 19. Earlier previews are incompatible. Use the same build throughout the group. A computer whose hooks are not available carries `ct=0`, so it cannot share a room with the rest.
+The simulation signature carries `ct=20128w2` (`w2`: the two minutes for whoever drops) and the wire version is 20. Earlier previews are incompatible. Use the same build throughout the group. A computer whose hooks are not available carries `ct=0`, so it cannot share a room with the rest.
 
 The match starts like this:
 
@@ -54,7 +54,7 @@ The match starts like this:
 
 If nobody else is left, the last player goes on alone. In a match of three or more, a computer that hears nobody takes itself for the one that is cut off and goes to the menu. Only the elected seat can publish frames.
 
-Each participant sends each command batch directly to every other participant using the existing reliable share channel and the previously unused report message ID. The coordinator timestamps arrivals on its own clock and closes a frame at 120 ms intervals. It takes at most one available batch per seat per turn, in seat order. Late batches retain their sequence and wait for the next available frame. Each receiver checks the scheduled bytes against the direct copy. If the frame arrives first, a valid signature from the original seat allows immediate processing. The late direct copy is checked against the proof and consumed exactly once. Steam retries saturated sends independently per peer.
+Each participant sends each command batch directly to every other participant using the existing reliable share channel and the previously unused report message ID. The coordinator timestamps arrivals on its own clock and closes a frame at 120 ms intervals. It takes every available batch of each seat, up to 16 of them and to the size of one, in seat order: orders given one after another, or held up on their way, run together and the last one rules. Late batches retain their sequence and wait for the next available frame. Each receiver checks the scheduled bytes against the direct copy. If the frame arrives first, a valid signature from the original seat allows immediate processing. The late direct copy is checked against the proof and consumed exactly once. Steam retries saturated sends independently per peer.
 
 Each participant checks the game clock, speed, turn duration and all eight native sync counters by tick across the active roster. This replaces the game's own wait for every player. The game thread polls for frames without sleeping. A mismatched state stops the match for everybody, who load the same copy again (see below). The players a sender counts are left out of the comparison: two computers may hear at different moments that somebody left. Any other failure (an invalid packet, an exhausted buffer) takes only that computer out, and the others go on. Nobody returns to native lockstep while others play: the histories would diverge.
 

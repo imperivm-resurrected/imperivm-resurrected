@@ -41,7 +41,7 @@ struct Packet {
 };
 
 // Header, the seats a replay is for, tick, who is out and count, then one length-prefixed batch per seat.
-inline constexpr unsigned kMaxWire = 24 + 7 + kSeats * (9 + kMaxPacket + sizeof(Proof));
+inline constexpr unsigned kMaxWire = 24 + 7 + kSeats * (kMaxPacket + kMaxBatches * (9 + sizeof(Proof)));
 
 // Invalid packets encode as an empty string. Decode leaves its output unchanged
 // on error. The caller must bind the header to the current match and Steam peer.

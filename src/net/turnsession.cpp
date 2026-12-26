@@ -477,13 +477,15 @@ bool Session::Submit(Input input, uint64_t now)
 
 bool Session::ConfirmInputs(const Frame &frame) const
 {
+	std::array<unsigned, kSeats> taken{};
 	for (const Input &in : frame.inputs) {
 		if (in.seat >= kSeats) return false;
-		if (inputs_[in.seat].empty()) {
-			if (in.seat == room_.local || !Verify(in) || awaitingDirect_[in.seat].size() >= kMaxAwaiting) return false;
+		const unsigned at = taken[in.seat]++;
+		if (at >= inputs_[in.seat].size()) {
+			if (in.seat == room_.local || !Verify(in) || awaitingDirect_[in.seat].size() + kMaxBatches > kMaxAwaiting) return false;
 			continue;
 		}
-		const Input &direct = inputs_[in.seat].front();
+		const Input &direct = inputs_[in.seat][at];
 		if (in.sequence != direct.sequence || in.commands != direct.commands || in.packet != direct.packet || in.proof != direct.proof) return false;
 	}
 	return true;

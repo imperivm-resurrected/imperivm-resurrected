@@ -89,7 +89,7 @@ void RoundTripsAndTruncation()
 			for (unsigned i = 0; i < 8; ++i) CHECK_EQ(out.state.counters[i], p.state.counters[i]);
 		}
 		if (kind == Kind::Abort) {
-			const char expected[] = "IRTC\x13\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11\x01";
+			const char expected[] = "IRTC\x14\x05\x07\x81\x00\x99\xaa\xbb\xcc\xdd\xee\xff\x88\x77\x66\x55\x44\x33\x22\x11\x01";
 			CHECK_EQ(wire, std::string(expected, sizeof(expected) - 1));
 		}
 		out = Example(Kind::Frame);
@@ -248,8 +248,13 @@ void InvalidInputsAndFrames()
 	CHECK(!Decode(std::string(frame).replace(29, 1, 1, '\xff'), out));
 	CHECK(!Decode(std::string(frame).replace(40 + sizeof(Proof), 1, 1, '\0'), out));
 	CHECK(!Decode(std::string(frame).replace(40 + sizeof(Proof), 1, 1, '\x01'), out));
-	p.frame.inputs = {p.input, {0, 2, 1, "b"}};
+	Input given = p.input;
+	given.commands = 1;
+	p.frame.inputs = {given, {0, 2, 1, "b"}};
 	CHECK(Encode(p).empty());
+	p.frame.inputs = {given, {given.seat, given.sequence + 1, 1, "b"}};
+	CHECK(Decode(Encode(p), out));
+	CHECK_EQ(out.frame.inputs.size(), 2u);
 	p.frame.inputs = {p.input, p.input};
 	CHECK(Encode(p).empty());
 	p.frame.inputs.clear();
@@ -311,15 +316,16 @@ void MaximumFrame()
 	p.frame.dropped = 0;
 	p.frame.inputs.clear();
 	for (unsigned i = 0; i < kSeats; ++i)
-		p.frame.inputs.push_back({i, 1, kMaxCommands, std::string(kMaxPacket, static_cast<char>(i))});
+		for (unsigned n = 1; n <= kMaxBatches; ++n)
+			p.frame.inputs.push_back({i, n, kMaxCommands / kMaxBatches, std::string(kMaxPacket / kMaxBatches, static_cast<char>(2 * i))});
 	const std::string wire = Encode(p);
 	CHECK_EQ(wire.size() + 1, kMaxWire);
 	Packet out;
 	CHECK(Decode(wire, out));
-	CHECK_EQ(out.frame.inputs.size(), kSeats);
-	if (out.frame.inputs.size() == kSeats) {
-		for (unsigned i = 0; i < kSeats; ++i) {
-			CHECK_EQ(out.frame.inputs[i].seat, i);
+	CHECK_EQ(out.frame.inputs.size(), kSeats * kMaxBatches);
+	if (out.frame.inputs.size() == kSeats * kMaxBatches) {
+		for (unsigned i = 0; i < kSeats * kMaxBatches; ++i) {
+			CHECK_EQ(out.frame.inputs[i].seat, i / kMaxBatches);
 			CHECK(out.frame.inputs[i].packet == p.frame.inputs[i].packet);
 		}
 	}
