@@ -206,6 +206,23 @@ void KeepsTheActiveGamesResearchMenu()
 	}
 }
 
+void KeepsAGladiatorAliveInTheArena()
+{
+	const BuiltinText *fix = Find("data/ai helpers/i1 guard area.vs");
+	CHECK(fix && fix->gameFileSha256);
+	if (!fix || !fix->gameFileSha256) return;
+	CHECK_EQ(std::string(fix->gameFileSha256), "f940f9b3451ad779324e58dc59c7fce0457824b9be23a7c3215f6cc8d0862157");
+	const std::string loop = "    n -= 1;\r\n", sleeps = "    if(ol.count/6 != 0)\r\n      if((i%(ol.count/6)) == 0)\r\n";
+	std::string data = "int state;\r\nint Attacker, retreat_timeout;\r\n" + loop + sleeps;
+	std::vector<std::string> errors;
+	CHECK(PatchScriptText(data, fix->text, errors, true));
+	CHECK(errors.empty());
+	CHECK(data.find("ObjList modGladiators;") < data.find("int Attacker, retreat_timeout;"));
+	const size_t only = data.find("if (GroupName == \"M10_Q_DreadWolves\") {");
+	CHECK(data.find(loop) < only && only < data.find("modGladiators[modIndex].Heal(1000)"));
+	CHECK_EQ(data.substr(data.size() - sleeps.size()), sleeps);
+}
+
 void KeepsTheMenuOfAPack()
 {
 	const BuiltinText *menu = Find("menuini/mainmenu.ini");
@@ -235,6 +252,7 @@ int main()
 	KeepsTheActiveGamesResearchMenu();
 	AddsThePingNotifications();
 	AwardsWarriorTalesToASurvivingAlly();
+	KeepsAGladiatorAliveInTheArena();
 	KeepsTheMenuOfAPack();
 	return test::Summary("builtin");
 }

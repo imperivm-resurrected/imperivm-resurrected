@@ -10,6 +10,7 @@
 #include "hooks/handleguard.h"
 #include "hooks/codepatch.h"
 #include "hooks/hookcount.h"
+#include "hooks/squadunits.h"
 #include "core/log.h"
 #include "addr/script.h"
 #include "addr/world.h"
@@ -40,16 +41,19 @@ void *g_mageMemberCont = nullptr, *g_mageMemberNext = nullptr;
 void *g_memberCont = nullptr, *g_memberNext = nullptr;
 void *g_distLeaderCont = nullptr, *g_distNext = nullptr;
 void *g_presenceLeaderCont = nullptr, *g_presenceNone = nullptr;
+void *g_freedomCont = nullptr, *g_freedomNext = nullptr;
+void *g_countTypeCont = nullptr, *g_countTypeNext = nullptr;
 
 enum Site { kSiteEvalAttach, kSiteHeroSkills, kSiteAddSquadUnits, kSiteFirstUnit, kSiteSquadize, kSiteThreadLook, kSiteCommandDef,
-	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteNoCommand, kSiteNoLeader, kSiteCount };
+	kSiteHasFreedom, kSiteCollect, kSiteSetPosition, kSiteNoCommand, kSiteNoLeader, kSiteNoMember, kSiteCount };
 const char *const kSiteNames[kSiteCount] = {"Squad.EvalAttach with a leader that is not a unit or has no squad",
 	"Hero.TSAdvHeroSkills on an object that is not a hero", "an army member that is not a unit while adding squads to a target",
 	"a squad whose first member is not a unit", "a unit that cannot join a squad while grouping units",
 	"a squad member that is not a unit while a squad looks around", "the command parameters of an object whose command queue is empty",
 	"Unit.HasFreedom on an object that is not a unit", "a squad member that is not a unit in GetPlayerUnits",
 	"moving a unit out of a building that is no longer there", "the order of a unit without any (a food wagon destroyed on its way)",
-	"an army whose first unit is gone while the AI looks at where the armies are"};
+	"an army whose first unit is gone while the AI looks at where the armies are",
+	"a squad member that is gone while the AI looks at the units of a squad"};
 volatile LONG g_rejected[kSiteCount] = {};
 
 void Rejected(Site site)
@@ -282,6 +286,35 @@ __declspec(naked) void HookPresenceLeader()
 	}
 }
 
+void __cdecl NoMember()
+{
+	Rejected(kSiteNoMember);
+}
+
+__declspec(naked) void HookSquadFreedom()
+{
+	__asm {
+		test ecx, ecx
+		jz none
+		jmp dword ptr [g_freedomCont]
+	none:
+		call NoMember
+		jmp dword ptr [g_freedomNext]
+	}
+}
+
+__declspec(naked) void HookSquadCountType()
+{
+	__asm {
+		test eax, eax
+		jz none
+		jmp dword ptr [g_countTypeCont]
+	none:
+		call NoMember
+		jmp dword ptr [g_countTypeNext]
+	}
+}
+
 // The caller reads right away what the unit is inside of: one that is gone is not outside.
 char *__fastcall FirstUnitOrInside(char *squad)
 {
@@ -373,6 +406,24 @@ void __fastcall HookOnDeathFinish(char *unit)
 	g_origOnDeathFinish(unit);
 }
 
+// CVXPlayer: its army (CVXArmy, null without one), whose squads are a std::vector of pointers from +0xc to +0x10.
+const unsigned kGameClock = 0x1258, kGamePlayers = 0x12cc, kPlayerSize = 800, kPlayerArmy = 0x8c, kArmySquads = 0xc, kArmySquadsEnd = 0x10;
+const unsigned kPlayers = 16;
+
+unsigned ForgetIn(char *squad, const SquadRoll &roll)
+{
+	unsigned worth = 0;
+	for (const uint16_t handle : roll.present) {
+		char *unit = Handle(handle);
+		if (IsUnit(unit)) worth += reinterpret_cast<int(__cdecl *)(char *)>(addr::kUnitCalcEval)(unit) & 0xffff;
+	}
+	// The game leaves what a unit gone was worth in its squad, and takes for empty the squad worth nothing: set before, it only empties the one
+	// left without units.
+	*reinterpret_cast<unsigned *>(squad + kSquadEval) = worth ? worth : 1;
+	for (const uint16_t handle : roll.missing) reinterpret_cast<RemoveUnitHandle_t>(addr::kSquadRemoveUnitHandle)(squad, nullptr, handle);
+	return static_cast<unsigned>(roll.missing.size());
+}
+
 bool CallInsteadOfIsDead(uintptr_t site, void *fn)
 {
 	const uint8_t original[] = {0x8b, 0x16, 0x8b, 0xce, 0xff, 0x52, 0x50};
@@ -392,6 +443,32 @@ bool RedirectCall(uintptr_t site, uintptr_t expectedTarget, void *fn)
 
 }
 
+void ForgetMissingUnits(void *game)
+{
+	static unsigned lastClock = 0;
+	static void *lastGame = nullptr;
+	const char *base = static_cast<const char *>(game);
+	const unsigned clock = *reinterpret_cast<const unsigned *>(base + kGameClock);
+	if (!*reinterpret_cast<const int *>(addr::kAiInitted) || (game == lastGame && clock == lastClock)) return;
+	lastGame = game;
+	lastClock = clock;
+	unsigned units = 0, squads = 0;
+	SquadRoll roll;
+	for (unsigned i = 0; i < kPlayers; i++) {
+		const char *army = *reinterpret_cast<char *const *>(base + kGamePlayers + i * kPlayerSize + kPlayerArmy);
+		if (!army) continue;
+		char *const *begin = *reinterpret_cast<char *const *const *>(army + kArmySquads);
+		char *const *end = *reinterpret_cast<char *const *const *>(army + kArmySquadsEnd);
+		for (size_t s = 0; begin && s < static_cast<size_t>(end - begin); s++) {
+			if (!begin[s] || !SquadMissingUnits(begin[s], reinterpret_cast<const char *const *>(addr::kHandleTable), roll)) continue;
+			units += ForgetIn(begin[s], roll);
+			squads++;
+		}
+	}
+	static int lines = 0;
+	if (units && lines++ < 20) LogI("game", "objects: %u units that are gone taken out of %u squads, at %u ms of the match", units, squads, clock);
+}
+
 void InstallHandleGuard(bool knownExe)
 {
 	if (!knownExe) return;
@@ -406,6 +483,8 @@ void InstallHandleGuard(bool knownExe)
 	g_memberNext = reinterpret_cast<void *>(addr::kCollectNextMember);
 	g_distNext = reinterpret_cast<void *>(addr::kDistToArmiesNext);
 	g_presenceNone = reinterpret_cast<void *>(addr::kPresenceNone);
+	g_freedomNext = reinterpret_cast<void *>(addr::kSquadHasFreedomNext);
+	g_countTypeNext = reinterpret_cast<void *>(addr::kSquadCountTypeNext);
 	struct Entry {
 		const char *what;
 		bool ok;
@@ -421,6 +500,8 @@ void InstallHandleGuard(bool knownExe)
 			HookInstall(addr::kDistToArmiesLeader, reinterpret_cast<void *>(&HookDistLeader), &g_distLeaderCont)},
 		{"the armies the AI sees coming", RedirectCall(addr::kPresenceFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
 			HookInstall(addr::kPresenceLeader, reinterpret_cast<void *>(&HookPresenceLeader), &g_presenceLeaderCont)},
+		{"Squad.HasFreedom", HookInstall(addr::kSquadHasFreedomUnit, reinterpret_cast<void *>(&HookSquadFreedom), &g_freedomCont)},
+		{"GAIKA.Count", HookInstall(addr::kSquadCountTypeUnit, reinterpret_cast<void *>(&HookSquadCountType), &g_countTypeCont)},
 		{"GAIKA.AllEnemiesInHolder", RedirectCall(addr::kOutsideHolderFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitOrInside))},
 		{"CollectPlayerUnits (heroes)", RedirectCall(addr::kCollectHeroFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked))},
 		{"CollectPlayerUnits (mages)", RedirectCall(addr::kCollectMageFirstUnit, addr::kGetFirstUnit, reinterpret_cast<void *>(&FirstUnitChecked)) &&
