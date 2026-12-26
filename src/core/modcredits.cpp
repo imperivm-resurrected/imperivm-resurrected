@@ -19,6 +19,7 @@ ModCredits ResurrectedCredits()
 	c.groups = {
 		{Tr("Thanks to"), {"Syncrash - AlvaroPeyleth", "ImperivmVoicesPatch - Upercat"}},
 		{Tr("Libraries"), {"MinHook - Tsuda Kageyu", "miniaudio - David Reid", "miniz - Rich Geldreich", "Steamworks SDK - Valve"}},
+		{Tr("Clan emblems"), {"game-icons.net - Lorc, Delapouite, Caro Asercion, Skoll,", "Cathelineau, Carl Olsen, HeavenlyDog (CC BY 3.0)"}},
 	};
 	return c;
 }
