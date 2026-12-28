@@ -773,7 +773,8 @@ void PollQueueThread(unsigned gen, bool recovering, bool watching)
 }
 
 // Under g_mx: the match was called off before its game (abandoned). Both are free to search again, unless this player was at fault.
-void CalledOff(const LeagueMatchTicket &t)
+// `lostGlory`: this player, who called it off, lost some.
+void CalledOff(const LeagueMatchTicket &t, bool lostGlory = false)
 {
 	const std::string me = OwnId();
 	LogI("league", "ranked: match %lld called off before its game by %s, %s at fault", static_cast<long long>(t.id),
@@ -782,7 +783,8 @@ void CalledOff(const LeagueMatchTicket &t)
 	ToIdle(g_q);
 	g_q.calledOff = t.id;
 	if (t.fault == me) {
-		SetNotice(g_q, t.abandonedBy == me ? "You called off the match: you can't search for a few minutes."
+		SetNotice(g_q, lostGlory ? "You called off the match: you lose 30 Glory and can't search for a few minutes."
+							: t.abandonedBy == me ? "You called off the match: you can't search for a few minutes."
 										   : "Your room did not open in time: the match was called off and you can't search for a few minutes.",
 			true);
 	}
@@ -809,7 +811,7 @@ void Cancelled(const LeagueMatchTicket &t)
 		ToIdle(g_q);
 		g_q.calledOff = t.id;
 		if (meReady) SetNotice(g_q, "The match was called off: not everyone was ready. It doesn't count.", false);
-		else if (anyReady) SetNotice(g_q, "You weren't ready in time: you lose 10 Glory and wait a few minutes.", true);
+		else if (anyReady) SetNotice(g_q, "You weren't ready in time: you lose 30 Glory and wait a few minutes.", true);
 		else SetNotice(g_q, "Nobody was ready in time: you can't search for a few minutes.", true);
 		return;
 	}
@@ -998,7 +1000,7 @@ void AbandonThread(unsigned gen, int64_t id, bool automatic)
 			return;
 		}
 		LeagueMatchTicket t;
-		if (a.parsed && LeagueParseMatch(a.j, t) && t.outcome == "abandoned") CalledOff(t);
+		if (a.parsed && LeagueParseMatch(a.j, t) && t.outcome == "abandoned") CalledOff(t, a.j.GetNumber("gloryLost") > 0);
 		else ToIdle(g_q);
 		if (a.parsed && a.j.GetNumber("queueBanUntil") > 0) {
 			g_q.banUntil = a.j.GetInt64("queueBanUntil");

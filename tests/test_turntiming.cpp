@@ -29,10 +29,33 @@ uint32_t Suggest(uint32_t start, uint32_t now, std::initializer_list<Arrival> sa
 	return latest - start + 1;
 }
 
-uint32_t NextTurn(uint32_t previous, uint32_t maximum)
+uint32_t NextTurn(uint32_t previous, uint32_t maximum, uint32_t longest = 500)
 {
 	const uint32_t target = maximum * 70 / 100;
-	return std::clamp((target * 50 + previous * 50) / 100, 120u, 500u);
+	return std::clamp((target * 50 + previous * 50) / 100, 120u, longest);
+}
+
+// The game's table and, from its count on, the measured turns.
+uint32_t TurnLength(uint32_t tick, uint32_t fixed, uint32_t previous, uint32_t maximum, uint32_t longest)
+{
+	constexpr uint32_t table[] = {50, 100, 200, 400, 400, 400, 400, 400, 400, 400};
+	return tick < fixed ? table[tick] : NextTurn(previous, maximum, longest);
+}
+
+// The 4v4 of 2026-12-28: seven computers started with ten turns of the table and one, whose match before had been loaded again, with one.
+void CountLeftByTheMatchBefore()
+{
+	uint32_t seven = 0, one = 0;
+	for (uint32_t tick = 0; tick < 2; ++tick) {
+		seven = TurnLength(tick, 10, seven, 1, 500);
+		one = TurnLength(tick, 1, one, 1, 500);
+	}
+	CHECK_EQ(seven, 100u);
+	CHECK_EQ(one, 120u);
+	// After the table, whatever each one measures.
+	for (uint32_t measured : {0u, 1u, 610u, 65535u, 2134442594u}) {
+		for (uint32_t previous : {120u, 400u}) CHECK_EQ(NextTurn(previous, measured, kNetMaxTurnMs), kNetMinTurnMs);
+	}
 }
 
 void EarlyPacketsAtHighUptime()
@@ -104,6 +127,7 @@ void ClockWrapAndWireLimit()
 int main()
 {
 	EarlyPacketsAtHighUptime();
+	CountLeftByTheMatchBefore();
 	ClockWrapAndWireLimit();
 	return test::Summary("turntiming");
 }

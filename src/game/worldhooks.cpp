@@ -28,6 +28,7 @@
 #include "game/loadcurtain.h"
 #include "game/mapcursor.h"
 #include "game/routedots.h"
+#include "game/scoreboardhooks.h"
 #include "game/visualstate.h"
 #include "game/worldzoom.h"
 #include "hooks/codepatch.h"
@@ -64,6 +65,7 @@ typedef void(__fastcall *NoticeDraw_t)(void *notice, void *edx, void *dc, int x,
 typedef void(__fastcall *SetRect_t)(void *visual, void *edx, int *rect);
 typedef int(__fastcall *Count_t)(void *object);
 typedef void(__fastcall *ScoreLayout_t)(char *score);
+typedef void(__fastcall *DrawScores_t)(char *score, void *edx, void *dc, const int *point);
 typedef void(__stdcall *Reposition_t)(char *entry);
 typedef void(__cdecl *RefreshScores_t)();
 typedef void *(__fastcall *DcBitmap_t)(void *dc);
@@ -85,6 +87,7 @@ MapDtor_t g_origMapDtor = nullptr;
 NoticeRect_t g_origNoticeRect = nullptr;
 NoticeDraw_t g_origNoticeDraw = nullptr;
 ScoreLayout_t g_origScoreLayout = nullptr;
+DrawScores_t g_origDrawScores = nullptr;
 DrawCache_t g_origDrawCache = nullptr;
 RenderLand_t g_origRenderLand = nullptr;
 EntryDraw_t g_origEntityDraw = nullptr, g_origObjDraw = nullptr;
@@ -136,8 +139,8 @@ const ptrdiff_t kManagerHover = 0x3c, kManagerKept = 0x6c, kManagerSelected = 0x
 // ShowCommandHint's size.
 const uintptr_t kCommandHintBytes = 718;
 
-// CVXVisible: its rectangle in the view's map pixels (+8), and the one it was last drawn in (+0x18).
-const ptrdiff_t kVisualRect = 8, kVisualDrawn = 0x18;
+// CVXVisible: its rectangle in the view's map pixels (+8), the one it was last drawn in (+0x18) and hidden (+0x2c).
+const ptrdiff_t kVisualRect = 8, kVisualDrawn = 0x18, kVisualHidden = 0x2c;
 // CNotificationMsg: its place (+0x34), its rectangle in the view (+0x84), shown (+0x100) and since when, in ms (+0x108).
 const ptrdiff_t kNoticePlace = 0x34, kNoticeRect = 0x84, kNoticeShown = 0x100, kNoticeSince = 0x108;
 // CNotificationMgr: the scroll that unrolls where a new notice comes (+0x2c), a sheet of cells of 64 pixels, each for 100 ms; its slots 13
@@ -869,22 +872,49 @@ void __fastcall HookNoticeDraw(void *notice, void *edx, void *dc, int x, int y)
 	});
 }
 
-// The scoreboard of F4 goes to the bottom right corner of the view, where the minimap is until it is moved: it goes over it.
+// The scoreboard of F4 goes to the bottom right corner of the view, where the minimap is until it is moved: it goes over it. The game makes room
+// for its own text: ours has its size.
 void __fastcall HookScoreLayout(char *score)
 {
 	g_origScoreLayout(score);
-	int rect[4];
+	int rect[4], w = 0, h = 0;
 	memcpy(rect, score + kVisualDrawn, sizeof(rect));
-	const int up = WorldZoomCornerTaken(rect[2] - rect[0], rect[3] - rect[1]);
 	// Without its place in the games that have none.
-	if (up <= 0 || rect[2] <= rect[0]) return;
-	rect[1] -= up;
-	rect[3] -= up;
-	memcpy(score + kScoreText + 4, &rect[1], sizeof(int));
-	memcpy(score + kScoreEntryPlace + 4, &rect[1], sizeof(int));
+	if (rect[2] <= rect[0] || !ScoreboardSize(w, h)) return;
+	const int *view = reinterpret_cast<const int *>(*reinterpret_cast<const char **>(addr::kVisibleMgr) + kViewRect);
+	rect[3] = view[3] - WorldZoomCornerTaken(w, h);
+	rect[2] = view[2];
+	rect[0] = rect[2] - w;
+	rect[1] = rect[3] - h;
+	memcpy(score + kScoreText, rect, 2 * sizeof(int));
+	memcpy(score + kScoreEntryPlace, rect, 2 * sizeof(int));
 	reinterpret_cast<SetRect_t>(addr::kVisibleSetRect)(score, nullptr, rect);
 	memcpy(score + kVisualDrawn, rect, sizeof(rect));
 	reinterpret_cast<Reposition_t>(addr::kZEntryReposition)(score + kScoreEntry);
+}
+
+// In place of the game's list. The big map of the classic way of playing asks for it at a point of its own.
+void __fastcall HookDrawScores(char *score, void *, void *dc, const int *point)
+{
+	if (!dc || !point || Field<int>(score, kVisualHidden)) return;
+	int w = 0, h = 0;
+	if (!ScoreboardSize(w, h)) return;
+	Darkened d = PartOf(dc, point[0], point[1], point[0] + w - 1, point[1] + h - 1);
+	const char *c = static_cast<const char *>(dc);
+	// Only where the picture is being painted: anywhere else it already has the scoreboard, and its edges would go over themselves.
+	d.x0 = std::max(d.x0, Field<int>(c, kDcClip));
+	d.y0 = std::max(d.y0, Field<int>(c, kDcClip + 4));
+	d.x1 = std::min(d.x1, Field<int>(c, kDcClip + 8));
+	d.y1 = std::min(d.y1, Field<int>(c, kDcClip + 12));
+	if (!d.bitmap || d.x0 > d.x1 || d.y0 > d.y1) return;
+	const unsigned handle = Field<unsigned>(static_cast<const char *>(d.bitmap), 4);
+	const PixelPtr_t pixel = reinterpret_cast<PixelPtr_t>((*static_cast<void ***>(d.bitmap))[kSlotPixelPtr]);
+	static std::vector<uint16_t *> rows;
+	rows.clear();
+	reinterpret_cast<MemLock_t>(addr::kMemLock)(handle);
+	for (int y = d.y0; y <= d.y1; y++) rows.push_back(pixel(d.bitmap, nullptr, 0, y));
+	ScoreboardPaint(rows, d.x0, d.y0, d.x1, d.y1, point[0] + Field<int>(c, kDcOrigin), point[1] + Field<int>(c, kDcOrigin + 4));
+	reinterpret_cast<MemUnlock_t>(addr::kMemUnlock)(handle);
 }
 
 std::mutex g_boxLock;
@@ -941,6 +971,7 @@ void InstallWorldHooks(bool knownExe)
 	Hook(addr::kNotificationMsgUpdateRect, &HookNoticeRect, &g_origNoticeRect, "CNotificationMsg::UpdateRect");
 	Hook(addr::kNotificationMsgDrawAt, &HookNoticeDraw, &g_origNoticeDraw, "CNotificationMsg::DrawAt");
 	Hook(addr::kScoreVisibleRelayout, &HookScoreLayout, &g_origScoreLayout, "CVXScoreVisible::Relayout");
+	Hook(addr::kScoreVisibleDraw, &HookDrawScores, &g_origDrawScores, "CVXScoreVisible::DrawScores");
 	ok = Hook(addr::kMapDtor, &HookMapDtor, &g_origMapDtor, "CVXMap::~CVXMap") && ok;
 	g_ready = ok;
 	if (ok) {

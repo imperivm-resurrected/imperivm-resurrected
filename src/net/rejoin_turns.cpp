@@ -9,6 +9,7 @@
 #include "net/turnrender.h"
 #include "net/steamnet.h"
 #include "net/turnsession.h"
+#include "net/turntiming.h"
 #include "net/turnwire.h"
 #include "addr/net.h"
 #include "addr/state.h"
@@ -35,7 +36,6 @@ constexpr unsigned kFirstTurn = 20;
 // A match loaded again has everybody in touch already, so only its turn 0, which waits for nobody, is the game's: its own packets would have to
 // find their way once more, and whoever's did not come was dropped after 90 s, before there was a way to wait for them or to repair anything.
 constexpr unsigned kFirstTurnAgain = 1;
-constexpr unsigned kFixedTurns = 10;
 constexpr unsigned kMaxHeldBatches = 256;
 constexpr const char *kLanBlocked = "Could not connect to the other players. Each computer's firewall has to let the game through (TCP port 40451).";
 // For as long as the others wait for this computer.
@@ -644,7 +644,7 @@ bool TurnBeforeAdvance(char *t)
 		g.room.local = Field<unsigned>(t, 0x4c);
 		if (!g_installed || g.room.local >= turns::kSeats) return Fail("missing native hooks or seat");
 		if (alone) return Fail("the others start without this computer");
-		*reinterpret_cast<unsigned *>(addr::kNetFixedTickCount) = (std::min)(kFixedTurns, FirstTurn());
+		*reinterpret_cast<unsigned *>(addr::kNetFixedTickCount) = (std::min)(kNetFixedTurns, FirstTurn());
 		// The last of the game's own turns, which every packet has arrived for.
 		g.advancing = true;
 		g.captured = false;

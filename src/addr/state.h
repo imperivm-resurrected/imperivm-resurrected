@@ -20,6 +20,8 @@ inline constexpr uintptr_t kCmdContextText2 = 0x008210e4;
 inline constexpr uintptr_t kCmdContextText3 = 0x00821100;
 inline constexpr uintptr_t kExpFromArmyDivider = 0x00821298;
 inline constexpr uintptr_t kMinPopulation = 0x00824ae8;
+// What LoadReplayFile returns for a file it cannot read (a const char *): the game says so and goes back to where it was.
+inline constexpr uintptr_t kErrInvalidFormat = 0x00826bf8;
 inline constexpr uintptr_t kSaveName = 0x00830254;
 // CPathGoalSampler: the tiles with goals (left, top, right, bottom, inclusive), the corner of its table and the table (132 a column, 32
 // bytes each: the goal's point, below zero without one).
@@ -68,6 +70,8 @@ inline constexpr uintptr_t kBaseFireRate = 0x009bf7b0;
 // GamePlay/LoyaltySettlementsInitial: a new settlement's loyalty is ten times it (CVXSettlement ctor 005c3e60).
 inline constexpr uintptr_t kLoyaltySettlementsInitial = 0x009bf7bc;
 inline constexpr uintptr_t kProductionFoodBase = 0x009bf7c0;
+// The CVXTeamStatus: the two scoreboards of a match.
+inline constexpr uintptr_t kTeamStatus = 0x009bf87c;
 inline constexpr uintptr_t kExpThresholds = 0x009bf880;
 inline constexpr uintptr_t kHealthInHolderFactor = 0x009c08fc;
 // g_pUnitBonuses, the bonuses scripts give units (Unit::AddBonus), by handle: CVXUnitBonuses::Find in addr/world.h.

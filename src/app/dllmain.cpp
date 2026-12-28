@@ -97,6 +97,7 @@
 #include "game/unitroutes.h"
 #include "game/simlists.h"
 #include "game/viewgrid.h"
+#include "game/scoreboardhooks.h"
 #include "game/worldhooks.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
@@ -311,6 +312,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallUnitPreload(knownExe);
 		InstallViewGrid(knownExe);
 		InstallWorldHooks(knownExe);
+		InstallScoreboard(knownExe);
 		InstallHealthBars(knownExe);
 		InstallLoadCurtain(knownExe);
 		InstallSavesUi(knownExe);

@@ -6,14 +6,20 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "addr/engine.h"
+#include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "core/replaymap.h"
 #include "game/loadcurtain.h"
 #include "game/gamehook.h"
 #include "game/matchcopy.h"
+#include "hooks/gamefiles.h"
 #include "hooks/gameload.h"
 #include "hooks/gamestate.h"
 
@@ -38,6 +44,7 @@ LoadReplay_t g_origLoadReplay = nullptr;
 MainMenuLoop_t g_origMainMenuLoop = nullptr;
 MapViewCtor_t g_origMapViewCtor = nullptr;
 MapViewRender_t g_origMapViewRender = nullptr;
+std::string g_missingMap;
 std::vector<void (*)()> g_onMatchView, g_beforeMatch, g_onMatchEnd, g_onViewAgain;
 
 bool LowerOnly(const char *why)
@@ -70,8 +77,28 @@ void *__cdecl LoadReplayOrCopy(const char *path)
 	return MatchCopyLoad(path, error) ? error : g_origLoadReplay(path);
 }
 
+void *__cdecl RefuseReplay(const char *path)
+{
+	LogW("game", "replay not loaded: its map %s is not here (%s)", g_missingMap.c_str(), path);
+	return *reinterpret_cast<void **>(addr::kErrInvalidFormat);
+}
+
+// The game builds the match without looking at whether its map could be loaded, and closes with an error when it is not there.
+std::string MissingMapOf(const char *path)
+{
+	typedef int(__cdecl *VfsFileExists_t)(const char *path);
+	const unsigned kReadMode = 1;
+	std::vector<char> replay;
+	if (!path || !ReadGameFile(path, kReadMode, replay)) return std::string();
+	const std::string map = ReplayMapOf(replay);
+	if (_strnicmp(map.c_str(), "Scenarios", 9) != 0 || reinterpret_cast<VfsFileExists_t>(addr::kVfsFileExists)((map + ".bfhp").c_str())) return std::string();
+	return map;
+}
+
 void *__cdecl HookLoadReplay(const char *path)
 {
+	g_missingMap = MissingMapOf(path);
+	if (!g_missingMap.empty()) return GameLoadReplayWithRules(path, &RefuseReplay);
 	Lower("a replay is loaded");
 	return GameLoadReplayWithRules(path, &LoadReplayOrCopy);
 }
@@ -121,6 +148,11 @@ bool LoadCurtainUp()
 	if (GetTickCount() - g_since < kMaxMs) return true;
 	LoadCurtainLift("too long without painting the match");
 	return false;
+}
+
+std::string LoadCurtainTakeMissingMap()
+{
+	return std::exchange(g_missingMap, {});
 }
 
 void LoadCurtainLift(const char *why)

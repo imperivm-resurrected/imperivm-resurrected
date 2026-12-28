@@ -53,6 +53,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "ui/savesui.h"
+#include "ui/scoreboardui.h"
 #include "ui/spectatorpov.h"
 #include "ui/uikit.h"
 #include "hooks/media.h"
@@ -905,6 +906,7 @@ DWORD WINAPI RenderThread(LPVOID)
 			}
 			const bool overlay = GetConfig().showPerf || GetConfig().showNet;
 			const UiNeeds needs = QueryUiNeeds();
+			if (!video) ScoreboardUiFrame(fw, fh);
 			if (newFrame && !needs.mp) MpUiObserveFrame(local.data(), fw, fh);
 			const bool covered = !video && CoversGameScreen(needs);
 			if (coveredBefore && !covered && !video) {
@@ -1017,6 +1019,7 @@ void GameThreadTicks()
 	BattlesUiGameTick();
 	CreditsUiGameTick();
 	ChatUiGameTick();
+	ScoreboardUiGameTick();
 	HelpUiGameTick();
 	ObjectivesUiGameTick();
 	RejoinGameThreadTick();

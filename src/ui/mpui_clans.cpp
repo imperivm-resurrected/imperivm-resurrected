@@ -376,6 +376,7 @@ void ClansFrame()
 			if (in) {
 				c.page = 0;
 				c.ladder = false;
+				c.tab = -1;
 			}
 		}
 		// Inviting several friends keeps their list open.
@@ -413,7 +414,10 @@ bool ClansBack()
 		else StopEditing();
 	}
 	else if (c.guide) c.guide = false;
-	else if (c.page) c.page = 0;
+	else if (c.page) {
+		c.page = 0;
+		c.tab = -1;
+	}
 	else if (c.war && c.past) c.past = 0;
 	else return false;
 	return true;

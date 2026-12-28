@@ -45,6 +45,7 @@
 #include "ui/profileui.h"
 
 #include "ui/mpui_clans.h"
+#include "ui/hovertip.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_league_room.h"
 #include "ui/mpui_ranked_kit.h"
@@ -719,6 +720,7 @@ void PaintRankedPanelFoot(Painter &p, const State &st, int dx, int dw, int by)
 	const bool canCallOff = v.ticketLoaded && LeagueTicketAbandonable(v.ticket) && !v.abandoning;
 	// A clan's battle is not called off: who is not in it loses it.
 	if (!v.clan.on) Ghost(p, rx, by, rw, 44, v.abandoning ? "Cancelling..." : "Cancel match", kRkAbandon, canCallOff && !starting, mx, my);
+	if (!v.clan.on && canCallOff && !starting) HoverTip(p, rx, by, rw, 44, mx, my, Tr("Cancel match"), Tr("In the first minute you lose 30 Glory, and you can't search for a few minutes."));
 	// Before the room is in, the room made or looked for again.
 	if (!inRoom) Ghost(p, rx, v.clan.on ? by + 8 : by + 52, rw, v.clan.on ? 40 : 28, "Try again", kRkRoom, !st.connecting && !v.abandoning, mx, my);
 }

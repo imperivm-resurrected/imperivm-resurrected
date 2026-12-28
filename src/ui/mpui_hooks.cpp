@@ -119,6 +119,11 @@ const char *const kConquestVictoryIni = "conquestvictory.ini";
 
 int __cdecl HookShowModalMenu(void *winos, const char *ini, const char *text, int a, int b, void *c, int d)
 {
+	std::string missingMap = LoadCurtainTakeMissingMap();
+	if (!missingMap.empty()) {
+		missingMap = Tr("You do not have the map of this replay: ") + missingMap.substr(missingMap.find_last_of("/\\") + 1);
+		text = missingMap.c_str();
+	}
 	if (g_flow.inJoin) {
 		LogD("lobby", "game message during the join: (not shown) %s", text ? text : "");
 		if (!g_flow.joinAbort) g_joinModalText = text ? text : "";

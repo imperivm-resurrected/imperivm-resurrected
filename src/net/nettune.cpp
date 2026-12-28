@@ -24,13 +24,14 @@
 #include "net/rejoin.h"
 #include "net/transportstart.h"
 #include "net/turnplay.h"
+#include "net/turntiming.h"
 #include "addr/net.h"
 #include "addr/state.h"
 #include "addr/world.h"
 
 namespace {
-const unsigned kMinTickMs = 120;
-const unsigned kMaxTickMs = 500;
+const unsigned kMinTickMs = kNetMinTurnMs;
+const unsigned kMaxTickMs = kNetMaxTurnMs;
 const unsigned kTickPercent = 70;
 // The rest of [Network] comes from each computer's Config.ini as well. LambdaPercent decides with TickPercent how fast the turn grows, so
 // how far each turn moves the game; the delay's two only move the real-time window and BoundPercent is never read. All of them get the
@@ -134,6 +135,11 @@ void *__fastcall HookCtor(void *self, void *edx, unsigned long a, int b, unsigne
 		delay = kDelayPercent;
 		lambdaDelay = kLambdaDelayPercent;
 		bound = kBoundPercent;
+		// A match loaded again leaves it at 1 (TurnBeforeAdvance), and this one would start with other turns than those who were not in it.
+		unsigned &fixedTurns = *reinterpret_cast<unsigned *>(addr::kNetFixedTickCount);
+		const unsigned oldFixed = fixedTurns;
+		fixedTurns = kNetFixedTurns;
+		if (oldFixed != kNetFixedTurns) LogI("net", "game network: first turns of fixed length back to %u (the match before left %u)", kNetFixedTurns, oldFixed);
 		LogI("net", "game network: network turns set (minimum %u ms, maximum %u ms, margin %u %%, smoothing %d %%, delay %d %%/%d %%, bound %d %%; "
 			"Config.ini had %u, %u, %d, %d, %d/%d and %d)%s", kMinTickMs, kMaxTickMs, kTickPercent, kLambdaPercent, kDelayPercent, kLambdaDelayPercent,
 			kBoundPercent, oldMin, oldMax, oldPercent, oldLambda, oldDelay, oldLambdaDelay, oldBound, g_patched ? "" : "; the delay's fix is not in");

@@ -29,6 +29,7 @@
 #include "ui/patronui.h"
 
 #include "ui/gameart.h"
+#include "ui/hovertip.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_ranked_kit.h"
 #include "ui/tableview.h"
@@ -524,33 +525,39 @@ void PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 	if (searching) {
 		Caps(p, ix, y + 20, iw, 20, v.partnerSearch ? "Your partner is searching" : LeagueQueueIsTeam(v.searchQueue) ? "Searching for a match  2 vs 2" : "Searching for a match",
 			pal::redText);
-		// The emblem inside its spinner, smaller on a short card (900 lines) so the lines under it keep their room.
-		const bool tall = cardH >= 600;
-		const int emblem = tall ? 160 : 120, ring = emblem * 108 / 160, ringY = y + 60 + ring;
+		// The emblem inside its spinner, smaller on a short card (900 lines) or with the duo under it, so what goes below keeps its room.
+		const bool tall = cardH >= 600, withDuo = tall && LeagueQueueIsTeam(v.searchQueue) && (duo.role == LeagueDuoRole::Leader || duo.role == LeagueDuoRole::Member);
+		const int emblem = withDuo ? 108 : tall ? 160 : 120, ring = emblem * 108 / 160, ringY = y + 60 + ring;
 		PaintSearchRing(p, static_cast<float>(cx), static_cast<float>(ringY), static_cast<float>(ring), 5.0f, pal::redText, GetTickCount());
 		DrawLeagueEmblem(p, cx - emblem / 2, ringY - emblem / 2, emblem, tier);
-		const int clockY = ringY + ring + 8, clockH = tall ? 84 : 70;
+		const int clockY = ringY + ring + 8, clockH = tall && !withDuo ? 84 : 70;
 		Display(p, clockH);
 		p.raw = true;
 		p.Text(x, clockY, w, clockH, LeagueClockText(now - v.since), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		p.raw = false;
-		p.Font(0);
-		std::string wait = v.phase == LeagueRankedPhase::Joining ? Tr("Entering the queue...")
-															   : TrFmt("Estimated wait ~%s", {LeagueClockText(static_cast<int64_t>(v.estimateSec) * 1000)}) + "  \xC2\xB7  " +
-				(v.searching == 1 ? Tr("1 searching now") : TrFmt("%s searching now", {std::to_string(v.searching)}));
-		int ly = clockY + clockH;
-		RawText(p, x, ly, w, 24, wait, pal::body, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		ly += 28;
+		const int waitY = clockY + clockH;
+		int ly = waitY + 28;
 		// The staging server offers practice bots, to try a match alone: the game's AI plays them, over the button.
 		const int cancelY = y + cardH - 108, botY = cancelY - 50;
 		int bottom = (v.practiceBot ? botY : cancelY) - 10;
 		// Who the player searches with, when there is room for it.
-		if (tall && LeagueQueueIsTeam(v.searchQueue) && (duo.role == LeagueDuoRole::Leader || duo.role == LeagueDuoRole::Member)) {
+		if (withDuo) {
 			bottom -= kDuoH;
 			PaintRankedDuo(p, st, duo, ix, bottom, iw, kDuoH);
 			bottom -= 10;
 		}
 		if (v.window.present) ly = PaintSearchWindow(p, v.window, LeagueMeRanked(me.me, v.searchQueue), ix, ly + 8, iw, bottom) + 8;
+		// Who is around fills the height left, as before searching; without room for it, only who searches, after the wait.
+		LeagueQueueStats around = v.statsLoaded ? LeagueStatsOf(v.stats, v.searchQueue) : LeagueQueueStats();
+		around.searching = std::max(1, v.searching);
+		const bool aroundShown = v.statsLoaded && bottom - ly >= 60;
+		if (aroundShown) PaintAround(p, around, ix, ly, iw, bottom - ly);
+		std::string wait = v.phase == LeagueRankedPhase::Joining ? Tr("Entering the queue...")
+															   : TrFmt("Estimated wait ~%s", {LeagueClockText(static_cast<int64_t>(v.estimateSec) * 1000)});
+		if (!aroundShown && v.phase != LeagueRankedPhase::Joining)
+			wait += "  \xC2\xB7  " + (v.searching == 1 ? Tr("1 searching now") : TrFmt("%s searching now", {std::to_string(v.searching)}));
+		p.Font(0);
+		RawText(p, x, waitY, w, 24, wait, pal::body, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (v.practiceBot) {
 			Ghost(p, ix, botY, iw, 40, LeagueQueueIsTeam(v.searchQueue) ? "Play with bots (test)" : "Play against a bot (test)", kRkPracticeBot, true, mx, my);
 		}
@@ -626,6 +633,7 @@ void PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 			else {
 				const bool canCallOff = v.ticketLoaded && LeagueTicketAbandonable(v.ticket) && !v.abandoning;
 				Ghost(p, ix, y + cardH - 128, iw, 44, v.abandoning ? "Cancelling..." : "Cancel match", kRkAbandon, canCallOff, mx, my);
+				if (canCallOff) HoverTip(p, ix, y + cardH - 128, iw, 44, mx, my, Tr("Cancel match"), Tr("In the first minute you lose 30 Glory, and you can't search for a few minutes."));
 			}
 		}
 		return;
@@ -1862,7 +1870,7 @@ bool PaintRankedTab(Painter &p, const State &st)
 		LeagueBoardRefresh();
 		LeagueMeRefresh();
 		LeagueRecentRefresh();
-		if (st.ranked.view.phase == LeagueRankedPhase::Idle) LeagueStatsRefresh();
+		if (const LeagueRankedPhase phase = st.ranked.view.phase; phase == LeagueRankedPhase::Idle || phase == LeagueRankedPhase::Searching) LeagueStatsRefresh();
 		PatronsWatch({SteamOwnId()});
 		if (st.ranked.sub == kRankedBoard) PaintBoard(p, st);
 		else if (st.ranked.sub == kRankedHistory) PaintHistory(p, st);

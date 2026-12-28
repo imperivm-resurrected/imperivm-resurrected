@@ -26,6 +26,23 @@ inline uint16_t SeeThroughPixel(uint16_t black, uint16_t white, uint16_t under)
 	return static_cast<uint16_t>(out);
 }
 
+// An ARGB pixel, its colour multiplied by its opacity, over one of the picture.
+inline uint16_t ArgbOver555(uint16_t under, uint32_t argb)
+{
+	const unsigned a = argb >> 24;
+	if (!a) return under;
+	const auto over = [&](unsigned ground) {
+		unsigned out = 0;
+		for (int i = 0; i < 3; i++) {
+			const unsigned was = under & 0x8000 ? ground : under >> (10 - 5 * i) & 31u;
+			const unsigned now = ((argb >> (16 - 8 * i) & 255u) * 31u + was * (255u - a) + 127u) / 255u;
+			out |= (std::min)(31u, now) << (10 - 5 * i);
+		}
+		return static_cast<uint16_t>(out);
+	};
+	return under & 0x8000 ? SeeThroughPixel(over(0), over(31), under) : over(0);
+}
+
 // A pixel with the top bit other than the key as ARGB, its colour multiplied by its opacity.
 inline uint32_t KeyPixelArgb(uint16_t p)
 {

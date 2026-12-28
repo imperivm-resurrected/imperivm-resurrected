@@ -219,8 +219,8 @@ void PaintWay(Painter &p, const State &st, int x, int y, int w, int h)
 				PaintArc(p, cx, cy, r, 1, pal::edge, 1.0f);
 				DrawLeagueEmblem(p, cx - r / 2, cy - r / 2, r, LeagueTier::Centurion);
 			}},
-		{"Pairing", "Players of your level. After 5 minutes, anyone.",
-			"The league looks for players of your level and widens the range the longer you wait: after 5 minutes, anyone.",
+		{"Pairing", "Players of your level. After 2 minutes, anyone.",
+			"The league looks for players of your level and widens the range the longer you wait: after 2 minutes, anyone.",
 			[&](int cx, int cy, int aw, int ah) {
 				PaintPair(p, cx, cy, aw, std::min(ah, 110));
 				big(cx, cy, aw / 4, 40, "VS", pal::redText);
@@ -303,7 +303,7 @@ void PaintRankedGuide(Painter &p, const State &st)
 		{"\xC2\xBD", "from the 3rd game a day against the same players", "Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
 	}, 3);
 	PaintGuideFigures(p, st, m + gloryW + kGap, fy, fairW, fh, "Fair play", {
-		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "Or letting the 20 seconds go by: 5 minutes out of the queue, twice as long for each other time that day."},
+		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "Or letting the 20 seconds go by: 5 minutes out of the queue, twice as long for each other time that day. Calling the match off once accepted, or not being ready in time, also costs 30 Glory, except in placement."},
 		{TrFmt("%s min", {"10"}), "or more for leaving a game", "Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
 		{"0", "Glory while the reports disagree", "Reports that disagree", "No Glory for anyone until the league's team reviews the game. You can report a problem from the result."},
 		{"24 h", "to report a problem with a result", "Disputes", "You have 24 hours from the end of a game to report a problem with its result."},

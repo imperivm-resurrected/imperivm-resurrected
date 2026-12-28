@@ -398,35 +398,11 @@ int __fastcall HookStartNetwork(void *game, void *edx, int arg)
 	LogI("match", "online game: loaded \"%s\" (local player %d)", path.c_str(), local);
 	return r;
 }
-typedef void(__fastcall *DrawScores_t)(void *self, void *edx, void *a, void *b);
-DrawScores_t g_origDrawScores = nullptr;
-
-void __fastcall HookDrawScores(void *self, void *edx, void *a, void *b)
-{
-	char *gs = *reinterpret_cast<char **>(addr::kGameSettings);
-	if (gs && self) {
-		int count = 0;
-		for (int i = 0; i < 8; i++) {
-			if (*reinterpret_cast<int *>(gs + 0xb0 + i * 0xc0)) count++;
-		}
-		int &rows = *reinterpret_cast<int *>(static_cast<char *>(self) + 0xe8);
-		if (rows != count) {
-			rows = count;
-			typedef int(__fastcall * Update_t)(void *self);
-			reinterpret_cast<Update_t>(addr::kScoreVisibleUpdate)(self);
-		}
-	}
-	g_origDrawScores(self, edx, a, b);
-}
 }
 
 void InstallMpSave(bool knownExe)
 {
 	if (!knownExe) return;
-	if (HookCreate(reinterpret_cast<void *>(addr::kScoreVisibleDraw), reinterpret_cast<void *>(&HookDrawScores),
-			reinterpret_cast<void **>(&g_origDrawScores)) == MH_OK) {
-		HookEnable(reinterpret_cast<void *>(addr::kScoreVisibleDraw));
-	}
 	unsigned char *at = reinterpret_cast<unsigned char *>(addr::kPersistMpCheck);
 	bool patched = false;
 	if (at[0] == 0x74 && at[1] == 0x18) {
