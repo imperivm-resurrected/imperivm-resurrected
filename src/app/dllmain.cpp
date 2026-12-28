@@ -66,6 +66,7 @@
 #include "net/lobbygates.h"
 #include "hooks/selectionguard.h"
 #include "hooks/curseguard.h"
+#include "game/animguard.h"
 #include "hooks/itemdefguard.h"
 #include "hooks/handleguard.h"
 #include "game/packrules.h"
@@ -278,6 +279,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSelectionGuard(knownExe);
 		InstallCurseGuard(knownExe);
 		InstallItemDefGuard(knownExe);
+		InstallAnimGuard(knownExe);
 		InstallHandleGuard(knownExe);
 		InstallPackRules(knownExe);
 		InstallRejoin(knownExe);
