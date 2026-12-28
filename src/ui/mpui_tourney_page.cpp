@@ -1482,7 +1482,13 @@ bool PaintBanner(Painter &p, Ctx &c, int x, int y, int w)
 	std::string title, text;
 	std::vector<std::pair<std::string, int>> buttons;
 	int strong = -1;
-	if (c.next && c.next->status == TourneyMatchStatus::Ready) {
+	const bool back = c.next && RecoverOfferedOf(c.st, TourneyRoomTag(c.next->match));
+	if (back) {
+		title = Tr("Your match is being played.");
+		buttons.push_back({Tr("Return to the game"), 0});
+		strong = 0;
+	}
+	else if (c.next && c.next->status == TourneyMatchStatus::Ready) {
 		const TourneyNext &n = *c.next;
 		const int64_t left = n.deadlineAt - NowMs();
 		const TourneyMatch *match = MatchById(d, n.match);
@@ -1540,7 +1546,8 @@ bool PaintBanner(Painter &p, Ctx &c, int x, int y, int w)
 		p.raw = true;
 		const int bw = p.CapsWidth(buttons[static_cast<size_t>(i)].first, 1) + 48;
 		bx -= bw;
-		p.Button(bx, y + 13, bw, 38, buttons[static_cast<size_t>(i)].first, kTourney, buttons[static_cast<size_t>(i)].second, c.mx, c.my, true, i == strong);
+		p.Button(bx, y + 13, bw, 38, buttons[static_cast<size_t>(i)].first, back ? kRecoverYes : kTourney, buttons[static_cast<size_t>(i)].second, c.mx, c.my,
+			!back || !SteamDisconnected(), i == strong);
 		p.raw = false;
 		bx -= 10;
 	}
@@ -2015,7 +2022,10 @@ bool PaintPageHeader(Painter &p, const State &st, const HeaderUi &u)
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const auto view = LeagueTourneyPage(u.slug);
 	const TourneyPageView &page = *view;
-	const int right = PaintHeaderActions(p, l, {{Tr("Tournaments"), kBack, true, true}}, mx, my);
+	// The bar over the page has the way back to a game of this cup.
+	const auto mine = LeagueTourneyMine();
+	const bool returns = mine->mine.next.tournamentId != page.detail.id || !RecoverOfferedOf(st, TourneyRoomTag(mine->mine.next.match));
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, Tr("Tournaments"), returns), mx, my);
 	// A Swiss tournament has standings instead of a bracket, and its rounds open from them.
 	const bool swiss = page.loaded && TourneyIsSwiss(page.detail);
 	std::vector<TabSpec> tabs = {{Tr(swiss ? "Standings" : "Bracket"), kTourney, ArgOf(kSubPageTab, 0), u.pageTab == 0 || u.pageTab >= kRoundTab, true},

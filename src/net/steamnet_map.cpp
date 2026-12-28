@@ -560,8 +560,9 @@ void ReceiveShare()
 			RejoinOnSteamMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 		}
 		else if (len && kRoomMessages.Has(data[0])) {
-			const bool allowed = g_lobby && (data[0] == kRmTyping ? InLobby(g_lobby, peer) : S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == peer);
-			if (allowed && peer != g_steam.me && len < 64) {
+			const bool chat = data[0] == kRmChatAllies || data[0] == kRmChatPrivate;
+			const bool allowed = g_lobby && (chat || data[0] == kRmTyping ? InLobby(g_lobby, peer) : S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == peer);
+			if (allowed && peer != g_steam.me && len < (chat ? kRoomChatMax + 2 : 64)) {
 				RoomOnMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 			}
 		}

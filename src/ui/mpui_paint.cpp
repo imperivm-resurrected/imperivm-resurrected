@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#include "ui/chatui_view.h"
 #include "ui/colorwheel.h"
 #include "ui/emptystate.h"
 #include "ui/textedit.h"
@@ -22,6 +23,7 @@
 #include "ui/patronui.h"
 #include "ui/readableink.h"
 #include "ui/voiceui.h"
+#include "ui/tableview.h"
 
 using namespace mpui_impl;
 
@@ -117,11 +119,6 @@ std::string PlayingTimeLabel(const OnlineLobby &g)
 }
 }
 
-int LobbyTableWidth(int viewW, int viewH)
-{
-	return LobbyLayoutFor(viewW, viewH).tableW;
-}
-
 namespace {
 // Away from the player's room: how full it is, and a click takes them back to it.
 void PaintRoomPill(Painter &p, const State &st, int right, int left)
@@ -162,14 +159,18 @@ void PaintHeader(Painter &p, const State &st)
 	const LobbyLayout l = LobbyLayoutFor(st.viewW, st.viewH);
 	if (st.view == kViewTournaments && PaintTourneyHeader(p, st)) return;
 	// The title and the tabs keep their place whether the search's pill is there or not: the pill takes what is left before "Back".
-	const int right = PaintHeaderActions(p, l, {{"Back", kBack, true, true}}, mx, my);
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, "Back"), mx, my);
 	const int tabsEnd = PaintScreenTitle(p, l, "Multiplayer",
 		{{"Rooms", kListView, 0, st.view == kViewList || st.view == kViewCreate, true}, {"Ranked", kRanked, 0, st.view == kViewRanked, true},
 			{"Tournaments", kTourney, kTourneyShowArg, st.view == kViewTournaments, true},
 			{"Clans", kClanAct, kClShow, st.view == kViewClans, true, ClanWaiting().Total() > 0}},
 		right, mx, my);
-	PaintRankedPill(p, st, right, tabsEnd + 16);
-	PaintRoomPill(p, st, right, tabsEnd + 16);
+	// The pills need their room first.
+	const int pill = RoomAway(st) || st.searching ? 240 : 0;
+	const int quick = PaintQuickButtons(p, st, right - kQuickGap, l.margin, right - kQuickGap - tabsEnd - 16 - pill);
+	const int left = quick < right - kQuickGap ? quick : right;
+	PaintRankedPill(p, st, left, tabsEnd + 16);
+	PaintRoomPill(p, st, left, tabsEnd + 16);
 }
 }
 
@@ -572,6 +573,118 @@ std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &frien
 	return out;
 }
 
+namespace {
+
+enum { kColRoom, kColHost, kColPlayers, kColMap, kColContent, kColWatch };
+
+// What a room is played with, and the dot that says whether this PC has it: green, amber when the game must restart, red when the content
+// must be downloaded.
+std::string RoomContentText(const State &st, const OnlineLobby &g, COLORREF &dot)
+{
+	const OnlineMod *main = nullptr;
+	for (const OnlineMod &mod : g.mods) {
+		if (!main || (mod.gameplay && !main->gameplay)) main = &mod;
+	}
+	std::string content = main ? main->name : Tr("Original game");
+	if (g.mods.size() > 1) content += " +" + std::to_string(g.mods.size() - 1);
+	dot = pal::ok;
+	const std::vector<OnlineMod> missing = g.lan ? std::vector<OnlineMod>() : MissingMods(st, g);
+	if (g.lan) {
+		content = Tr("Local network");
+		if (!g.gameplayKey.empty() && !st.ownKey.empty() && g.gameplayKey != st.ownKey) dot = pal::bad;
+	}
+	else if (!missing.empty()) {
+		uint64_t bytes = 0;
+		for (const OnlineMod &mod : missing) bytes += mod.bytes;
+		dot = pal::bad;
+		content += "  \xC2\xB7  " + TrFmt("download %s", {HumanBytes(bytes)});
+	}
+	else if (SteamRoomContent(g, st.ownKey) == RoomContent::kOtherGameplay) {
+		dot = pal::warn;
+		content += "  \xC2\xB7  " + Tr("restart");
+	}
+	return content;
+}
+
+void PaintRoomCell(Painter &p, const State &st, const OnlineLobby &g, const std::vector<uint64_t> &friends, const TableCell &c, int y, int rowH)
+{
+	const UINT left = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+	const auto say = [&](const std::string &text, COLORREF ink, bool right = false, int in = 0) {
+		p.raw = true;
+		TableSaw(kTableRooms, c.column, p.TextWidth(text) + in + 4);
+		p.Text(c.x + in, y, c.w - in, rowH, text, ink, right ? DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS : left);
+		p.raw = false;
+	};
+	p.Font(0);
+	switch (c.column) {
+	case kColRoom: {
+		// The name over a line of what is played and how.
+		const int nameY = y + 3, nameH = rowH / 2;
+		p.Font(1);
+		int in = 0;
+		if (g.password) {
+			DrawLock(p, c.x + 2, nameY + (nameH - 16) / 2, pal::redText);
+			in = 22;
+		}
+		if (TourneyLobby(g)) {
+			PaintBadge(p, c.x + in, nameY + (nameH - 22) / 2, 112, 22, "TOURNAMENT", pal::red, pal::onRed);
+			in += 120;
+			p.Font(1);
+		}
+		if (ClanWarLobby(g)) {
+			PaintBadge(p, c.x + in, nameY + (nameH - 22) / 2, 76, 22, "CLANS", pal::red, pal::onRed);
+			in += 84;
+			p.Font(1);
+		}
+		// The host names it "Ranked: ..." in their own language: the badge says so in this player's.
+		std::string name = g.name;
+		if (RankedLobby(g)) {
+			PaintBadge(p, c.x + in, nameY + (nameH - 22) / 2, 64, 22, "LEAGUE", pal::red, pal::onRed);
+			in += 72;
+			p.Font(1);
+			if (const size_t colon = name.find(": "); colon != std::string::npos) name.erase(0, colon + 2);
+		}
+		p.raw = true;
+		TableSaw(kTableRooms, c.column, p.TextWidth(name) + in + 4);
+		p.Text(c.x + in, nameY, c.w - in, nameH, name, pal::text, left);
+		p.Font(3);
+		const std::string under = RoomSubline(g, friends);
+		TableSaw(kTableRooms, c.column, p.TextWidth(under) + 4);
+		p.Text(c.x, nameY + nameH, c.w, rowH - nameH - 7, under, pal::caption, left);
+		p.raw = false;
+		break;
+	}
+	case kColHost: {
+		const PatronInfo patron = PatronOf(g.owner);
+		const LeagueBadge badge = PlayerBadgeOf(g.owner);
+		const std::string text = g.friendHost ? g.host + Tr("  (friend)") : !g.friendIn.empty() ? g.host + "  \xC2\xB7  " + TrFmt("with %s", {g.friendIn}) : g.host;
+		if (TableFitting(kTableRooms, c.column)) TableSaw(kTableRooms, c.column, p.TextWidth(text) + LeagueBadgeRoom(badge) + 40);
+		p.raw = true;
+		PaintLaurelName(p, st, c.x, y, c.w, rowH, text, g.owner, patron, badge, g.friendHost || !g.friendIn.empty() ? pal::redText : pal::textDim, left);
+		p.raw = false;
+		break;
+	}
+	case kColPlayers: {
+		// While it is played, those who play it (its spectators' room counts its watchers).
+		const size_t inGame = !g.playerNames.empty() ? g.playerNames.size() : static_cast<size_t>(std::max(0, g.players));
+		say(g.playing ? std::to_string(inGame) : std::to_string(g.players) + " / " + std::to_string(g.maxPlayers), g.players < g.maxPlayers && !g.playing ? pal::text : pal::textDim, true);
+		break;
+	}
+	case kColMap: say(LobbyMapLabel(g), pal::textDim); break;
+	case kColContent: {
+		COLORREF dot = pal::ok;
+		const std::string content = RoomContentText(st, g, dot);
+		p.Ellipse(c.x, y + (rowH - 8) / 2, 8, 8, dot);
+		say(content, pal::textDim, false, 16);
+		break;
+	}
+	case kColWatch: say(g.specLobby ? Tr("Yes") : "\xE2\x80\x93", g.specLobby ? pal::body : pal::disabled); break;
+	default: break;
+	}
+}
+
+}
+
 void PaintList(Painter &p, const State &st)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -651,41 +764,8 @@ void PaintList(Painter &p, const State &st)
 
 	const int tx = m, tw = l.tableW, ty = l.bodyY, th = l.bodyH, headH = 44, rowH = l.roomy ? 52 : 46;
 	PaintGlassCard(p, tx, ty, tw, th);
-	static const char *const kCols[] = {"Room", "Host", "Players", "Map", "Content"};
-	const float unit = static_cast<float>(tw) / kColumnBaseW;
-	// The columns the player sized, narrowed together when they would leave the content less than its shortest text.
-	p.Font(0);
-	const int contentMin = p.TextWidth("Original game") + 58;
-	int widths[4], sized = 0;
-	for (int c = 0; c < 4; c++) sized += widths[c] = static_cast<int>(st.colW[c] * unit + 0.5f);
-	const int room = tw - 40 - contentMin;
-	if (sized > room && sized > 0) {
-		for (int c = 0; c < 4; c++) widths[c] = widths[c] * std::max(0, room) / sized;
-	}
-	int cx[6];
-	cx[0] = tx + 20;
-	for (int c = 0; c < 4; c++) cx[c + 1] = cx[c] + widths[c];
-	cx[5] = tx + tw - 20;
-	// Where a column's text starts: clear of the separator drawn at its left edge.
-	auto textX = [&](int c) { return cx[c] + (c > 0 ? 14 : 2); };
-	p.Fill(tx + 1, ty + headH - 1, tw - 2, 1, pal::lineStrong);
-	p.Font(4);
-	for (int c = 0; c < 5; c++) {
-		const int w = cx[c + 1] - cx[c];
-		const bool sorted = st.sortCol == c, hov = p.Hover(cx[c], ty + 1, w - 4, headH - 2, mx, my);
-		p.TextCaps(textX(c), ty + 1, cx[c + 1] - textX(c) - 28, headH - 2, kCols[c], sorted ? pal::redText : hov ? pal::text : pal::caption,
-			DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 2);
-		if (sorted) {
-			if (st.sortDesc) p.ArrowDown(cx[c + 1] - 22, ty + headH / 2 - 2, 10, 5, pal::redText);
-			else p.ArrowUp(cx[c + 1] - 22, ty + headH / 2 - 3, 10, 5, pal::redText);
-		}
-		p.AddHit(cx[c], ty + 1, w - 4, headH - 2, kSort, c);
-		if (c < 4) {
-			const bool grab = st.resizeCol == c || p.Hover(cx[c + 1] - 5, ty + 1, 10, headH - 2, mx, my);
-			p.Fill(cx[c + 1] - 1, ty + 12, 1, headH - 24, grab ? pal::redText : pal::lineStrong);
-			p.AddHit(cx[c + 1] - 5, ty + 1, 10, headH - 2, kColResize, c);
-		}
-	}
+	const std::vector<TableCell> cells = TableLayout(kTableRooms, tx + 22, tw - 44, kTableGap);
+	PaintTableHead(p, kTableRooms, tx, ty, tw, headH, th - headH - 1, kTable, mx, my);
 	const std::vector<int> vis = Visible(st);
 	{
 		std::vector<uint64_t> ids;
@@ -701,7 +781,7 @@ void PaintList(Painter &p, const State &st)
 	const bool skeleton = vis.empty() && ((!st.ready && st.status.empty()) || (st.ready && st.loading));
 	if (skeleton) {
 		std::vector<std::pair<int, int>> cols;
-		for (int c = 0; c < 5; c++) cols.push_back({textX(c), cx[c + 1] - textX(c)});
+		for (const TableCell &c : cells) cols.push_back({c.x, c.w});
 		PaintSkeletonRows(p, tx + 1, rowsTop, tw - 2, rowH, std::min(8, (th - headH) / rowH), cols);
 	}
 	else if (vis.empty() && !st.ready) {
@@ -771,76 +851,10 @@ void PaintList(Painter &p, const State &st)
 			else if (p.Hover(tx, y, tw, rowH, mx, my)) p.Fill(tx + 1, y, tw - 2, rowH, pal::raised);
 			p.Fill(tx + 1, y + rowH - 1, tw - 2, 1, pal::hairline);
 			p.AddHit(tx, y, tw, rowH, kSelect, r);
-			auto cell = [&](int c, const std::string &text, COLORREF color) {
-				p.Text(textX(c), y, cx[c + 1] - textX(c) - 12, rowH, text, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			};
-			// The name over a line of what is played and how.
-			const int nameY = y + 3, nameH = rowH / 2;
-			p.Font(1);
-			if (g.password) DrawLock(p, cx[0] + 4, nameY + (nameH - 16) / 2, pal::redText);
-			int lockW = g.password ? 22 : 0;
-			if (TourneyLobby(g)) {
-				PaintBadge(p, cx[0] + 2 + lockW, nameY + (nameH - 22) / 2, 112, 22, "TOURNAMENT", pal::red, pal::onRed);
-				lockW += 120;
-				p.Font(1);
-			}
-			// The host names it "Ranked: ..." in their own language: the badge says so in this player's.
-			std::string name = g.name;
-			if (RankedLobby(g)) {
-				PaintBadge(p, cx[0] + 2 + lockW, nameY + (nameH - 22) / 2, 64, 22, "LEAGUE", pal::red, pal::onRed);
-				lockW += 72;
-				p.Font(1);
-				if (const size_t colon = name.find(": "); colon != std::string::npos) name.erase(0, colon + 2);
-			}
-			p.Text(cx[0] + 2 + lockW, nameY, cx[1] - cx[0] - 12 - lockW, nameH, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.Font(3);
-			p.raw = true;
-			p.Text(cx[0] + 2, nameY + nameH, cx[1] - cx[0] - 14, rowH - nameH - 7, RoomSubline(g, friends), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
-			p.Font(0);
-			const PatronInfo hostPatron = PatronOf(g.owner);
-			const LeagueBadge hostBadge = PlayerBadgeOf(g.owner);
-			const std::string hostText = g.friendHost ? g.host + Tr("  (friend)") : !g.friendIn.empty() ? g.host + "  ·  " + TrFmt("with %s", {g.friendIn}) : g.host;
-			PaintLaurelName(p, st, textX(1), y, cx[2] - textX(1) - 12, rowH, hostText, g.owner, hostPatron, hostBadge,
-				g.friendHost || !g.friendIn.empty() ? pal::redText : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			// While it is played, those who play it (its spectators' room counts its watchers).
-			const size_t inGame = !g.playerNames.empty() ? g.playerNames.size() : static_cast<size_t>(std::max(0, g.players));
-			cell(2, g.playing ? std::to_string(inGame) : std::to_string(g.players) + " / " + std::to_string(g.maxPlayers),
-				g.players < g.maxPlayers && !g.playing ? pal::text : pal::textDim);
-			cell(3, LobbyMapLabel(g), pal::textDim);
-			// What the room is played with, after a dot that says whether this PC has it: green, amber when the game must restart, red when
-			// the content must be downloaded.
-			{
-				const OnlineMod *main = nullptr;
-				for (const OnlineMod &mod : g.mods) {
-					if (!main || (mod.gameplay && !main->gameplay)) main = &mod;
-				}
-				std::string content = main ? main->name : Tr("Original game");
-				if (g.mods.size() > 1) content += " +" + std::to_string(g.mods.size() - 1);
-				COLORREF dot = pal::ok;
-				const std::vector<OnlineMod> missing = g.lan ? std::vector<OnlineMod>() : MissingMods(st, g);
-				if (g.lan) {
-					content = Tr("Local network");
-					if (!g.gameplayKey.empty() && !st.ownKey.empty() && g.gameplayKey != st.ownKey) dot = pal::bad;
-				}
-				else if (!missing.empty()) {
-					uint64_t bytes = 0;
-					for (const OnlineMod &mod : missing) bytes += mod.bytes;
-					dot = pal::bad;
-					content += "  \xC2\xB7  " + TrFmt("download %s", {HumanBytes(bytes)});
-				}
-				else if (SteamRoomContent(g, st.ownKey) == RoomContent::kOtherGameplay) {
-					dot = pal::warn;
-					content += "  \xC2\xB7  " + Tr("restart");
-				}
-				const int dx = textX(4);
-				p.Ellipse(dx, y + (rowH - 8) / 2, 8, 8, dot);
-				p.raw = true;
-				p.Text(dx + 16, y, cx[5] - dx - 28, rowH, content, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-				p.raw = false;
-			}
+			for (const TableCell &cell : cells) PaintRoomCell(p, st, g, friends, cell, y, rowH);
 		}
 	}
+	TablePainted(kTableRooms);
 	// No rooms, or the filter hides them (Create a room is in the bar above).
 	if (vis.empty() && st.ready && !skeleton) {
 		PaintEmptyState(p, tx, rowsTop, tw, ty + th - rowsTop, Tr(st.lobbies.empty() ? "No rooms here yet" : "There are no rooms with this filter."));
@@ -878,9 +892,8 @@ void PaintRanked(Painter &p, const State &st)
 
 	// The ranks of the league, with the emblems players will wear next to their names.
 	const LeagueMeView me = LeagueMeState();
-	const LeagueTier mine = me.loaded && me.me.ranked.present && me.me.ranked.placementLeft <= 0 ? me.me.ranked.tier : LeagueTier::None;
 	const int lx = m + cw + kCardGap;
-	PaintRankLadder(p, lx, top, l.w - m - lx, h, mine);
+	PaintRankLadder(p, st, lx, top, l.w - m - lx, h, me.loaded ? me.me.ranked : LeagueRanked());
 }
 
 bool LinkOfferShown(const State &st)
@@ -1089,8 +1102,9 @@ void PaintRecover(Painter &p, const State &st)
 	p.Font(0);
 	const std::string text = Tr("Your game with ") + st.recover.hostName + Tr(" was cut off. If it's still going you can return to it: the game will pause "
 		"for a few seconds while you join.");
-	p.TextWrapped(d.x + 24, d.y + 62, d.w - 48, 110, text, pal::text);
-	DialogButtons(p, d, {{"Return to the game", kRecoverYes, 0, true}, {"Not now", kRecoverNo}}, mx, my);
+	const bool away = SteamDisconnected();
+	p.TextWrapped(d.x + 24, d.y + 62, d.w - 48, 110, away ? Tr("You have no connection to Steam. You can return as soon as it is back.") : text, pal::text);
+	DialogButtons(p, d, {{"Return to the game", kRecoverYes, 0, true, !away}, {"Not now", kRecoverNo}}, mx, my);
 }
 
 COLORREF PlayerColor(const GameRoomSnapshot &g, int index)
@@ -1111,6 +1125,44 @@ int RaceRealIndex(const std::vector<std::string> &names, int shown)
 	return shown >= 0 && shown < static_cast<int>(order.size()) ? order[shown] : shown;
 }
 
+std::vector<uint64_t> RoomAllies(const State &st)
+{
+	int own = 0;
+	for (const GameRoomSlot &s : st.game.slots) {
+		if (s.used && s.local) own = s.team > 0 && s.team <= kRoomTeams ? s.team : 0;
+	}
+	std::vector<uint64_t> out;
+	for (const GameRoomSlot &s : st.game.slots) {
+		if (!own || !s.used || s.local || s.type != 3 || s.team != own) continue;
+		if (const uint64_t id = MemberIdByName(st, s.name, true)) out.push_back(id);
+	}
+	return out;
+}
+
+std::vector<ChatRecipient> ChatRecipients(const State &st)
+{
+	std::vector<ChatRecipient> out = {{kChatAll, 0, Tr(chatui::ScopeLabel(kChatAll)), pal::text}};
+	if (!RoomAllies(st).empty()) out.push_back({kChatAllies, 0, Tr(chatui::ScopeLabel(kChatAllies)), chatui::ScopeInk(kChatAllies)});
+	for (const OnlineMember &m : st.room.members) {
+		if (m.me || !m.id) continue;
+		ChatRecipient r = {kChatPrivate, m.id, m.name, pal::text};
+		for (int i = 0; i < 8; i++) {
+			const GameRoomSlot &s = st.game.slots[i];
+			if (s.used && s.type == 3 && PlayerNameMatches(s.name, m.name)) r.ink = ReadableInk(SlotColor(st, st.game, i), pal::panel);
+		}
+		out.push_back(std::move(r));
+	}
+	return out;
+}
+
+int ChatRecipientChosen(const State &st, const std::vector<ChatRecipient> &all)
+{
+	for (size_t i = 0; i < all.size(); i++) {
+		if (all[i].scope == st.chatScope && (st.chatScope != kChatPrivate || all[i].id == st.chatTo)) return static_cast<int>(i);
+	}
+	return -1;
+}
+
 std::vector<std::string> DropItems(const State &st, int &sel)
 {
 	sel = -1;
@@ -1121,6 +1173,13 @@ std::vector<std::string> DropItems(const State &st, int &sel)
 		std::vector<std::string> items = {Tr("No team")};
 		for (int t = 1; t <= kRoomTeams; t++) items.push_back(TrFmt("Team %d", {std::to_string(t)}));
 		return items;
+	}
+	if (st.dropKind == kDropChatTo) {
+		const std::vector<ChatRecipient> all = ChatRecipients(st);
+		sel = ChatRecipientChosen(st, all);
+		std::vector<std::string> names;
+		for (const ChatRecipient &c : all) names.push_back(c.name);
+		return names;
 	}
 	if (st.dropKind == kDropBonus) {
 		sel = st.game.slots[idx & 7].bonus;
@@ -1325,6 +1384,10 @@ void PaintDropList(Painter &p, const State &st)
 	if (st.dropKind == kDropBonus) {
 		for (size_t i = 0; i < shown.size() && i < st.game.bonuses.size(); i++) shown[i].tip = st.game.bonuses[i].description;
 	}
+	if (st.dropKind == kDropChatTo) {
+		const std::vector<ChatRecipient> all = ChatRecipients(st);
+		for (size_t i = 0; i < shown.size() && i < all.size(); i++) shown[i].color = all[i].ink;
+	}
 	PaintDropMenu(p, g_dropAnchor, shown, sel, st.dropScroll, st.viewW, st.viewH, kGDropPick, kGDropClose, st.mouseX, st.mouseY, st.dropKind == kDropBonus ? 150 : 200,
 		st.dropBar);
 }
@@ -1407,7 +1470,9 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 	// A margin on the left, past the patron's stripe, so the time does not touch it.
 	const int pad = 10, barW = 6, textW = w - pad * 2 - barW - 2;
 	struct Item {
-		int y, h, timeW, indent, lineH;
+		int y, h, timeW, indent, lineH, tagW = 0;
+		// Who it is for, when not for everyone.
+		std::string tag;
 		std::string text;
 		std::vector<std::wstring> lines;
 		// How tall each line is: the ones with a gesture, more than `lineH`.
@@ -1441,7 +1506,11 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 			p.Font(3);
 			const int laurelW = PatronOf(l.id).tier != PatronTier::None ? kChatLaurel + 3 : 0;
 			const int clanW = ClanTagRoom(p, textW - timeW - laurelW, kChatClan, ChatClanOf(l.id), 0);
-			it.indent = static_cast<int>(std::ceil(timeW + 6 + laurelW + clanW + nameW + 6));
+			if (l.scope != kChatAll) {
+				it.tag = "[" + Tr(chatui::ScopeLabel(l.scope)) + (l.to.empty() ? std::string() : " \xE2\x86\x92 " + l.to) + "]";
+				it.tagW = std::min(p.TextWidth(it.tag), textW / 3) + 6;
+			}
+			it.indent = static_cast<int>(std::ceil(timeW + 6 + it.tagW + laurelW + clanW + nameW + 6));
 			it.lines = p.WrapLines(WithFewGestures(l.text), it.indent, textW);
 			it.h = 0;
 			for (const std::wstring &line : it.lines) {
@@ -1513,7 +1582,8 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 		// Beside a gesture the name goes in the middle of its height.
 		const int ly = py + (it.heights[0] - it.lineH) / 2;
 		p.Text(x + pad, ly, it.timeW, boxH, ChatTime(l.minute), pal::textDim, DT_LEFT | DT_TOP | DT_SINGLELINE);
-		const int clanX = x + pad + it.timeW + 6;
+		if (it.tagW) p.Text(x + pad + it.timeW + 6, ly, it.tagW - 6, boxH, it.tag, chatui::ScopeInk(l.scope), DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+		const int clanX = x + pad + it.timeW + 6 + it.tagW;
 		const LeagueBadge badge = ChatBadgeOf(l.id);
 		// With a badge the name goes alone, the badge after it and then the colon.
 		const std::string who = badge.Shown() ? l.who : l.who + ":";
@@ -1532,7 +1602,7 @@ void PaintChatLog(Painter &p, const State &st, int x, int y, int w, int h)
 			if (badge.Shown()) ChatNameBadge(p, nameX, nameY, nameW - LeagueBadgeRoom(badge) - 12, nameH, l.who, badge, pal::text, st.mouseX, st.mouseY);
 		}
 		else {
-			const int nameX = clanX + clanW, nameW = textW - it.timeW - 6 - clanW;
+			const int nameX = clanX + clanW, nameW = textW - it.timeW - 6 - it.tagW - clanW;
 			const COLORREF ink = ChatNameInk(st, l);
 			p.Lowered(level, [&] { p.Text(nameX, nameY, nameW, nameH, who, ink, DT_LEFT | DT_TOP | DT_SINGLELINE); });
 			if (badge.Shown()) ChatNameBadge(p, nameX, nameY, nameW - LeagueBadgeRoom(badge) - 12, nameH, l.who, badge, ink, st.mouseX, st.mouseY);

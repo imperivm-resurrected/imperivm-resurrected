@@ -14,6 +14,7 @@
 
 #include "ui/mpui_internal.h"
 #include "ui/mpui_tourney.h"
+#include "ui/tableview.h"
 
 using namespace mpui_impl;
 
@@ -124,8 +125,9 @@ int RoomGroup(const OnlineLobby &g)
 
 bool RoomInFilter(const OnlineLobby &g, int filter)
 {
-	// The rooms of ranked and cup matches are not for anyone to join: they show once their game can be watched.
+	// The rooms of ranked matches, cups and the war of the clans are not for anyone to join: they show once their game can be watched.
 	if (!LeagueRoomListed(g.listTag, g.playing, g.specLobby != 0)) return false;
+	if (ClanWarLobby(g) && !(g.playing && g.specLobby)) return false;
 	const bool friendly = g.friendHost || !g.friendIn.empty();
 	if (g.playing && !friendly && !g.specLobby) return false;
 	if (filter == 1 && !friendly) return false;
@@ -147,13 +149,15 @@ bool RoomShown(const State &st, const OnlineLobby &g, int filter)
 
 std::vector<int> Visible(const State &st)
 {
+	const TablePrefs order = TableOf(kTableRooms).prefs;
 	auto key = [&](const OnlineLobby &g) -> std::string {
 		char num[16];
-		switch (st.sortCol) {
+		switch (order.sort) {
 		case 1: return g.host;
 		case 2: sprintf_s(num, "%03d", g.maxPlayers - g.players); return num;
 		case 3: return LobbyMapLabel(g);
 		case 4: sprintf_s(num, "%03d", static_cast<int>(g.mods.size())); return num;
+		case 5: return g.specLobby ? "1" : "0";
 		default: return g.name;
 		}
 	};
@@ -166,14 +170,14 @@ std::vector<int> Visible(const State &st)
 	std::vector<Row> rows;
 	for (size_t i = 0; i < st.lobbies.size(); i++) {
 		const OnlineLobby &g = st.lobbies[i];
-		if (RoomShown(st, g, st.filter)) rows.push_back({static_cast<int>(i), RoomGroup(g), TourneyLobby(g) ? 2 : RankedLobby(g) ? 1 : 0, key(g)});
+		if (RoomShown(st, g, st.filter)) rows.push_back({static_cast<int>(i), RoomGroup(g), TourneyLobby(g) ? 3 : ClanWarLobby(g) ? 2 : RankedLobby(g) ? 1 : 0, key(g)});
 	}
 	std::stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
-		// The groups in their order; in each, the tournament matches first and then the ranked ones, as the matches people come to watch.
+		// The groups in their order; in each, the tournament matches first, then the battles of the clans and the ranked games, as the matches people come to watch.
 		if (a.group != b.group) return a.group < b.group;
 		if (a.official != b.official) return a.official > b.official;
 		const int c = _stricmp(a.key.c_str(), b.key.c_str());
-		if (c != 0) return st.sortDesc ? c > 0 : c < 0;
+		if (c != 0) return order.desc ? c > 0 : c < 0;
 		return _stricmp(st.lobbies[a.index].name.c_str(), st.lobbies[b.index].name.c_str()) < 0;
 	});
 	std::vector<int> out;

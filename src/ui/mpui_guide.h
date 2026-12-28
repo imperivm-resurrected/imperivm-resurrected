@@ -29,9 +29,6 @@ struct GuideFigure {
 };
 void PaintGuideFigures(Painter &p, const State &st, int x, int y, int w, int h, const char *title, const std::vector<GuideFigure> &figures, int columns);
 
-// One of the clans' symbols by its name, centred on (cx, cy), over a card.
-void DrawGuideSymbol(Painter &p, int cx, int cy, int size, const char *id, uint32_t ink);
-
 // "How it works" of the clans.
 void PaintClanGuide(Painter &p, const State &st, int x, int y, int w, int h);
 

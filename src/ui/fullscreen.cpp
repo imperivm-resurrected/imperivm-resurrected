@@ -235,7 +235,7 @@ void PaintIsotype(Painter &p, int cx, int cy, int h, int alpha)
 	DeleteDC(mem);
 }
 
-bool PaintBackdrop(Canvas &canvas)
+const Picture *BackdropPicture()
 {
 	Backdrop &b = g_backdrop;
 	if (!b.state) {
@@ -243,7 +243,13 @@ bool PaintBackdrop(Canvas &canvas)
 		if (b.state > 0) LogI("ui", "screen backdrop %dx%d", b.map.w, b.map.h);
 		else LogW("ui", "screen backdrop: brand/backdrop-map.jpg is missing or unreadable; the full screens keep their flat background");
 	}
-	if (b.state < 0 || !canvas.bits || canvas.w <= 0 || canvas.h <= 0) return false;
+	return b.state > 0 ? &b.map : nullptr;
+}
+
+bool PaintBackdrop(Canvas &canvas)
+{
+	Backdrop &b = g_backdrop;
+	if (!BackdropPicture() || !canvas.bits || canvas.w <= 0 || canvas.h <= 0) return false;
 	if (b.w != canvas.w || b.h != canvas.h) ScaleBackdrop(b, canvas.w, canvas.h);
 	GdiFlush();
 	std::copy(b.scaled.begin(), b.scaled.end(), canvas.bits);
@@ -279,6 +285,8 @@ bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h)
 	}
 	return true;
 }
+
+void PaintVeil(Painter &p, int x, int y, int w, int h, COLORREF c, BYTE opacity) { Glaze(p.dc, p.R(x, y, w, h), PixelOf(c), opacity); }
 
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 {
@@ -371,7 +379,8 @@ int PaintHeaderActions(Painter &p, const ScreenLayout &l, const std::vector<Ghos
 	for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
 		const int w = GhostButtonWidth(p, it->label, it->arrow);
 		left -= 12 + w;
-		PaintGhostButton(p, left, l.margin, w, kHeaderButtonH, it->label, it->action, it->arrow, it->enabled, mx, my);
+		if (it->strong) p.Button(left, l.margin, w, kHeaderButtonH, it->label, it->action, 0, mx, my, it->enabled, true);
+		else PaintGhostButton(p, left, l.margin, w, kHeaderButtonH, it->label, it->action, it->arrow, it->enabled, mx, my);
 	}
 	return std::min(left, l.w - l.margin);
 }

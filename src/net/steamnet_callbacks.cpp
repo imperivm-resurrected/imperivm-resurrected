@@ -129,10 +129,10 @@ void OnCallback(int id, const void *data)
 		set("pw", g_creating.password.empty() ? "" : Fnv(g_creating.password));
 		set("vis", std::to_string(g_creating.visibility));
 		if (!g_creating.leagueTag.empty()) set("irm", g_creating.leagueTag);
-		// A ranked or a cup game is under the league's drop rules: the tag read as the players read it (LeagueMatchPlaying).
+		// A game the league called (a ranked match's, a cup's, a clan battle's) is under the league's drop rules: the tag read as the players read it (LeagueMatchPlaying).
 		LeagueMatchKind kind = LeagueMatchKind::Normal;
 		int64_t matchId = 0;
-		if (LeagueParseRoomTag(g_creating.leagueTag, kind, matchId) && (kind == LeagueMatchKind::Ranked || kind == LeagueMatchKind::Tournament)) set("drop", "ai");
+		if (LeagueParseRoomTag(g_creating.leagueTag, kind, matchId) && kind != LeagueMatchKind::Normal) set("drop", "ai");
 		set("key", OwnKey());
 		PublishMods("");
 		set("irver", ModVersionText());
@@ -210,6 +210,8 @@ void OnCallback(int id, const void *data)
 				return;
 			}
 			LogW("steam", "could not enter the room (code %d)", code);
+			// Asked again for the room the player is in (SteamRenewRoom).
+			if (r->m_ulSteamIDLobby == g_lobby) return;
 			Notice("Couldn't join the room (full, closed, or it no longer exists)");
 			return;
 		}

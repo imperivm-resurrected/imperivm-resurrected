@@ -48,6 +48,7 @@ bool Session::Observe(unsigned mask, unsigned owner, uint64_t now)
 	if (Removed()) return true;
 	const unsigned me = 1u << room_.local;
 	if (!(mask & me)) return Fail("invalid Steam membership");
+	if (!running_ && !alone_ && time_ >= helloAt_ && !Hello()) return false;
 	if (split_.tick) {
 		if (owner < kSeats && (mask & (1u << owner))) owner_ = owner;
 		const unsigned missing = Staying() & ~mask;

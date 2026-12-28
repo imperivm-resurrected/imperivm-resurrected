@@ -9,7 +9,9 @@
 #include "core/log.h"
 
 #include "ui/mpui_internal.h"
+#include "ui/mpui_menus.h"
 #include "ui/mpui_tourney.h"
+#include "ui/tableview.h"
 
 using namespace mpui_impl;
 
@@ -96,14 +98,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		if (g_s.colorDrag && g_s.mouseDown) {
 			g_s.colorTry = colorwheel::Pick(g_s.colorDrag == kGColorValue, g_s.colorRect, g_s.mouseX, g_s.mouseY, g_s.colorTry);
 		}
-		if (g_s.resizeCol >= 0 && g_s.mouseDown) {
-			const int c = g_s.resizeCol & 3;
-			int others = 0;
-			for (int i = 0; i < 4; i++) others += i == c ? 0 : g_s.colW[i];
-			const float units = g_s.uiScale * LobbyTableWidth(g_s.viewW, g_s.viewH) / kColumnBaseW;
-			const int want = g_s.resizeStartW + static_cast<int>((g_s.mouseX - g_s.resizeStartX) / units);
-			g_s.colW[c] = std::max(50, std::min(want, kColumnBaseW - 70 - others));
-		}
+		if (TableHeld()) TableMoved(static_cast<int>(g_s.mouseX / g_s.uiScale));
 		return false;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK: {
@@ -144,8 +139,10 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 					g_s.colorTry = colorwheel::Pick(h.action == kGColorValue, h.r, pt.x, pt.y, g_s.colorTry);
 					break;
 				}
-				if (ClansMouseDown(h, pt)) {
+				if (ClansMouseDown(h, pt, msg == WM_LBUTTONDBLCLK)) break;
+				if (h.action == kTable) {
 					g_s.focus = kNoField;
+					TableDown(h.arg, static_cast<int>(pt.x / g_s.uiScale), msg == WM_LBUTTONDBLCLK);
 					break;
 				}
 				DoAction(h.action, h.arg);
@@ -179,7 +176,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		return true;
 	}
 	case WM_MOUSEWHEEL: {
-		if (LinkOfferShown(g_s)) return true;
+		if (LinkOfferShown(g_s) || g_s.menu.open || g_s.quick.open) return true;
 		if (g_s.setupDialog == kSetupOpenLoad) {
 			const int most = std::max(0, static_cast<int>(g_s.setups.size()) - kSetupRows);
 			g_s.setupScroll = std::max(0, std::min(most, g_s.setupScroll - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA));
@@ -237,7 +234,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			g_s.game.gameSpeed = value;
 			GameRoomSetSpeed(value);
 		}
-		g_s.resizeCol = -1;
+		TableOrdered(TableUp());
 		g_s.dropBar = ScrollDrag();
 		TourneyPanUp({static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))}, g_s.hits);
 		ListUp(g_s.pick);
@@ -248,8 +245,12 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		ListUp(g_s.createModsList);
 		g_s.pressTime = GetTickCount();
 		return true;
-	case WM_RBUTTONDOWN:
 	case WM_RBUTTONUP:
+		g_s.mouseX = static_cast<short>(LOWORD(lp));
+		g_s.mouseY = static_cast<short>(HIWORD(lp));
+		MenuOpenAt({g_s.mouseX, g_s.mouseY});
+		return true;
+	case WM_RBUTTONDOWN:
 	case WM_MBUTTONDOWN:
 	case WM_MBUTTONUP:
 	case WM_KEYUP:
@@ -259,6 +260,11 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		return true;
 	case WM_KEYDOWN:
 		if (g_s.changingHost && !g_s.room.transfer.retry) return true;
+		if (g_s.menu.open) {
+			MenuKey(wp);
+			WakeGameThread();
+			return true;
+		}
 		// The button the keyboard was on may have left the screen (the cup published, a dialog closed) or be disabled now: Enter must not
 		// run it again from memory.
 		if (g_s.tabAction >= 0 && (wp == VK_RETURN || wp == VK_SPACE)) {
@@ -266,7 +272,10 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			for (const Hit &h : g_s.hits) shown = shown || (h.action == g_s.tabAction && h.arg == g_s.tabArg);
 			if (!shown) g_s.tabAction = -1;
 		}
-		if (wp == VK_TAB) {
+		if (QuickKey(wp, (GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
+			WakeGameThread();
+		}
+		else if (wp == VK_TAB) {
 			if (!TabTalks(g_s)) TabStep((GetKeyState(VK_SHIFT) & 0x8000) != 0);
 		}
 		else if (g_s.passPrompt && wp == VK_ESCAPE) {
@@ -278,7 +287,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		else if (LinkOfferShown(g_s) && (wp == VK_ESCAPE || (wp == VK_RETURN && g_s.tabAction < 0))) {
 			DoAction(wp == VK_ESCAPE ? kLinkOfferNo : kLinkOfferYes, 0);
 		}
-		else if (wp == VK_ESCAPE && EmojiPanelShown(g_s)) {
+		else if (wp == VK_ESCAPE && (EmojiPanelShown(g_s) || ClansEmojis(g_s))) {
 			DoAction(kEmojiClose, 0);
 		}
 		else if (g_s.dropOpen && (wp == VK_UP || wp == VK_DOWN || wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
@@ -331,6 +340,7 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			else if (g_s.view == kViewRanked && g_s.ranked.disputeMatch) RankedAction(kRkDisputeCancel);
 			else if (g_s.view == kViewRanked && g_s.ranked.contentOpen) RankedAction(kRkContentClose);
 			else if (g_s.view == kViewRanked && g_s.ranked.inviteOpen) RankedAction(kRkDuoInviteClose);
+			else if (g_s.view == kViewRanked && !g_s.ranked.masteryCiv.empty()) RankedAction(kRkMasteryClose);
 			else if (g_s.ranked.resultOpen) RankedAction(kRkResultClose);
 			else if (g_s.ranked.ceremonyOpen) RankedAction(kRkCeremonyLater);
 			else if (g_s.view == kViewRanked && (g_s.ranked.sub == kRankedBoard || g_s.ranked.sub == kRankedHistory || g_s.ranked.sub == kRankedGuide)) RankedAction(kRkHub);

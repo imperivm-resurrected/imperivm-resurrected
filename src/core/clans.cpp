@@ -29,6 +29,13 @@ bool ReadRow(const Json &v, ClanRow &r)
 	r.points = std::max(0, v.GetInt("points"));
 	r.wins = std::max(0, v.GetInt("wins"));
 	r.losses = std::max(0, v.GetInt("losses"));
+	r.level = std::max(0, v.GetInt("level"));
+	r.xp = std::max(0, v.GetInt("xp"));
+	r.provinces = std::max(0, v.GetInt("provinces"));
+	r.frame = ClanFrameFrom(v.GetString("frame"));
+	r.backdrop = ClanPrizeLevel(ClanLook::Backdrop, v.GetString("backdrop"));
+	r.ink = ClanPrizeLevel(ClanLook::Ink, v.GetString("ink"));
+	r.metal = ClanPrizeLevel(ClanLook::Metal, v.GetString("metal"));
 	r.join = ClanJoinFrom(v.GetString("join"));
 	return r.Shown();
 }
@@ -43,11 +50,16 @@ bool ReadPage(const Json *v, ClanPage &out)
 		o.role = std::max(ClanRole::Member, ClanRoleFrom(m.GetString("role")));
 		o.glory = m.GetInt("glory", -1);
 		o.counts = m.GetBool("counts");
-		o.active = m.GetBool("active");
+		o.seenDay = std::max(0, m.GetInt("seenDay"));
 		o.joinedAt = m.GetInt64("joinedAt");
 		return !o.steamId.empty();
 	});
 	out.row.members = static_cast<int>(out.members.size());
+	out.about = v->GetString("about");
+	out.levelFrom = v->GetInt("levelFrom");
+	out.levelTo = v->GetInt("levelTo");
+	out.champion = v->GetBool("champion");
+	out.createdAt = v->GetInt64("createdAt");
 	Each(*v, "seasons", out.seasons, [](const Json &s, ClanSeason &o) {
 		o.season = s.GetInt("season");
 		o.place = s.GetInt("place");
@@ -128,8 +140,11 @@ bool ParseClanMine(const Json &j, ClanMine &out)
 	if (ReadPage(j.Get("clan"), out.clan)) {
 		out.role = std::max(ClanRole::Member, ClanRoleFrom(j.GetString("role")));
 		out.renameAt = j.Get("clan")->GetInt64("renameAt");
+		if (const Json *defence = j.Get("clan")->Get("defence"); defence && defence->type == Json::Object) {
+			out.defence = std::max(0, std::min(23, defence->GetInt("hour", 21)));
+			out.defenceAt = defence->GetInt64("at");
+		}
 	}
-	out.waitUntil = j.GetInt64("waitUntil");
 	const auto asker = [](const Json &a, ClanAsker &o) {
 		o.steamId = a.GetIdText("steamId");
 		o.name = a.GetString("name");
@@ -159,9 +174,42 @@ bool ParseClanMine(const Json &j, ClanMine &out)
 		o.wins = c.GetInt("wins");
 		o.losses = c.GetInt("losses");
 		o.rival = ClanMarkFromJson(c.Get("rival"));
+		o.province = c.GetInt("province", -1);
+		if (o.province >= kProvinces) o.province = -1;
+		o.playAt = c.GetInt64("playAt");
+		o.counted = c.GetBool("counted");
+		o.outcome = c.GetString("outcome");
+		if (const Json *times = c.Get("times")) {
+			for (const Json &t : times->arr) {
+				if (t.type == Json::Number) o.times.push_back(static_cast<int64_t>(t.num));
+			}
+		}
+		Each(c, "people", o.people, [](const Json &p, ClanChallenge::Person &person) {
+			person.steamId = p.GetIdText("steamId");
+			const Json *going = p.Get("going");
+			person.going = going && going->type == Json::Bool ? p.GetBool("going") : -1;
+			person.here = p.GetBool("here");
+			return !person.steamId.empty();
+		});
+		Each(c, "rivals", o.rivals, [](const Json &p, ClanAsker &rival) {
+			rival.steamId = p.GetIdText("steamId");
+			rival.name = p.GetString("name");
+			return !rival.steamId.empty();
+		});
 		return o.id > 0 && o.rival.Shown() && (o.on || o.done || status == "sent");
 	});
+	ReadClanErrands(j.Get("errands"), out.errands);
+	ReadClanPurse(j.Get("war"), out.war);
+	out.mods = LeagueParseModsRule(j.Get("mods"));
 	return true;
+}
+
+const ClanChallenge::Person *ClanChallenge::Of(const std::string &steamId) const
+{
+	for (const Person &p : people) {
+		if (p.steamId == steamId) return &p;
+	}
+	return nullptr;
 }
 
 bool ClanCanRemove(ClanRole mine, ClanRole theirs)
@@ -181,6 +229,7 @@ ClanCall ClanCallOf(const ClanAsk &a)
 		if (!a.name.empty()) body.Set("name", Json::MakeString(a.name));
 		if (!a.tag.empty()) body.Set("tag", Json::MakeString(a.tag));
 		if (!a.emblem.empty()) body.Set("emblem", Json::MakeString(a.emblem));
+		if (a.defence >= 0) body.Set("defence", Json::MakeNumber(a.defence));
 		body.Set("join", Json::MakeString(ClanJoinId(a.join)));
 		return {a.op == ClanOp::Found ? "POST" : "PATCH", mine, body.Dump()};
 	case ClanOp::Disband: return {"DELETE", mine, ""};
@@ -205,7 +254,33 @@ ClanCall ClanCallOf(const ClanAsk &a)
 		body.Set("size", Json::MakeNumber(a.size));
 		body.Set("bestOf", Json::MakeNumber(a.bestOf));
 		return {"POST", clan + "/challenge", body.Dump()};
-	case ClanOp::AcceptChallenge: return {"POST", challenge + "/accept", ""};
+	case ClanOp::AcceptChallenge:
+		if (a.times.empty()) return {"POST", challenge + "/accept", ""};
+		body.Set("time", Json::MakeNumber(static_cast<double>(a.times[0])));
+		return {"POST", challenge + "/accept", body.Dump()};
+	case ClanOp::Write:
+		body.Set("about", Json::MakeString(a.page));
+		return {"PATCH", mine, body.Dump()};
+	case ClanOp::Wear:
+		body.Set(a.look, a.worn.empty() ? Json() : Json::MakeString(a.worn));
+		return {"PATCH", mine, body.Dump()};
+	case ClanOp::Claim: return {"POST", "/v1/clans/war/" + std::to_string(static_cast<long long>(a.id)) + "/claim", ""};
+	case ClanOp::Attack: {
+		Json times;
+		times.type = Json::Array;
+		for (const int64_t t : a.times) times.arr.push_back(Json::MakeNumber(static_cast<double>(t)));
+		body.Set("size", Json::MakeNumber(a.size));
+		body.Set("bestOf", Json::MakeNumber(a.bestOf));
+		body.Set("times", times);
+		return {"POST", "/v1/clans/war/" + std::to_string(static_cast<long long>(a.id)) + "/attack", body.Dump()};
+	}
+	case ClanOp::Going:
+		body.Set("going", Json::MakeBool(a.going));
+		return {"POST", challenge + "/going", body.Dump()};
+	case ClanOp::Unready: return {"POST", challenge + "/unready", ""};
+	case ClanOp::Ready:
+		body.Set("mods", LeagueModsOwnJson(a.mods));
+		return {"POST", challenge + "/ready", body.Dump()};
 	default: return {"POST", challenge + "/decline", ""};
 	}
 }
@@ -220,7 +295,13 @@ ClanRefusal ClanRefusalOf(const std::string &code)
 		{"clan_full", {ClanRefusal::Max, "The clan is full: it has room for %s players."}},
 		{"name_taken", {ClanRefusal::None, "Another clan has that name."}},
 		{"tag_taken", {ClanRefusal::None, "That tag is taken."}},
-		{"wait", {ClanRefusal::Time, "You can be in another clan in %s."}},
+		{"wrong_mods", {ClanRefusal::None, "The war is played with other gameplay mods: prepare them first."}},
+		{"joined_late", {ClanRefusal::None, "You joined the clan after that attack was sent, so you can't fight in it."}},
+		{"in_match", {ClanRefusal::None, "You are in another battle."}},
+		{"new_clan", {ClanRefusal::Time, "A new clan can enter the war in %s."}},
+		{"no_show", {ClanRefusal::Time, "The clan did not come to its last attack: it can attack again in %s."}},
+		{"busy_day", {ClanRefusal::None, "The clan already has another battle that day."}},
+		{"rival_claimed", {ClanRefusal::Time, "They have already been given a province today: try again in %s."}},
 		{"renamed", {ClanRefusal::Time, "The name and the tag can change again in %s."}},
 		{"not_allowed", {ClanRefusal::None, "Your role in the clan does not allow it."}},
 		{"invite_only", {ClanRefusal::None, "That clan only takes players it invites."}},
@@ -234,7 +315,20 @@ ClanRefusal ClanRefusalOf(const std::string &code)
 		{"bad_tag", {ClanRefusal::None, "The tag needs 2 to 4 letters or digits."}},
 		{"too_many", {ClanRefusal::Max, "There are already %s waiting: that is the most."}},
 		{"challenged", {ClanRefusal::None, "There is already a challenge between the two clans."}},
-		{"too_few", {ClanRefusal::None, "One of the clans does not have that many players."}},
+		{"too_few", {ClanRefusal::None, "One of the clans does not have that many active players."}},
+		{"bad_about", {ClanRefusal::None, "The page is too long or has a link that can't be used."}},
+		{"not_earned", {ClanRefusal::None, "The clan has not earned that yet."}},
+		{"no_war", {ClanRefusal::None, "The war is not being fought now."}},
+		{"own_province", {ClanRefusal::None, "That province is already yours."}},
+		{"too_far", {ClanRefusal::None, "It does not touch any of your provinces."}},
+		{"no_standards", {ClanRefusal::None, "The clan has no standards left: each errand of the week gives one."}},
+		{"province_taken", {ClanRefusal::None, "Another clan has just taken it."}},
+		{"province_free", {ClanRefusal::None, "Nobody has that province any more: it can be taken."}},
+		{"province_safe", {ClanRefusal::Time, "It has just been fought for: it can be attacked in %s."}},
+		{"province_attacked", {ClanRefusal::None, "It is already being attacked."}},
+		{"bad_times", {ClanRefusal::None, "The hours have to be on three different days, within the ones that clan defends."}},
+		{"war_ending", {ClanRefusal::None, "The month ends before that battle could be fought."}},
+		{"rival_busy", {ClanRefusal::None, "That clan is already defending two provinces."}},
 		{"busy", {ClanRefusal::None, "The clan changed meanwhile. Try again."}},
 	};
 	for (const auto &r : kAll) {
@@ -350,7 +444,7 @@ ClanLayer *ClanEditor::Selected()
 
 bool ClanEditor::Add(int symbol, uint32_t ink)
 {
-	if (emblem.layers.size() >= static_cast<size_t>(kClanEditLayers)) return false;
+	if (emblem.layers.size() >= static_cast<size_t>(kClanLayers)) return false;
 	Keep();
 	ClanLayer l;
 	l.symbol = symbol;
@@ -364,7 +458,7 @@ bool ClanEditor::Add(int symbol, uint32_t ink)
 void ClanEditor::Duplicate()
 {
 	const ClanLayer *l = Selected();
-	if (!l || emblem.layers.size() >= static_cast<size_t>(kClanEditLayers)) return;
+	if (!l || emblem.layers.size() >= static_cast<size_t>(kClanLayers)) return;
 	ClanLayer copy = *l;
 	Keep();
 	// Beside the first, or it would seem that nothing happened.
@@ -377,7 +471,7 @@ void ClanEditor::Duplicate()
 void ClanEditor::Mirror()
 {
 	const ClanLayer *l = Selected();
-	if (!l || emblem.layers.size() >= static_cast<size_t>(kClanEditLayers)) return;
+	if (!l || emblem.layers.size() >= static_cast<size_t>(kClanLayers)) return;
 	ClanLayer copy = *l;
 	Keep();
 	copy.x = -copy.x;

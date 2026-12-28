@@ -570,7 +570,7 @@ struct Painter {
 		SetTextCharacterExtra(dc, old);
 		return static_cast<int>(sz.cx / s + 0.99f);
 	}
-	int TextWrapped(int x, int y, int w, int h, const std::string &t, COLORREF c)
+	int TextWrapped(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT align = DT_LEFT)
 	{
 		RECT r = R(x, y, w, h);
 		SetTextColor(dc, c);
@@ -586,7 +586,7 @@ struct Painter {
 			DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
 		}
 		if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
-		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, align | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return static_cast<int>((std::min(calc.bottom, r.bottom) - r.top) / s);
 	}
 	int Measure(int w, const std::string &t)
@@ -950,7 +950,7 @@ inline const wchar_t *UiFace()
 	return LoadBrandFonts() ? pal::kFontUi : pal::kFontUiFallback;
 }
 
-enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display };
+enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display, BodyItalic, BodyBoldItalic };
 
 // A brand face at a size the shared set doesn't have, for the screens laid out on the whole screen. Made once per size in pixels and
 // never deleted: a frame's DC may still hold the last one, and only a change of resolution adds new ones.
@@ -967,8 +967,10 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	const wchar_t *name = pal::kFontBodyFallback;
 	int weight = FW_NORMAL;
 	switch (face) {
-	case BrandFace::Body: name = brand ? pal::kFontBody : pal::kFontBodyFallback; break;
+	case BrandFace::Body:
+	case BrandFace::BodyItalic: name = brand ? pal::kFontBody : pal::kFontBodyFallback; break;
 	case BrandFace::BodyBold:
+	case BrandFace::BodyBoldItalic:
 		name = brand ? pal::kFontBody : pal::kFontBodyFallback;
 		weight = FW_BOLD;
 		break;
@@ -980,7 +982,8 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	// League Gothic has one weight: asking it bold would make Windows smear a fake one.
 	case BrandFace::Display: name = brand ? pal::kFontDisplay : pal::kFontDisplayFallback; break;
 	}
-	return cache[key] = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+	const bool italic = face == BrandFace::BodyItalic || face == BrandFace::BodyBoldItalic;
+	return cache[key] = CreateFontW(-px, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			   DEFAULT_PITCH, name);
 }
 

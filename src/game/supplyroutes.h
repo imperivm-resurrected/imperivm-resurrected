@@ -20,6 +20,9 @@ struct SupplyRoute {
 void InstallSupplyRoutes(bool knownExe);
 // The match is over, or another begins.
 void SupplyRoutesForget();
+// Alt alone hides the routes on the map and shows them again, as in the original game (CVXZoomMap::OnKey, 0060e3b0): until the match ends.
+bool SupplyRoutesHidden();
+void SupplyRoutesToggleHidden();
 // Whether the settlement whose supply this is (its CVXWarehouse) is sending mules to the one it supplies now. Game thread, as the next one.
 bool SupplyIsFlowing(const char *supply);
 

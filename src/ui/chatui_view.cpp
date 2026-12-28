@@ -907,4 +907,7 @@ void PaintMarkName(uint32_t *buf, int w, int h, int x, int y, const std::string 
 	Composite(buf, w, h, x - cw / 2, y - ch, {0, 0, cw, ch}, 255, g_nameBlack, g_nameWhite);
 }
 
+const char *ScopeLabel(int scope) { return TagOf(scope); }
+COLORREF ScopeInk(int scope) { return TagColor(scope); }
+
 }

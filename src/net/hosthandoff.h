@@ -43,9 +43,12 @@ struct HostGuestReconnect {
 	}
 };
 
-inline bool HostHandoffRowMatches(uint32_t listed, bool reconnecting, uint32_t ownerAddress)
+// The game's own search finds the host by any network the two share, a local one or a VPN, and may do so before Steam gives the room's numbers.
+// In a Steam room only the host's address through Steam will do: the host tells the others where it saw each guest come from, and those who
+// came through Steam cannot reach the rest anywhere else.
+inline bool HostRowMatches(uint32_t listed, bool steamRoom, uint32_t ownerAddress)
 {
-	return listed && (!reconnecting || listed == ownerAddress);
+	return listed && (!steamRoom || listed == ownerAddress);
 }
 
 enum class HostReconnectDial { Connect, Retry, Superseded };
@@ -53,5 +56,5 @@ enum class HostReconnectDial { Connect, Retry, Superseded };
 inline HostReconnectDial CheckHostReconnectDial(uint32_t attempt, uint32_t current, bool reconnecting, uint32_t selected, uint32_t owner)
 {
 	if (!reconnecting || !attempt || attempt != current) return HostReconnectDial::Superseded;
-	return HostHandoffRowMatches(selected, true, owner) ? HostReconnectDial::Connect : HostReconnectDial::Retry;
+	return HostRowMatches(selected, true, owner) ? HostReconnectDial::Connect : HostReconnectDial::Retry;
 }

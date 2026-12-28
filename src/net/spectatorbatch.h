@@ -49,6 +49,22 @@ inline bool ReadSpectatorWord(const std::string &data, size_t &pos, uint32_t &va
 	return true;
 }
 
+// Which record begins at that bucket, or the place after the last one when it ends there; -1 when no record does.
+inline int SpectatorRecordFrom(const std::vector<SpectatorRecord> &records, uint32_t bucket)
+{
+	for (size_t i = 0; i < records.size(); i++) {
+		if (records[i].first == bucket) return static_cast<int>(i);
+	}
+	return !records.empty() && records.back().first + records.back().count == bucket ? static_cast<int>(records.size()) : -1;
+}
+
+// Whether a match loaded again brings the orders already copied, so that whoever watches goes on with what comes next.
+template<class TickAt>
+bool SpectatorHistoryGoesOn(const std::vector<SpectatorRecord> &records, size_t captured, size_t buckets, TickAt tickAt)
+{
+	return captured <= buckets && (records.empty() || (records.back().first + records.back().count == captured && tickAt(captured - 1) == records.back().lastTick));
+}
+
 struct SpectatorSnapshotHeader {
 	uint32_t bytes = 0, buckets = 0, visible = 0;
 	std::optional<bool> freeAttachment;

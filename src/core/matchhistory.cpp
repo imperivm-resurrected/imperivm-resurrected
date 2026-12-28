@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "i18n/tr.h"
+
 MatchResult MatchResultOf(const MatchFacts &m)
 {
 	if (m.durationMs < kMatchAbandonedMs && m.kills == 0 && m.losses == 0) return kMatchAbandoned;
@@ -219,7 +221,11 @@ int64_t MatchDayNumber(int year, int month, int day)
 
 MatchAge MatchAgeOf(int year, int month, int day, int todayYear, int todayMonth, int todayDay)
 {
-	const int64_t days = MatchDayNumber(todayYear, todayMonth, todayDay) - MatchDayNumber(year, month, day);
+	return MatchAgeOfDays(MatchDayNumber(todayYear, todayMonth, todayDay) - MatchDayNumber(year, month, day));
+}
+
+MatchAge MatchAgeOfDays(int64_t days)
+{
 	MatchAge a;
 	if (days <= 0) a.unit = kAgeToday;
 	else if (days == 1) a.unit = kAgeYesterday;
@@ -240,4 +246,17 @@ MatchAge MatchAgeOf(int year, int month, int day, int todayYear, int todayMonth,
 		a.count = static_cast<int>(days / 365);
 	}
 	return a;
+}
+
+std::string MatchAgeText(const MatchAge &age)
+{
+	const std::string n = std::to_string(age.count);
+	switch (age.unit) {
+	case kAgeToday: return Tr("Today");
+	case kAgeYesterday: return Tr("Yesterday");
+	case kAgeDays: return TrFmt("%s days ago", {n});
+	case kAgeWeeks: return age.count == 1 ? Tr("1 week ago") : TrFmt("%s weeks ago", {n});
+	case kAgeMonths: return age.count == 1 ? Tr("1 month ago") : TrFmt("%s months ago", {n});
+	default: return age.count == 1 ? Tr("1 year ago") : TrFmt("%s years ago", {n});
+	}
 }

@@ -129,7 +129,7 @@ bool HostReconnectMayStart(const State &st)
 	return !HostRoomReconnecting(st) || move.reconnect.CanAttempt(GetTickCount());
 }
 
-uint32_t HostRoomReconnectAddress(const State &st)
+uint32_t RoomOwnerAddress(const State &st)
 {
 	for (const OnlineMember &m : st.room.members) {
 		if (m.owner && !m.me && m.number > 0 && m.number <= 65535) return VnetRoomAddress(m.number);

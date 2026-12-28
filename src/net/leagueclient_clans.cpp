@@ -26,19 +26,24 @@ namespace {
 
 // The server keeps the ladder two minutes and a clan's page one: asking sooner brings the same.
 const DWORD kKeepMs = 120000, kMissingMs = 600000;
+// While the players of a challenge gather.
+const DWORD kMeetingMs = 15000;
 const DWORD kFirstRetryMs = 15000, kRetryCapMs = 600000;
 const int kBoardPage = 50;
+
+// In place of when the war was last read: the player moved on it while it was being read.
+const DWORD kMovedMeanwhile = 1;
 
 // When something was last read, and the wait after reads that failed.
 struct Pace {
 	DWORD at = 0, wait = 0;
 	int fails = 0;
 	bool reading = false;
-	bool Due(bool have) const
+	bool Due(bool have, DWORD keep = kKeepMs) const
 	{
 		if (reading) return false;
 		const DWORD age = GetTickCount() - at;
-		return !at || (fails ? age >= wait : !have || age >= kKeepMs);
+		return !at || (fails ? age >= wait : !have || age >= keep);
 	}
 	void Done(const HttpReply &r, bool ok)
 	{
@@ -51,8 +56,8 @@ struct Pace {
 
 std::mutex g_mx;
 std::shared_ptr<const ClansView> g_view = std::make_shared<const ClansView>();
-Pace g_mine, g_board, g_page;
-DWORD g_missingAt = 0;
+Pace g_mine, g_board, g_page, g_history, g_war, g_campaign;
+DWORD g_missingAt = 0, g_warMissingAt = 0;
 // Changes with every request of the player and with each search, so that an answer to what was asked before is not shown.
 unsigned g_mineGen = 1, g_boardGen = 1;
 std::string g_steamId;
@@ -73,7 +78,7 @@ void SetMine(const ClanMine &mine)
 	ClanMark mark = mine.clan.row;
 	mark.role = mine.role;
 	PlayerClanSet(SteamOwnId(), mark);
-	g_counts = ClanCounts();
+	g_counts.requests = g_counts.challenges = 0;
 	g_counts.invites = static_cast<int>(mine.invites.size());
 	if (mine.Runs()) {
 		g_counts.requests = static_cast<int>(mine.requests.size());
@@ -176,6 +181,70 @@ void PageThread(int id)
 	});
 }
 
+// Under g_mx.
+void SetWar(const ClanWar &war)
+{
+	ChangeView(g_view, [&](ClansView &v) {
+		v.warLoaded = true;
+		v.warFailed = v.warMissing = false;
+		v.war = war;
+	});
+}
+
+void HistoryThread(int id)
+{
+	const HttpReply r = Http("GET", "/v1/clans/" + std::to_string(id) + "/history", "", false);
+	Json j;
+	ClanHistory history;
+	const bool ok = r.Ok() && Json::Parse(r.body, j) && ParseClanHistory(j, history);
+	std::lock_guard<std::mutex> lock(g_mx);
+	g_history.Done(r, ok);
+	if (g_view->historyId != id) return;
+	ChangeView(g_view, [&](ClansView &v) {
+		v.historyFailed = !ok;
+		if (!ok) return;
+		v.historyLoaded = true;
+		v.history = history;
+	});
+}
+
+void WarThread()
+{
+	const HttpReply r = Http("GET", "/v1/clans/war", "", false);
+	Json j;
+	ClanWar war;
+	const bool ok = r.Ok() && Json::Parse(r.body, j) && ReadClanWar(j.Get("war"), war);
+	if (!ok) LogD("league", "clans: the war could not be read (%s)", r.Describe().c_str());
+	std::lock_guard<std::mutex> lock(g_mx);
+	const DWORD asked = g_war.at;
+	g_war.Done(r, ok);
+	if (r.status == 404) g_warMissingAt = std::max<DWORD>(1, GetTickCount());
+	// The player moved meanwhile: the map of that answer is newer.
+	if (ok && asked == kMovedMeanwhile) return;
+	if (ok) SetWar(war);
+	else ChangeView(g_view, [&](ClansView &v) {
+		v.warFailed = true;
+		v.warMissing = r.status == 404;
+	});
+}
+
+void CampaignThread(int64_t id)
+{
+	const HttpReply r = Http("GET", "/v1/clans/war/campaigns/" + std::to_string(id), "", false);
+	Json j;
+	WarCampaign campaign;
+	const bool ok = r.Ok() && Json::Parse(r.body, j) && ParseWarCampaign(j, campaign);
+	std::lock_guard<std::mutex> lock(g_mx);
+	g_campaign.Done(r, ok);
+	if (g_view->campaignId != id) return;
+	ChangeView(g_view, [&](ClansView &v) {
+		v.campaignFailed = !ok;
+		if (!ok) return;
+		v.campaignLoaded = true;
+		v.campaign = campaign;
+	});
+}
+
 std::string DoneText(const ClanAsk &a, const Json &j)
 {
 	const bool joined = j.GetBool("joined");
@@ -184,6 +253,8 @@ std::string DoneText(const ClanAsk &a, const Json &j)
 	case ClanOp::Accept: return TrFmt("You are now in %s.", {a.about});
 	case ClanOp::Invite: return TrFmt(joined ? "%s is now in the clan." : "Invitation sent to %s.", {a.about});
 	case ClanOp::Challenge: return TrFmt("Challenge sent to %s.", {a.about});
+	case ClanOp::Claim: return TrFmt("%s now has your standard.", {a.about});
+	case ClanOp::Attack: return TrFmt("The attack on %s is declared.", {a.about});
 	case ClanOp::Report: return Tr("Thank you: the league's team will look at it.");
 	default: return std::string();
 	}
@@ -205,14 +276,25 @@ void AskThread(ClanAsk a)
 		LogW("league", "clans: %s %s refused (%s)", call.method, call.path.c_str(), r.Describe().c_str());
 		Notice(RefusalText(r, j), true);
 		// What the screen shows is no longer so.
-		if (r.status == 404 || r.status == 409 || r.status == 403) g_mine.at = 0;
+		if (r.status == 404 || r.status == 409 || r.status == 403) {
+			g_mine.at = 0;
+			if (a.op == ClanOp::Claim || a.op == ClanOp::Attack) g_war.at = 0;
+		}
 		return;
 	}
 	LogI("league", "clans: %s %s done", call.method, call.path.c_str());
+	if (a.op == ClanOp::Ready || a.op == ClanOp::Unready) ClanNowTake(j);
 	if (read) {
 		SetMine(mine);
 		g_mine.at = std::max<DWORD>(1, GetTickCount());
 	}
+	ClanWar war;
+	if (ReadClanWar(j.Get("map"), war)) {
+		SetWar(war);
+		g_war.at = g_war.reading ? kMovedMeanwhile : std::max<DWORD>(2, GetTickCount());
+	}
+	// What the clan has just done is in its history.
+	if (a.op == ClanOp::Claim || a.op == ClanOp::Change || a.op == ClanOp::SetRole) g_history.at = 0;
 	const std::string text = DoneText(a, j);
 	if (!text.empty()) Notice(text);
 }
@@ -224,7 +306,9 @@ namespace leagueclient_impl {
 void ClansTick(bool linked)
 {
 	const std::string id = linked ? OwnId() : std::string();
+	const bool changed = ClanFightChanged();
 	std::lock_guard<std::mutex> lock(g_mx);
+	if (changed) g_mine.at = 0;
 	if (id == g_steamId) return;
 	g_steamId = id;
 	g_mineGen++;
@@ -239,6 +323,8 @@ void ClansTick(bool linked)
 
 void ClansCounted(const ClanCounts &now)
 {
+	ClanFightKnown(now.fight);
+	const int64_t ready = ClanNowState().challenge;
 	std::lock_guard<std::mutex> lock(g_mx);
 	const ClanCounts was = g_counts;
 	if (was.invites != now.invites || was.requests != now.requests || was.challenges != now.challenges) g_mine.at = 0;
@@ -246,6 +332,14 @@ void ClansCounted(const ClanCounts &now)
 	if (now.invites > was.invites) Notice(Tr("A clan invites you. Answer in Multiplayer, Clans."));
 	if (now.requests > was.requests) Notice(Tr("A player asks to join your clan. Answer in Multiplayer, Clans."));
 	if (now.challenges > was.challenges) Notice(Tr("Another clan challenges yours. Answer in Multiplayer, Clans."));
+	if (now.on > was.on) g_mine.at = 0;
+	for (const ClanMuster &c : now.calls) {
+		const auto before = std::find_if(was.calls.begin(), was.calls.end(), [&](const ClanMuster &o) { return o.id == c.id; });
+		// Once when it begins, and again when only this player is missing.
+		if (c.id == ready || !c.missing || (before != was.calls.end() && !(c.missing == 1 && before->missing > 1))) continue;
+		Notice(c.missing == 1 ? TrFmt("Your clan is going to play against %s: only one more player is needed. Say you are ready in Multiplayer, Clans.", {c.rival})
+							  : TrFmt("Your clan is going to play against %s: %s more players are needed. Say you are ready in Multiplayer, Clans.", {c.rival, std::to_string(c.missing)}));
+	}
 }
 
 }
@@ -256,9 +350,10 @@ std::shared_ptr<const ClansView> ClansState()
 	return g_view;
 }
 
-void ClansWatch(bool board, int page)
+void ClansWatch(const ClansWatched &shown)
 {
-	const bool linked = LeagueLinked();
+	const bool linked = LeagueLinked(), board = shown.board;
+	const int page = shown.page;
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (page != g_view->pageId) {
 		g_page = Pace();
@@ -273,6 +368,22 @@ void ClansWatch(bool board, int page)
 			if (page && page == v.mine.clan.row.id) v.page = v.mine.clan;
 		});
 	}
+	if (shown.history != g_view->historyId) {
+		g_history = Pace();
+		ChangeView(g_view, [&](ClansView &v) {
+			v.historyId = shown.history;
+			v.history = ClanHistory();
+			v.historyLoaded = v.historyFailed = false;
+		});
+	}
+	if (shown.campaign != g_view->campaignId) {
+		g_campaign = Pace();
+		ChangeView(g_view, [&](ClansView &v) {
+			v.campaignId = shown.campaign;
+			v.campaign = WarCampaign();
+			v.campaignLoaded = v.campaignFailed = false;
+		});
+	}
 	if (g_view->missing && GetTickCount() - g_missingAt < kMissingMs) return;
 	if (PlayerAway()) return;
 	if (board && g_board.Due(g_view->boardLoaded)) {
@@ -280,7 +391,10 @@ void ClansWatch(bool board, int page)
 		ChangeView(g_view, [](ClansView &v) { v.boardLoading = true; });
 		SafeThread(BoardThread, g_boardGen, g_view->query, 0).detach();
 	}
-	if (linked && !g_view->busy && g_mine.Due(g_view->mineLoaded)) {
+	const int64_t now = LeagueServerNowMs();
+	const std::vector<ClanChallenge> &fights = g_view->mine.challenges;
+	const bool meeting = std::any_of(fights.begin(), fights.end(), [&](const ClanChallenge &c) { return c.on && (!c.War() || now > c.playAt - kWarMeet); });
+	if (linked && !g_view->busy && g_mine.Due(g_view->mineLoaded, meeting ? kMeetingMs : kKeepMs)) {
 		g_mine.reading = true;
 		SafeThread(MineThread, g_mineGen).detach();
 	}
@@ -288,6 +402,19 @@ void ClansWatch(bool board, int page)
 		g_page.reading = true;
 		ChangeView(g_view, [](ClansView &v) { v.pageLoading = true; });
 		SafeThread(PageThread, page).detach();
+	}
+	if (shown.history && g_history.Due(g_view->historyLoaded)) {
+		g_history.reading = true;
+		SafeThread(HistoryThread, shown.history).detach();
+	}
+	if (shown.war && !(g_view->warMissing && GetTickCount() - g_warMissingAt < kMissingMs) && g_war.Due(g_view->warLoaded)) {
+		g_war.reading = true;
+		SafeThread(WarThread).detach();
+	}
+	// A month that ended does not change.
+	if (shown.campaign && !g_view->campaignLoaded && g_campaign.Due(false)) {
+		g_campaign.reading = true;
+		SafeThread(CampaignThread, shown.campaign).detach();
 	}
 }
 
@@ -318,9 +445,9 @@ void ClansMore()
 void ClansRetry()
 {
 	std::lock_guard<std::mutex> lock(g_mx);
-	g_mine.at = g_board.at = g_page.at = 0;
+	g_mine.at = g_board.at = g_page.at = g_history.at = g_war.at = g_campaign.at = 0;
 	g_missingAt = 0;
-	ChangeView(g_view, [](ClansView &v) { v.missing = false; });
+	ChangeView(g_view, [](ClansView &v) { v.missing = v.warMissing = false; });
 }
 
 void ClanDo(const ClanAsk &ask)
@@ -344,9 +471,10 @@ std::vector<ClanAnswer> ClanTakeAnswers()
 
 std::vector<LeagueDuoNotice> ClanTakeNotices()
 {
+	std::vector<LeagueDuoNotice> out = ClanFightNotices();
 	std::lock_guard<std::mutex> lock(g_mx);
-	std::vector<LeagueDuoNotice> out;
-	out.swap(g_notices);
+	out.insert(out.end(), g_notices.begin(), g_notices.end());
+	g_notices.clear();
 	return out;
 }
 

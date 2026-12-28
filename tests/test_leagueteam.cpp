@@ -177,6 +177,10 @@ void StatsHistoryErrors()
 
 void PollPace()
 {
+	CHECK_EQ(LeagueVoteNeeded(0), 1);
+	CHECK_EQ(LeagueVoteNeeded(1), 1);
+	CHECK_EQ(LeagueVoteNeeded(2), 1);
+	CHECK_EQ(LeagueVoteNeeded(3), 2);
 	CHECK_EQ(LeaguePartyPollMs(true, true, true, true, false), 600000);
 	CHECK_EQ(LeaguePartyPollMs(false, true, false, false, false), 5000);
 	CHECK_EQ(LeaguePartyPollMs(false, false, true, true, false), 15000);
@@ -186,6 +190,11 @@ void PollPace()
 	CHECK_EQ(LeaguePartyPollMs(false, true, true, false, true), 60000);
 	CHECK_EQ(LeaguePartyPollMs(false, false, true, true, true), 300000);
 	CHECK_EQ(LeaguePartyPollMs(false, false, false, false, true), 600000);
+	// A clan with a challenge on calls its players, away or not; what is faster stays.
+	CHECK_EQ(LeaguePartyPollMs(false, false, false, false, true, true), 45000);
+	CHECK_EQ(LeaguePartyPollMs(false, false, true, false, false, true), 15000);
+	CHECK_EQ(LeaguePartyPollMs(false, true, false, false, false, true), 5000);
+	CHECK_EQ(LeaguePartyPollMs(true, false, false, false, false, true), 600000);
 	// Under the 20 s a found match has to be accepted, wherever the partner is.
 	CHECK_EQ(LeagueDuoQueuePollMs(true, true), 5000);
 	CHECK_EQ(LeagueDuoQueuePollMs(false, true), 10000);

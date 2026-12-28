@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "core/league.h"
 #include "i18n/tr.h"
 #include "ui/fullscreen.h"
+#include "ui/gameart.h"
 #include "ui/hovertip.h"
 #include "ui/leagueui.h"
 
@@ -26,7 +28,6 @@ namespace {
 
 const int kPad = 22, kTitleH = 44;
 const UINT kMiddle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, kLeft = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-const uint32_t kGold = 0xd9b04a, kPale = 0xf1eee8, kFaint = 0x4a4540, kCard = 0x161412;
 
 // The title of a card, smaller when it does not fit.
 int TitleSize(Painter &p, const std::string &text, int w)
@@ -47,11 +48,6 @@ void Big(Painter &p, int x, int y, int w, int h, int size, const std::string &te
 	p.raw = false;
 }
 
-}
-
-void DrawGuideSymbol(Painter &p, int cx, int cy, int size, const char *id, uint32_t ink)
-{
-	DrawClanSymbol(p, cx - size / 2, cy - size / 2, size, id, ink, kCard);
 }
 
 void PaintGuideRow(Painter &p, const State &st, int x, int y, int w, int h, int gap, const std::vector<GuideCard> &cards, bool steps)
@@ -107,8 +103,84 @@ void PaintGuideFigures(Painter &p, const State &st, int x, int y, int w, int h, 
 	}
 }
 
+// How the war for the provinces is played: the same page, asked for from its map.
+void PaintWarGuide(Painter &p, const State &st, int x, int y, int w, int h)
+{
+	static const char *const kTheirs = "1|redondo|rayos|c9ccd2|2f5fb0|1b2c54|aguila,f1eee8,0,0,84,0,0";
+	const ClanMine &mine = st.clans.view->mine;
+	const std::string ours = mine.clan.Present() ? mine.clan.row.emblem : "1|romano|cuartel|d9b04a|b3161b|6e1220|lobo,f1eee8,0,0,104,0,0";
+	const auto emblem = [&p](int cx, int cy, int eh, const std::string &code) { DrawClanEmblem(p, cx - ClanEmblemWidth(eh) / 2, cy - eh / 2, eh, code); };
+	const int gap = 20, rowH = (h - gap) / 2;
+	PaintGuideRow(p, st, x, y, w, rowH, gap, {
+		{"Earn standards", "One at the start of the month and one more for each errand of the week.", nullptr,
+			[&](int cx, int cy, int aw, int ah) {
+				const int size = std::min({ah * 90 / 100, 130, aw * 40 / 100});
+				for (const int side : {-1, 1}) DrawGameArtAt(p, cx + side * size * 74 / 100, cy + size / 12, size * 72 / 100, side < 0 ? "scroll" : "claim");
+				DrawGameArtAt(p, cx, cy, size, "standard");
+			}},
+		{"Take what is free", "One free province a day. After the first one, only those that touch yours.", nullptr,
+			[&](int cx, int cy, int aw, int ah) {
+				const int cell = std::min(aw / 4, ah / 2), eh = cell * 80 / 100;
+				for (int i = 0; i < 6; i++) {
+					const int px = cx + (i % 3 * 2 - 2) * cell / 2, py = cy + (i / 3 * 2 - 1) * cell / 2;
+					p.Fill(px - cell / 2 + 2, py - cell / 2 + 2, cell - 4, cell - 4, i < 2 ? pal::selected : pal::raised);
+					if (i < 2) emblem(px, py, eh, ours);
+					else if (i == 2 || i == 3 || i == 4) DrawGameArtAt(p, px, py, eh * 84 / 100, "standard", GameArtLook::Cut);
+					else p.Diamond(px, py, 5, RGB(0x7a, 0x74, 0x6c));
+				}
+			}},
+		{"Attack your neighbours", "You offer three days within the hours they defend at, and they pick one. Without an answer it is the first.", "A province just fought for is safe for 5 days, and two attacks at a time are the most.",
+			[&](int cx, int cy, int aw, int ah) {
+				const int cw = std::min(150, aw * 46 / 100), ch = std::min(40, ah / 4), eh = std::min(ah * 80 / 100, aw * 32 / 100);
+				emblem(cx - aw * 24 / 100, cy, eh, kTheirs);
+				static const char *const kHours[] = {"20:00", "21:00", "22:00"};
+				for (int i = 0; i < 3; i++) {
+					const int hx = cx + aw * 4 / 100, hy = cy + (i - 1) * (ch + 8) - ch / 2;
+					p.Fill(hx, hy, cw, ch, i == 1 ? pal::red : pal::button);
+					Big(p, hx, hy, cw, ch, 24, kHours[i], i == 1 ? pal::text : pal::textDim);
+				}
+			}},
+		{"Be there", "Press Ready from half an hour before. The clan without its players there at the hour loses.", "The league makes the room, with the map of the province and each clan in its team.",
+			[&](int cx, int cy, int aw, int ah) {
+				static const char *const kWho[] = {"legionary", "axeman", "noble", "horus"};
+				const int size = std::min(ah * 62 / 100, aw * 25 / 100);
+				for (int i = 0; i < 4; i++) {
+					const int px = cx + (i * 2 - 3) * (GameArtWidth(size) + 10) / 2;
+					DrawGameArtAt(p, px, cy - ah * 6 / 100, size, kWho[i], i < 3 ? GameArtLook::Tile : GameArtLook::Faded);
+					p.Ellipse(px - 5, cy - ah * 6 / 100 + size / 2 + 8, 10, 10, i < 3 ? pal::ok : pal::lineStrong);
+				}
+			}},
+	}, false);
+	PaintGuideRow(p, st, x, y + rowH + gap, w, h - rowH - gap, gap, {
+		{"Hold the land", "Each province gives points every day, and a whole region gives one more for each of its provinces.", nullptr,
+			[&](int cx, int cy, int aw, int ah) {
+				const int eh = std::min(ah * 50 / 100, aw / 5);
+				for (int i = -1; i <= 1; i++) {
+					emblem(cx + i * (ClanEmblemWidth(eh) + 22), cy - ah * 12 / 100, eh, ours);
+					Big(p, cx + i * (ClanEmblemWidth(eh) + 22) - 40, cy - ah * 12 / 100 + eh / 2 + 4, 80, 30, 26, "+2", RGB(0xd9, 0xb0, 0x4a));
+				}
+			}},
+		{"Win the month", "The clan with the most points wears this frame, and the month stays in the history with its map.", nullptr,
+			[&](int cx, int cy, int, int ah) {
+				const int fh = std::min(ah + 10, 210);
+				DrawClanFramed(p, cx - ClanFramedWidth(fh) / 2, cy - fh / 2, fh, ours, ClanFrame::Conqueror, mine.clan.Present() ? std::max(1, mine.clan.row.level) : 1);
+			}},
+		{"Everybody plays the same", "Nothing of the war changes the matches: no bonus for the clan with more land.", nullptr,
+			[&](int cx, int cy, int aw, int ah) {
+				const int eh = std::min(ah * 80 / 100, aw * 30 / 100);
+				emblem(cx - aw * 26 / 100, cy, eh, ours);
+				emblem(cx + aw * 26 / 100, cy, eh, kTheirs);
+				Big(p, cx - 50, cy - 36, 100, 64, 60, "=", pal::textDim);
+			}},
+	}, false);
+}
+
 void PaintClanGuide(Painter &p, const State &st, int x, int y, int w, int h)
 {
+	if (st.clans.war && !st.clans.page) {
+		PaintWarGuide(p, st, x, y, w, h);
+		return;
+	}
 	static const char *const kOurs = "1|romano|cuartel|d9b04a|b3161b|6e1220|lobo,f1eee8,0,0,104,0,0";
 	static const char *const kTheirs = "1|redondo|rayos|c9ccd2|2f5fb0|1b2c54|aguila,f1eee8,0,0,84,0,0";
 	const ClanMine &mine = st.clans.view->mine;
@@ -125,12 +197,15 @@ void PaintClanGuide(Painter &p, const State &st, int x, int y, int w, int h)
 		{"Found it", "Draw the emblem and pick a name and a tag.", nullptr,
 			[&](int cx, int cy, int, int ah) { emblem(cx, cy, std::min(ah, 190), ours); }},
 		{"Gather your people", "Up to 20 players. The clan decides who gets in: anyone, on request or by invitation.",
-			"Whoever leaves a clan waits 3 days to be in another.",
+			nullptr,
 			[&](int cx, int cy, int aw, int ah) {
-				const int cell = std::min({aw / 5, ah / 4, 46});
+				static const char *const kPeople[] = {"caesar", "legionary", "gaul", "axeman", "hannibal", "noble", "horus", "viriathus", "briton", "valkyrie", "tribune", "anubis",
+					"defender", "german", "numidian", "trident", "praetorian", "viking", "arminius", "iberian"};
+				static_assert(std::size(kPeople) == kClanMembers, "one of the game's people for each member");
+				const int cell = std::min({aw / 9, ah / 2, 66}), wide = GameArtWidth(cell) + 3;
 				const int in = mine.clan.Present() ? mine.clan.row.members : 7;
 				for (int i = 0; i < kClanMembers; i++) {
-					DrawGuideSymbol(p, cx + (i % 5 * 2 - 4) * cell / 2, cy + (i / 5 * 2 - 3) * cell / 2, cell * 84 / 100, "casco", !i ? kGold : i < in ? kPale : kFaint);
+					DrawGameArtAt(p, cx + (i % 10 * 2 - 9) * wide / 2, cy + (i / 10 * 2 - 1) * (cell + 3) / 2, cell, kPeople[i], i < in ? GameArtLook::Tile : GameArtLook::Faded);
 				}
 			}},
 		{"Share the command", "The leader runs the clan. The officers invite, answer requests and challenge.", nullptr,
@@ -182,9 +257,9 @@ void PaintClanGuide(Painter &p, const State &st, int x, int y, int w, int h)
 			"From 3 minutes on, and up to 3 battles a day against the same clan. They never touch the Glory.",
 			[&](int cx, int cy, int aw, int ah) {
 				versus(cx, cy, aw, ah);
-				DrawGuideSymbol(p, cx, cy, std::min(ah * 60 / 100, aw * 30 / 100), "espadas", kPale);
+				DrawGameArtAt(p, cx, cy, std::min(ah * 76 / 100, aw * 32 / 100), "battle");
 			}},
-		{"Challenge a clan", "To the best of 3 or 5 battles, with a week to answer and two to fight it.",
+		{"Challenge a clan", "When enough of both clans press Ready, the league makes the room and puts everybody in it.",
 			"A clan has up to 3 challenges at once, and rests 3 days with the same rival after each one.",
 			[&](int cx, int cy, int aw, int ah) {
 				versus(cx, cy, aw, ah);

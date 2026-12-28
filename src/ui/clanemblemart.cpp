@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "core/clanemblem_data.h"
 
@@ -461,6 +462,63 @@ struct ClanEmblemSheet::Work {
 		}
 	}
 
+	// The symbols of `s` as one relief of metal: lit from the upper left where its edges go down, softly over the whole of it and sharply
+	// at the border, and darker where they were painted darker.
+	void Cast(Samples &s, ClanMetal metal) const
+	{
+		static const uint32_t kRamps[][4] = {{0x3a4249, 0xa9b4bd, 0xeef2f5, 0xffffff}, {0x5a3204, 0xc8922c, 0xf7d777, 0xfff6cf}, {0x250844, 0x7a35c0, 0xc795f5, 0xfbeeff}};
+		const uint32_t *ramp = kRamps[static_cast<int>(metal) - 1];
+		uint32_t step[256];
+		for (int i = 0; i < 256; i++) {
+			const double t = i / 255.0 * 3;
+			const int from = std::min(2, static_cast<int>(t));
+			step[i] = ramp[from];
+			Mix(step[i], ramp[from + 1], t - from);
+		}
+		const auto light = [](uint32_t c) { return (0.3 * ((c >> 16) & 0xff) + 0.59 * ((c >> 8) & 0xff) + 0.11 * (c & 0xff)) / 255; };
+		std::vector<float> on(s.top.size(), 0.0f);
+		double lights = 0;
+		size_t count = 0;
+		for (size_t i = 0; i < on.size(); i++) {
+			if (s.top[i] == kNoInk) continue;
+			on[i] = 1;
+			lights += light(s.top[i]);
+			count++;
+		}
+		if (!count) return;
+		const double usual = lights / static_cast<double>(count);
+		const int wideR = std::max(1, static_cast<int>(gw * 0.0125 + 0.5)), thinR = std::max(1, static_cast<int>(gw * 0.004 + 0.5));
+		const std::vector<float> wide = Soft(on, wideR), thin = Soft(on, thinR);
+		for (int y = 1; y < gh - 1; y++) {
+			for (int x = 1; x < gw - 1; x++) {
+				const size_t i = static_cast<size_t>(y) * gw + x;
+				if (s.top[i] == kNoInk) continue;
+				const auto slope = [&](const std::vector<float> &f, int r) { return ((f[i + 1] - f[i - 1]) * 0.45 + (f[i + gw] - f[i - gw]) * 0.85) * r; };
+				const double t = 0.56 - (static_cast<double>(y) / gh - 0.5) * 0.45 + slope(wide, wideR) * 2.1 + slope(thin, thinR) * 1.1 + (light(s.colour[i]) - usual) * 0.8;
+				s.colour[i] = step[static_cast<int>(std::max(0.0, std::min(1.0, t)) * 255 + 0.5)];
+			}
+		}
+	}
+	// Averaged over 2r + 1 samples each way, twice.
+	std::vector<float> Soft(std::vector<float> f, int r) const
+	{
+		std::vector<float> line(static_cast<size_t>(std::max(gw, gh)));
+		const auto run = [&](size_t from, size_t step, int n) {
+			for (int i = 0; i < n; i++) line[static_cast<size_t>(i)] = f[from + step * i];
+			double sum = 0;
+			for (int i = -r; i < n; i++) {
+				if (i + r < n) sum += line[static_cast<size_t>(i + r)];
+				if (i - r - 1 >= 0) sum -= line[static_cast<size_t>(i - r - 1)];
+				if (i >= 0) f[from + step * i] = static_cast<float>(sum / (2 * r + 1));
+			}
+		};
+		for (int pass = 0; pass < 2; pass++) {
+			for (int y = 0; y < gh; y++) run(static_cast<size_t>(y) * gw, 1, gw);
+			for (int x = 0; x < gw; x++) run(static_cast<size_t>(x), static_cast<size_t>(gw), gh);
+		}
+		return f;
+	}
+
 	static constexpr uint32_t kNoInk = 0xffffffff;
 };
 
@@ -525,6 +583,7 @@ const std::vector<uint32_t> &ClanEmblemSheet::Paint(const ClanEmblem &e, int w, 
 	}
 	k.all = k.under;
 	for (size_t i = same; i < count; i++) k.Lay(k.all, e.layers[i], k.arts[i], details);
+	if (e.metal != ClanMetal::None) k.Cast(k.all, e.metal);
 
 	const Blend line(0, 0.55);
 	for (const Span &r : k.inner) {

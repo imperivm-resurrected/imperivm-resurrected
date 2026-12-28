@@ -118,6 +118,9 @@ struct OnlineChatLine {
 	bool system = false;
 	// A system line saying that a patron joined. Join lines also carry the id and name of who joined.
 	bool patron = false;
+	// Who it is for (ChatScope of game/chatlog.h), and in the player's own private lines, the name of who it went to.
+	int scope = 0;
+	std::string to;
 };
 
 struct OnlineHostTransfer {
@@ -220,6 +223,8 @@ std::vector<std::string> SteamMissingScenario();
 std::string SteamScenarioModName();
 void SteamReportDownloadProgress(uint64_t got, uint64_t total);
 void SteamSendChat(const std::string &text);
+// Only to those members of the room, straight to each of them; `scope` is kChatAllies or kChatPrivate, `toName` who a private one is for.
+void SteamSendChatTo(const std::vector<uint64_t> &to, int scope, const std::string &toName, const std::string &text);
 // Tells the others in the Steam room that this player started or stopped writing in its chat.
 void SteamSendTyping(bool on);
 void SteamInviteFriends();
@@ -320,4 +325,6 @@ long long SteamGameStartedAtMs();
 std::vector<uint64_t> SteamSpectatorIds();
 void SteamSpectatorSend(uint64_t peer, uint8_t type, const std::string &data);
 void SteamResetStaleSession(uint64_t peer);
+// Enters the Steam lobby of the current room again: a connection that was cut may have taken this computer out of it without saying so.
+void SteamRenewRoom();
 void SpectatorOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data);

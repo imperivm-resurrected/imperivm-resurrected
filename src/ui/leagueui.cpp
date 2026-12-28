@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "core/clanemblem_data.h"
+#include "core/clanlife.h"
 #include "core/leaguemaps.h"
 #include "core/leagueseasons.h"
 #include "i18n/tr.h"
@@ -27,6 +28,7 @@
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/clanemblemart.h"
+#include "ui/clanframeart.h"
 #include "ui/clanroleart.h"
 #include "ui/fullscreen.h"
 #include "ui/leagueemblem.h"
@@ -617,6 +619,96 @@ void DrawClanEmblem(Painter &p, int x, int y, int h, const std::string &code)
 		px = it->second.px;
 	}
 	PaintEmblemPixels(p, x, y, h, px, pw, ph);
+}
+
+void DrawClanBanner(Painter &p, int x, int y, int w, int h, const std::string &code)
+{
+	static std::string keptCode;
+	static int keptW = 0, keptH = 0;
+	static std::vector<uint32_t> kept;
+	const RECT r = p.R(x, y, w, h);
+	const int pw = r.right - r.left, ph = r.bottom - r.top;
+	if (pw <= 0 || ph <= 0 || !RectVisible(p.dc, &r)) return;
+	std::vector<uint32_t> px;
+	{
+		std::lock_guard<std::mutex> lock(g_cacheMx);
+		if (keptCode != code || keptW != pw || keptH != ph) {
+			ClanEmblem e;
+			if (!ParseClanEmblem(code, e)) return;
+			kept.assign(static_cast<size_t>(pw) * ph, 0);
+			for (int py = 0; py < ph; py++) {
+				const double down = static_cast<double>(py) / ph;
+				for (int qx = 0; qx < pw; qx++) {
+					// The first colour in the middle and the second at the sides, as the light of the emblem falls.
+					const double side = std::fabs(2.0 * qx / pw - 1), part = side * side, alpha = 0.62 * (1 - down) * (1 - down * 0.4);
+					uint32_t out = static_cast<uint32_t>(alpha * 255 + 0.5) << 24;
+					for (int shift = 16; shift >= 0; shift -= 8) {
+						const double a = (e.a >> shift) & 0xff, b = (e.b >> shift) & 0xff;
+						out |= static_cast<uint32_t>((a + (b - a) * part) * 0.8 * alpha + 0.5) << shift;
+					}
+					kept[static_cast<size_t>(py) * pw + qx] = out;
+				}
+			}
+			keptCode = code;
+			keptW = pw;
+			keptH = ph;
+		}
+		px = kept;
+	}
+	BlendPixels(p.dc, r.left, r.top, px.data(), pw, ph);
+}
+
+std::string ClanDressed(const ClanRow &r) { return ClanEmblemIn(r.emblem, ClanMetalOf(r.metal)); }
+
+COLORREF ClanInkOf(int level)
+{
+	const uint32_t ink = ClanNameInk(level);
+	return RGB(ink >> 16 & 0xff, ink >> 8 & 0xff, ink & 0xff);
+}
+
+Landscape ClanLandscape(int level)
+{
+	const std::pair<const char *, Landscape> lands[] = {{"britannia", Landscape::Britannia}, {"egypt", Landscape::Egypt}, {"germania", Landscape::Germania}, {"carthage", Landscape::Carthage}};
+	for (const auto &l : lands) {
+		if (ClanPrizeLevel(ClanLook::Backdrop, l.first) == level) return l.second;
+	}
+	return Landscape::Hispania;
+}
+
+void DrawClanBehind(Painter &p, int x, int y, int w, int h, const ClanRow &r, bool beside)
+{
+	if (r.backdrop) DrawLandscape(p, x, y, w, h, ClanLandscape(r.backdrop), beside ? LandscapeLook::Beside : LandscapeLook::Card);
+	else DrawClanBanner(p, x, y, w, h, r.emblem);
+}
+
+int ClanFramedWidth(int h) { return h * kClanFrameW / kClanFrameH; }
+
+void DrawClanFramed(Painter &p, int x, int y, int h, const std::string &code, ClanFrame frame, int level)
+{
+	static std::map<std::tuple<int, ClanFrame, int>, std::vector<uint32_t>> kept;
+	DrawClanEmblem(p, x + h * kClanFrameX / kClanFrameH, y + h * kClanFrameY / kClanFrameH, h * kClanBoxH / kClanFrameH, code);
+	if (frame == ClanFrame::None) return;
+	const int ph = std::max(8, p.S(h)), pw = ClanFramedWidth(ph);
+	ClanEmblem e;
+	ParseClanEmblem(code, e);
+	std::vector<uint32_t> px;
+	{
+		std::lock_guard<std::mutex> lock(g_cacheMx);
+		if (kept.size() > 48) kept.clear();
+		std::vector<uint32_t> &one = kept[std::make_tuple(e.shape, frame, ph)];
+		if (one.empty()) one = ClanFramePixels(e.shape, frame, pw, ph);
+		px = one;
+	}
+	PaintEmblemPixels(p, x, y, h, px, pw, ph);
+	if (level <= 0) return;
+	const HGDIOBJ old = SelectObject(p.dc, BrandFont(BrandFace::Display, h * 18 / kClanFrameH, p.s));
+	const bool raw = p.raw;
+	p.raw = true;
+	const uint32_t ink = ClanPlateInk(frame);
+	const int mid = y + static_cast<int>(h * ClanPlateY(e.shape) / kClanFrameH + 0.5), lh = h * 24 / kClanFrameH;
+	p.Text(x, mid - lh / 2, ClanFramedWidth(h), lh, std::to_string(level), RGB(ink >> 16 & 0xff, ink >> 8 & 0xff, ink & 0xff), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+	p.raw = raw;
+	SelectObject(p.dc, old);
 }
 
 // Its leaves do not reach the edges of its square.

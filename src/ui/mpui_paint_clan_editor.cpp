@@ -19,16 +19,16 @@
 #include "ui/hovertip.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_clans.h"
+#include "ui/mpui_clans_kit.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_ranked_kit.h"
+#include "ui/mpui_tourney_kit.h"
 
 using namespace mpui_impl;
+using namespace mpui_impl::clans_kit;
 
 namespace mpui_impl {
 namespace {
-
-const int kGap = 20;
-const UINT kMiddle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 
 void Title(Painter &p, int x, int y, int w, const char *text) { Caps(p, x, y, w, 20, text, pal::redText); }
 
@@ -62,8 +62,8 @@ const std::vector<Tool> &Tools()
 		{kClUp, "Bring forward", {}, {{10, 3, 10, 13}, {5.5f, 7.5f, 10, 3}, {10, 3, 14.5f, 7.5f}, {3, 17, 17, 17}}},
 		{kClDown, "Send back", {}, {{10, 7, 10, 17}, {5.5f, 12.5f, 10, 17}, {10, 17, 14.5f, 12.5f}, {3, 3, 17, 3}}},
 		{kClDrop, "Remove", {VK_DELETE, 0}, {{3, 5, 17, 5}, {8, 5, 8, 2.5f}, {8, 2.5f, 12, 2.5f}, {12, 2.5f, 12, 5}, {5, 5, 6, 17.5f}, {6, 17.5f, 14, 17.5f}, {14, 17.5f, 15, 5}, {8.5f, 8.5f, 8.8f, 14}, {11.5f, 8.5f, 11.2f, 14}}},
-		{kClUndo, "Undo", {'Z', kKeyCtrl}, {{2.5f, 7.5f, 13, 7.5f}, {13, 7.5f, 16.4f, 8.9f}, {16.4f, 8.9f, 17.8f, 12}, {17.8f, 12, 16.4f, 15.1f}, {16.4f, 15.1f, 13, 16.5f}, {13, 16.5f, 7, 16.5f}, {2.5f, 7.5f, 7, 3}, {2.5f, 7.5f, 7, 12}}},
-		{kClRedo, "Redo", {'Y', kKeyCtrl}, {{17.5f, 7.5f, 7, 7.5f}, {7, 7.5f, 3.6f, 8.9f}, {3.6f, 8.9f, 2.2f, 12}, {2.2f, 12, 3.6f, 15.1f}, {3.6f, 15.1f, 7, 16.5f}, {7, 16.5f, 13, 16.5f}, {17.5f, 7.5f, 13, 3}, {17.5f, 7.5f, 13, 12}}},
+		{kClUndo, "Undo", {'Z', kKeyCtrl}, clans_kit::TurnBackStrokes(false)},
+		{kClRedo, "Redo", {'Y', kKeyCtrl}, clans_kit::TurnBackStrokes(true)},
 	};
 	return tools;
 }
@@ -159,7 +159,7 @@ void PaintStageCard(Painter &p, const State &st, int x, int y, int w, int h)
 	const bool any = c.ed.selected >= 0 && c.ed.selected < count;
 	const ClanLayer l = any ? e.layers[c.ed.selected] : ClanLayer();
 	// As large as they fit in the strip, in as many rows as that takes.
-	const int stripH = 74, slots = std::max(count, std::min(kClanEditLayers, count + 1));
+	const int stripH = 74, slots = std::max(count, std::min(kClanLayers, count + 1));
 	int tile = 0, rows = 1;
 	for (int r = 1; r <= 3; r++) {
 		const int each = (slots + r - 1) / r, fits = std::min(46, std::min((iw + 4) / each, (stripH + 4) / r) - 4);
@@ -176,7 +176,7 @@ void PaintStageCard(Painter &p, const State &st, int x, int y, int w, int h)
 		if (t.click == kClRedo) PaintTool(p, st, t, x + 56, y + 14, 38, c.ed.CanRedo(), false);
 	}
 	Body(p, 14, true);
-	RawText(p, x + w - 114, y + 14, 92, 38, std::to_string(count) + " / " + std::to_string(kClanEditLayers), count < kClanEditLayers ? pal::caption : pal::redText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+	RawText(p, x + w - 114, y + 14, 92, 38, std::to_string(count) + " / " + std::to_string(kClanLayers), count < kClanLayers ? pal::caption : pal::redText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	HoverTip(p, x + w - 94, y + 14, 80, 38, mx, my, std::string(), Tr("Symbols of the emblem"));
 	int cy = y + h - below;
 
@@ -215,7 +215,7 @@ void PaintStageCard(Painter &p, const State &st, int x, int y, int w, int h)
 	const int n = static_cast<int>(tools.size()) - 2, bw = std::min(46, (iw - (n - 1) * 4) / n), bx0 = ix + (iw - (n * bw + (n - 1) * 4)) / 2;
 	for (int i = 0; i < n; i++) {
 		const Tool &t = tools[i];
-		const bool enabled = any && ((t.click != kClCopy && t.click != kClMirror) || count < kClanEditLayers) && (t.click != kClUp || c.ed.selected + 1 < count) &&
+		const bool enabled = any && ((t.click != kClCopy && t.click != kClMirror) || count < kClanLayers) && (t.click != kClUp || c.ed.selected + 1 < count) &&
 			(t.click != kClDown || c.ed.selected > 0) && (t.click != kClShadow || l.style != ClanStyle::Cut);
 		const bool on = any && ((t.click == kClShadow && l.style == ClanStyle::Raised) || (t.click == kClCut && l.style == ClanStyle::Cut));
 		PaintTool(p, st, t, bx0 + i * (bw + 4), cy, bw, enabled, on);
@@ -401,11 +401,28 @@ void PaintData(Painter &p, const State &st, int x, int y, int w, int h)
 		HoverTip(p, ix, cy, iw, 38, mx, my, Tr(modes[i].first), Tr(modes[i].second));
 		cy += 40;
 	}
-	const ClanRow &row = v.mine.clan.row;
-	const bool good = ClanNameOk(c.name) && ClanTagOk(c.tag);
-	const bool changed = c.founding || c.name != row.name || c.tag != row.tag || c.join != row.join || code != row.emblem;
+	if (!c.founding && v.mine.defence >= 0 && v.mine.defenceAt) {
+		// The hours the attacks on its provinces can come at, by the player's own clock.
+		cy += 18;
+		Caps(p, ix, cy, iw, 18, "Defends its provinces", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 1);
+		cy += 24;
+		for (const int side : {-1, 1}) {
+			const int bx = side < 0 ? ix : ix + iw - 42;
+			p.Well(bx, cy, 42, 42, p.Hover(bx, cy, 42, 42, mx, my));
+			if (side < 0) PaintStrokes(p, bx + 11, cy + 11, 20, {{12.5f, 4, 6.5f, 10}, {6.5f, 10, 12.5f, 16}}, 2, pal::text);
+			else PaintStrokes(p, bx + 11, cy + 11, 20, {{7.5f, 4, 13.5f, 10}, {13.5f, 10, 7.5f, 16}}, 2, pal::text);
+			p.AddHit(bx, cy, 42, 42, kClanAct, ClanArg(kClDefence, (c.defence + side + 24) % 24));
+		}
+		const int64_t from = v.mine.DefenceFrom(c.defence);
+		p.Fill(ix + 42, cy, iw - 84, 42, pal::well);
+		Body(p, 18, true);
+		RawText(p, ix + 42, cy, iw - 84, 42, mpui_tourney_impl::HourText(from) + " \xE2\x80\x93 " + mpui_tourney_impl::HourText(from + kWarDefence), pal::text, kMiddle);
+		HoverTip(p, ix, cy, iw, 42, mx, my, Tr("Defends its provinces"), Tr("The attacks on your provinces are fought within these hours. The ones already agreed do not change."));
+		cy += 42;
+	}
+	if (!c.founding) return;
 	const int by = y + h - 22 - 44;
-	p.Button(ix, by - 56, iw, 48, c.founding ? "Found the clan" : "Save", kClanAct, kClSave, mx, my, good && changed && !v.busy, true, 1);
+	p.Button(ix, by - 56, iw, 48, "Found the clan", kClanAct, kClSave, mx, my, ClansDataGood(c) && !v.busy, true, 1);
 	const bool hot = p.Hover(ix, by, iw, 44, mx, my);
 	p.Well(ix, by, iw, 44, hot);
 	Caps(p, ix, by, iw, 44, "Cancel", hot ? pal::text : pal::textDim, kMiddle, 1);
@@ -418,7 +435,7 @@ void PaintWheel(Painter &p, const State &st)
 	const ClansScreen &c = st.clans;
 	if (c.wheel < 0) return;
 	const uint32_t rgb = ClansColorOf(c, c.wheel);
-	const int pad = 16, w = colorwheel::kWidth + 2 * pad, h = colorwheel::kWheel + 2 * pad + 42;
+	const int pad = 16, w = colorwheel::kWidth + 2 * pad, h = colorwheel::kWheel + 2 * pad + 50;
 	const int ax = static_cast<int>((c.wheelAt.left + c.wheelAt.right) / 2 / p.s), ay = static_cast<int>(c.wheelAt.top / p.s);
 	const int x = std::max(8, std::min(st.viewW - w - 8, ax - w / 2));
 	const int y = ay - h - 12 >= 8 ? ay - h - 12 : std::min(st.viewH - h - 8, static_cast<int>(c.wheelAt.bottom / p.s) + 12);
@@ -436,16 +453,59 @@ void PaintWheel(Painter &p, const State &st)
 		break;
 	}
 	const int sy = y + pad + colorwheel::kWheel + 12;
-	p.Fill(x + pad, sy, colorwheel::kWidth, 30, colorwheel::Ref(rgb));
-	p.Frame(x + pad, sy, colorwheel::kWidth, 30, pal::edge);
+	const int swatch = 74, fx = x + pad + swatch + 34, fw = colorwheel::kWidth - swatch - 34;
+	p.Fill(x + pad, sy, swatch, 38, colorwheel::Ref(rgb));
+	p.Frame(x + pad, sy, swatch, 38, pal::edge);
+	Body(p, 20);
+	RawText(p, x + pad + swatch, sy, 34, 38, "#", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	const bool typing = st.focus == kClanHexField;
+	UseSharedFonts(p);
+	PaintField(p, st, fx, sy, fw, 38, typing ? c.hex : ClanHexText(rgb), "", typing, kFieldClanHex);
+	UseScreenFonts(p);
 }
 
+}
+
+namespace {
+// Over both halves of the player's own clan: which is on show, and saving or leaving what was changed in either.
+void PaintEditorBar(Painter &p, const State &st, int x, int y, int w)
+{
+	const ClansScreen &c = st.clans;
+	if (c.view->mine.role == ClanRole::Leader) {
+		int bx = x;
+		for (const bool front : {false, true}) {
+			const std::string label = Tr(front ? "Front page" : "Emblem and details");
+			const int bw = LabelWidth(p, label, 150, 48);
+			const bool on = c.front == front, hot = !on && p.Hover(bx, y, bw, kBarH, st.mouseX, st.mouseY);
+			p.WellSegment(bx, y, bw, kBarH, on, hot);
+			Caps(p, bx, y, bw, kBarH, label, on || hot ? pal::text : pal::caption, kMiddle);
+			if (!on) p.AddHit(bx, y, bw, kBarH, kClanAct, ClanArg(kClHalf, front));
+			bx += bw + 1;
+		}
+	}
+	else {
+		Display(p, 30);
+		p.TextCaps(x, y, w / 2, kBarH, "Front page", pal::text, kLeft, 1);
+	}
+	const bool good = ClansDataGood(c);
+	const int saveW = LabelWidth(p, Tr("Save"), 180, 48), cancelW = LabelWidth(p, Tr("Cancel"), 140, 48), sx = x + w - saveW;
+	Click(p, st, sx, y, saveW, kBarH, "Save", kClSave, good && !c.view->busy && (ClansDataChanged(c) || ClansFrontChanged(c)), true);
+	if (!ClanNameOk(c.name)) HoverTip(p, sx, y, saveW, kBarH, st.mouseX, st.mouseY, Tr("Name"), Tr("3 to 20 letters"));
+	else if (!good) HoverTip(p, sx, y, saveW, kBarH, st.mouseX, st.mouseY, Tr("Tag"), Tr("2 to 4 letters"));
+	Quiet(p, st, sx - 10 - cancelW, y, cancelW, kBarH, "Cancel", kClCancel);
+}
 }
 
 void PaintClanEditor(Painter &p, const State &st)
 {
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
-	const int m = l.margin, inner = l.w - 2 * m, y = l.top, h = l.h - m - y;
+	const bool own = !st.clans.founding;
+	const int m = l.margin, inner = l.w - 2 * m, y = l.top + (own ? kBarH + 16 : 0), h = l.h - m - y;
+	if (own) PaintEditorBar(p, st, m, l.top, inner);
+	if (st.clans.Writing()) {
+		PaintClanWriting(p, st, m, y, inner, h);
+		return;
+	}
 	const int stageW = std::min(500, std::max(350, inner * 500 / 1792)), dataW = std::min(380, std::max(290, inner * 380 / 1792));
 	const int midX = m + stageW + kGap, midW = inner - stageW - dataW - 2 * kGap;
 	PaintStageCard(p, st, m, y, stageW, h);

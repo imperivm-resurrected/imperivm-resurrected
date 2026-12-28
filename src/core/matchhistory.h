@@ -109,6 +109,9 @@ struct MatchAge {
 	int count = 0;
 };
 // How long ago a date was, in calendar days from today: days up to a week, then weeks, months (from 30 days) and years (from 365).
+MatchAge MatchAgeOfDays(int64_t days);
 MatchAge MatchAgeOf(int year, int month, int day, int todayYear, int todayMonth, int todayDay);
+// In the player's language: "Yesterday", "5 days ago".
+std::string MatchAgeText(const MatchAge &age);
 // Days since 1970-01-01 of a calendar date.
 int64_t MatchDayNumber(int year, int month, int day);

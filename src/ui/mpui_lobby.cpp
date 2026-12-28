@@ -111,14 +111,16 @@ void __fastcall HookLobbyUpdate(void *self)
 	}
 	if (!g_autoJoin.active) return;
 	const bool reconnecting = g_autoJoin.handoffMembership != 0;
+	bool steamRoom = false;
 	uint32_t ownerAddress = 0;
-	if (reconnecting) {
+	{
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (g_autoJoin.handoffMembership != SteamMembership() || !HostRoomReconnecting(g_s)) {
+		if (reconnecting && (g_autoJoin.handoffMembership != SteamMembership() || !HostRoomReconnecting(g_s))) {
 			g_autoJoin.active = false;
 			return;
 		}
-		ownerAddress = HostRoomReconnectAddress(g_s);
+		steamRoom = reconnecting || g_s.room.id != 0;
+		if (steamRoom) ownerAddress = RoomOwnerAddress(g_s);
 	}
 	const DWORD now = GetTickCount();
 	if (now - g_autoJoin.start > 60000) {
@@ -177,7 +179,13 @@ void __fastcall HookLobbyUpdate(void *self)
 		bool found = false;
 		for (unsigned i = 0; items && i < count; i++) {
 			const uint32_t address = *reinterpret_cast<const uint32_t *>(items + i * 0x14 + 0xc);
-			if (!HostHandoffRowMatches(address, reconnecting, ownerAddress)) continue;
+			if (!HostRowMatches(address, steamRoom, ownerAddress)) {
+				if (address && steamRoom && !g_autoJoin.saidOutside) {
+					g_autoJoin.saidOutside = true;
+					LogI("lobby", "a game answers from outside Steam; waiting for the host's through Steam");
+				}
+				continue;
+			}
 			found = true;
 			if (!g_autoJoin.selected || items != g_autoJoin.items || count != g_autoJoin.itemCount || i != g_autoJoin.selectedIndex) {
 				g_autoJoin.selected = GetTickCount();
@@ -293,6 +301,7 @@ void MpUiRejoinInGame()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_s.inOnlineGame = true;
+	g_s.recoverAt = 0;
 }
 
 void MpUiRefreshMainMenuButton()

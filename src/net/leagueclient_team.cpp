@@ -46,8 +46,11 @@ struct Verb {
 // The vote as this computer saw it, and what it still has to do on the game thread.
 struct Vote {
 	LeagueVote vote;
+	// Who answered the open vote, and how many said yes.
+	std::vector<int> voted;
+	int yes = 0;
 	int64_t matchId = 0;
-	// The partner said yes: this computer surrenders its own player on the next tick.
+	// The team said yes: this computer surrenders its own player on the next tick.
 	bool surrenderDue = false;
 	// The verbs read from the game's messages, for the game thread.
 	std::vector<Verb> inbox;
@@ -97,11 +100,17 @@ const TeamSeat *Partner(const TeamGame &g)
 	return nullptr;
 }
 
-// The partner can vote: they are in the game, not played by the AI and not gone for good.
+// Somebody of the side can vote: they are in the game, not played by the AI and not gone for good.
 bool PartnerHere(const TeamGame &g)
 {
-	const TeamSeat *p = Partner(g);
-	return p && p->connected && !p->gone;
+	const TeamSeat *me = Local(g);
+	return me && std::any_of(g.seats.begin(), g.seats.end(), [&](const TeamSeat &s) { return !s.local && s.team == me->team && s.connected && !s.gone; });
+}
+
+// The players of a side besides the one who proposes, without those gone for good.
+int OthersOf(const TeamGame &g, int team)
+{
+	return static_cast<int>(std::count_if(g.seats.begin(), g.seats.end(), [&](const TeamSeat &s) { return s.team == team && !s.gone; })) - 1;
 }
 
 std::string NameOf(const TeamSeat *s, const char *fallback)
@@ -137,6 +146,14 @@ void SurrenderNow()
 	reinterpret_cast<Void_t>(addr::kQueueSurrenderCommand)();
 }
 
+// Under g_mx: whether an answer counts, the first of each player.
+bool Answered(const LeagueVote &v, const Verb &m)
+{
+	if (!LeagueVoteAnswerCounts(v, m.at) || m.from == v.proposer || std::find(g_vote.voted.begin(), g_vote.voted.end(), m.from) != g_vote.voted.end()) return false;
+	g_vote.voted.push_back(m.from);
+	return true;
+}
+
 // Under g_mx: a verb read from the game. Whether an answer counts goes by the game's time it ran at, so the two of the team agree.
 void Read(const TeamGame &g, const Verb &m)
 {
@@ -148,16 +165,21 @@ void Read(const TeamGame &g, const Verb &m)
 	case LeagueVoteVerb::Propose:
 		if (v.open && !LeagueVoteExpired(v, m.at)) return;
 		LeagueVoteOpen(v, from, m.at);
+		g_vote.voted.clear();
+		g_vote.yes = 0;
 		LogI("league", "ranked 2v2: player %d proposes to surrender", from);
 		break;
 	case LeagueVoteVerb::Yes:
-		if (!LeagueVoteAnswerCounts(v, m.at) || from == v.proposer) return;
+		if (!Answered(v, m)) return;
+		// The partner of a pair, or the majority of a larger side with who proposed it.
+		if (++g_vote.yes < LeagueVoteNeeded(OthersOf(g, me->team))) return;
 		v = LeagueVote();
 		g_vote.surrenderDue = true;
 		LogI("league", "ranked 2v2: the team agreed to surrender");
 		break;
 	case LeagueVoteVerb::No:
-		if (!LeagueVoteAnswerCounts(v, m.at) || from == v.proposer) return;
+		if (!Answered(v, m)) return;
+		if (OthersOf(g, me->team) - (static_cast<int>(g_vote.voted.size()) - g_vote.yes) >= LeagueVoteNeeded(OthersOf(g, me->team))) return;
 		v = LeagueVote();
 		LogI("league", "ranked 2v2: the surrender was voted down");
 		if (!sender->local) UiToast(TrFmt("%s does not want to surrender: the game goes on.", {NameOf(sender, "Your partner")}));
@@ -192,7 +214,9 @@ void TeamTick()
 		const TeamSeat *me = Local(g);
 		// Only the game's time closes it: an answer on its way still counts on both computers.
 		if (v.open && (g.decided || LeagueVoteExpired(v, now))) {
-			if (me && v.proposer == me->index && !g.decided) toasts.push_back(TrFmt("%s did not answer: your team does not surrender.", {NameOf(Partner(g), "Your partner")}));
+			if (me && v.proposer == me->index && !g.decided) {
+				toasts.push_back(OthersOf(g, me->team) > 1 ? Tr("Not enough of your team want to surrender: the game goes on.") : TrFmt("%s did not answer: your team does not surrender.", {NameOf(Partner(g), "Your partner")}));
+			}
 			v = LeagueVote();
 		}
 		if (g_vote.surrenderDue) {
@@ -308,6 +332,7 @@ LeagueTeamView LeagueTeamState()
 	v.active = true;
 	const TeamSeat *me = Local(g), *partner = Partner(g);
 	v.partner = NameOf(partner, "Your partner");
+	v.many = me && OthersOf(g, me->team) > 1;
 	for (const TeamSeat &s : g.seats) {
 		if (s.local || s.connected || s.gone) continue;
 		LeagueTeamDrop d;
@@ -319,7 +344,7 @@ LeagueTeamView LeagueTeamState()
 	}
 	std::lock_guard<std::mutex> lock(g_mx);
 	const LeagueVote &vote = g_vote.vote;
-	if (vote.open && me && g.team) {
+	if (vote.open && me && g.team && std::find(g_vote.voted.begin(), g_vote.voted.end(), me->index) == g_vote.voted.end()) {
 		v.vote = vote.proposer == me->index ? LeagueTeamVote::Proposed : LeagueTeamVote::Asked;
 		v.voteLeftMs = LeagueVoteLeftMs(vote, GameClock());
 	}

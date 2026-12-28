@@ -1596,7 +1596,7 @@ bool PaintCreateHeader(Painter &p, const State &st, const HeaderUi &u)
 	const int mx = st.mouseX, my = st.mouseY;
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const bool editing = u.cupEditId != 0;
-	const int right = PaintHeaderActions(p, l, {{Tr(editing ? "Back to the cup" : "Tournaments"), kBack, true, true}}, mx, my);
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, Tr(editing ? "Back to the cup" : "Tournaments")), mx, my);
 	p.raw = true;
 	PaintScreenTitle(p, l, Tr(editing ? "Edit the cup" : "Create a cup"), {}, right, mx, my);
 	if (editing && u.cupLocked) PaintScreenInfo(p, l, Tr("Other players have signed up: only the description can change now."), pal::warn);

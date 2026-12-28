@@ -17,6 +17,7 @@
 #include "core/leagueteam.h"
 #include "core/log.h"
 #include "i18n/tr.h"
+#include "net/leagueclient_clans.h"
 #include "net/leagueclient_internal.h"
 #include "net/steamnet.h"
 
@@ -62,7 +63,7 @@ bool ScreenOpen()
 DWORD PollDelay(bool away)
 {
 	const bool waiting = !g_duo.state.invites.empty() || LeagueDuoRoleOf(g_duo.state.party, OwnId()) == LeagueDuoRole::Waiting;
-	return static_cast<DWORD>(LeaguePartyPollMs(g_duo.missing, waiting, ScreenOpen(), g_duo.state.party.present, away));
+	return static_cast<DWORD>(LeaguePartyPollMs(g_duo.missing, waiting, ScreenOpen(), g_duo.state.party.present, away, ClanWaiting().on > 0));
 }
 
 std::string NameOr(const std::string &name, const char *fallback)

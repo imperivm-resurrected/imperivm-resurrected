@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "ui/brandart.h"
 #include "ui/loading.h"
 #include "ui/screenscale.h"
 #include "ui/widgets.h"
@@ -15,6 +16,8 @@ namespace ui {
 
 // The engraved map of the brand under the full screens, cover-scaled to the canvas; false when the file is missing.
 bool PaintBackdrop(Canvas &canvas);
+// The map of the backdrop as it is on disk; nullptr when it is missing. The full screens paint on one thread, which is the one for this.
+const Picture *BackdropPicture();
 
 // Starts a frame on the whole screen, in the units of `view`, with the engraved map (or the page colour without it) under everything.
 bool BeginFullScreen(PanelRender &r, const ScreenView &view);
@@ -24,6 +27,8 @@ bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h);
 
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity = 224);
+// A colour over what is painted there, for something that is not to be had yet.
+void PaintVeil(ui::Painter &p, int x, int y, int w, int h, COLORREF c, BYTE opacity);
 
 // `rows` rows `rowH` tall from (x, y), `w` wide, like the table that will fill them: a bar in each column, given as where its text
 // starts and how wide the column is.
@@ -45,6 +50,8 @@ struct GhostButton {
 	int action = 0;
 	bool arrow = false;
 	bool enabled = true;
+	// The one the screen asks for: filled.
+	bool strong = false;
 };
 
 // The arrow of the buttons that go back, with its gap before the label: kBackArrowW wide, centred on `cy`.

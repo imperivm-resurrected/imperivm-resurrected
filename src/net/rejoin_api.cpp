@@ -166,6 +166,7 @@ void RejoinGameThreadTickInner()
 				m.data.compare(0, strlen(kDenyOut), kDenyOut) == 0) {
 				if (AskNext("is not in the game")) break;
 				BackFail("nobody from that game is still in it");
+				g_session.over = true;
 				break;
 			}
 			if (g_session.role == kBack && m.peer == g_session.peer) {
@@ -177,6 +178,7 @@ void RejoinGameThreadTickInner()
 					// "Left, and the AI has your army" or "away too long": no asking again for that game.
 					if (m.type == kRjDeny) NoteRefusal(m.peer, why);
 					BackFail(why);
+					g_session.over = m.type == kRjDeny && why.find("AI") != std::string::npos;
 				}
 			}
 			else if (g_session.role == kHost && m.peer == g_session.peer) {
@@ -261,6 +263,11 @@ std::string RejoinClientStatus()
 bool RejoinClientFailed()
 {
 	return g_session.role == kBack && g_session.phase == kBFailed;
+}
+
+bool RejoinClientOver()
+{
+	return RejoinClientFailed() && g_session.over;
 }
 
 void RejoinClientDismiss()

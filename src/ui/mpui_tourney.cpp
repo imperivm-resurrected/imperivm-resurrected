@@ -1112,10 +1112,15 @@ bool InviteBusy(int64_t tournament)
 
 const TourneySummary *Featured(const TourneyListsView &lists)
 {
-	for (const std::vector<TourneySummary> *list : {&lists.open, &lists.live, &lists.finished}) {
+	for (const std::vector<TourneySummary> *list : {&lists.open, &lists.live}) {
 		for (const TourneySummary &t : *list) {
 			if (t.official) return &t;
 		}
+	}
+	// The last one played, only for a day while the calendar has a next one to tell.
+	const int64_t kKeptMs = 24 * 3600000LL;
+	for (const TourneySummary &t : lists.finished) {
+		if (t.official && (lists.next.empty() || NowMs() - t.startsAt < kKeptMs)) return &t;
 	}
 	return nullptr;
 }
@@ -2036,6 +2041,12 @@ void TourneyAction(int arg)
 	case kSubWalkoverCancel: u.walkoverMatch = 0; break;
 	default: break;
 	}
+}
+
+void TourneyShowPage(const std::string &slug)
+{
+	TourneyAction(kTourneyShowArg);
+	OpenPage(slug, 0);
 }
 
 bool TourneyBack()

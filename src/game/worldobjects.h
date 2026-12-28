@@ -57,11 +57,21 @@ struct WorldViewer {
 	float x = 0, y = 0, radius = 0, unused = 0;
 };
 
+// Where the presenter draws an icon: at its point, over a soldier, or on the minimap alone.
+enum WorldIconPlace : uint8_t { kIconAtPoint, kIconOverUnit, kIconMinimapOnly };
+
 // An icon the game puts on its strategic map (units under attack, an army that starves, a settlement taken, a mark of the chat, a note): its
 // point of the projected space and its picture, whose rectangle is in logical pixels from that point: as large on screen at any z.
 struct WorldIcon {
 	float x = 0, y = 0;
 	WorldSprite sprite;
+	uint8_t place = kIconAtPoint;
+	// Over a soldier: the projected point the picture's rectangle is from instead, that of the top of its health bar, and from there to where
+	// it was a scene before.
+	float overX = 0, overY = 0;
+	int16_t backX = 0, backY = 0;
+	// It shows at any z, not from afar alone.
+	bool always = false;
 	// Of two notifications that overlap, only the one with the higher priority shows (a note always does).
 	bool note = false;
 	uint32_t priority = 0;

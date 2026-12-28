@@ -93,7 +93,7 @@ void PaintTeam(Painter &p, const State &st, int h, int mx, int my)
 	}
 	const std::string left = LeagueClockText(t.voteLeftMs + 999);
 	if (t.vote == LeagueTeamVote::Proposed) {
-		TeamLine(p, y, TrFmt("You proposed to surrender: waiting for %s (%s)", {t.partner, left}), pal::red);
+		TeamLine(p, y, TrFmt("You proposed to surrender: waiting for %s (%s)", {t.many ? Tr("your team") : t.partner, left}), pal::red);
 		return;
 	}
 	if (t.vote != LeagueTeamVote::Asked) return;
@@ -105,7 +105,7 @@ void PaintTeam(Painter &p, const State &st, int h, int mx, int my)
 	p.TextCaps(30, y + 8, tw, 36, "Your partner proposes to surrender", pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 	p.Font(3);
 	p.raw = true;
-	p.TextWrapped(30, y + 46, tw, 40, TrFmt("%s left to answer: your team only surrenders if you say yes.", {left}), pal::textDim);
+	p.TextWrapped(30, y + 46, tw, 40, TrFmt(t.many ? "%s left to answer: your team surrenders if most of you say yes." : "%s left to answer: your team only surrenders if you say yes.", {left}), pal::textDim);
 	p.raw = false;
 	p.Button(bx, y + 22, bw, 44, "Yes", kActVoteYes, 0, mx, my, true, true);
 	p.Button(bx + bw + gap, y + 22, bw, 44, "No", kActVoteNo, 0, mx, my, true, false);

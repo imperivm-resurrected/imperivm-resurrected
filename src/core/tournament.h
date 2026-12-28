@@ -263,6 +263,14 @@ struct TourneySummary {
 };
 bool TourneyParseSummary(const Json &j, TourneySummary &out);
 bool TourneyParseList(const Json &j, std::vector<TourneySummary> &out);
+// An official cup of the calendar whose sign-up has not opened yet.
+struct TourneyUpcoming {
+	std::string name;
+	bool teams = false, teamDraw = false;
+	int64_t startsAt = 0, opensAt = 0;
+};
+// Those of the list, the soonest first; none from a server that does not say.
+std::vector<TourneyUpcoming> TourneyParseUpcoming(const Json &j);
 // The format of `format`'s id.
 TourneyFormat TourneyFormatOf(const TourneySummary &t);
 // The rounds the tournament plays one after the other, for "Round 2 of 4": a Swiss its rounds, single elimination its bracket's; 0 for

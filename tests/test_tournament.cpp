@@ -134,6 +134,21 @@ void List()
 	CHECK(!TourneyParseList(Parse("{\"error\":\"x\"}"), list));
 }
 
+void Upcoming()
+{
+	// A server from before this, and an entry without its dates.
+	CHECK(TourneyParseUpcoming(Parse(kList)).empty());
+	const std::vector<TourneyUpcoming> next = TourneyParseUpcoming(Parse(R"({"tournaments":[],"next":[
+		{"name":"Copa del mes","mode":"1v1","teamDraw":false,"startsAt":1799440200000,"opensAt":1799008200000},{"name":"Rota","mode":"1v1"},
+		{"name":"Copa de parejas","mode":"2v2","teamDraw":true,"startsAt":1800045000000,"opensAt":1799613000000}]})"));
+	CHECK_EQ(static_cast<int>(next.size()), 2);
+	CHECK_EQ(next[0].name, std::string("Copa del mes"));
+	CHECK(!next[0].teams);
+	CHECK(Same(next[0].startsAt, 1799440200000LL));
+	CHECK(Same(next[0].opensAt, 1799008200000LL));
+	CHECK(next[1].teams && next[1].teamDraw);
+}
+
 void Detail()
 {
 	TourneyDetail d;
@@ -1522,6 +1537,7 @@ int main()
 {
 	Statuses();
 	List();
+	Upcoming();
 	ClanCup();
 	GroupsAndKnockout();
 	Detail();

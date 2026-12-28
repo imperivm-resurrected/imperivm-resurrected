@@ -14,8 +14,11 @@ namespace turns {
 namespace {
 // Whoever does not say anything for this long starts out of the match, as long as they would have in the middle of it.
 constexpr unsigned kOpenMs = kWindow * kStepMs;
+// Loading the match again, somebody's computer may take far longer than the rest: what the game itself waits for a player at the start.
+constexpr unsigned kOpenAgainMs = 90000;
 // And then, how long each player waits for the one before them to decide.
 constexpr unsigned kNextMs = 3000;
+constexpr unsigned kHelloMs = 1000;
 constexpr unsigned kMaxEarly = kWindow * kSeats * 3;
 
 unsigned Count(unsigned mask)
@@ -31,6 +34,16 @@ bool Better(const Packet &a, const Packet &b)
 	const unsigned x = Count(a.remaining), y = Count(b.remaining);
 	return x != y ? x > y : a.remaining != b.remaining ? a.remaining < b.remaining : a.decider < b.decider;
 }
+}
+
+// Said again until the match opens: a computer that is still loading it hears nothing of what is said meanwhile.
+bool Session::Hello()
+{
+	Packet p;
+	p.publicKey = publicKeys_[room_.local];
+	p.costs = costs_[room_.local];
+	helloAt_ = time_ + kHelloMs;
+	return Broadcast(std::move(p));
 }
 
 bool Session::Introduce(uint64_t peer, const Packet &p)
@@ -66,7 +79,8 @@ bool Session::Decide()
 	const unsigned me = 1u << room_.local;
 	unsigned here = mask_ & ~gone_ & ~absent_;
 	unsigned turn = 0;
-	const bool late = time_ >= kOpenMs;
+	const unsigned wait = room_.run ? kOpenAgainMs : kOpenMs;
+	const bool late = time_ >= wait;
 	for (unsigned n = 0; n <= kSeats; ++n) {
 		const unsigned seat = n ? n - 1 : firstHost_;
 		const unsigned bit = 1u << seat;
@@ -74,7 +88,7 @@ bool Session::Decide()
 		if (late && !(ready_ & bit)) continue;
 		if (seat == room_.local) break;
 		++turn;
-		if (time_ < kOpenMs + turn * kNextMs) return true;
+		if (time_ < wait + turn * kNextMs) return true;
 		silent_ |= bit;
 		here &= ~bit;
 	}

@@ -126,6 +126,8 @@ bool DisplayMessageTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		TweaksModeSwitched();
 		return true;
 	}
+	// Alt alone would open the window's own menu, and the game would wait for it.
+	if (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_KEYMENU && lp == 0) return true;
 	return msg == WM_SYSCHAR && wp == VK_RETURN;
 }
 
@@ -172,6 +174,7 @@ LRESULT GameWindowHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	MpUiSetGameWindow(hwnd);
+	WorldZoomNoteAlt(msg, wp, lp);
 	// A screen that waits for the player is not a loading one.
 	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp()) LoadCurtainLift("the player acts");
 	if ((msg == WM_ACTIVATEAPP && !wp) || msg == WM_KILLFOCUS || msg == WM_MOUSELEAVE || msg == WM_CANCELMODE ||

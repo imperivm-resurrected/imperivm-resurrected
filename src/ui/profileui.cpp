@@ -350,6 +350,12 @@ PublicBuilt BuildPublic(const LeagueProfile &pr, const std::string &fallbackName
 	b.pub.all.army = armyGames > 0 ? static_cast<double>(armySum) / armyGames : 0;
 	b.pub.frame = pr.frame;
 	b.pub.title = pr.title;
+	b.pub.rivalsKnown = pr.rivalsKnown;
+	b.pub.rivals = pr.rivals;
+	const std::string own = std::to_string(SteamOwnId());
+	const auto mine = std::find_if(b.pub.rivals.begin(), b.pub.rivals.end(), [&](const LeagueProfileRival &r) { return r.steamId == own; });
+	b.pub.me = mine != b.pub.rivals.end();
+	if (b.pub.me) std::rotate(b.pub.rivals.begin(), mine, mine + 1);
 
 	Card &c = b.card;
 	c.name = pr.name.empty() ? fallbackName : pr.name;
@@ -544,6 +550,7 @@ void Act(View &v, int action, int arg, Command &cmd)
 		case kActChartRange:
 		case kActOutcome:
 		case kActBar:
+		case kActRival:
 		case kActGame: break;
 		default: return;
 		}
@@ -565,6 +572,7 @@ void Act(View &v, int action, int arg, Command &cmd)
 		break;
 	case kActBack:
 	case kActPatron:
+	case kActRival:
 	case kActLeagueLink:
 	case kActLeagueOpen:
 	case kActLeagueCancel:
@@ -668,6 +676,16 @@ void ExecutePublic(const Command &cmd)
 		break;
 	}
 	case kActPatron: OpenPatronPage(); break;
+	case kActRival: {
+		LeagueProfileRival rival;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			const std::vector<LeagueProfileRival> &list = g_pub.screen.view.pub.rivals;
+			if (cmd.arg >= 0 && cmd.arg < static_cast<int>(list.size())) rival = list[static_cast<size_t>(cmd.arg)];
+		}
+		ProfileUiOpenPublic(_strtoui64(rival.steamId.c_str(), nullptr, 10), rival.name);
+		break;
+	}
 	default: break;
 	}
 }

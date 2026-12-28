@@ -65,6 +65,8 @@ inline constexpr uintptr_t kNetworkSplitVtable = 0x007ab6f4;
 inline constexpr uintptr_t kWantsToQuitVtable = 0x007bbcd0;
 inline constexpr uintptr_t kCmdMessageExecSlot = 0x007bbe98;
 inline constexpr uintptr_t kMultiplayerVtable = 0x007c2858;
+// How many of the first turns last what a table of the game says, and not what their players measure.
+inline constexpr uintptr_t kNetFixedTickCount = 0x0081a2f0;
 inline constexpr uintptr_t kDelayMultiplier = 0x0081a2fc;
 inline constexpr uintptr_t kNetLambdaPercent = 0x0081a300;
 inline constexpr uintptr_t kNetLambdaDelayPercent = 0x0081a304;

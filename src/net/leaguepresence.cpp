@@ -14,8 +14,8 @@ std::string LeagueRankedPresence()
 	if (!LeagueLinked()) return std::string();
 	const LeagueRankedView ranked = LeagueRankedState();
 	const LeagueRankedPhase phase = ranked.phase;
-	const bool searching = phase == LeagueRankedPhase::Joining || phase == LeagueRankedPhase::Searching || phase == LeagueRankedPhase::Found ||
-		phase == LeagueRankedPhase::Accepted;
+	const bool searching = !ranked.clan.on && (phase == LeagueRankedPhase::Joining || phase == LeagueRankedPhase::Searching || phase == LeagueRankedPhase::Found ||
+		phase == LeagueRankedPhase::Accepted);
 	const bool playing = LeagueMatchRanked();
 	const bool team = playing ? LeagueMatchRankedTeam() : LeagueQueueIsTeam(ranked.searchQueue);
 	const char *label = LeaguePresenceLabel(LeaguePresenceOf(searching, playing), team);

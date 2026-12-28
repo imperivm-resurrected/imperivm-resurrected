@@ -25,6 +25,8 @@ void RejoinCancel();
 bool RejoinClientActive();
 std::string RejoinClientStatus();
 bool RejoinClientFailed();
+// The failure is final: that game is over, or its host does not let this player back.
+bool RejoinClientOver();
 void RejoinClientDismiss();
 bool RejoinBusy();
 // The host of a game this player left on purpose turned them away for good (the AI keeps their army), after that game started (`started`,

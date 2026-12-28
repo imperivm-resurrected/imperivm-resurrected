@@ -128,6 +128,7 @@ void ReadCurrentRoom()
 	const uint64_t lastRoom = g_s.room.id;
 	const uint32_t lastSerial = g_s.room.chatSerial;
 	g_s.room = SteamCurrentRoom();
+	if (g_s.room.id != lastRoom) g_s.chatScope = kChatAll;
 	static TypingNotice typing;
 	const TypingNotice::Say say = typing.Step(g_s.room.id, g_s.chatInput, GetTickCount());
 	if (say != TypingNotice::Say::Nothing) SteamSendTyping(say == TypingNotice::Say::Started);
@@ -322,6 +323,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		if (!notice.empty()) ModUiToast(notice);
 		RankedFrame();
 		ClansFrame();
+		QuickFrame();
 		st = g_s;
 		st.reconnectingHost = !st.game.active && HostRoomReconnecting(st);
 	}
@@ -354,9 +356,10 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	}
 	st.mapTypeHover = HoveredMapType(r.p, st);
 	PaintScreen(r.p, st);
+	PaintContextMenu(r.p, st.menu, st.viewW, st.viewH, kMenuPick, kMenuClose, st.mouseX, st.mouseY);
 	LeagueBadgeClicksEnd();
 	// The clan's card has its own.
-	if ((OverlayActive(st) && st.setupDialog != kSetupOpenClan) || st.dropOpen || st.speedDrag) ClearHoverTip();
+	if ((OverlayActive(st) && st.setupDialog != kSetupOpenClan) || st.dropOpen || st.speedDrag || st.menu.open) ClearHoverTip();
 	PaintHoverTip(r.p, st.viewW, st.viewH);
 	PaintPatronTip(r.p, st.viewW, st.viewH);
 	PaintLeagueBadgeTip(r.p, st.viewW, st.viewH);

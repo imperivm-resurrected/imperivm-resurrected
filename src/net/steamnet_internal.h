@@ -175,7 +175,7 @@ extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;
 void UpdateRoom();
 void ReadReadyUltimatum(OnlineRoom &room, uint64 owner);
-void AddChatLine(uint64_t id, const std::string &who, const std::string &text);
+void AddChatLine(uint64_t id, const std::string &who, const std::string &text, int scope = 0, const std::string &to = std::string());
 struct LeaveState {
 	DWORD at = 0;
 	std::atomic<bool> active{false};
@@ -221,8 +221,10 @@ static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShPov), "con
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
 // Any player to the others: "1" while writing in the chat, "0" when done.
-enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel, kRmTyping };
-static_assert(kRoomMessages.Has(kRmTyping), "room messages out of their range");
+// Any player to some of the others: a line of the chat for their allies, or for one player.
+enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel, kRmTyping, kRmChatAllies, kRmChatPrivate };
+static_assert(kRoomMessages.Has(kRmChatPrivate), "room messages out of their range");
+const size_t kRoomChatMax = 1000;
 void RoomOnMessage(uint64 peer, uint8_t type, const std::string &text);
 
 struct RejoinOut {

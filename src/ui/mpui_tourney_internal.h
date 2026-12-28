@@ -15,6 +15,7 @@
 #include "ui/mpui_internal.h"
 #include "ui/mpui_league_room.h"
 #include "ui/mpui_tourney.h"
+#include "ui/mpui_tourney_kit.h"
 
 namespace mpui_tourney_impl {
 using namespace mpui_impl;
@@ -117,49 +118,6 @@ struct PendingJoin {
 	uint64_t spec = 0;
 	bool watch = false;
 	DWORD at = 0, refresh = 0;
-};
-
-// What the room of a tournament match has had applied: the tournament's preset, rules and map, once per room.
-struct RoomLock {
-	uint64_t room = 0;
-	bool applied = false, applying = false, mapAllowed = false;
-	int tries = 0;
-	DWORD at = 0;
-	std::set<uint64_t> kicked;
-	int64_t presenceMatch = 0;
-	DWORD presenceAt = 0;
-	bool startedSent = false;
-	// A scenario being chosen in the room's selector: the item picked and when, and the warning about this computer's copy, once.
-	int pick = -1;
-	DWORD pickAt = 0;
-	// The scenario offered to the game's selector, which holds none until then.
-	std::string offered;
-	// The civilization of the match page put in the player's slot, and the player made ready, once each; since when the room is shown.
-	bool civSet = false, readySent = false;
-	DWORD shownAt = 0;
-	// What the page chose, kept in the slot (mpui_league_room.h).
-	LeagueSlotKeep slot;
-	// The game's AI put in a test bot's seat.
-	bool aiSet = false;
-	// The room's seats the game's AI plays for the staging test bots.
-	std::vector<int> aiSlots;
-	bool mapWarned = false;
-	// This room was the player's match: once the match is settled without a game (a no-show), the room has nothing left to do.
-	bool wasMine = false;
-	// The map the room was set for: the next game of a series may be on another one, and the room is set again.
-	TourneyMap appliedMap;
-	// A match of teams: the room's team of this player (1 for side A, 2 for side B; 0 not known yet), once their slot has it, and when it
-	// was last asked for.
-	int team = 0;
-	bool teamSet = false;
-	DWORD teamAt = 0;
-	// The tries made; after kTeamTries the room is left as it is: a slot whose team the game won't change must not keep its player
-	// from getting ready.
-	int teamTries = 0;
-	// The player was made not ready once to be put in the team.
-	bool teamUnready = false;
-	// The sides of the claim this player made, which the room's teams follow.
-	std::vector<std::vector<uint64_t>> teams;
 };
 
 struct Ui {
@@ -390,9 +348,6 @@ std::string CupMapWarning(const TourneyMap &m);
 // The room of the player's match (mpui_tourney_room.cpp), on the game thread under g_lock: the host puts the tournament's preset, switches
 // and map (the game's, TourneyGameMap) in it, a scenario picked in the room's own selector, until they all hold; true once they do.
 bool ApplyTourneyRoom(const TourneyNext &next, RoomLock &k);
-// A match of teams: this player's slot to their team (k.team), as the team button would; true once the slot has it. Only a player's own slot
-// can change, so each of the four sets theirs.
-bool ApplyTourneyTeam(RoomLock &k);
 
 // The cups of teams (mpui_tourney_teams.cpp).
 // "Varo and Tulia": a side's players by name.
@@ -461,12 +416,6 @@ int PaintTeamName(Painter &p, int x, int y, int w, int h, const std::string &nam
 void SetScrollArea(Painter &p, ScrollArea &a, int x, int y, int w, int h, int max);
 
 // Texts.
-// "Sun 15 Nov · 18:00", "Today, 18:00", "Tomorrow, 18:00", in this computer's time.
-std::string WhenText(int64_t ms);
-// "18:00".
-std::string HourText(int64_t ms);
-// "Sunday 15 November".
-std::string DayText(int64_t ms);
 // "41 min", "1 h 52 min".
 std::string DurationText(int64_t ms);
 // "2 d 4 h" from two days on, otherwise as DurationText.
@@ -507,8 +456,6 @@ int64_t NowMs();
 // A time in this computer's local time, as milliseconds counted from 1 January 1970 there (core's calendar), and back.
 int64_t LocalMs(int64_t utcMs);
 int64_t UtcMs(int64_t localMs);
-// "Saturday 21 November".
-std::string LongDayText(int64_t ms);
 // The player organises this cup.
 bool IsOrganizer(const TourneySummary &t);
 // Who runs the cup from the game: its organizer, and for an official tournament the team's developers.

@@ -76,8 +76,8 @@ void LeagueMeChange(const std::function<void(LeagueMe &)> &change);
 // may have been answered before what changed.
 void LeagueMeRefresh(bool force = false);
 
-// What the multiplayer screen knows of the online game being played. The kind of game comes from the room's "irm" tag, which ranked
-// and tournament rooms carry (ranked:<id>, tournament:<id>); any other room is a normal game.
+// What the multiplayer screen knows of the online game being played. The kind of game comes from the room's "irm" tag, which the league's
+// rooms carry (ranked:<id>, tournament:<id>, clan:<id>); any other room is a normal game.
 struct LeagueMatchInfo {
 	uint64_t lobby = 0;
 	// The host's start, the same for every player; 0 until the room's data says it.
@@ -97,7 +97,8 @@ void LeagueMatchPlaying(const LeagueMatchInfo &info);
 std::vector<MatchTag> LeagueGameTags();
 // The game is over for this computer (it is back in the menu). The report goes to the server in the background when the account is
 // linked; when it cannot be sent, it waits on disk and is tried again.
-void LeagueMatchEnded();
+// `left`: the player closed it. A game they were cut off from is reported only once they had time to go back to it.
+void LeagueMatchEnded(bool left);
 // After LeagueMatchEnded: the online game reached its end (a winner, a surrender, a decided drop), so it is not one to come back to.
 bool LeagueLastGameOver();
 void LeagueMatchSurrendered(int player);
@@ -109,7 +110,7 @@ bool LeagueMatchRanked();
 // A ranked game cannot be surrendered yet: its clock is under minute 5.
 bool LeagueSurrenderLocked();
 
-// A ranked or a cup game being played (its room's tag), the same on every computer from the game's start: the game goes on, whoever
+// A game of the league being played, ranked, of a cup or between clans (its room's tag), the same on every computer from the game's start: the game goes on, whoever
 // drops is played by the AI and may come back within 5 minutes of the game's clock; who does not has left it (2-clasificatoria-sistema.md
 // §8.3, 4-torneos.md §6).
 bool LeagueMatchDropRules();
@@ -134,6 +135,8 @@ struct LeagueTeamView {
 	LeagueTeamVote vote = LeagueTeamVote::None;
 	int64_t voteLeftMs = 0;
 	std::string partner;
+	// The side has more than two: its majority decides.
+	bool many = false;
 };
 LeagueTeamView LeagueTeamState();
 // The game menu's Surrender in a ranked 2v2: NotTeam and Alone let the game surrender as always (no 2v2, or the partner is not in the
@@ -206,6 +209,13 @@ struct LeagueRankedOutcome {
 	unsigned serial = 0;
 };
 
+// The battle between two clans the view's match is, when it is one (core/clanfight.h): `province` is -1 for honour.
+struct LeagueClanBattle {
+	bool on = false, attacking = false;
+	ClanMark own, rival;
+	int size = 0, bestOf = 0, no = 0, wins = 0, losses = 0, province = -1;
+};
+
 struct LeagueRankedView {
 	bool linked = false;
 	// The queue the hub shows and searches ("1v1" or "2v2"): the leaderboard, the games and the figures below are the ones of it.
@@ -237,6 +247,8 @@ struct LeagueRankedView {
 	LeagueSearchWindow window;
 	// The match found or being played. Until everyone accepted, who the others are is not in it (LeagueHideRivals).
 	int64_t matchId = 0;
+	// It is a battle of the player's clan, which goes through the same panel and room; its `matchId` is below zero.
+	LeagueClanBattle clan;
 	LeagueQueueAnswer found;
 	bool ticketLoaded = false;
 	LeagueMatchTicket ticket;

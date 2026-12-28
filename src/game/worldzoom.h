@@ -56,7 +56,8 @@ struct WorldTimer {
 struct WorldFrame {
 	uint64_t serial = 0;
 	RECT map = {};
-	// The whole map, in projected pixels, exclusive: a line goes round it, as the unexplored land is as black as what is past its end.
+	// The whole map, in projected pixels, exclusive: a line goes round it, as the unexplored land is as black as what is past its end. Empty
+	// for no line.
 	RECT bounds = {};
 	std::shared_ptr<const WorldScene> scene;
 	// The strips of land at 1:1, as instances of the presenter's array of them.
@@ -83,7 +84,9 @@ struct WorldFrame {
 
 // On the window's thread, before the game: true when the message was taken (the wheel and the middle button over the map view).
 bool WorldZoomHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
-// The same with a key: the minimap's size.
+// Every message before anyone takes it: whether Alt is pressed alone.
+void WorldZoomNoteAlt(UINT msg, WPARAM wp, LPARAM lp);
+// As WorldZoomHandleMouse with a key: the minimap's size, and Alt, which hides the supply routes or shows them.
 bool WorldZoomHandleKey(UINT msg, WPARAM wp, LPARAM lp);
 // A key zooms as `steps` of the wheel, in when positive: on the point under the cursor, or on the middle of the map view when it is elsewhere.
 void WorldZoomStep(int steps);

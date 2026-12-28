@@ -5,6 +5,7 @@
 #include "core/leagueseats.h"
 #include "net/steamnet.h"
 #include "net/turnsession.h"
+#include "net/vnet.h"
 
 #include <algorithm>
 #include <array>
@@ -59,5 +60,40 @@ inline bool BindSeats(unsigned mask, unsigned local, const std::array<SeatFacts,
 		if (open & (1u << i)) roster[i] = only ? last : Session::Unknown(i);
 	}
 	return true;
+}
+
+struct SeatAddresses {
+	// Seats given their address through Steam, and seats left as they were because nobody in the room fits them.
+	unsigned changed = 0, unknown = 0;
+};
+
+// The addresses (host order, 0 = nobody) a match of a Steam room starts with: every other player's has to be the one Steam gives them. A guest
+// the host saw come from another network arrives with an address the rest cannot reach, and the match would wait for them at every turn.
+inline SeatAddresses AddressesThroughSteam(unsigned local, const std::array<std::string, kSeats> &names, const std::vector<OnlineMember> &members,
+	std::array<uint32_t, kSeats> &addresses)
+{
+	SeatAddresses out;
+	if (local >= kSeats) return out;
+	unsigned mask = 1u << local;
+	std::array<SeatFacts, kSeats> seats;
+	for (unsigned i = 0; i < kSeats; ++i) {
+		if (i == local || !addresses[i]) continue;
+		mask |= 1u << i;
+		seats[i] = {RoomNumberOfAddress(addresses[i]), names[i]};
+	}
+	std::array<uint64_t, kSeats> roster{};
+	if (!BindSeats(mask, local, seats, members, roster)) return out;
+	for (unsigned i = 0; i < kSeats; ++i) {
+		if (i == local || !(mask & (1u << i))) continue;
+		const auto who = std::find_if(members.begin(), members.end(), [&](const OnlineMember &m) { return m.id == roster[i]; });
+		if (who == members.end() || who->number <= 0 || who->number > 0xffff) {
+			if (!seats[i].number) out.unknown |= 1u << i;
+			continue;
+		}
+		if (seats[i].number == who->number) continue;
+		addresses[i] = VnetRoomAddress(who->number);
+		out.changed |= 1u << i;
+	}
+	return out;
 }
 }

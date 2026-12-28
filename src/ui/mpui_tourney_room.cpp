@@ -121,7 +121,14 @@ bool PickScenario(GameRoomSnapshot &g, const TourneyMap &m, RoomLock &k)
 
 }
 
-bool ApplyTourneyTeam(RoomLock &k)
+bool ApplyRandomMap(const std::string &type, const std::string &size, RoomLock &k)
+{
+	if (k.mapAllowed) return true;
+	const bool done = SetMapItem(g_s.game, kOptMapType, type, true, k);
+	return SetMapItem(g_s.game, kOptMapSize, size, done, k) && done;
+}
+
+bool ApplyTourneyTeam(RoomLock &k, const char *told)
 {
 	GameRoomSnapshot &g = g_s.game;
 	const int slot = g.localSlot;
@@ -135,7 +142,7 @@ bool ApplyTourneyTeam(RoomLock &k)
 		s.ready = false;
 		Predict(kPredReady, slot, 0);
 		GameRoomToggleReady("cup slot change");
-		ModUiToast("The tournament puts you in your team: get ready again.");
+		ModUiToast(told);
 		return false;
 	}
 	s.team = k.team;

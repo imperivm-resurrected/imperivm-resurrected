@@ -35,6 +35,12 @@ struct LeagueProfileGame {
 	std::vector<std::pair<std::string, std::string>> opponents;
 };
 
+// Who a player has met the most in their last games, with those won and lost against them.
+struct LeagueProfileRival {
+	std::string steamId, name;
+	int wins = 0, losses = 0;
+};
+
 struct LeagueProfileTrophy {
 	LeagueMetal metal = LeagueMetal::Gold;
 	std::string title;
@@ -56,6 +62,9 @@ struct LeagueProfile {
 	std::vector<LeagueProfileCiv> civs;
 	// Newest first.
 	std::vector<LeagueProfileGame> recent;
+	// The one met the most first; `rivalsKnown` when the server tells them.
+	bool rivalsKnown = false;
+	std::vector<LeagueProfileRival> rivals;
 	std::vector<LeagueProfileTrophy> trophies;
 	std::vector<LeagueCupTitle> cupTitles;
 };

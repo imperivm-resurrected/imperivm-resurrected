@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "core/clanemblem.h"
+#include "core/clanlife.h"
+#include "core/clanwar.h"
 #include "core/json.h"
 #include "core/league.h"
 
@@ -22,6 +24,11 @@ const char *ClanRoleId(ClanRole role);
 // A clan of the ladder; place 0 is one not listed (alone, or nobody active), which only its name finds.
 struct ClanRow : ClanMark {
 	int place = 0, members = 0, active = 0, points = 0, wins = 0, losses = 0;
+	// 0 when the server does not tell yet.
+	int level = 0, xp = 0, provinces = 0;
+	// What it wears besides its frame, by the level that gave each (core/clanlife.h); 0 for nothing.
+	int backdrop = 0, ink = 0, metal = 0;
+	ClanFrame frame = ClanFrame::None;
 	ClanJoin join = ClanJoin::Request;
 };
 struct ClanBoard {
@@ -36,8 +43,10 @@ struct ClanMember {
 	ClanRole role = ClanRole::Member;
 	// -1 until placed in a queue; `counts` for those whose Glory makes the clan's points.
 	int glory = -1;
-	bool counts = false, active = false;
+	bool counts = false;
 	int64_t joinedAt = 0;
+	// The day they last used the game, since 1970-01-01 (UTC): 0 when it is not known.
+	int seenDay = 0;
 };
 struct ClanSeason {
 	int season = 0, place = 0, points = 0;
@@ -51,6 +60,12 @@ struct ClanBattle {
 };
 struct ClanPage {
 	ClanRow row;
+	// Its front page as written (core/clantext.h), and the experience its level starts and ends at.
+	std::string about;
+	int levelFrom = 0, levelTo = 0;
+	// Whether it ever won a month's war.
+	bool champion = false;
+	int64_t createdAt = 0;
 	std::vector<ClanMember> members;
 	std::vector<ClanSeason> seasons;
 	std::vector<ClanBattle> battles;
@@ -77,15 +92,43 @@ struct ClanChallenge {
 	bool sent = false, on = false, done = false;
 	int size = 0, bestOf = 0, wins = 0, losses = 0;
 	ClanMark rival;
+
+	// An attack of the war: the province it is for, -1 in a challenge for honour. Its three hours until one is picked, and then the hour.
+	int province = -1;
+	std::vector<int64_t> times;
+	int64_t playAt = 0;
+	// Both sides came: it is being fought. `outcome` once it is over, empty when nothing came of it.
+	bool counted = false;
+	std::string outcome;
+	struct Person {
+		std::string steamId;
+		// Yes, no, or not said.
+		int going = -1;
+		bool here = false;
+	};
+	std::vector<Person> people;
+	// The rivals who are ready.
+	std::vector<ClanAsker> rivals;
+	bool War() const { return province >= 0; }
+	const Person *Of(const std::string &steamId) const;
 };
 struct ClanMine {
 	ClanPage clan;
 	ClanRole role = ClanRole::None;
-	// Until when the name and the tag can't change, and until when the player can't be in another clan; 0 when they can.
-	int64_t renameAt = 0, waitUntil = 0;
+	// Until when the name and the tag can't change; 0 when they can.
+	int64_t renameAt = 0;
+	// The hours the clan keeps for its defence, kWarDefence long: which one of the league's day they begin at, and when they begin next.
+	int defence = -1;
+	int64_t defenceAt = 0;
+	// The same beginning at another hour of that day.
+	int64_t DefenceFrom(int hour) const { return defenceAt + ((hour - defence) % 24 + 24) % 24 * 3600000LL; }
 	std::vector<ClanAsker> requests, invited;
 	std::vector<ClanInvite> invites, asked;
 	std::vector<ClanChallenge> challenges;
+	ClanErrands errands;
+	ClanPurse war;
+	// What every battle the league calls is played with, for honour or for a province.
+	LeagueModsRule mods;
 	bool Runs() const { return role == ClanRole::Leader || role == ClanRole::Officer; }
 };
 // GET /v1/clans/mine, and what every change of it answers. A clan that can't be read is no clan.
@@ -94,7 +137,9 @@ bool ParseClanMine(const Json &j, ClanMine &out);
 bool ClanCanRemove(ClanRole mine, ClanRole theirs);
 
 // What a player asks of the server about clans, and the request it is.
-enum class ClanOp { Found, Change, Disband, Leave, Join, Unask, Accept, Decline, Invite, AcceptRequest, DeclineRequest, SetRole, Remove, Report, Challenge, AcceptChallenge, DeclineChallenge };
+enum class ClanOp { Found, Change, Disband, Leave, Join, Unask, Accept, Decline, Invite, AcceptRequest, DeclineRequest, SetRole, Remove, Report, Challenge, AcceptChallenge, DeclineChallenge,
+	// The front page, the frame, and the war: a free province, an attack, the hour of one and whether the player will be there; and that they are ready to fight a challenge, or not any more.
+	Write, Wear, Claim, Attack, Going, Ready, Unready };
 struct ClanAsk {
 	ClanOp op = ClanOp::Join;
 	// The clan or the challenge it is about; the other player, and what to call the one or the other when it is done.
@@ -106,6 +151,15 @@ struct ClanAsk {
 	// Found and Change: an empty name, tag or emblem is not sent, so it stays as it is.
 	std::string name, tag, emblem;
 	ClanJoin join = ClanJoin::Request;
+	// Write: the page. Wear: what, as its `look` calls it, or empty for nothing. Attack: the hours offered; AcceptChallenge of an attack: the one picked. Going: whether.
+	std::string page;
+	std::string look, worn;
+	std::vector<int64_t> times;
+	bool going = true;
+	// Change: the hour the defence begins at, -1 to leave it.
+	int defence = -1;
+	// Ready: the player's gameplay mods.
+	std::vector<LeagueModRef> mods;
 };
 struct ClanCall {
 	const char *method = "POST";

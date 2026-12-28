@@ -384,9 +384,11 @@ void KeyAndTags()
 	CHECK(!LeagueParseRoomTag("ranked:", kind, id));
 	CHECK(!LeagueParseRoomTag("ranked:-3", kind, id));
 	CHECK(!LeagueParseRoomTag("ranked:0", kind, id));
-	CHECK(!LeagueParseRoomTag("clan:5", kind, id));
+	CHECK(LeagueParseRoomTag("clan:5", kind, id));
+	CHECK(kind == LeagueMatchKind::Clan && id == 5);
+	CHECK(!LeagueParseRoomTag("clans:5", kind, id));
 	CHECK(!LeagueParseRoomTag("", kind, id));
-	for (const char *tag : {"ranked:123", "tournament:7"}) {
+	for (const char *tag : {"ranked:123", "tournament:7", "clan:5"}) {
 		CHECK(LeagueRoomListed(tag, true, true));
 		CHECK(!LeagueRoomListed(tag, true, false));
 		CHECK(!LeagueRoomListed(tag, false, true));
@@ -749,6 +751,21 @@ void Queue()
 	std::vector<LeagueQueuedReport> old = {Queued("1", "a", 0, 0), Queued("1", "b", 0, kLeagueQueueKeepMs)};
 	CHECK_EQ(static_cast<unsigned>(LeagueQueuePrune(old, kLeagueQueueKeepMs + 1)), 1u);
 	CHECK_EQ(old[0].body.GetString("key"), std::string("b"));
+
+	const auto cut = [](const char *steamId, const char *key, const char *kind, int matchId, const char *endedBy) {
+		LeagueQueuedReport r = Queued(steamId, key, 0, 0);
+		r.body.Set("kind", Json::MakeString(kind));
+		r.body.Set("matchId", Json::MakeNumber(matchId));
+		r.body.Set("endedBy", Json::MakeString(endedBy));
+		return r;
+	};
+	std::vector<LeagueQueuedReport> cuts = {cut("1", "9:5", "ranked", 7, "disconnect"), cut("1", "9:6", "ranked", 8, "disconnect"),
+		cut("2", "9:5", "ranked", 7, "disconnect"), cut("1", "9:7", "tournament", 7, "disconnect"), cut("1", "9:8", "tournament", 7, "victory")};
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Ranked, 7, "8:1")), 1u);
+	CHECK_EQ(cuts[0].body.GetString("key"), std::string("9:6"));
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Tournament, 7, "9:8")), 0u);
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Tournament, 7, "9:7")), 1u);
+	CHECK_EQ(static_cast<unsigned>(cuts.size()), 3u);
 
 	CHECK_EQ(static_cast<unsigned long long>(LeagueRetryDelayMs(1)), 30000ULL);
 	CHECK_EQ(static_cast<unsigned long long>(LeagueRetryDelayMs(2)), 60000ULL);

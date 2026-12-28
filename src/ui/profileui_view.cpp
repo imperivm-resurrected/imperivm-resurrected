@@ -799,6 +799,41 @@ void PaintLeagueSeasons(Painter &p, const View &v, int x, int y, int w, int h)
 	}
 }
 
+// Who another player has met the most, and how it goes between them. A row opens the profile of that rival.
+void PaintRivals(Painter &p, const View &v, int x, int y, int w, int h)
+{
+	PaintGlassCard(p, x, y, w, h);
+	const int ix = x + kLeaguePad, iw = w - 2 * kLeaguePad, listY = y + 52, count = static_cast<int>(v.pub.rivals.size());
+	PaintSectionLabel(p, ix, y + 16, iw, 22, "Rivals");
+	if (!count) {
+		p.Font(3);
+		p.TextWrapped(ix, listY + 6, iw, 64, "They have not met anybody yet.", kMuted);
+		return;
+	}
+	ScrollPane pane(p, LeagueListPane(v, kPaneRivals, x, listY, w, y + h - 12, count), v.panes.Of(kPaneRivals));
+	for (int i = 0; i < count; i++) {
+		const LeagueProfileRival &r = v.pub.rivals[static_cast<size_t>(i)];
+		const int ry = pane.Top() + i * kLeagueRowH, games = r.wins + r.losses;
+		if (!pane.Shows(ry, kLeagueRowH)) continue;
+		const bool me = v.pub.me && !i;
+		if (me) p.Fill(x + 1, ry, w - 2, kLeagueRowH, pal::selected);
+		if (p.Hover(x + 1, ry, w - 2, kLeagueRowH, v.mouseX, v.mouseY)) p.Fill(x + 1, ry, w - 2, kLeagueRowH, pal::raised);
+		if (me) p.Fill(x + 1, ry, 3, kLeagueRowH, pal::red);
+		if (i) p.Fill(ix, ry, iw, 1, pal::hairline);
+		p.AddHit(x + 1, ry, w - 2, kLeagueRowH, kActRival, i);
+		const std::string name = me ? Tr("Against you") : r.name.empty() ? Tr("Player") : r.name, score = std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses);
+		p.Font(1);
+		const int sw = RawWidth(p, score) + 4;
+		TextAsIs(p, ix + iw - sw, ry + 6, sw, 24, score, r.wins > r.losses ? pal::ok : r.wins < r.losses ? pal::redText : pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.Font(4);
+		TextAsIs(p, ix, ry + 6, iw - sw - 12, 24, name, pal::text);
+		const int bw = games ? std::max(r.wins ? 3 : 0, iw * r.wins / games) : 0;
+		p.Fill(ix, ry + 36, iw, 5, pal::red);
+		p.Fill(ix, ry + 36, bw, 5, pal::ok);
+		if (bw && bw < iw) p.Fill(ix + bw - 1, ry + 36, 2, 5, pal::panel);
+	}
+}
+
 void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h, Tip &tip);
 
 void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f, Tip &tip)
@@ -828,6 +863,13 @@ void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f, Ti
 	const int lowY = top + rankH + kGap, lowH = bottom - lowY;
 	// The league keeps another player's seasons for themselves: their tournaments take that room.
 	if (v.pub.on) {
+		if (v.pub.rivalsKnown) {
+			const int chart = (a.w - 2 * kGap) * 40 / 100, list = (a.w - 2 * kGap - chart) / 2, rivalsX = a.x + chart + kGap, cupsX = rivalsX + list + kGap;
+			PaintGloryChart(p, v, a.x, lowY, chart, lowH, tip);
+			PaintRivals(p, v, rivalsX, lowY, list, lowH);
+			PaintLeagueTrophies(p, v, cupsX, lowY, a.x + a.w - cupsX, lowH);
+			return;
+		}
 		const int chartW = (a.w - kGap) * 55 / 100, trophiesX = a.x + chartW + kGap;
 		PaintGloryChart(p, v, a.x, lowY, chartW, lowH, tip);
 		PaintLeagueTrophies(p, v, trophiesX, lowY, a.x + a.w - trophiesX, lowH);
@@ -916,16 +958,7 @@ std::string DateText(const GameRow &g)
 std::string AgeText(const View &v, const GameRow &g)
 {
 	if (!v.todayYear) return DateText(g).substr(0, 10);
-	const MatchAge age = MatchAgeOf(g.year, g.month, g.day, v.todayYear, v.todayMonth, v.todayDay);
-	const std::string n = std::to_string(age.count);
-	switch (age.unit) {
-	case kAgeToday: return Tr("Today");
-	case kAgeYesterday: return Tr("Yesterday");
-	case kAgeDays: return TrFmt("%s days ago", {n});
-	case kAgeWeeks: return age.count == 1 ? Tr("1 week ago") : TrFmt("%s weeks ago", {n});
-	case kAgeMonths: return age.count == 1 ? Tr("1 month ago") : TrFmt("%s months ago", {n});
-	default: return age.count == 1 ? Tr("1 year ago") : TrFmt("%s years ago", {n});
-	}
+	return MatchAgeText(MatchAgeOf(g.year, g.month, g.day, v.todayYear, v.todayMonth, v.todayDay));
 }
 
 std::string OneDecimal(double value)

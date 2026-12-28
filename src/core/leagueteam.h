@@ -42,8 +42,19 @@ struct LeaguePartyInvite {
 };
 // How much of the player's clan waits for their answer, told with the duo so that no menu asks for it apart: invitations to a clan, and
 // the requests and the challenges of the clan they run.
+// A challenge of the clan that is gathering its players: how many it still misses, and how many the rival has.
+struct ClanMuster {
+	int64_t id = 0;
+	std::string rival;
+	int missing = 0, theirs = 0, province = -1;
+	int64_t playAt = 0;
+};
 struct ClanCounts {
 	int invites = 0, requests = 0, challenges = 0;
+	// The challenges it is playing, and the battle this player is in.
+	int on = 0;
+	int64_t fight = 0;
+	std::vector<ClanMuster> calls;
 	int Total() const { return invites + requests + challenges; }
 };
 struct LeaguePartyState {
@@ -69,7 +80,8 @@ std::vector<LeaguePartyInvite> LeagueNewInvites(const std::vector<LeaguePartyInv
 // invitation waits for an answer, every 15 with the 2v2 on screen, every minute in a duo and every 2 alone (an invitation lasts 5);
 // while the player is `away`, every minute with an invitation waiting, 5 in a duo and 10 alone; every 10 from a server without the duo
 // (`missing`).
-int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away);
+// A clan with a challenge on (`clan`) calls its players: they hear of it within the minute, away or not.
+int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away, bool clan = false);
 // How often the partner of a duo, not searching, asks the queue whether the leader started (the server's party does not say): the
 // match found then has 20 s to be accepted. Every 5 s with the 2v2 on screen, 10 in the other menus, 15 with the game behind other
 // windows (a match found flashes it).
@@ -123,6 +135,8 @@ int64_t LeagueVoteLeftMs(const LeagueVote &v, int64_t nowMs);
 bool LeagueVoteExpired(const LeagueVote &v, int64_t nowMs);
 // An answer the game ran at `atMs` of its clock counts: the vote is open and its 30 s had not passed then.
 bool LeagueVoteAnswerCounts(const LeagueVote &v, int64_t atMs);
+// How many of the `others` of a side have to say yes: with who proposed it, more than half; the partner of a pair always.
+int LeagueVoteNeeded(int others);
 
 // The vote travels as a message command of the game, which every computer runs on the same tick: "#IRV:p" proposes, "#IRV:y" and
 // "#IRV:n" answer.

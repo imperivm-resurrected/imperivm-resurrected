@@ -152,6 +152,7 @@ void ResetRole()
 	g_session.slot = -1;
 	g_session.deadline = 0;
 	g_session.savePath.clear();
+	g_session.over = false;
 	SteamRejoinJoinEnd();
 }
 

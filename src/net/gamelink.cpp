@@ -4,6 +4,7 @@
 #include "game/netlink.h"
 #include "net/mpsave.h"
 #include "net/rejoin.h"
+#include "net/seataddresses.h"
 #include "net/spectator.h"
 #include "net/steamnet.h"
 #include "net/vnet.h"
@@ -39,6 +40,7 @@ const bool g_registered = [] {
 	link.sendRoomCountdown = &SteamSendRoomCountdown;
 	link.roomName = &SteamCurrentRoomName;
 	link.renameRoom = &SteamRenameRoom;
+	link.fixSeatAddresses = &SeatAddressesFix;
 	NetLinkSet(link);
 	return true;
 }();

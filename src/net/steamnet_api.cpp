@@ -737,6 +737,14 @@ void SteamResetStaleSession(uint64_t peer)
 	});
 }
 
+void SteamRenewRoom()
+{
+	if (!SteamOnlineReady()) return;
+	Post([] {
+		if (g_lobby && !g_leave.active) S.SteamAPI_ISteamMatchmaking_JoinLobby(g_steam.mm, g_lobby);
+	});
+}
+
 void SteamKick(uint64_t member)
 {
 	if (!SteamOnlineReady() || !member) return;

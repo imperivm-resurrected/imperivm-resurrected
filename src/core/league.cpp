@@ -463,10 +463,11 @@ LeagueMastery LeagueMasteryFromJson(const Json *v)
 	if (!v || v->type != Json::Object) return m;
 	m.present = true;
 	m.level = std::max(0, std::min(kLeagueMasteryTop, v->GetInt("level")));
+	m.master = m.Top() ? std::max(1, v->GetInt("master", 1)) : 0;
 	m.wins = std::max(0, v->GetInt("wins"));
 	m.levelWins = std::max(0, v->GetInt("levelWins"));
 	const Json *next = v->Get("nextWins");
-	m.nextWins = m.Top() || !next || next->type != Json::Number ? -1 : std::max(m.levelWins, static_cast<int>(next->num));
+	m.nextWins = !next || next->type != Json::Number ? -1 : std::max(m.levelWins, static_cast<int>(next->num));
 	return m;
 }
 
@@ -476,9 +477,15 @@ const char *LeagueMasteryName(int level)
 	return kNames[std::max(0, std::min(kLeagueMasteryTop, level))];
 }
 
+int LeagueMasteryWins(int level)
+{
+	static const int kWins[kLeagueMasteryTop + 1] = {0, 3, 10, 25, 50};
+	return kWins[std::max(0, std::min(kLeagueMasteryTop, level))];
+}
+
 float LeagueMasteryProgress(const LeagueMastery &m)
 {
-	if (m.Top() || m.nextWins < 0) return 1.0f;
+	if (m.nextWins < 0) return 1.0f;
 	const int span = m.nextWins - m.levelWins;
 	if (span <= 0) return 0.0f;
 	return std::max(0.0f, std::min(1.0f, static_cast<float>(m.wins - m.levelWins) / static_cast<float>(span)));
@@ -486,7 +493,7 @@ float LeagueMasteryProgress(const LeagueMastery &m)
 
 int LeagueMasteryWinsLeft(const LeagueMastery &m)
 {
-	return m.Top() || m.nextWins < 0 ? 0 : std::max(0, m.nextWins - m.wins);
+	return m.nextWins < 0 ? 0 : std::max(0, m.nextWins - m.wins);
 }
 
 LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v)
@@ -498,6 +505,7 @@ LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v)
 	c.present = true;
 	c.mastery = LeagueMasteryFromJson(v);
 	c.levelBefore = std::max(0, std::min(c.mastery.level, v->GetInt("levelBefore", c.mastery.level)));
+	c.masterBefore = c.levelBefore < c.mastery.level ? 0 : std::max(0, std::min(c.mastery.master, v->GetInt("masterBefore", c.mastery.master)));
 	return c;
 }
 
@@ -723,6 +731,7 @@ const char *LeagueMatchKindId(LeagueMatchKind k)
 	switch (k) {
 	case LeagueMatchKind::Ranked: return "ranked";
 	case LeagueMatchKind::Tournament: return "tournament";
+	case LeagueMatchKind::Clan: return "clan";
 	default: return "normal";
 	}
 }
@@ -737,6 +746,7 @@ bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &
 	if (id <= 0) return false;
 	if (what == "ranked") kind = LeagueMatchKind::Ranked;
 	else if (what == "tournament") kind = LeagueMatchKind::Tournament;
+	else if (what == "clan") kind = LeagueMatchKind::Clan;
 	else return false;
 	matchId = id;
 	return true;
@@ -994,6 +1004,19 @@ void LeagueQueueAdd(std::vector<LeagueQueuedReport> &queue, const LeagueQueuedRe
 		queue.end());
 	queue.push_back(item);
 	if (queue.size() > kLeagueQueueMax) queue.erase(queue.begin(), queue.begin() + (queue.size() - kLeagueQueueMax));
+}
+
+size_t LeagueQueueReturned(std::vector<LeagueQueuedReport> &queue, const std::string &steamId, LeagueMatchKind kind, int64_t matchId, const std::string &key)
+{
+	const size_t before = queue.size();
+	queue.erase(std::remove_if(queue.begin(), queue.end(),
+					[&](const LeagueQueuedReport &q) {
+						if (q.steamId != steamId || q.body.GetString("endedBy") != "disconnect") return false;
+						if (kind == LeagueMatchKind::Ranked) return q.body.GetString("kind") == "ranked" && q.body.GetInt64("matchId") == matchId;
+						return q.body.GetString("key") == key;
+					}),
+		queue.end());
+	return before - queue.size();
 }
 
 size_t LeagueQueuePrune(std::vector<LeagueQueuedReport> &queue, int64_t nowMs)

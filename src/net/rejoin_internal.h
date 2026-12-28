@@ -242,6 +242,8 @@ struct RejoinSession {
 	DWORD lastRequest = 0;
 	int joinTries = 0;
 	DWORD joinRetryAt = 0;
+	// The game to come back to is over, or its host turned this player away for good.
+	bool over = false;
 };
 extern RejoinSession g_session;
 bool AskNext(const std::string &why);

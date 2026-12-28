@@ -10,6 +10,8 @@
 #include "game/civs.h"
 #include "game/gametext.h"
 #include "i18n/tr.h"
+#include "ui/brandart.h"
+#include "ui/coverart.h"
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
 #include "ui/widgets.h"
@@ -45,9 +47,10 @@ std::string LeagueCivName(const std::string &id)
 	return s;
 }
 
-std::string LeagueMasteryLabel(int level)
+std::string LeagueMasteryLabel(const LeagueMastery &m)
 {
-	return Tr(LeagueMasteryName(level));
+	const std::string name = Tr(LeagueMasteryName(m.level));
+	return m.master > 1 ? name + " " + std::to_string(m.master) : name;
 }
 
 COLORREF LeagueMasteryInk(int level)
@@ -60,23 +63,44 @@ COLORREF LeagueMasteryInk(int level)
 	}
 }
 
-void DrawMasteryBadge(Painter &p, int x, int y, int size, int level)
+void DrawMasteryBadge(Painter &p, int x, int y, int size, const std::string &civ, const LeagueMastery &m, bool locked)
 {
-	const COLORREF ink = LeagueMasteryInk(level);
-	const int cx = x + size / 2, cy = y + size / 2;
-	if (level >= kLeagueMasteryTop) {
-		PaintWreath(p, x, y, size, ink);
-		const int r = std::max(3, size * 22 / 100);
-		p.Diamond(cx, cy, r, ink);
-		p.Diamond(cx, cy, std::max(1, r - std::max(2, size / 12)), pal::bg);
-		p.Diamond(cx, cy, std::max(1, r / 2), ink);
-		return;
+	DrawCoin(p, x, y, size, GameCivByName(civ), m.level, locked);
+	if (m.master < 2 || size < 40) return;
+	const int h = std::max(16, size * 27 / 100), text = h * 9 / 10;
+	const std::string number = std::to_string(m.master);
+	const HGDIOBJ old = SelectObject(p.dc, BrandFont(BrandFace::Display, text, p.s));
+	const bool raw = p.raw;
+	p.raw = true;
+	const int w = std::max(size * 34 / 100, p.TextWidth(number) + h / 2), px = x + (size - w) / 2, py = y + size - h + size * 4 / 100, edge = std::max(1, size / 80);
+	const COLORREF gold = locked ? RGB(0x5a, 0x48, 0x20) : RGB(0xe2, 0xb5, 0x50), back = locked ? RGB(0x20, 0x0e, 0x32) : RGB(0x4f, 0x1f, 0x82);
+	p.Fill(px, py, w, h, gold);
+	p.Fill(px + edge, py + edge, w - 2 * edge, h - 2 * edge, back);
+	p.Text(px, py, w, h, number, locked ? RGB(0x7a, 0x70, 0x58) : RGB(0xff, 0xe9, 0xb8), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+	p.raw = raw;
+	SelectObject(p.dc, old);
+}
+
+void DrawCivLandscape(Painter &p, int x, int y, int w, int h, const std::string &civ)
+{
+	// In the order of the game's civilizations.
+	const Landscape lands[] = {Landscape::Alesia, Landscape::Legion, Landscape::Carthage, Landscape::Hispania, Landscape::Rome, Landscape::Britannia, Landscape::Egypt, Landscape::Germania};
+	const int race = GameCivByName(civ);
+	if (race >= 0 && race < 8) DrawLandscape(p, x, y, w, h, lands[race], LandscapeLook::Hall);
+}
+
+std::vector<LeagueCivMastery> LeagueMasteryShown(const LeagueMe &me)
+{
+	std::vector<LeagueCivMastery> out = me.mastery;
+	if (!me.masteryKnown) return out;
+	for (int race = 0; race < 8; race++) {
+		if (std::any_of(me.mastery.begin(), me.mastery.end(), [&](const LeagueCivMastery &c) { return GameCivByName(c.civ) == race; })) continue;
+		LeagueCivMastery rest;
+		rest.civ = GameCivName(race);
+		rest.mastery.nextWins = LeagueMasteryWins(1);
+		out.push_back(rest);
 	}
-	const int r = std::max(4, size / 2 - 1), edge = std::max(2, size / 9);
-	p.Diamond(cx, cy, r, ink);
-	p.Diamond(cx, cy, std::max(1, r - edge), pal::bg);
-	// The gem grows with the level, so the badges tell apart in grey too.
-	p.Diamond(cx, cy, std::max(1, (r - edge) * (2 + level) / 6), ink);
+	return out;
 }
 
 void PaintMasteryBar(Painter &p, int x, int y, int w, int h, const LeagueMastery &m, int seasonWins)
@@ -85,7 +109,7 @@ void PaintMasteryBar(Painter &p, int x, int y, int w, int h, const LeagueMastery
 	p.Fill(x, y, w, h, pal::bg);
 	const int fill = static_cast<int>(w * LeagueMasteryProgress(m));
 	p.Fill(x, y, fill, h, ink);
-	if (m.Top() || m.nextWins <= m.levelWins || seasonWins <= 0) return;
+	if (m.nextWins <= m.levelWins || seasonWins <= 0) return;
 	// The wins of this season that are inside the level, lighter at the end of the fill.
 	const int inside = std::min(seasonWins, m.wins - m.levelWins);
 	const int part = w * inside / (m.nextWins - m.levelWins);
@@ -94,10 +118,12 @@ void PaintMasteryBar(Painter &p, int x, int y, int w, int h, const LeagueMastery
 
 std::string LeagueMasteryNextText(const LeagueMastery &m)
 {
-	// From Maestro on there is no level left: the wins keep counting.
-	if (m.Top()) return m.wins == 1 ? Tr("1 ranked win") : TrFmt("%s ranked wins", {std::to_string(m.wins)});
-	const int left = LeagueMasteryWinsLeft(m);
-	const std::string next = LeagueMasteryLabel(m.level + 1);
+	if (m.present && m.nextWins < 0) return m.wins == 1 ? Tr("1 ranked win") : TrFmt("%s ranked wins", {std::to_string(m.wins)});
+	LeagueMastery after = m;
+	if (m.Top()) after.master++;
+	else after.level++;
+	const int left = m.present ? LeagueMasteryWinsLeft(m) : LeagueMasteryWins(1);
+	const std::string next = LeagueMasteryLabel(after);
 	return left == 1 ? TrFmt("1 more win for %s", {next}) : TrFmt("%s more wins for %s", {std::to_string(left), next});
 }
 
@@ -117,9 +143,9 @@ void PaintMasteryTip(Painter &p, int screenW, int screenH)
 	g_tip.show = false;
 	const LeagueMastery &m = g_tip.mastery;
 	const COLORREF ink = LeagueMasteryInk(m.level);
-	const std::string title = TrFmt("%s with %s", {LeagueMasteryLabel(m.level), LeagueCivName(g_tip.civ)});
+	const std::string title = TrFmt("%s with %s", {LeagueMasteryLabel(m), LeagueCivName(g_tip.civ)});
 	const std::string wins = m.wins == 1 ? Tr("1 ranked win") : TrFmt("%s ranked wins", {std::to_string(m.wins)});
-	const std::string line = wins + "  \xC2\xB7  " + (m.Top() ? Tr("Top mastery") : LeagueMasteryNextText(m));
+	const std::string line = m.nextWins < 0 ? wins : wins + "  \xC2\xB7  " + LeagueMasteryNextText(m);
 	p.raw = true;
 	PaintTipBox(p, g_tip.x, g_tip.y, 40, title, ink, {{line, pal::caption}}, screenW, screenH);
 	p.raw = false;

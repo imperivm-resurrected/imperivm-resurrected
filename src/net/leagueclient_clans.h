@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/clanfight.h"
 #include "core/clans.h"
 #include "core/leagueteam.h"
 #include "net/leagueclient.h"
@@ -29,10 +30,27 @@ struct ClansView {
 	int pageId = 0;
 	bool pageLoading = false, pageFailed = false, pageGone = false;
 	ClanPage page;
+	// The clan whose history was asked for.
+	int historyId = 0;
+	bool historyLoaded = false, historyFailed = false;
+	ClanHistory history;
+	// The war of the month; `warMissing` for a server without one.
+	bool warLoaded = false, warFailed = false, warMissing = false;
+	ClanWar war;
+	// The month of the past that was asked for.
+	int64_t campaignId = 0;
+	bool campaignLoaded = false, campaignFailed = false;
+	WarCampaign campaign;
 };
 std::shared_ptr<const ClansView> ClansState();
-// The Clans screen is up: what it shows is read, and again when it is old. The ladder and a clan's page only while they are shown.
-void ClansWatch(bool board, int page);
+// The Clans screen is up: what it shows is read, and again when it is old. Only what is on show, besides the player's own clan.
+struct ClansWatched {
+	bool board = false, war = false;
+	// Of the clans with these ids, and the campaign.
+	int page = 0, history = 0;
+	int64_t campaign = 0;
+};
+void ClansWatch(const ClansWatched &shown);
 void ClansSearch(const std::string &query);
 // The next rows of the ladder.
 void ClansMore();
@@ -47,5 +65,7 @@ struct ClanAnswer {
 std::vector<ClanAnswer> ClanTakeAnswers();
 std::vector<LeagueDuoNotice> ClanTakeNotices();
 ClanCounts ClanWaiting();
+// The challenge the player is ready for, and its battle.
+ClanNow ClanNowState();
 // "3 days", "5 hours", "12 minutes": a wait as it is told.
 std::string ClanTimeText(int64_t ms);

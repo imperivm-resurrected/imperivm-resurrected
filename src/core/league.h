@@ -203,21 +203,27 @@ struct LeagueCup {
 };
 
 // The mastery of a civilization as the league counts it (its src/mastery.ts keeps the thresholds): the level, 0 (Novice) to 4
-// (Maestro), climbed with the rated wins won with it in any season and queue, and the wins the level and the next one ask for.
+// (Maestro), climbed with the rated wins won with it in any season and queue, and the wins the level and the next one ask for. After
+// Maestro come Maestro 2, Maestro 3..., without an end.
 constexpr int kLeagueMasteryTop = 4;
 struct LeagueMastery {
 	bool present = false;
 	int level = 0, wins = 0, levelWins = 0;
-	// -1 at Maestro.
+	// 0 before Maestro, 1 on reaching it and one more for each after it.
+	int master = 0;
+	// -1 when the server does not tell: one from before Maestro 2, at Maestro.
 	int nextWins = -1;
 	bool Top() const { return level >= kLeagueMasteryTop; }
 };
 LeagueMastery LeagueMasteryFromJson(const Json *v);
 // The level's name for Tr(): "Novice", "Apprentice", "Veteran", "Expert" and "Master".
 const char *LeagueMasteryName(int level);
-// How far the wins have gone from the level to the next one, 0 to 1; 1 at Maestro.
+// The wins that reach a level, for its ladder: those of the league's src/mastery.ts, and one Maestro more every so many.
+int LeagueMasteryWins(int level);
+constexpr int kLeagueMasterStep = 25;
+// How far the wins have gone from the level to the next one, 0 to 1; 1 without a next one.
 float LeagueMasteryProgress(const LeagueMastery &m);
-// The wins still missing for the next level; 0 at Maestro.
+// The wins still missing for the next level; 0 without one.
 int LeagueMasteryWinsLeft(const LeagueMastery &m);
 // One civilization in the summary: its games and mastery of every season, and the games and wins of the season being played.
 struct LeagueCivMastery {
@@ -230,9 +236,9 @@ struct LeagueCivMastery {
 struct LeagueMasteryChange {
 	bool present = false;
 	std::string civ;
-	int levelBefore = 0;
+	int levelBefore = 0, masterBefore = 0;
 	LeagueMastery mastery;
-	bool Up() const { return present && mastery.level > levelBefore; }
+	bool Up() const { return present && (mastery.level > levelBefore || mastery.master > masterBefore); }
 };
 LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v);
 
@@ -325,11 +331,12 @@ std::string LeagueBrowserUrl(const std::string &url);
 // "<lobbyId>:<startedAt>", the same on every player's report of a game.
 std::string LeagueMatchKey(uint64_t lobby, int64_t startedAtMs);
 
-enum class LeagueMatchKind { Normal, Ranked, Tournament };
+// Clan: a battle of a challenge between two clans, for honour or for a province.
+enum class LeagueMatchKind { Normal, Ranked, Tournament, Clan };
 const char *LeagueMatchKindId(LeagueMatchKind k);
-// The tag a ranked or tournament room carries in its lobby data, "irm=<kind>:<id>". False for anything else.
+// The tag a ranked, tournament or clan battle room carries in its lobby data, "irm=<kind>:<id>". False for anything else.
 bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &matchId);
-// Whether the list of rooms shows one with that tag: any room, but that of a ranked or cup match only while its game can be watched.
+// Whether the list of rooms shows one with that tag: any room, but that of a match of the league only while its game can be watched.
 bool LeagueRoomListed(const std::string &tag, bool playing, bool watchable);
 
 struct LeagueMapFacts {
@@ -442,6 +449,9 @@ std::string LeagueQueueEncode(const std::vector<LeagueQueuedReport> &queue);
 std::vector<LeagueQueuedReport> LeagueQueueDecode(const std::string &text);
 // A report of the same game and account replaces the older one; past the limit the oldest go.
 void LeagueQueueAdd(std::vector<LeagueQueuedReport> &queue, const LeagueQueuedReport &item);
+// The player is back in a game they were cut off from: its report of that cut, still waiting, is not true any more. A ranked match is one
+// game, told by its number; the others by the room and when the game started (LeagueMatchKey).
+size_t LeagueQueueReturned(std::vector<LeagueQueuedReport> &queue, const std::string &steamId, LeagueMatchKind kind, int64_t matchId, const std::string &key);
 // Drops the reports older than a week.
 size_t LeagueQueuePrune(std::vector<LeagueQueuedReport> &queue, int64_t nowMs);
 // How long to wait after the n-th failure: 30 s, doubling up to 30 min.

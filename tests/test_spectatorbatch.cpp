@@ -112,5 +112,24 @@ int main()
 	CHECK(!ApplySpectatorEnd(Word(200) + "x", buckets, false, limit));
 	CHECK(ApplySpectatorEnd(Word(220) + Word(10), buckets, true, limit));
 	CHECK_EQ(limit, 220u);
+
+	// Whoever was cut off goes on where a record begins, also after the last one.
+	const std::vector<SpectatorRecord> kept = {{40, 10, 1000, 1900, {}}, {50, 5, 2000, 2400, {}}};
+	CHECK_EQ(SpectatorRecordFrom(kept, 40), 0);
+	CHECK_EQ(SpectatorRecordFrom(kept, 50), 1);
+	CHECK_EQ(SpectatorRecordFrom(kept, 55), 2);
+	CHECK_EQ(SpectatorRecordFrom(kept, 45), -1);
+	CHECK_EQ(SpectatorRecordFrom(kept, 56), -1);
+	CHECK_EQ(SpectatorRecordFrom({}, 0), -1);
+
+	// The match loaded again: the same orders and maybe one more, fewer of them, or others.
+	const auto ticks = [](size_t i) { return i == 54 ? 2400u : 0u; };
+	CHECK(SpectatorHistoryGoesOn(kept, 55, 56, ticks));
+	CHECK(SpectatorHistoryGoesOn(kept, 55, 55, ticks));
+	CHECK(!SpectatorHistoryGoesOn(kept, 55, 54, ticks));
+	CHECK(!SpectatorHistoryGoesOn(kept, 55, 60, [](size_t) { return 2500u; }));
+	CHECK(SpectatorHistoryGoesOn({}, 0, 15445, ticks));
+	CHECK(SpectatorHistoryGoesOn({}, 40, 60, ticks));
+	CHECK(!SpectatorHistoryGoesOn({}, 40, 30, ticks));
 	return test::Summary("spectatorbatch");
 }

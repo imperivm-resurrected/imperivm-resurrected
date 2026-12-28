@@ -143,6 +143,7 @@ private:
 	bool Freeze(unsigned remaining, uint64_t now);
 	bool Broadcast(Packet packet);
 	bool Accept(Packet packet, uint64_t now);
+	bool Hello();
 	bool Introduce(uint64_t peer, const Packet &p);
 	bool Greet(const Packet &p);
 	bool Decide();
@@ -215,7 +216,7 @@ private:
 	std::array<unsigned, kSeats> lag_{};
 	unsigned mask_ = 0, ready_ = 0, localSeq_ = 0, checked_ = 0, first_ = 0;
 	// time_ only counts while this computer runs, and every wait is measured with it: one that was suspended does not blame the others.
-	uint64_t time_ = 0, last_ = 0, progress_ = 0;
+	uint64_t time_ = 0, last_ = 0, progress_ = 0, helloAt_ = 0;
 	bool running_ = false, begun_ = false, inTick_ = false;
 	TurnQueue queue_;
 	Receiver receiver_;

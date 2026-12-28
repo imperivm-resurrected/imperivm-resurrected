@@ -69,6 +69,9 @@ struct PublicProfile {
 	// Every civilization, and each one, the most games first.
 	MatchCivRecord all;
 	std::vector<PublicCiv> civs;
+	// Who they have met the most, whoever is looking first when they are among them.
+	bool rivalsKnown = false, me = false;
+	std::vector<LeagueProfileRival> rivals;
 };
 
 struct View {
@@ -113,7 +116,7 @@ struct View {
 enum Action {
 	kActNone = 0, kActPick, kActUse, kActBack, kActPatron, kActMetric, kActChartMode, kActChartRange, kActOutcome, kActBar, kActGame,
 	kActHistory, kActLeague, kActLeagueClose, kActLeagueLink, kActLeagueOpen, kActLeagueCancel, kActLeagueUnlink, kActLeagueBadge,
-	kActLeagueFrame, kActLeagueTitle, kActLeagueMark, kActTab, kActCiv, kActGloryQueue, kActGloryRange, kActCivScroll,
+	kActLeagueFrame, kActLeagueTitle, kActLeagueMark, kActTab, kActCiv, kActGloryQueue, kActGloryRange, kActCivScroll, kActRival,
 };
 
 constexpr int kTabGeneral = 0, kTabLeague = 1, kTabCivs = 2;
@@ -122,6 +125,7 @@ constexpr int kBarList = 0, kBarHistory = 1;
 constexpr int kPaneLeagueDialog = ui::kPaneIdBase, kPaneTrophies = ui::kPaneIdBase + 1, kPaneSeasons = ui::kPaneIdBase + 2, kPaneCivs = ui::kPaneIdBase + 3;
 // The row of the civilizations' chips, which scrolls sideways when they don't fit: its offset is kept with the panes'.
 constexpr int kPaneCivChips = ui::kPaneIdBase + 4;
+constexpr int kPaneRivals = ui::kPaneIdBase + 5;
 
 // The player goes with the Steam account, so the list is left only for installs that still keep several from before.
 inline bool ShowsList(const View &v) { return v.cards.size() > 1; }

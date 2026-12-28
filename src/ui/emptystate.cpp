@@ -7,6 +7,7 @@
 #include <string>
 
 #include "ui/fullscreen.h"
+#include "ui/gameart.h"
 #include "ui/leagueui.h"
 #include "ui/ornaments.h"
 #include "ui/widgets.h"
@@ -34,6 +35,17 @@ void PaintPodium(Painter &p, int cx, int y, int h)
 		p.TextCaps(x, top + edge, w, h * 42 / 100, kSteps[i].place, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 0);
 		p.raw = false;
 	}
+}
+
+// Three of the game's people side by side, the one in the middle in front.
+void PaintTrio(Painter &p, int cx, int y, int h, bool warriors)
+{
+	const char *const kWarriors[] = {"axeman", "legionary", "noble"}, *const kLeaders[] = {"gaul", "caesar", "hannibal"};
+	const char *const *who = warriors ? kWarriors : kLeaders;
+	const int tall = std::min(h, 152), side = tall * 80 / 100, off = GameArtWidth(tall) / 2 + GameArtWidth(side) / 2 - tall / 14;
+	const int foot = y + (h + tall) / 2;
+	for (const int i : {0, 2}) DrawGameArt(p, cx + (i - 1) * off - GameArtWidth(side) / 2, foot - side - tall / 20, side, who[i]);
+	DrawGameArt(p, cx - GameArtWidth(tall) / 2, foot - tall, tall, who[1]);
 }
 
 }
@@ -64,7 +76,7 @@ void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, i
 		if (r > mark / 3) DrawClanGlow(p, cx, cy + mark / 2, r);
 		if (art == EmptyArt::Mark) PaintIsotype(p, cx, cy + mark / 2, mark, 225);
 		else if (art == EmptyArt::Podium) PaintPodium(p, cx, cy, mark);
-		else DrawClanSymbol(p, cx - mark / 2, cy, mark, art == EmptyArt::Swords ? "espadas" : "corona", 0x8d8578, 0x161412);
+		else PaintTrio(p, cx, cy, mark, art == EmptyArt::Swords);
 		cy += mark + markGap;
 	}
 	SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));

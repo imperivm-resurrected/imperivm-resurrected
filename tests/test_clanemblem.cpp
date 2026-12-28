@@ -12,6 +12,8 @@
 #include "core/clanemblem.h"
 #include "core/clanemblem_data.h"
 #include "ui/clanemblemart.h"
+#include "ui/clanframeart.h"
+#include "ui/coverart.h"
 
 namespace {
 
@@ -308,8 +310,75 @@ static void SheetFollowsTheChanges()
 	CHECK(same(25, 30, false));
 }
 
+// Every frame on every shield: it leaves the emblem to be seen, stays within its picture and has its plate where the level is written.
+static void Frames()
+{
+	std::set<std::vector<uint32_t>> seen;
+	CHECK(ClanFramePixels(0, ClanFrame::None, kClanFrameW, kClanFrameH).empty());
+	CHECK(ClanFramePixels(kClanShapeCount, ClanFrame::Gold, kClanFrameW, kClanFrameH).empty());
+	for (int shape = 0; shape < kClanShapeCount; shape++) {
+		const int plate = static_cast<int>(ClanPlateY(shape));
+		CHECK(plate > kClanFrameY + kClanBoxH / 2 && plate < kClanFrameH - 10);
+		for (int i = 1; i < kClanFrames; i++) {
+			const std::vector<uint32_t> px = ClanFramePixels(shape, static_cast<ClanFrame>(i), kClanFrameW, kClanFrameH);
+			CHECK_EQ(px.size(), static_cast<size_t>(kClanFrameW * kClanFrameH));
+			const auto alpha = [&](int x, int y) { return px[static_cast<size_t>(y) * kClanFrameW + x] >> 24; };
+			CHECK_EQ(alpha(kClanFrameX + 50, kClanFrameY + 60), 0u);
+			CHECK_EQ(alpha(kClanFrameX + 50, plate), 255u);
+			for (int x = 0; x < kClanFrameW; x++) CHECK(!alpha(x, 0) && !alpha(x, kClanFrameH - 1));
+			for (int y = 0; y < kClanFrameH; y++) CHECK(!alpha(0, y) && !alpha(kClanFrameW - 1, y));
+			CHECK(seen.insert(px).second);
+		}
+	}
+}
+
+// The metal of the symbols goes with a code only to be drawn: it changes their paint and never the code of the emblem.
+static void Metals()
+{
+	ClanEmblem plain;
+	CHECK(ParseClanEmblem(kExample, plain) && plain.metal == ClanMetal::None && ClanEmblemIn(kExample, ClanMetal::None) == kExample);
+	std::set<std::vector<uint32_t>> seen = {ClanEmblemPixels(plain, 100, 120)};
+	for (const ClanMetal metal : {ClanMetal::Silver, ClanMetal::Gold, ClanMetal::Purple}) {
+		ClanEmblem e;
+		CHECK(ParseClanEmblem(ClanEmblemIn(kExample, metal), e) && e.metal == metal);
+		CHECK_EQ(ClanEmblemCode(e), ClanEmblemCode(plain));
+		CHECK(seen.insert(ClanEmblemPixels(e, 100, 120)).second);
+	}
+}
+
+// A coin is round, has the metal of its level and its own face, and a locked one is darker; a landscape fades where it is written over.
+static void Coins()
+{
+	BattleImage face;
+	face.w = face.h = 40;
+	for (int i = 0; i < 1600; i++) face.bgra.push_back(0xff000000u | static_cast<uint32_t>(i % 40 * 6) * 0x010101u);
+	const auto light = [](const std::vector<uint32_t> &px) {
+		uint64_t sum = 0;
+		for (const uint32_t c : px) sum += (c >> 16 & 0xff) + (c >> 8 & 0xff) + (c & 0xff);
+		return sum;
+	};
+	std::set<std::vector<uint32_t>> seen;
+	for (const int size : {20, 56, 140}) {
+		for (int level = 0; level < 5; level++) {
+			const std::vector<uint32_t> px = CoinPixels(&face, level, false, size);
+			CHECK_EQ(px.size(), static_cast<size_t>(size * size));
+			CHECK(px[0] == 0 && px.back() == 0 && px[static_cast<size_t>(size / 2 * size + size / 2)] >> 24 == 255);
+			CHECK(seen.insert(px).second && seen.insert(CoinPixels(nullptr, level, false, size)).second);
+			CHECK(light(CoinPixels(&face, level, true, size)) < light(px) / 2);
+		}
+	}
+	CHECK(CoinPixels(&face, 0, false, 0).empty());
+	const std::vector<uint32_t> whole = LandscapePixels(face, LandscapeLook::Whole, 30, 20), card = LandscapePixels(face, LandscapeLook::Card, 30, 20);
+	CHECK(whole.size() == 600 && whole.back() >> 24 == 255 && card[0] >> 24 == 255 && card.back() >> 24 < 20);
+	CHECK(LandscapePixels(face, LandscapeLook::Hall, 30, 20)[0] >> 24 < 20 && light(LandscapePixels(face, LandscapeLook::Locked, 30, 20)) < light(whole));
+	CHECK(LandscapePixels(BattleImage(), LandscapeLook::Whole, 30, 20).empty());
+}
+
 int main()
 {
+	Metals();
+	Coins();
+	Frames();
 	SheetFollowsTheChanges();
 	Codes();
 	Damage();

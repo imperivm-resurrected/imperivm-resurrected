@@ -360,7 +360,7 @@ std::string CivOfPlayer(const LeagueRankedGame &g, const std::string &steamId)
 	return std::string();
 }
 
-// The notice of a level of mastery won with the game: the badge, Maestro's in its laurel and the band framed in gold, and the next level.
+// The notice of a level of mastery won with the game: the coin, the band framed in gold from Maestro on, and the next level.
 // Returns its height, 0 without one.
 int PaintMasteryUp(Painter &p, const LeagueMasteryChange &mc, int x, int y, int w)
 {
@@ -370,15 +370,15 @@ int PaintMasteryUp(Painter &p, const LeagueMasteryChange &mc, int x, int y, int 
 	const int h = 72, badge = 56;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, m.Top() ? ink : pal::hairline);
-	DrawMasteryBadge(p, x + 14, y + (h - badge) / 2, badge, m.level);
+	DrawMasteryBadge(p, x + 14, y + (h - badge) / 2, badge, mc.civ, m);
 	const int tx = x + 14 + badge + 14, tw = w - (tx - x) - 14;
-	Caps(p, tx, y + 8, tw, 18, m.Top() ? "Mastery: the highest level" : "New level of mastery", pal::redText);
+	Caps(p, tx, y + 8, tw, 18, "New level of mastery", pal::redText);
 	Display(p, 26);
 	p.raw = true;
-	p.TextCaps(tx, y + 26, tw, 26, TrFmt("%s with %s", {LeagueMasteryLabel(m.level), LeagueCivName(mc.civ)}), ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+	p.TextCaps(tx, y + 26, tw, 26, TrFmt("%s with %s", {LeagueMasteryLabel(m), LeagueCivName(mc.civ)}), ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 	p.raw = false;
 	p.Font(3);
-	if (!m.Top()) RawText(p, tx, y + 50, tw, 18, LeagueMasteryNextText(m), pal::caption);
+	RawText(p, tx, y + 50, tw, 18, LeagueMasteryNextText(m), pal::caption);
 	return h;
 }
 

@@ -1437,32 +1437,35 @@ void DrawUnitRoutes(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const Wor
 	DrawDots(ctx, t, dots, RouteDotRim(view));
 }
 
-// The icons of the strategic map, at their points and as large as the game drew them there, on whole logical pixels. They show with the
-// supply routes.
-void DrawIcons(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<WorldIcon> &icons)
+// The icons of the strategic map, at their points or over a soldier and as large as the game drew them there, on whole logical pixels. They
+// show with the supply routes, but for those that show at any z. `back`: how much of the way to where the soldiers were before.
+void DrawIcons(ID3D11DeviceContext *ctx, const WorldGpuTarget &t, const WorldCamSample &cam, const std::vector<WorldIcon> &icons, float back)
 {
 	const float shown = std::clamp((kWorldMarksFromZ - cam.Far()) * 10, 0.0f, 1.0f);
-	if (icons.empty() || shown <= 0 || t.scale <= 0) return;
+	if (icons.empty() || t.scale <= 0) return;
 	std::vector<WorldSprite> placed;
 	placed.reserve(icons.size());
 	for (const WorldIcon &i : icons) {
 		WorldSprite s = i.sprite;
-		s.x += std::floor(cam.mcx + (i.x - cam.cx) * cam.zx + 0.5f);
-		s.y += std::floor(cam.mcy + (i.y - cam.cy) * cam.zy + 0.5f);
-		s.alpha *= shown;
+		const bool over = i.place == kIconOverUnit;
+		const float x = over ? i.overX + i.backX * back : i.x, y = over ? i.overY + i.backY * back : i.y;
+		s.x += std::floor(cam.mcx + (x - cam.cx) * cam.zx + 0.5f);
+		s.y += std::floor(cam.mcy + (y - cam.cy) * cam.zy + 0.5f);
+		if (i.place == kIconMinimapOnly) s.alpha = 0;
+		else if (!i.always) s.alpha *= shown;
 		placed.push_back(s);
 	}
 	std::vector<WorldSprite> drawn;
 	for (size_t i = 0; i < icons.size(); i++) {
 		const WorldSprite &a = placed[i];
-		bool hidden = a.w <= 0;
+		bool hidden = a.w <= 0 || a.alpha <= 0;
 		for (size_t j = 0; !hidden && !icons[i].note && j < icons.size(); j++) {
 			const WorldSprite &b = placed[j];
-			hidden = !icons[j].note && icons[i].priority < icons[j].priority && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+			hidden = !icons[j].note && b.alpha > 0 && icons[i].priority < icons[j].priority && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 		}
 		if (!hidden) drawn.push_back(a);
 	}
-	if (!FillInstances(ctx, g.marks, g.markRoom, drawn.data(), drawn.size(), sizeof(WorldSprite), g.markCount)) return;
+	if (drawn.empty() || !FillInstances(ctx, g.marks, g.markRoom, drawn.data(), drawn.size(), sizeof(WorldSprite), g.markCount)) return;
 	// A camera that shows logical pixels as they are.
 	WorldCamSample screen = cam;
 	PutAt(screen, 1, cam.mcx, cam.mcy);
@@ -1966,7 +1969,7 @@ bool WorldGpuDraw(ID3D11Device *dev, ID3D11DeviceContext *ctx, const WorldGpuTar
 		DrawRoutes(ctx, t, cam, frame.caves, true);
 		if (frame.unitRoutes) DrawUnitRoutes(ctx, t, cam, *frame.unitRoutes, std::max(t.scale, 0.5f), frame.unitRoutesEnds, true);
 		DrawTimers(ctx, t, cam, frame.timers);
-		if (scene && scene->epoch == g.epoch) DrawIcons(ctx, t, cam, scene->icons);
+		if (scene && scene->epoch == g.epoch) DrawIcons(ctx, t, cam, scene->icons, shown.back);
 		if (box) DrawBox(ctx, t, cam, crisp, box);
 	}
 	DrawMinimap(ctx, t, cam, frame, seen);

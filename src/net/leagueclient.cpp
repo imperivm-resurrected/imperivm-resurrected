@@ -414,6 +414,9 @@ HttpReply HttpWith(const char *method, const std::string &path, const std::strin
 	HINTERNET r = c ? WinHttpOpenRequest(c, winpath::Widen(method, CP_UTF8).c_str(), object.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
 						  secure ? WINHTTP_FLAG_SECURE : 0)
 					: nullptr;
+	// Compressed answers, where Windows knows how (8.1 and later); not when the progress counts the bytes.
+	DWORD unpack = WINHTTP_DECOMPRESSION_FLAG_ALL;
+	if (r && !options.progress) WinHttpSetOption(r, WINHTTP_OPTION_DECOMPRESSION, &unpack, sizeof(unpack));
 	auto close = [&] {
 		if (r) WinHttpCloseHandle(r);
 		if (c) WinHttpCloseHandle(c);

@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/version.h"
 #include "hooks/dmshim.h"
+#include "game/chatlog.h"
 #include "game/gameroom.h"
 #include "net/vnet.h"
 #include "net/leaguepresence.h"
@@ -490,9 +491,11 @@ void UpdateRoom()
 	}
 }
 
-void AddChatLine(uint64_t id, const std::string &who, const std::string &text)
+void AddChatLine(uint64_t id, const std::string &who, const std::string &text, int scope, const std::string &to)
 {
 	OnlineChatLine l;
+	l.scope = scope;
+	l.to = to;
 	l.id = id;
 	l.who = who;
 	l.text = text;
@@ -744,6 +747,12 @@ void RoomOnMessage(uint64 peer, uint8_t type, const std::string &text)
 		if (text == "1") g_share.typing[peer] = GetTickCount();
 		else g_share.typing.erase(peer);
 	}
+	else if (type == kRmChatAllies || type == kRmChatPrivate) {
+		const std::string line = text.c_str();
+		if (line.find_first_not_of(' ') == std::string::npos) return;
+		AddChatLine(peer, Name(peer), line, type == kRmChatAllies ? kChatAllies : kChatPrivate);
+		UiSoundPlay(0);
+	}
 }
 }
 
@@ -757,6 +766,19 @@ void SendToMembers(uint8_t type, const std::string &data)
 	}
 	PumpRejoinOut();
 }
+}
+
+void SteamSendChatTo(const std::vector<uint64_t> &to, int scope, const std::string &toName, const std::string &text)
+{
+	if (!SteamOnlineReady() || text.empty() || text.size() > kRoomChatMax || to.empty()) return;
+	Post([to, scope, toName, text] {
+		if (!g_lobby) return;
+		for (const uint64_t who : to) {
+			if (who != g_steam.me && InLobby(g_lobby, who)) g_share.rejoinOut.push_back({who, scope == kChatAllies ? kRmChatAllies : kRmChatPrivate, text});
+		}
+		PumpRejoinOut();
+		AddChatLine(g_steam.me, Name(g_steam.me), text, scope, toName);
+	});
 }
 
 void SteamSendTyping(bool on)

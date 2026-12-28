@@ -738,6 +738,23 @@ bool TourneyParseList(const Json &j, std::vector<TourneySummary> &out)
 	return true;
 }
 
+std::vector<TourneyUpcoming> TourneyParseUpcoming(const Json &j)
+{
+	std::vector<TourneyUpcoming> out;
+	const Json *list = j.Get("next");
+	if (!list || list->type != Json::Array) return out;
+	for (const Json &t : list->arr) {
+		TourneyUpcoming c;
+		c.name = Text(t, "name");
+		c.teams = Text(t, "mode") == "2v2";
+		c.teamDraw = c.teams && t.GetBool("teamDraw");
+		c.startsAt = Int64(t, "startsAt");
+		c.opensAt = Int64(t, "opensAt");
+		if (!c.name.empty() && c.startsAt > 0 && c.opensAt > 0) out.push_back(std::move(c));
+	}
+	return out;
+}
+
 int TourneyFullRounds(int maxEntries)
 {
 	return TourneyRoundsFor(maxEntries);

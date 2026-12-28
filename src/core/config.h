@@ -125,6 +125,8 @@ struct Config {
 	// for this Windows user; here it is plain. Only the league client touches these, under its own lock.
 	std::string leagueUrl;
 	std::string leagueToken, leagueSteamId, leagueName;
+	// [Tables]: how the player left the columns of each (core/tablelayout.h); empty while they are as they come.
+	std::string tableRooms, tableClans, tableCups, tableLeague, tableMembers;
 	// [League] OfferLink: Ranked and Tournaments offer to link the account until the player says "Not now".
 	bool leagueOfferLink = true;
 	// [League] ChatBadges: the league badge after each name in the chat; MatchFoundSound: the horn when a ranked match is found or a cup

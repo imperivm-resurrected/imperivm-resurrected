@@ -1339,6 +1339,8 @@ void __fastcall HookBuildSettings(void *dlg, void *edx, void *settings)
 	g_origBuildSettings(dlg, edx, settings);
 	CivsBuildEnd(settings);
 	if (!NetMultiplayerSaveLoading()) GameModeApplySettings(static_cast<char *>(settings));
+	// Only a room with a network session has the addresses.
+	if (settings && *reinterpret_cast<void **>(static_cast<char *>(dlg) + 0x8228)) NetFixSeatAddresses(*static_cast<char **>(settings));
 	const char *opts = reinterpret_cast<const char *>(reinterpret_cast<GetGameOptions_t>(addr::kGetGameOptions)(dlg));
 	const unsigned rules = opts ? *reinterpret_cast<const unsigned *>(opts + 0x34) & kRuleMask : 0;
 	g_pendingRules = rules;

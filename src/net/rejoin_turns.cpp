@@ -32,6 +32,10 @@ namespace rejoin_impl {
 namespace {
 // The game's own turns only bring everybody to the start of the match: the last of them is the one before.
 constexpr unsigned kFirstTurn = 20;
+// A match loaded again has everybody in touch already, so only its turn 0, which waits for nobody, is the game's: its own packets would have to
+// find their way once more, and whoever's did not come was dropped after 90 s, before there was a way to wait for them or to repair anything.
+constexpr unsigned kFirstTurnAgain = 1;
+constexpr unsigned kFixedTurns = 10;
 constexpr unsigned kMaxHeldBatches = 256;
 constexpr const char *kLanBlocked = "Could not connect to the other players. Each computer's firewall has to let the game through (TCP port 40451).";
 // For as long as the others wait for this computer.
@@ -90,6 +94,12 @@ struct GameTurns {
 	unsigned reported = 0;
 };
 GameTurns g_turns;
+
+unsigned FirstTurn()
+{
+	return g_turns.run ? kFirstTurnAgain : kFirstTurn;
+}
+
 // Apart from the turns: what the match loaded again needs of the one before.
 turns::DropWait g_wait;
 // Alone, what this computer ordered and the next turn finds.
@@ -204,7 +214,7 @@ void RecoverLocalTurn()
 		At<unsigned>(g.game, 0x1250) += late;
 		At<unsigned>(g.game, 0x1254) += late;
 	}
-	const bool hold = g.tick <= kFirstTurn || g.session.Migrating() || g.room.local == g.session.Coordinator() || Field<int>(g.game, 0x1240);
+	const bool hold = g.tick <= FirstTurn() || g.session.Migrating() || g.room.local == g.session.Coordinator() || Field<int>(g.game, 0x1240);
 	const unsigned advance = window.RecoveryAdvance(queued, hold);
 	// CVXTimer uses separate wall and simulation windows. Bring forward only
 	// the local deadline, leaving the full game interval (+0x125c/+0x1260),
@@ -257,6 +267,8 @@ void Release(const char *why)
 	g.recovering = false;
 	ForgetLags();
 	LogI("net", "coordinated turns: this player goes on alone from tick %u (%s)", g.tick, why);
+	// The others left before the first turn of the match loaded again: the repair ends here all the same.
+	if (g.tick <= FirstTurn()) RepairRunning();
 	// Nobody will order them any more: what was given and not run, the leaver's own farewell among it, runs on the next turn.
 	std::vector<turns::Input> pending = g.session.TakePending();
 	for (auto &in : g.held) pending.push_back(std::move(in));
@@ -606,7 +618,7 @@ bool TurnBeforeAdvance(char *t)
 	}
 	if (!g.game) {
 		// Stopped right there for a player who comes back, the game does not run it yet.
-		if (tick != kFirstTurn - 1 || g_session.freezeTick == static_cast<int>(tick)) return true;
+		if (tick != FirstTurn() - 1 || g_session.freezeTick == static_cast<int>(tick)) return true;
 		g.gate = Field<char *>(t, 0x50);
 		if (!TurnsNeeded() || !g.gate) {
 			g.skipped = true;
@@ -632,6 +644,7 @@ bool TurnBeforeAdvance(char *t)
 		g.room.local = Field<unsigned>(t, 0x4c);
 		if (!g_installed || g.room.local >= turns::kSeats) return Fail("missing native hooks or seat");
 		if (alone) return Fail("the others start without this computer");
+		*reinterpret_cast<unsigned *>(addr::kNetFixedTickCount) = (std::min)(kFixedTurns, FirstTurn());
 		// The last of the game's own turns, which every packet has arrived for.
 		g.advancing = true;
 		g.captured = false;
@@ -679,7 +692,7 @@ bool TurnBeforeAdvance(char *t)
 	if (frame.tick != tick) return Fail("unexpected frame number");
 	if (Field<unsigned>(t, 0x4c) != g.room.local) return Fail("local seat changed");
 	if (Field<uint8_t>(g.gate, 0x108)) return Fail("transport membership changed");
-	if (tick == kFirstTurn) {
+	if (tick == FirstTurn()) {
 		At<unsigned>(t, 0x3f0) = At<unsigned>(t, 0x3f4) = turns::kStepMs;
 		LogI("net", "coordinated turns active: tick %u, %u ms, mask %u", tick, turns::kStepMs, g.session.Mask());
 		LogI("net", "coordinated turns: owner seat %u, coordinator seat %u", g.session.Owner(), g.session.Coordinator());
@@ -715,9 +728,9 @@ void TurnRecordState(const SyncSnapshot &s)
 	if (!g.advancing || g.failed || s.tick != static_cast<int>(g.tick)) return;
 	// GetHash runs after native packet decoding and before BuildLocalTick
 	// for the next turn. Cut over here so neither path drops or repeats a batch.
-	if (g.tick < kFirstTurn) {
+	if (g.tick < FirstTurn()) {
 		// The packets of the turn before ask to pause on this one, and this turn's on the next.
-		for (unsigned i = 0; i < turns::kSeats; ++i) {
+		for (unsigned i = 0; g.tick && i < turns::kSeats; ++i) {
 			if (!(Field<uint8_t>(g.gate, 0x108) & (1u << i))) continue;
 			if (Field<uint8_t>(Record(g.transport, i, g.tick - 1), 0x18) & 1) {
 				At<int>(g.transport, 0x90) = 1;
@@ -738,7 +751,7 @@ void TurnAfterAdvance(char *t)
 	auto &g = g_turns;
 	if (!g.advancing || g.failed) return;
 	g.advancing = false;
-	const bool native = g.tick < kFirstTurn;
+	const bool native = g.tick < FirstTurn();
 	if (g.transport != t || g.game != Game() || Field<unsigned>(t, 0x54) != g.tick + 1 || !g.captured ||
 		Field<uint8_t>(g.gate, 0x108) || (!native && !g.session.Record(g.state))) {
 		Fail("incomplete native turn");
@@ -759,7 +772,7 @@ void TurnAfterAdvance(char *t)
 		return;
 	}
 	RecoverLocalTurn();
-	if ((g.tick - kFirstTurn) % 250 == 0)
+	if ((g.tick - FirstTurn()) % 250 == 0)
 		LogI("net", "coordinated turns: tick %u, checked %u, local orders %u, scheduled %u", g.tick, g.session.Checked(), g.sent, g.applied);
 	++g.tick;
 }

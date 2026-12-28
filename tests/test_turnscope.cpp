@@ -27,7 +27,7 @@ void CheckAccess(int visibility, bool password)
 	};
 	excluded([](auto &r) { r.id = 0; });
 	// The league's matches too, whatever its rules for who drops.
-	for (const char *tag : {"ranked:123", "tournament:123"}) {
+	for (const char *tag : {"ranked:123", "tournament:123", "clan:123"}) {
 		auto league = room;
 		league.info.leagueTag = tag;
 		league.info.dropAi = true;
@@ -103,6 +103,47 @@ void Seats()
 	CHECK(!BindSeats(3, 0, seats, {}, roster));
 }
 
+// Every player of a Steam room is reached through Steam, whatever the host says of where they came from.
+void Addresses()
+{
+	using namespace turns;
+	const std::vector<OnlineMember> three{Member(11, "Cayo", 3, true), Member(12, "Livia", 1), Member(13, "Bruto", 2)};
+	const std::array<std::string, kSeats> names{"Livia", "Bruto", "Cayo"};
+	const uint32_t own = 0xc0a80132, lan = 0x19010203;
+	std::array<uint32_t, kSeats> at{0x7f4d0001, 0x7f4d0002, own};
+	auto done = AddressesThroughSteam(2, names, three, at);
+	CHECK(!done.changed && !done.unknown);
+	CHECK(at[0] == 0x7f4d0001 && at[1] == 0x7f4d0002 && at[2] == own);
+	// A guest who came to the host by another network: this computer keeps its own address, by which the game knows itself.
+	at = {0x7f4d0001, lan, own};
+	done = AddressesThroughSteam(2, names, three, at);
+	CHECK_EQ(done.changed, 2u);
+	CHECK(!done.unknown && at[0] == 0x7f4d0001 && at[1] == 0x7f4d0002 && at[2] == own && !at[3]);
+	// Everybody by that network, and that guest's own view of it.
+	at = {0x19010204, lan, own};
+	done = AddressesThroughSteam(2, names, three, at);
+	CHECK(done.changed == 3u && at[0] == 0x7f4d0001 && at[1] == 0x7f4d0002);
+	// A name the room does not have: the only one left. With one more in the room, nobody can say, and it stays.
+	at = {0x7f4d0001, lan, own};
+	done = AddressesThroughSteam(2, {"Livia", "?", "Cayo"}, three, at);
+	CHECK(done.changed == 2u && at[1] == 0x7f4d0002);
+	auto more = three;
+	more.push_back(Member(14, "Marco", 4));
+	at = {0x7f4d0001, lan, own};
+	done = AddressesThroughSteam(2, {"Livia", "?", "Cayo"}, more, at);
+	CHECK(!done.changed && done.unknown == 2u && at[1] == lan);
+	// Without their number yet, or without this computer in the room, nothing is touched.
+	auto pending = three;
+	pending[2].number = 0;
+	at = {0x7f4d0001, lan, own};
+	done = AddressesThroughSteam(2, names, pending, at);
+	CHECK(!done.changed && done.unknown == 2u && at[1] == lan);
+	done = AddressesThroughSteam(2, names, {}, at);
+	CHECK(!done.changed && at[1] == lan);
+	done = AddressesThroughSteam(kSeats, names, three, at);
+	CHECK(!done.changed && at[1] == lan);
+}
+
 // Who the room still has in it, while somebody's seat is not known.
 void RoomMembers()
 {
@@ -143,6 +184,7 @@ void RoomMembers()
 int main()
 {
 	Seats();
+	Addresses();
 	RoomMembers();
 	CheckAccess(0, false);
 	CheckAccess(0, true);

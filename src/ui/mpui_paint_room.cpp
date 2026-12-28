@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "ui/chatui_view.h"
 #include "ui/gestures.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
@@ -1349,12 +1350,28 @@ void PaintChatBlock(Painter &p, const State &st, int cardX, int cardY, int cardW
 	const int pad = 20, x = cardX + pad, y = cardY + 20, w = cardW - 2 * pad, h = cardH - 20 - pad;
 	p.Font(4);
 	p.TextCaps(x, y, w, 20, "Chat", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
-	const int fieldH = 40, sendW = fieldH, logTop = y + 30;
+	const int fieldH = kFieldH, sendW = fieldH, logTop = y + 30;
+	// Who it is written to, before the field; alone in the room, or in a local network one, there is nobody to choose.
+	const std::vector<ChatRecipient> all = st.room.id ? ChatRecipients(st) : std::vector<ChatRecipient>();
+	int toW = 0;
+	std::string to;
+	if (all.size() > 1 || st.chatScope != kChatAll) {
+		to = st.chatScope == kChatPrivate ? st.chatToName : Tr(chatui::ScopeLabel(st.chatScope));
+		p.Font(0);
+		toW = std::max(96, std::min({p.TextWidth(to) + 48, 180, w / 3}));
+	}
+	const int fieldX = x + (toW ? toW + 10 : 0);
 	PaintChatLog(p, st, x, logTop, w, y + h - fieldH - 10 - logTop);
-	const int rowY = y + h - fieldH, fieldW = w - sendW - 10, emojiX = x + fieldW - fieldH;
-	EmojiPanelUnder(p, {x, rowY, w, fieldH, fieldW - fieldH, sendW});
+	const int rowY = y + h - fieldH, fieldW = x + w - sendW - 10 - fieldX, emojiX = fieldX + fieldW - fieldH;
+	if (toW) {
+		const int chosen = ChatRecipientChosen(st, all);
+		const COLORREF ink = chosen < 0 ? pal::disabled : all[static_cast<size_t>(chosen)].ink;
+		PaintValueBox(p, st, x, rowY, toW, to, ink, true, st.dropOpen && st.dropKind == kDropChatTo, kGDropOpen, DropArg(kDropChatTo, 0));
+		if (st.chatScope != kChatAll) p.Fill(x + 1, rowY + fieldH - 3, toW - 2, 2, chosen < 0 ? pal::edge : chatui::ScopeInk(st.chatScope));
+	}
+	EmojiPanelUnder(p, {fieldX, rowY, x + w - fieldX, fieldH, fieldW - fieldH, sendW});
 	SetGestureLook(OwnChatColor(st), static_cast<int>(GetTickCount() & 0xffffff));
-	PaintField(p, st, x, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus, false, fieldH);
+	PaintField(p, st, fieldX, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus, false, fieldH);
 	// Inside the field, clear of its border.
 	if (st.emojis.open || p.Hover(emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY))
 		p.Fill(emojiX + 4, rowY + 4, fieldH - 8, fieldH - 8, st.emojis.open ? pal::wellOn : pal::wellHover);
@@ -1530,7 +1547,7 @@ void PaintScreen(Painter &p, const State &st)
 	}
 	const bool linkOffer = LinkOfferShown(st);
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
-	p.noHover = st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
+	p.noHover = st.menu.open || st.quick.open || st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.game.active && st.game.picker && !hiddenRoom) || linkOffer;
 	if (st.game.active && !hiddenRoom) {
 		ClanTagClicks(kClanAct, kClCard);
@@ -1593,6 +1610,7 @@ void PaintScreen(Painter &p, const State &st)
 	// over it while the room is joined or the game starts.
 	const bool cupRoom = st.view == kViewTournaments && st.room.id && !st.room.info.spectate && TourneyMatchOfTag(st.room.info.leagueTag) != 0;
 	// The same for the panel of a ranked match, which says how its room is made and entered.
+	PaintQuick(p, st);
 	if (!cupRoom && !RankedPanelOpen(st) && !RankedRoomLeaving(st) && (st.connecting || (st.room.id && !st.game.active && !st.syncPhase && !st.syncConfirm && !st.gameClosedAt))) PaintConnecting(p, st);
 }
 }

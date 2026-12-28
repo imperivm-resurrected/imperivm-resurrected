@@ -9,6 +9,7 @@
 #include "hooks/codepatch.h"
 #include "hooks/hookcount.h"
 #include "hooks/orderdelay.h"
+#include "core/leagueseats.h"
 #include "core/log.h"
 #include "net/hosthandoff.h"
 #include "ui/conquestui.h"
@@ -160,7 +161,7 @@ int __cdecl HookJoinGameByIP(unsigned ip)
 	if (handoff) {
 		// The engine reads the list selection again when Join is clicked.
 		std::lock_guard<std::mutex> lock(g_lock);
-		const auto dial = CheckHostReconnectDial(handoff, SteamMembership(), HostRoomReconnecting(g_s), ip, HostRoomReconnectAddress(g_s));
+		const auto dial = CheckHostReconnectDial(handoff, SteamMembership(), HostRoomReconnecting(g_s), ip, RoomOwnerAddress(g_s));
 		if (dial == HostReconnectDial::Superseded) return 1;
 		if (dial == HostReconnectDial::Retry) {
 			RetryHostRoomConnection(g_s);
@@ -168,8 +169,15 @@ int __cdecl HookJoinGameByIP(unsigned ip)
 			return 1;
 		}
 	}
+	else {
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_s.room.id && !HostRowMatches(ip, true, RoomOwnerAddress(g_s))) {
+			LogW("lobby", "the game chosen is not the host's through Steam; searching again");
+			return 1;
+		}
+	}
 	GameRoomUseOnlineName(SteamOnlinePlayerName());
-	LogI("lobby", "connecting to the host", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+	LogI("lobby", "connecting to the host %s", RoomNumberOfAddress(ip) ? "through Steam" : "by the local network");
 	const DWORD t0 = GetTickCount();
 	g_flow.joinAbort = false;
 	g_flow.joinCount++;

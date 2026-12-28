@@ -19,6 +19,10 @@
 
 namespace chatui {
 
+// How a line's recipients are called and their colour, in the match and in the room.
+const char *ScopeLabel(int scope);
+COLORREF ScopeInk(int scope);
+
 struct Line {
 	std::string clock;
 	int scope = kChatAll;

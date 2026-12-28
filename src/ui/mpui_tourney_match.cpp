@@ -460,7 +460,7 @@ bool PaintMatchHeader(Painter &p, const State &st, const HeaderUi &u)
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const auto mine = LeagueTourneyMine();
 	const TourneyNext &next = mine->mine.next;
-	const int right = PaintHeaderActions(p, l, {{Tr(u.slug.empty() ? "Tournaments" : "Back to the bracket"), kBack, true, true}}, mx, my);
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, Tr(u.slug.empty() ? "Tournaments" : "Back to the bracket"), !RecoverOfferedOf(st, TourneyRoomTag(LeagueTourneyMine()->mine.next.match))), mx, my);
 	const int64_t left = next.present && next.status == TourneyMatchStatus::Ready ? next.deadlineAt - NowMs() : 0;
 	int titleRight = right;
 	if (left > 0 && next.pace == TourneyPace::Rounds) {
@@ -818,6 +818,8 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const RoomFlow &f = u.room;
 	const bool flowing = f.phase != RoomFlow::kIdle && f.match == n.match;
 	const bool inRoom = st.room.id && TourneyMatchOfTag(st.room.info.leagueTag) == n.match;
+	// The player was cut off from this very game: the way back to it.
+	const bool back = !inRoom && !flowing && RecoverOfferedOf(st, TourneyRoomTag(n.match));
 	std::string label = "Ready", line;
 	bool enabled = n.status == TourneyMatchStatus::Ready && !inRoom && !flowing;
 	int action = kSubGo;
@@ -831,6 +833,10 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		label = ready ? (left > 0 ? TrFmt("Starts in %s", {std::to_string((left + 999) / 1000)}) : !waits.empty() ? waits : Tr("Waiting for your opponent...")) : "Ready";
 		enabled = !live;
 		if (live) label = "Game in progress";
+	}
+	else if (back) {
+		label = "Return to the game";
+		enabled = !SteamDisconnected();
 	}
 	else if (n.pick.present) {
 		// The room opens once the next game's map is chosen: until then the league has the claim wait.
@@ -861,7 +867,7 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		if (n.status == TourneyMatchStatus::Pending && teams) line = Tr("The other team comes from a match still being played. We tell you when it is over.");
 		else if (n.status == TourneyMatchStatus::Pending) line = Tr("Your opponent comes from a match still being played. We tell you when it is over.");
 		else if (n.status == TourneyMatchStatus::Disputed) line = Tr("The organisers are looking at the reports of the game.");
-		else if (live) {
+		else if (live || back) {
 			// The button says the game is under way: nothing to add under it.
 		}
 		else if (n.pick.present && n.MyPick()) line = TrFmt("You lost the last game: choose the map of game %s below. If time runs out, it is drawn.", {std::to_string(n.game)});
@@ -884,7 +890,7 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	// Before the room: this computer's copy of the game's scenario, when it is not the cup's.
 	const std::string mapWarning = CupMapWarning(map);
 	COLORREF lineInk = pal::textDim;
-	if (!mapWarning.empty() && !inRoom && !live && n.status != TourneyMatchStatus::Disputed) {
+	if (!mapWarning.empty() && !inRoom && !live && !back && n.status != TourneyMatchStatus::Disputed) {
 		line = mapWarning;
 		lineInk = pal::warn;
 	}
@@ -892,7 +898,7 @@ void PaintMatchScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const int bw = 460, by = cy + cardH + gap;
 	const bool chat = byRounds && n.hasOpponent && n.opponent.steamId;
 	const int chatW = chat ? ChatButtonWidth(p) : 0, groupW = bw + (chat ? 16 + chatW : 0), bx = (l.w - groupW) / 2;
-	p.Button(bx, by, bw, bh, label, kTourney, ArgOf(action, n.match), mx, my, enabled, true, 2);
+	p.Button(bx, by, bw, bh, label, back ? kRecoverYes : kTourney, back ? 0 : ArgOf(action, n.match), mx, my, enabled, true, 2);
 	if (chat) PaintSecondButton(p, bx + bw + 16, by, chatW, bh, Tr("Write on Steam"), ArgOf(kSubSteamChat, 0), true, mx, my);
 	p.Font(0);
 	p.raw = true;
@@ -919,7 +925,7 @@ bool PaintChampionHeader(Painter &p, const State &st, const HeaderUi &u)
 	const int mx = st.mouseX, my = st.mouseY;
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const auto page = LeagueTourneyPage(u.championSlug, 60000);
-	const int right = PaintHeaderActions(p, l, {{Tr("Back to the bracket"), kBack, true, true}}, mx, my);
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, Tr("Back to the bracket")), mx, my);
 	if (!page->loaded) return true;
 	const TourneyDetail &d = page->detail;
 	const int y = l.margin + kHeaderButtonH + (l.roomy ? 22 : 12);

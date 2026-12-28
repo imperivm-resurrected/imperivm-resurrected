@@ -20,6 +20,7 @@
 #include "net/leagueclient_seasons.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/clanemblemart.h"
 #include "ui/emptystate.h"
 #include "ui/leaguemastery.h"
 #include "ui/leaguemodsprep.h"
@@ -27,15 +28,17 @@
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
 
+#include "ui/gameart.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_ranked_kit.h"
+#include "ui/tableview.h"
 
 using namespace mpui_impl;
 
 namespace mpui_impl {
 namespace {
 
-const int kGap = 24, kBandH = 112;
+const int kGap = 24, kBandH = 112, kDuoH = 60;
 const COLORREF kWinBack = RGB(0x24, 0x30, 0x20), kLossBack = RGB(0x3a, 0x18, 0x1a);
 
 // The server's clock: the times of the league (the season, the search, the lock, the games) are its own.
@@ -188,19 +191,16 @@ std::string GameFacts(const LeagueHistoryGame &g)
 	return facts;
 }
 
-// A leaderboard's name, with the badge of the civilization of the player's highest mastery after their league badge, from Legionario
-// on (everyone who played is a Novice).
-void PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, const LeagueBadge &badge, bool you, int mx, int my,
-	const std::string &masteryCiv = std::string(), const LeagueMastery &mastery = LeagueMastery())
+// A leaderboard's name, with the player's league badge after it.
+void PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, const LeagueBadge &badge, bool you, int mx, int my)
 {
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
 	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(h) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
 	int nameX = x;
 	const int youW = you ? 40 : 0;
-	const int masterySize = mastery.present && mastery.level >= 1 && !masteryCiv.empty() ? 18 : 0, masteryRoom = masterySize ? masterySize + 6 : 0;
 	p.Font(0);
 	p.raw = true;
-	const int after = LeagueBadgeRoom(badge) + masteryRoom + (youW ? youW + 8 : 0);
+	const int after = LeagueBadgeRoom(badge) + (youW ? youW + 8 : 0);
 	if (id) nameX += DrawClanTag(p, x, y, w, h, PlayerClanOf(id), p.TextWidth(name) + laurelRoom + after, mx, my);
 	const int laurelX = nameX;
 	nameX += laurelRoom;
@@ -211,12 +211,7 @@ void PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, 
 	SteamProfileHotspot(p, nameX, y, nameW, h, name, id, mx, my);
 	DrawBadgeAfterName(p, nameX, y, nameW, h, name, badge, mx, my, id);
 	p.raw = false;
-	if (masterySize) {
-		const int bx = nameX + textW + LeagueBadgeRoom(badge) + 6, by = y + (h - masterySize) / 2;
-		DrawMasteryBadge(p, bx, by, masterySize, mastery.level);
-		HoverMastery(p, bx, by, masterySize, masteryCiv, mastery, mx, my);
-	}
-	if (you) Chip(p, nameX + textW + LeagueBadgeRoom(badge) + masteryRoom + 8, y + (h - 20) / 2, youW, 20, "You", pal::textDim, pal::hairline);
+	if (you) Chip(p, nameX + textW + LeagueBadgeRoom(badge) + 8, y + (h - 20) / 2, youW, 20, "You", pal::textDim, pal::hairline);
 }
 
 struct HubLayout {
@@ -337,6 +332,35 @@ LeagueBan BanOf(const LeagueRankedView &v, const LeagueMe &me)
 	return ban;
 }
 
+// Who searches and who plays now, in the free height between the figures and the button.
+void PaintAround(Painter &p, const LeagueQueueStats &s, int x, int y, int w, int h)
+{
+	const int coin = std::min(h, 76), top = y + (h - coin) / 2, half = w / 2;
+	const struct {
+		const char *art, *label;
+		int n;
+		COLORREF ink;
+	} cells[] = {{"legionary", "Searching", s.searching, pal::ok}, {"battle", "Being played", s.playing, pal::text}};
+	for (int i = 0; i < 2; i++) {
+		const auto &c = cells[i];
+		const std::string n = std::to_string(c.n), label = Tr(c.label);
+		Display(p, 44);
+		p.raw = true;
+		const int nw = p.TextWidth(n);
+		p.raw = false;
+		p.Font(4);
+		const int tw = std::max(nw, p.CapsWidth(label, 1)) + 6, left = x + i * half + (half - (coin + 16 + tw)) / 2;
+		DrawGameArt(p, left, top, coin, c.art, GameArtLook::Coin);
+		Display(p, 44);
+		RawText(p, left + coin + 16, top + coin / 2 - 38, tw, 46, n, c.n ? c.ink : pal::caption);
+		p.Font(4);
+		p.raw = true;
+		p.TextCaps(left + coin + 16, top + coin / 2 + 10, tw + 8, 20, label, pal::body, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 1);
+		p.raw = false;
+	}
+	p.Fill(x + half, top + 8, 1, coin - 16, pal::hairline);
+}
+
 // The line over the big button before searching: who searches and plays now, or why the queue is locked.
 void PaintPopulation(Painter &p, const LeagueRankedView &v, const LeagueBan &ban, int x, int y, int w)
 {
@@ -348,7 +372,7 @@ void PaintPopulation(Painter &p, const LeagueRankedView &v, const LeagueBan &ban
 	}
 	if (!v.statsLoaded) return;
 	const LeagueQueueStats s = LeagueStatsOf(v.stats, v.queue);
-	if (s.searching == 0) return;
+	if (s.searching == 0 && s.playing == 0) return;
 	const std::string line = (s.searching == 1 ? Tr("1 searching") : TrFmt("%s searching", {std::to_string(s.searching)})) + "  \xC2\xB7  " +
 		(s.playing == 1 ? Tr("1 game being played") : TrFmt("%s games being played", {std::to_string(s.playing)}));
 	RawText(p, x, y, w, 22, line, pal::ok, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -482,8 +506,8 @@ int PaintSearchWindow(Painter &p, const LeagueSearchWindow &win, const LeagueRan
 	return labelsY + labelsH;
 }
 
-// The player's card on the left. In 2v2 the duo goes in it too, over the search button, when it fits there; returns whether it did.
-bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const LeagueMeView &me, const LeagueDuoView &duo)
+// The player's card on the left; in 2v2 with their duo, over the search button.
+void PaintRankCard(Painter &p, const State &st, const HubLayout &h, const LeagueMeView &me, const LeagueDuoView &duo)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const LeagueRankedView &v = st.ranked.view;
@@ -518,7 +542,14 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		RawText(p, x, ly, w, 24, wait, pal::body, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		ly += 28;
 		// The staging server offers practice bots, to try a match alone: the game's AI plays them, over the button.
-		const int cancelY = y + cardH - 108, botY = cancelY - 50, bottom = (v.practiceBot ? botY : cancelY) - 10;
+		const int cancelY = y + cardH - 108, botY = cancelY - 50;
+		int bottom = (v.practiceBot ? botY : cancelY) - 10;
+		// Who the player searches with, when there is room for it.
+		if (tall && LeagueQueueIsTeam(v.searchQueue) && (duo.role == LeagueDuoRole::Leader || duo.role == LeagueDuoRole::Member)) {
+			bottom -= kDuoH;
+			PaintRankedDuo(p, st, duo, ix, bottom, iw, kDuoH);
+			bottom -= 10;
+		}
 		if (v.window.present) ly = PaintSearchWindow(p, v.window, LeagueMeRanked(me.me, v.searchQueue), ix, ly + 8, iw, bottom) + 8;
 		if (v.practiceBot) {
 			Ghost(p, ix, botY, iw, 40, LeagueQueueIsTeam(v.searchQueue) ? "Play with bots (test)" : "Play against a bot (test)", kRkPracticeBot, true, mx, my);
@@ -528,17 +559,23 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		p.Button(ix, cancelY, iw, 64, "Cancel search", kRankedAct, kRkCancel, mx, my, v.phase == LeagueRankedPhase::Searching, true, 5);
 		// What went wrong, under it.
 		if (!v.notice.empty()) PaintQueueLine(p, v, duo, 0, ix, y + cardH - 38, iw);
-		return false;
+		return;
 	}
 
 	if (matched) {
-		Caps(p, ix, y + 20, iw, 20, "Your ranked match", pal::redText);
+		Caps(p, ix, y + 20, iw, 20, v.clan.on ? "Clan battle" : "Your ranked match", pal::redText);
 		const std::vector<LeagueMatchTeam> teams = MatchTeams(v);
 		const std::string own = std::to_string(SteamOwnId());
 		// Before everyone accepts it is not said who they are.
 		const bool found = v.phase == LeagueRankedPhase::Found || v.phase == LeagueRankedPhase::Accepted;
 		const bool teamMatch = LeagueQueueIsTeam(v.searchQueue) || (v.ticketLoaded && LeagueQueueIsTeam(v.ticket.queue)) || !v.found.teams.empty();
-		if (teamMatch) {
+		if (v.clan.on) {
+			const int eh = 150, ew = ClanEmblemWidth(eh);
+			DrawClanEmblem(p, cx - ew / 2, y + 58, eh, v.clan.rival.emblem);
+			Display(p, 40);
+			RawText(p, x + 16, y + 222, w - 32, 46, TrFmt("Against %s", {v.clan.rival.name}), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		}
+		else if (teamMatch) {
 			// A 2v2: the player's own rank, with whom and against whom.
 			const LeagueRanked &mine = LeagueMeRanked(me.me, kLeagueQueueTeam);
 			DrawLeagueEmblem(p, cx - 80, y + 54, 160, mine.present ? mine.tier : LeagueTier::None);
@@ -566,8 +603,8 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		p.Font(0);
 		const bool inRoom = st.room.id != 0;
 		std::string line = v.phase == LeagueRankedPhase::Found || v.phase == LeagueRankedPhase::Accepted
-			? Tr(LeagueQueueIsTeam(v.searchQueue) ? "Waiting for the four players to accept..." : "Waiting for both players to accept...")
-			: v.ticketLoaded && v.ticket.startedAt && !inRoom												   ? Tr("Your game is on: go back to it or give it up.")
+			? Tr(v.clan.on ? "Waiting for everybody to accept..." : LeagueQueueIsTeam(v.searchQueue) ? "Waiting for the four players to accept..." : "Waiting for both players to accept...")
+			: v.ticketLoaded && v.ticket.startedAt && !inRoom												   ? Tr(v.clan.on ? "Your game is on: go back to it." : "Your game is on: go back to it or give it up.")
 			: inRoom																			   ? Tr("You are in the room: get ready and start.")
 			: v.host																			   ? Tr("Creating the room...")
 																										   : Tr("Waiting for the host's room...");
@@ -582,6 +619,7 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 			p.Button(ix, y + cardH - 196, iw, 56, v.ticketLoaded && v.ticket.startedAt ? "Back to the game" : "Go to the room", kRankedAct, kRkRoom, mx, my, !st.connecting, true);
 			// A 1v1 whose game started and closed on this player: they go back to it, or give it up (a loss, the opponent wins at once).
 			const bool started = v.ticketLoaded && v.ticket.startedAt && !LeagueQueueIsTeam(v.ticket.queue);
+			if (v.clan.on) return;
 			if (started) {
 				Ghost(p, ix, y + cardH - 128, iw, 44, v.abandoning ? "Giving up..." : "Give up the match", kRkSurrender, !v.abandoning, mx, my);
 			}
@@ -590,20 +628,22 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 				Ghost(p, ix, y + cardH - 128, iw, 44, v.abandoning ? "Cancelling..." : "Cancel match", kRkAbandon, canCallOff, mx, my);
 			}
 		}
-		return false;
+		return;
 	}
 
 	Caps(p, ix, y + 20, iw / 3, 20, "Your rank", pal::redText);
 	QueueSegments(p, st, x + w - 24, y + 14, 32);
 	const bool placing = !rk.present || rk.placementLeft > 0;
-	// Where the parts go: the mockup's places on a 1080 screen, closer together on a shorter one, so the button keeps its room. The
-	// same in 2v2, whose duo has its own card on the right.
-	const bool tight = cardH < 640;
-	const int emblem = tight ? 104 : 160, emblemY = y + (tight ? 50 : 54), nameY = emblemY + emblem + 2, nameH = tight ? 52 : 62;
-	const int lineY = nameY + nameH, barY = lineY + 40, labelsY = barY + 16, tileH = tight ? 60 : 72;
-	int tilesY = labelsY + (tight ? 32 : 40);
+	// Where the parts go: the mockup's places on a 1080 screen, closer together on a shorter one, so the button keeps its room, and
+	// closer still with the duo.
+	const bool tight = cardH < 640, packed = tight && team;
+	// Who is around and the duo both go under the figures: the emblem gives them the height on a 1080 screen.
+	const bool snug = team && !tight && cardH < 780;
+	const int emblem = packed ? 86 : tight ? 104 : snug ? 108 : 160, emblemY = y + (tight || snug ? 50 : 54), nameY = emblemY + emblem + 2, nameH = packed ? 48 : tight || snug ? 52 : 62;
+	const int lineY = nameY + nameH, barY = lineY + (packed ? 36 : 40), labelsY = barY + 16, tileH = tight ? 60 : 72;
+	int tilesY = labelsY + (packed ? 28 : tight ? 32 : 40);
 	DrawLeagueEmblem(p, cx - emblem / 2, emblemY, emblem, tier);
-	Display(p, tight ? 50 : 60);
+	Display(p, packed ? 46 : tight || snug ? 50 : 60);
 	p.raw = true;
 	// While the standing is read, the shape of a rank; when it can't be read, that: never a "Placement" and a 0-0 that are not this player's.
 	const bool waiting = !me.loaded && me.loading && !me.failed;
@@ -697,15 +737,23 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 	const LeagueModsPrepView prep = LeagueModsPrepState("ranked");
 	const bool canSearch = v.linked && v.seasonLoaded && v.season.active && ban.until <= now && v.phase == LeagueRankedPhase::Idle && queueOpen &&
 		(role == LeagueDuoRole::Solo || role == LeagueDuoRole::Leader) && modsOk && !RoomAway(st);
-	// In 2v2 the duo has its own card on the right, searching or not: it never moves from one side to the other.
-	const int buttonY = y + cardH - 108, freeY = peakY + 30;
-	const bool duoHere = false;
-	int popY = std::max(freeY, y + cardH - 138);
+	const int buttonY = y + cardH - 108;
+	int freeY = peakY + 30, popY = std::max(freeY, y + cardH - 138), aroundEnd = buttonY - 14;
+	if (team) {
+		// The duo between the figures and the button, over the line of the mods when there is one.
+		const bool line = modsRuled && (!modsOk || !prep.line.empty());
+		const int duoH = packed ? 52 : kDuoH, duoY = std::max(peakY - 6, (line ? popY - 6 : buttonY - 14) - duoH);
+		PaintRankedDuo(p, st, duo, ix, duoY, iw, duoH);
+		aroundEnd = duoY - 14;
+		if (line) freeY = duoY + duoH + 12;
+		else popY = duoY - 28;
+	}
 	// The season's mods take the line over the button only when something is to be done (or being done) about them; who is around goes
 	// over them when there is room.
 	bool modsShown = false;
 	if (modsRuled && (!modsOk || !prep.line.empty())) {
 		const int modsY = popY;
+		aroundEnd = std::min(aroundEnd, modsY - 8);
 		popY -= 26;
 		if (modsY >= freeY - 8 && modsY + 22 <= buttonY - 4) {
 			modsShown = true;
@@ -720,7 +768,13 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		}
 	}
 	// Who is around, before searching.
-	if (v.seasonLoaded && v.season.active && popY >= freeY - 8 && popY + 22 <= buttonY - 4) PaintPopulation(p, v, ban, ix, popY, iw);
+	if (v.seasonLoaded && v.season.active) {
+		const LeagueQueueStats around = v.statsLoaded ? LeagueStatsOf(v.stats, v.queue) : LeagueQueueStats();
+		const int room = aroundEnd - peakY;
+		if (ban.until <= now && (around.searching || around.playing) && room >= 60) PaintAround(p, around, ix, peakY, iw, room);
+		else if (popY >= freeY - 8 && popY + 22 <= buttonY - 4) PaintPopulation(p, v, ban, ix, popY, iw);
+		else if (room >= 24) PaintPopulation(p, v, ban, ix, peakY + (room - 22) / 2, iw);
+	}
 	if (modsRuled && !modsOk) {
 		// Gameplay mods are only mounted when the game starts: getting them right always restarts it.
 		p.Button(ix, y + cardH - 108, iw, 64, "Prepare mods (restarts the game)", kRankedAct, kRkPrepareMods, mx, my, !prep.busy && v.phase == LeagueRankedPhase::Idle, true);
@@ -739,7 +793,6 @@ bool PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		RawText(p, ix, y + cardH - 38, iw, 22, prep.line, prep.failed ? pal::bad : pal::ok, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 	else PaintQueueLine(p, v, duo, ban.until, ix, y + cardH - 38, iw);
-	return duoHere;
 }
 
 const int kRecentRowH = 50, kRecentTop = 51;
@@ -788,77 +841,21 @@ void PaintGameRow(Painter &p, const LeagueHistoryGame &g, int x, int ry, int w, 
 	if (!stacked) RawText(p, x + w - agoW, ry, agoW, rowH, ago, pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
 
-// The summary's mastery: every civilization the player rated a game with, the highest first, with its level, its bar to the next one
-// (this season's wins in the lighter shade) and what the next level asks for.
-void PaintMasteryList(Painter &p, const State &st, const LeagueMeView &me, int x, int y, int w, int cardH)
-{
-	const int mx = st.mouseX, my = st.mouseY, ix = x + 24, iw = w - 48;
-	const std::vector<LeagueCivMastery> &list = me.me.mastery;
-	const int rows = std::min<int>(static_cast<int>(list.size()), (cardH - kRecentTop - 4) / (kRecentRowH + 1));
-	if (!rows) {
-		if (!me.loaded) PaintRecentSkeleton(p, ix, y, iw, cardH);
-		else PaintEmptyState(p, x, y + kRecentTop, w, cardH - kRecentTop, Tr(me.me.masteryKnown ? "No wins yet." : "The league server does not count the mastery yet."), -1, -1, {}, EmptyArt::Crown);
-		return;
-	}
-	for (int i = 0; i < rows; i++) {
-		const LeagueCivMastery &c = list[i];
-		const LeagueMastery &m = c.mastery;
-		const COLORREF ink = LeagueMasteryInk(m.level);
-		const int ry = y + kRecentTop + i * (kRecentRowH + 1), badge = 32, by = ry + (kRecentRowH - badge) / 2;
-		DrawMasteryBadge(p, ix, by, badge, m.level);
-		HoverMastery(p, ix, by, badge, c.civ, m, mx, my);
-		const int tx = ix + badge + 14, tw = iw - badge - 14;
-		// The civilization and its level on the first line, this season's wins at its end; the bar and the next level under them.
-		const std::string season = c.seasonWins > 0 ? TrFmt("+%s this season", {std::to_string(c.seasonWins)}) : std::string();
-		p.Font(3);
-		p.raw = true;
-		const int seasonW = season.empty() ? 0 : std::min(tw / 3, p.TextWidth(season) + 4);
-		p.raw = false;
-		p.Font(1);
-		const std::string civ = LeagueCivName(c.civ);
-		p.raw = true;
-		const int civW = std::min(tw - seasonW - 12, p.TextWidth(civ) + 2);
-		p.raw = false;
-		RawText(p, tx, ry + 4, civW, 22, civ, pal::text);
-		Caps(p, tx + civW + 10, ry + 4, std::max(0, tw - seasonW - civW - 22), 22, LeagueMasteryName(m.level), ink);
-		if (seasonW) {
-			p.Font(3);
-			RawText(p, tx + tw - seasonW, ry + 4, seasonW, 22, season, pal::ok, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		}
-		const std::string next = LeagueMasteryNextText(m);
-		p.Font(3);
-		p.raw = true;
-		const int nextW = std::min(tw / 2, p.TextWidth(next) + 4);
-		p.raw = false;
-		PaintMasteryBar(p, tx, ry + 34, tw - nextW - 12, 6, m, c.seasonWins);
-		RawText(p, tx + tw - nextW, ry + 26, nextW, 22, next, m.Top() ? ink : pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Fill(x + 1, ry + kRecentRowH, w - 2, 1, pal::hairline);
-	}
-	const int noteY = y + kRecentTop + rows * (kRecentRowH + 1) + 10;
-	(void)noteY;
-}
-
 void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMeView &me, int y, int cardH)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const LeagueRankedView &v = st.ranked.view;
 	const int x = h.midX, w = h.midW, ix = x + 24, iw = w - 48;
 	PaintGlassCard(p, x, y, w, cardH);
-	// The card's two views under two titles, the one shown in red: the recent games, and the mastery of the civilizations.
+	// The card's two views, side by side as the queues of the rank card are: the recent games, and the mastery of the civilizations.
 	const bool mastery = st.ranked.hubMastery;
-	p.Font(4);
-	const int recentW = p.CapsWidth("Recent games", 2) + 4, masteryW = p.CapsWidth("Mastery", 2) + 4;
-	auto title = [&](int tx, int tw, const char *label, bool on, int arg) {
-		const bool hot = !on && p.Hover(tx - 6, y + 10, tw + 12, 34, mx, my);
-		Caps(p, tx, y + 16, tw, 22, label, on ? pal::redText : hot ? pal::text : pal::caption);
-		if (!on) p.AddHit(tx - 6, y + 10, tw + 12, 34, kRankedAct, arg);
-	};
-	title(ix, recentW, "Recent games", !mastery, kRkHubRecent);
-	title(ix + recentW + 24, masteryW, "Mastery", mastery, kRkHubMastery);
+	const int recentW = ChipWidth(p, "Recent games", 96), masteryW = ChipWidth(p, "Mastery", 96), tabsX = x + 9;
+	Segment(p, tabsX, y + 9, recentW, 32, "Recent games", !mastery, kRkHubRecent, mx, my, 1);
+	Segment(p, tabsX + recentW - 1, y + 9, masteryW, 32, "Mastery", mastery, kRkHubMastery, mx, my, 1);
 	if (!mastery) {
-		// "Full history →", a link on the title's line; only its arrow when the two titles leave no room for its words.
+		// "Full history →", a link on the same line; only its arrow when the two views leave no room for its words.
 		p.Font(4);
-		const int room = iw - recentW - 24 - masteryW - 16;
+		const int room = ix + iw - tabsX - recentW - masteryW - 16;
 		const bool words = p.CapsWidth("Full history", 1) + 26 <= room;
 		const int lw = words ? p.CapsWidth("Full history", 1) + 26 : 26, lx = ix + iw - lw;
 		const bool hot = p.Hover(lx, y + 10, lw, 34, mx, my);
@@ -868,7 +865,7 @@ void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMe
 	}
 	p.Fill(x + 1, y + 50, w - 2, 1, pal::hairline);
 	if (mastery) {
-		PaintMasteryList(p, st, me, x, y, w, cardH);
+		PaintMasteryGrid(p, st, me, x, y + kRecentTop, w, cardH - kRecentTop - 1);
 		return;
 	}
 	const int rows = std::min<int>({static_cast<int>(v.recent.size()), kLeagueRecentGames, (cardH - kRecentTop - 4) / (kRecentRowH + 1)});
@@ -1008,8 +1005,6 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 	RawText(p, ix, boxY + boxH + 6, iw, 22, next, ink);
 }
 
-const int kMiniBoardMinH = 330;
-
 void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int cardH)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -1037,7 +1032,7 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 		p.Font(you || r.position <= 3 ? 1 : 0);
 		RawText(p, ix, ry, 40, rowH, std::to_string(r.position), you || r.position <= 3 ? pal::text : pal::caption);
 		const uint64_t id = _strtoui64(r.steamId.c_str(), nullptr, 10);
-		PaintName(p, ix + 40, ry, nameW, rowH, r.name.empty() ? Tr("Player") : r.name, id, RankBadge(r.tier, r.division), you, mx, my, r.masteryCiv, r.mastery);
+		PaintName(p, ix + 40, ry, nameW, rowH, r.name.empty() ? Tr("Player") : r.name, id, RankBadge(r.tier, r.division), you, mx, my);
 		p.Font(1);
 		RawText(p, ix + 40 + nameW + 16, ry, glW, rowH, std::to_string(r.glory), pal::text);
 		p.Font(0);
@@ -1055,7 +1050,7 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 	const int room = cardH - 82 - 64;
 	int shown = std::min(kLeagueHubRows, room / rowH);
 	if (mine && mine->position > shown) shown = std::min(kLeagueHubRows, (room - 78) / rowH);
-	// Under the duo's panel of a short screen the card is short: fewer rows before the player's own.
+	// On a short screen, fewer rows before the player's own.
 	shown = std::max(mine && mine->position > 3 ? 1 : 3, shown);
 	for (size_t i = 0; i < v.top.rows.size() && i < static_cast<size_t>(shown); i++) {
 		const LeagueBoardRow &r = v.top.rows[i];
@@ -1093,7 +1088,7 @@ void PaintHub(Painter &p, const State &st)
 	const bool team = LeagueQueueIsTeam(st.ranked.view.queue);
 	const LeagueDuoView duo = team ? LeagueDuoState() : LeagueDuoView();
 	PaintSeasonBand(p, st, h);
-	const bool duoInCard = PaintRankCard(p, st, h, me, duo);
+	PaintRankCard(p, st, h, me, duo);
 	// The rewards keep their room; the recent games take the rest, five at most.
 	const int recentMax = kRecentTop + kLeagueRecentGames * (kRecentRowH + 1) + 8;
 	const int rewardsH = std::min(h.cardH - kGap - 120, std::max(h.cardH - kGap - recentMax, kRewardsMinH));
@@ -1101,14 +1096,7 @@ void PaintHub(Painter &p, const State &st)
 	PaintRecent(p, st, h, me, h.cardY, recentH);
 	PaintSeasonRewards(p, st, h, me, h.cardY + recentH + kGap, rewardsH);
 	if (team) LeagueDuoWatch();
-	if (!team || duoInCard) {
-		PaintMiniBoard(p, st, h, h.cardY, h.cardH);
-		return;
-	}
-	// The duo goes over the leaderboard, which keeps room for a few rows and the player's own.
-	const int duoH = RankedDuoHeight(duo, h.cardH - kGap - kMiniBoardMinH);
-	PaintRankedDuo(p, st, duo, h.rightX, h.cardY, h.rightW, duoH);
-	PaintMiniBoard(p, st, h, h.cardY + duoH + kGap, h.cardH - duoH - kGap);
+	PaintMiniBoard(p, st, h, h.cardY, h.cardH);
 }
 
 // Everyone of the season being played, with no name looked for: the view the player's own row is pinned to.
@@ -1153,7 +1141,10 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	const int ix = x + 24, iw = w - 48;
 	std::string pick = st.ranked.boardPick;
 	if (pick.empty() && DefaultBoard(st) && LeagueBoardFind(v.around, own)) pick = own;
-	if (pick.empty()) return;
+	if (pick.empty()) {
+		if (v.pageLoaded) PaintEmptyState(p, x, y, w, h, Tr("Choose a player."), -1, -1, {}, EmptyArt::Swords);
+		return;
+	}
 	const int season = st.ranked.boardSeason;
 	LeaguePlayerRequest(pick, season, false, v.queue);
 	const LeaguePlayerView pv = LeaguePlayerState(pick, season, v.queue);
@@ -1187,9 +1178,9 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	const int nameW = std::max(20, tw - (nameX - tx) - LeagueBadgeRoom(badge));
 	if (laurel) DrawPatron(p, laurelX, nameY + (34 - laurel) / 2, laurel, nameX, nameY, nameW, 34, name, patron.tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	else p.Text(nameX, nameY, nameW, 34, name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	DrawBadgeAfterName(p, nameX, nameY, nameW, 34, name, badge, mx, my);
 	// The name opens the player's Steam profile, as the button under the card does.
-	if (id) p.AddHit(nameX, nameY, std::min(nameW, p.TextWidth(name)), 34, kRankedAct, kRkSteam);
+	SteamProfileHotspot(p, nameX, nameY, nameW, 34, name, id, mx, my);
+	DrawBadgeAfterName(p, nameX, nameY, nameW, 34, name, badge, mx, my);
 	p.raw = false;
 	if (laurel) PatronHotspot(p, laurelX, nameY + (34 - laurel) / 2, laurel, patron, mx, my, kPatronLink);
 	const std::string title = ready ? LeagueTitleLabel(c.title) : std::string();
@@ -1290,7 +1281,7 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 		const int ry = civY + 24 + static_cast<int>(i) * civStep, rowH = civStep - 4, badge = tight ? 18 : 20, by = ry + (rowH - badge) / 2;
 		const int nameX = ix + badge + 8, nameW = tight ? 100 : 116;
 		if (m.present) {
-			DrawMasteryBadge(p, ix, by, badge, m.level);
+			DrawMasteryBadge(p, ix, by, badge, civ.civ, m);
 			HoverMastery(p, ix, by, badge, civ.civ, m, mx, my);
 		}
 		p.Font(0);
@@ -1305,9 +1296,9 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 		const int barX = nameX + nameW + 8, barW = std::max(24, ix + iw - figW - 12 - barX);
 		if (m.present) {
 			const COLORREF ink = LeagueMasteryInk(m.level);
-			// Towards the next level, its wins; at Maestro, all the wins, which keep counting.
-			const std::string level = LeagueMasteryLabel(m.level),
-							  count = m.Top() ? TrFmt("%s wins", {std::to_string(m.wins)}) : std::to_string(m.wins) + " / " + std::to_string(m.nextWins);
+			// Towards the next level, its wins; without one, all of them.
+			const std::string level = LeagueMasteryLabel(m),
+							  count = m.nextWins < 0 ? TrFmt("%s wins", {std::to_string(m.wins)}) : std::to_string(m.wins) + " / " + std::to_string(m.nextWins);
 			p.Font(4);
 			p.raw = true;
 			const int levelW = p.CapsWidth(level, 1);
@@ -1377,6 +1368,53 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 
 // The full leaderboard: the season, everyone or the Steam friends and a name to look for; a page of the table, the player's row pinned
 // under it, and the card of the player picked.
+enum { kColPlace, kColWeek, kColPlayer, kColRank, kColGlory, kColGames, kColRecord, kColRate, kColStreak };
+
+void PaintBoardCell(Painter &p, const TableCell &c, const LeagueBoardRow &r, int ry, int rh, bool you, int mx, int my)
+{
+	const auto say = [&](int font, const std::string &text, COLORREF ink, bool right = true) {
+		p.Font(font);
+		p.raw = true;
+		TableSaw(kTableLeague, c.column, p.TextWidth(text) + 4);
+		p.raw = false;
+		RawText(p, c.x, ry, c.w, rh, text, ink, (right ? DT_RIGHT : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	};
+	switch (c.column) {
+	case kColPlace: say(r.position <= 10 || you ? 1 : 0, std::to_string(r.position), r.position <= 10 || you ? pal::text : pal::caption, false); break;
+	case kColWeek:
+		if (r.hasDelta7) say(4, SignedText(r.delta7), r.delta7 > 0 ? pal::ok : r.delta7 < 0 ? pal::bad : pal::caption);
+		else say(4, "\xE2\x80\x93", pal::disabled);
+		break;
+	case kColPlayer: {
+		const uint64_t id = _strtoui64(r.steamId.c_str(), nullptr, 10);
+		const int av = 32;
+		const std::string name = r.name.empty() ? Tr("Player") : r.name;
+		p.Font(0);
+		p.raw = true;
+		TableSaw(kTableLeague, c.column, av + 12 + p.TextWidth(name) + 90);
+		p.raw = false;
+		p.Font(4);
+		if (!PaintAvatar(p, c.x, ry + (rh - av) / 2, av, id)) p.Fill(c.x, ry + (rh - av) / 2, av, av, pal::hairline);
+		PaintName(p, c.x + av + 12, ry, c.w - av - 12, rh, name, id, LeagueBadge(), you, mx, my);
+		break;
+	}
+	case kColRank:
+		DrawLeagueBadge(p, c.x, ry + (rh - kLeagueBadgeSize) / 2, kLeagueBadgeSize, RankBadge(r.tier, r.division));
+		Display(p, 22);
+		p.raw = true;
+		TableSaw(kTableLeague, c.column, 28 + p.CapsWidth(RankName(r.tier, r.division), 1) + 6);
+		p.TextCaps(c.x + 28, ry, c.w - 28, rh, RankName(r.tier, r.division), Ink(r.tier), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		p.raw = false;
+		break;
+	case kColGlory: say(1, std::to_string(r.glory), pal::text); break;
+	case kColGames: say(0, std::to_string(r.wins + r.losses), pal::body); break;
+	case kColRecord: say(0, std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses), pal::body); break;
+	case kColRate: say(0, std::to_string(LeagueWinRate(r.wins, r.losses)) + " %", pal::body); break;
+	case kColStreak: say(4, LeagueStreakText(r.streak), r.streak > 0 ? pal::ok : r.streak < 0 ? pal::bad : pal::caption); break;
+	default: break;
+	}
+}
+
 void PaintBoard(Painter &p, const State &st)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -1384,7 +1422,8 @@ void PaintBoard(Painter &p, const State &st)
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
 	const int m = l.margin, top = l.top, inner = l.w - 2 * m;
 	const RankedBoardFrame frame = RankedBoardFrameFor(st.viewW, st.viewH);
-	const int detailW = frame.detailW, tableW = frame.tableW;
+	const int detailW = frame.detailW;
+	int tableW = frame.tableW;
 	const LeagueBoard &b = v.page;
 	const int rows = RankedBoardRowsFor(st);
 	const int pages = std::max(1, (b.total + rows - 1) / rows), page = b.offset / rows + 1;
@@ -1419,16 +1458,19 @@ void PaintBoard(Painter &p, const State &st)
 	Segment(p, tx + segW - 1, barY, segW, 44, "Friends", st.ranked.boardFriends, kRkBoardFriends, mx, my);
 	tx += 2 * segW + 16;
 	const int right = m + tableW;
-	if (tx + meW + 12 + pagerW <= right) {
+	const bool paged = !v.pageLoaded || pages > 1 || b.offset > 0;
+	if (v.around.me > 0 && tx + meW + 12 + (paged ? pagerW : 0) <= right) {
 		Ghost(p, tx, barY, meW, 44, "My place", kRkBoardMe, v.around.me > 0, mx, my);
 		tx += meW + 12;
 	}
 	// The pages go last and never leave: at worst they take the own place's room.
-	tx = std::min(tx, right - pagerW);
-	Ghost(p, tx, barY, 48, 44, "\xE2\x80\xB9", kRkBoardPrev, v.pageLoaded && b.offset > 0, mx, my);
-	Ghost(p, tx + 56, barY, 48, 44, "\xE2\x80\xBA", kRkBoardNext, v.pageLoaded && page < pages, mx, my);
-	tx += pagerW + 12;
-	if (v.pageLoaded && right - tx >= 90) {
+	if (paged) {
+		tx = std::min(tx, right - pagerW);
+		Ghost(p, tx, barY, 48, 44, "\xE2\x80\xB9", kRkBoardPrev, v.pageLoaded && b.offset > 0, mx, my);
+		Ghost(p, tx + 56, barY, 48, 44, "\xE2\x80\xBA", kRkBoardNext, v.pageLoaded && page < pages, mx, my);
+		tx += pagerW + 12;
+	}
+	if (paged && v.pageLoaded && right - tx >= 90) {
 		p.Font(3);
 		RawText(p, tx, barY, right - tx, 44, TrFmt("Page %s of %s", {std::to_string(page), std::to_string(pages)}), pal::caption);
 	}
@@ -1448,42 +1490,13 @@ void PaintBoard(Painter &p, const State &st)
 		}
 	}
 
+	// With nobody on it there is no card to show either: the table takes the room of both.
+	const bool alone = st.ranked.boardPick.empty() && (v.pageLoaded ? b.rows.empty() && !(defaultView && LeagueBoardFind(v.around, std::to_string(SteamOwnId()))) : !v.pageError.empty());
+	if (alone) tableW = inner;
 	const int y0 = top + 72 + frame.secondRow, h = l.h - m - y0;
 	PaintGlassCard(p, m, y0, tableW, h);
-	// #, the Glory of the last 7 days, the player, the rank, the Glory, the games, the record, the share won and the streak; on a narrow
-	// table the games and the share give their room to the name first.
-	struct Col {
-		const char *label;
-		int x = 0, w = 0;
-		bool shown = true;
-	};
-	Col cols[] = {{"#", 0, 48}, {"\xC2\xB1" "7 days", 0, 72}, {"Player", 0, 0}, {"Rank", 0, 196}, {"Glory", 0, 84}, {"Games", 0, 92}, {"W\xE2\x80\x93L", 0, 96},
-		{"%", 0, 60}, {"Streak", 0, 76}};
-	constexpr int kCols = sizeof(cols) / sizeof(cols[0]), kName = 2, kGames = 5, kRate = 7, colGap = 12;
-	auto layout = [&]() {
-		int fixed = 40;
-		for (int i = 0; i < kCols; i++) {
-			if (i != kName && cols[i].shown) fixed += cols[i].w + colGap;
-		}
-		return tableW - fixed;
-	};
-	if (layout() < 240) cols[kGames].shown = false;
-	if (layout() < 240) cols[kRate].shown = false;
-	// Still narrow: the rank's name gives up some width (it ends in an ellipsis), then the week's Glory goes, before the name is cut short.
-	constexpr int kRank = 3, kWeek = 1, kNameMin = 140;
-	if (layout() < kNameMin) cols[kRank].w = std::max(130, cols[kRank].w - (kNameMin - layout()));
-	if (layout() < kNameMin) cols[kWeek].shown = false;
-	cols[kName].w = std::max(80, layout());
-	int cx = 20;
-	for (Col &c : cols) {
-		if (!c.shown) continue;
-		c.x = cx;
-		cx += c.w + colGap;
-	}
-	for (int i = 0; i < kCols; i++) {
-		if (cols[i].shown) Caps(p, m + cols[i].x, y0, cols[i].w, 44, cols[i].label, i == 4 ? pal::redText : pal::caption);
-	}
-	p.Fill(m + 1, y0 + 43, tableW - 2, 1, pal::lineStrong);
+	const std::vector<TableCell> cells = TableLayout(kTableLeague, m + 20, tableW - 40, kTableGap);
+	PaintTableHead(p, kTableLeague, m, y0, tableW, 44, h - 45, kTable, mx, my);
 	const std::string own = std::to_string(SteamOwnId());
 	const int rowH = 46;
 	auto paintRow = [&](const LeagueBoardRow &r, int ry, int rh, bool you, bool selected, int index) {
@@ -1492,43 +1505,18 @@ void PaintBoard(Painter &p, const State &st)
 		const bool hot = index >= 0 && p.Hover(m, ry, tableW, rh, mx, my);
 		if (hot && !selected && !you) p.Fill(m + 1, ry, tableW - 2, rh, pal::raised);
 		if (index >= 0) p.AddHit(m, ry, tableW, rh, kRankedAct, kRkRow + index);
-		p.Font(r.position <= 10 || you ? 1 : 0);
-		RawText(p, m + cols[0].x, ry, cols[0].w, rh, std::to_string(r.position), r.position <= 10 || you ? pal::text : pal::caption);
-		p.Font(4);
-		if (!cols[1].shown) {}
-		else if (r.hasDelta7) {
-			RawText(p, m + cols[1].x, ry, cols[1].w, rh, SignedText(r.delta7), r.delta7 > 0 ? pal::ok : r.delta7 < 0 ? pal::bad : pal::caption);
-		}
-		else RawText(p, m + cols[1].x, ry, cols[1].w, rh, "\xE2\x80\x93", pal::disabled);
-		const uint64_t id = _strtoui64(r.steamId.c_str(), nullptr, 10);
-		const int av = 32;
-		if (!PaintAvatar(p, m + cols[kName].x, ry + (rh - av) / 2, av, id)) p.Fill(m + cols[kName].x, ry + (rh - av) / 2, av, av, pal::hairline);
-		PaintName(p, m + cols[kName].x + av + 12, ry, cols[kName].w - av - 12, rh, r.name.empty() ? Tr("Player") : r.name, id, LeagueBadge(), you, mx, my,
-			r.masteryCiv, r.mastery);
-		DrawLeagueBadge(p, m + cols[3].x, ry + (rh - kLeagueBadgeSize) / 2, kLeagueBadgeSize, RankBadge(r.tier, r.division));
-		Display(p, 22);
-		p.raw = true;
-		p.TextCaps(m + cols[3].x + 28, ry, cols[3].w - 28, rh, RankName(r.tier, r.division), Ink(r.tier), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
-		p.raw = false;
-		p.Font(1);
-		RawText(p, m + cols[4].x, ry, cols[4].w, rh, std::to_string(r.glory), pal::text);
-		p.Font(0);
-		if (cols[kGames].shown) RawText(p, m + cols[kGames].x, ry, cols[kGames].w, rh, std::to_string(r.wins + r.losses), pal::body);
-		RawText(p, m + cols[6].x, ry, cols[6].w, rh, std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses), pal::body);
-		if (cols[kRate].shown) RawText(p, m + cols[kRate].x, ry, cols[kRate].w, rh, std::to_string(LeagueWinRate(r.wins, r.losses)) + " %", pal::body);
-		p.Font(4);
-		RawText(p, m + cols[8].x, ry, cols[8].w, rh, LeagueStreakText(r.streak), r.streak > 0 ? pal::ok : r.streak < 0 ? pal::bad : pal::caption);
+		for (const TableCell &c : cells) PaintBoardCell(p, c, r, ry, rh, you, mx, my);
 	};
 	std::vector<uint64_t> ids;
 	for (const LeagueBoardRow &r : b.rows) ids.push_back(_strtoui64(r.steamId.c_str(), nullptr, 10));
 	if (!ids.empty()) PatronsWatch(ids);
 	int ry = y0 + 44;
+	// What was asked for takes the place of what was there from the click on: the old rows are of another season, queue or page.
+	const bool waiting = v.pageLoading || (!v.pageLoaded && v.pageError.empty());
 	bool listed = false;
-	if (!v.pageLoaded && v.pageError.empty()) {
+	if (waiting) {
 		std::vector<std::pair<int, int>> bars;
-		for (int i = 0; i < kCols; i++) {
-			if (cols[i].shown) bars.push_back({m + cols[i].x, cols[i].w});
-		}
+		for (const TableCell &c : cells) bars.push_back({c.x, c.w});
 		PaintSkeletonRows(p, m + 1, ry, tableW - 2, rowH, std::max(1, std::min(rows, (y0 + h - ry) / rowH)), bars);
 	}
 	else if (!v.pageLoaded) {
@@ -1542,8 +1530,7 @@ void PaintBoard(Painter &p, const State &st)
 													 : Tr("Nobody ranked yet.");
 		PaintEmptyState(p, m, ry, tableW, y0 + h - ry, text);
 	}
-	if (v.pageLoading && v.pageLoaded) p.Spinner(m + tableW - 24, y0 + 22, 7, 3, GetTickCount());
-	for (size_t i = 0; i < b.rows.size() && i < static_cast<size_t>(rows); i++) {
+	for (size_t i = 0; !waiting && i < b.rows.size() && i < static_cast<size_t>(rows); i++) {
 		const LeagueBoardRow &r = b.rows[i];
 		const bool you = r.steamId == own;
 		listed = listed || you;
@@ -1562,13 +1549,14 @@ void PaintBoard(Painter &p, const State &st)
 		}
 	}
 	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
-	if (mine && !listed && v.pageLoaded && defaultView) {
+	if (mine && !listed && !waiting && v.pageLoaded && defaultView) {
 		const int py = y0 + h - 52;
 		p.Fill(m + 1, py - 2, tableW - 2, 2, pal::lineStrong);
 		paintRow(*mine, py, 51, true, st.ranked.boardPick == own, -1);
 		p.AddHit(m, py, tableW, 51, kRankedAct, kRkBoardMe);
 	}
-	PaintPlayerCard(p, st, seasonText, dx, y0, detailW, h);
+	TablePainted(kTableLeague);
+	if (!alone) PaintPlayerCard(p, st, seasonText, dx, y0, detailW, h);
 }
 
 // The player's ranked games, ten a page, newest first: what each gave, against whom, where and with which civilizations, and
@@ -1864,7 +1852,7 @@ void PaintHistory(Painter &p, const State &st)
 
 bool PaintRankedTab(Painter &p, const State &st)
 {
-	const bool dialog = st.ranked.disputeMatch != 0 || st.ranked.contentOpen || st.ranked.inviteOpen;
+	const bool dialog = st.ranked.disputeMatch != 0 || st.ranked.contentOpen || st.ranked.inviteOpen || !st.ranked.masteryCiv.empty();
 	if (dialog) p.noHover = true;
 	if (st.ranked.resultOpen) PaintRankedResult(p, st);
 	else if (!st.ranked.view.linked) return false;
@@ -1885,7 +1873,8 @@ bool PaintRankedTab(Painter &p, const State &st)
 		UseSharedFonts(p);
 		if (st.ranked.disputeMatch) PaintRankedDispute(p, st);
 		else if (st.ranked.contentOpen) PaintRankedContent(p, st);
-		else PaintRankedInvite(p, st);
+		else if (st.ranked.inviteOpen) PaintRankedInvite(p, st);
+		else PaintMasteryDialog(p, st);
 		UseScreenFonts(p);
 	}
 	return true;

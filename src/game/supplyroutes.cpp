@@ -50,6 +50,8 @@ struct Sent {
 };
 std::unordered_map<uint16_t, Sent> g_sent;
 bool g_seen = false;
+// The map whose routes are hidden, or null.
+void *g_hiddenIn = nullptr;
 unsigned g_seenAt = 0;
 
 char *__fastcall HookCreateTransport(char *supply, void *edx, int amount, int resource, int byShip)
@@ -94,6 +96,15 @@ void SupplyRoutesForget()
 {
 	g_sent.clear();
 	g_seen = false;
+	g_hiddenIn = nullptr;
+}
+
+bool SupplyRoutesHidden() { return g_hiddenIn && g_hiddenIn == *reinterpret_cast<void **>(addr::kMap); }
+
+void SupplyRoutesToggleHidden()
+{
+	g_hiddenIn = SupplyRoutesHidden() ? nullptr : *reinterpret_cast<void **>(addr::kMap);
+	LogD("game", "supply routes %s on the map (Alt)", g_hiddenIn ? "hidden" : "shown");
 }
 
 bool SupplyIsFlowing(const char *supply)

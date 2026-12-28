@@ -88,14 +88,15 @@ bool operator==(const ClanLayer &a, const ClanLayer &b)
 
 bool operator==(const ClanEmblem &a, const ClanEmblem &b)
 {
-	return a.shape == b.shape && a.field == b.field && a.rim == b.rim && a.a == b.a && a.b == b.b && a.layers == b.layers;
+	return a.shape == b.shape && a.field == b.field && a.rim == b.rim && a.a == b.a && a.b == b.b && a.metal == b.metal && a.layers == b.layers;
 }
 
 bool ParseClanEmblem(const std::string &code, ClanEmblem &out)
 {
 	out = PlainClanEmblem();
 	if (code.size() > kClanCodeSize) return false;
-	const std::vector<std::string> parts = Split(code, '|');
+	const size_t metal = code.find('~');
+	const std::vector<std::string> parts = Split(code.substr(0, metal), '|');
 	if (parts.size() < 6 || parts.size() > 6 + kClanLayers || parts[0] != "1") return false;
 	ClanEmblem e;
 	e.shape = Find(kClanShapes, kClanShapeCount, parts[1]);
@@ -116,8 +117,16 @@ bool ParseClanEmblem(const std::string &code, ClanEmblem &out)
 		l.style = static_cast<ClanStyle>(style);
 		e.layers.push_back(l);
 	}
+	int cast = 0;
+	if (metal != std::string::npos && !Whole(code.substr(metal + 1), 0, static_cast<int>(ClanMetal::Purple), cast)) return false;
+	e.metal = static_cast<ClanMetal>(cast);
 	out = e;
 	return true;
+}
+
+std::string ClanEmblemIn(const std::string &code, ClanMetal metal)
+{
+	return metal == ClanMetal::None ? code : code + "~" + std::to_string(static_cast<int>(metal));
 }
 
 std::string ClanEmblemCode(const ClanEmblem &e)
@@ -147,6 +156,36 @@ double ClanContrast(uint32_t a, uint32_t b)
 {
 	const double x = Luminance(a), y = Luminance(b);
 	return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+}
+
+std::string ClanHexTyped(const std::string &typed)
+{
+	std::string out;
+	for (const char c : typed) {
+		if (out.size() == 6) break;
+		if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) out += c;
+		else if (c >= 'a' && c <= 'f') out += static_cast<char>(c - 'a' + 'A');
+	}
+	return out;
+}
+
+bool ClanHexColour(const std::string &hex, uint32_t &rgb)
+{
+	if ((hex.size() != 6 && hex.size() != 3) || ClanHexTyped(hex) != hex) return false;
+	uint32_t v = 0;
+	for (const char c : hex) {
+		const uint32_t digit = static_cast<uint32_t>(c <= '9' ? c - '0' : c - 'A' + 10);
+		v = hex.size() == 3 ? v << 8 | digit * 17 : v << 4 | digit;
+	}
+	rgb = v;
+	return true;
+}
+
+std::string ClanHexText(uint32_t rgb)
+{
+	std::string out;
+	for (int shift = 20; shift >= 0; shift -= 4) out += "0123456789ABCDEF"[rgb >> shift & 15];
+	return out;
 }
 
 uint32_t ClanShade(uint32_t c, double part)

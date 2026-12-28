@@ -2,6 +2,9 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include "ui/contextmenu.h"
+#include "ui/mpui_menus.h"
+#include "ui/mpui_quick.h"
 #include "ui/emojipanel.h"
 #include "ui/mpui_clans.h"
 #include "ui/fullscreen.h"
@@ -21,6 +24,7 @@
 #include "MinHook.h"
 #include "mods/mods.h"
 #include "ui/mpui.h"
+#include "game/chatlog.h"
 #include "game/gameroom.h"
 #include "game/cupmaps.h"
 #include "game/mapinfo.h"
@@ -49,7 +53,7 @@ enum Action {
 	kNone, kRanked, kCreate, kBack, kSelect, kJoin, kChatFocus, kChatSend, kFieldName, kFieldPass,
 	kCreateOk, kListView, kRefresh, kFieldJoinPass, kInvite, kChatBottom, kLeave, kHostGame, kEnterGame,
 	kGDropOpen, kGDropPick, kGDropClose, kGTeam, kGReady, kGStart, kGCancel,
-	kGOptToggle, kGColor, kGSlotType, kSort, kColResize, kFieldSearch, kSyncAccept, kSyncUpdate, kSyncCancel,
+	kGOptToggle, kGColor, kGSlotType, kTable, kFieldSearch, kSyncAccept, kSyncUpdate, kSyncCancel,
 	kPickRow, kPickOk, kPickCancel,
 	kRecoverYes, kRecoverNo, kRejoinCancel, kRejoinClose,
 	kGKick, kGKickJoining, kVoiceMute, kPassOk, kPassCancel, kGSeat, kGMove, kGMoveTo, kGSwapAsk, kSwapAccept, kSwapDecline, kDropYes, kDropNo, kPassShow, kGSiteToggle, kGRuleToggle, kSpectate, kReturnGame,
@@ -71,7 +75,11 @@ enum Action {
 	// The panel of emojis and gestures over the room's chat: open or close it, and one of each.
 	kEmojiOpen, kEmojiClose, kEmojiTab, kEmojiPick, kEmojiForget,
 	// The Clans tab (mpui_clans.h): what is asked is the argument. Its fields.
-	kClanAct, kFieldClanSearch, kFieldClanFriend, kFieldClanName, kFieldClanTag,
+	kClanAct, kFieldClanSearch, kFieldClanFriend, kFieldClanName, kFieldClanTag, kFieldClanHex, kFieldClanAbout,
+	// The menu of the right button: one of its lines, and closing it.
+	kMenuPick, kMenuClose, kMenuDo,
+	// The search and the notices beside "Back" (mpui_quick.h), and its field.
+	kQuickAct, kFieldQuick,
 };
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
@@ -95,6 +103,8 @@ struct AutoJoinState {
 	unsigned countAtClick = 0;
 	char *items = nullptr;
 	unsigned itemCount = 0, selectedIndex = 0;
+	// Told once for each join.
+	bool saidOutside = false;
 };
 extern AutoJoinState g_autoJoin;
 struct JoinFlowState {
@@ -111,11 +121,11 @@ extern JoinFlowState g_flow;
 enum View { kViewList, kViewRanked, kViewCreate, kViewTournaments, kViewClans };
 
 enum Field { kNoField, kChatField, kNameField, kPassField, kJoinPassField, kSearchField, kPickSearchField, kRoomNameField, kTourneyField, kCupNameField, kCupDescriptionField, kCupCodeField, kRankedField,
-	kTeamNameField, kTeamSearchField, kCupTimeField, kSetupNameField, kClanSearchField, kClanFriendField, kClanNameField, kClanTagField };
+	kTeamNameField, kTeamSearchField, kCupTimeField, kSetupNameField, kClanSearchField, kClanFriendField, kClanNameField, kClanTagField, kClanHexField, kClanAboutField, kQuickField };
 
 enum { kPredTeam, kPredRace, kPredAi, kPredReady, kPredOptSel, kPredOptVal, kPredColor };
 
-enum { kDropRace, kDropAi, kDropOption, kDropColor, kDropSlot, kDropSites, kDropModOption, kDropPreset, kDropPlayers, kDropProfile, kDropVisibility, kDropSaveGame, kDropSpectators, kDropPickSort, kDropBonus, kDropTeam, kDropTourney, kDropRankedSeason };
+enum { kDropRace, kDropAi, kDropOption, kDropColor, kDropSlot, kDropSites, kDropModOption, kDropPreset, kDropPlayers, kDropProfile, kDropVisibility, kDropSaveGame, kDropSpectators, kDropPickSort, kDropBonus, kDropTeam, kDropTourney, kDropRankedSeason, kDropChatTo };
 
 // The room's game speed is a pace (gameroom.h); its slider is the options' one, 1 to 100, which the game turns into a pace with
 // value * 0x8fd / 100 + 700 and reads back rounding to the nearest step.
@@ -172,6 +182,9 @@ enum RankedArg {
 	kRkSurrender,
 	// The league server asked again now, after it could not be reached.
 	kRkReconnect,
+	// The window of a civilization's mastery: which of those the summary shows, from kRkMastery on.
+	kRkMasteryClose,
+	kRkMastery = 0x80,
 	kRkRow = 0x100, kRkDisputeHistory = 0x300,
 	kRkArgEnd = 0x400,
 };
@@ -205,6 +218,8 @@ struct RankedScreen {
 	int guideTab = 0;
 	// The summary's middle card shows the mastery of the civilizations instead of the recent games.
 	bool hubMastery = false;
+	// The civilization whose window is open over it, empty for none.
+	std::string masteryCiv;
 	// The result screen is open while resultOpen; resultAt is when it opened, for the animation.
 	bool resultOpen = false;
 	int64_t resultMatch = 0;
@@ -261,6 +276,8 @@ struct RecoverInfo {
 	uint64_t hostId = 0;
 	std::string hostName, others;
 	std::string otherIds;
+	// What it was of: the room's league tag, or its mode without one.
+	std::string room;
 };
 
 struct ModRow {
@@ -317,6 +334,10 @@ struct State {
 	// The room selected in the list: `selected` is its row, which follows it when rooms fill, start or go away.
 	uint64_t selectedId = 0;
 	int focus = kNoField;
+	// Who the room's chat is written to (ChatScope); a private one, to that player.
+	int chatScope = 0;
+	uint64_t chatTo = 0;
+	std::string chatToName;
 	std::string chatInput, nameInput, passInput, joinPassInput, searchInput;
 	bool passShow = false;
 	ListState opt;
@@ -457,6 +478,8 @@ struct State {
 	bool startingCover = false;
 	RecoverInfo recover;
 	bool recoverAsk = false;
+	// When the way back was first offered: the headers keep it for a while after the question is put off.
+	DWORD recoverAt = 0;
 	std::vector<MpSavePlayer> savePlayers;
 	bool savePlayersRead = false;
 	std::string saveMap;
@@ -512,9 +535,10 @@ struct State {
 	std::vector<PaneArea> paneAreas;
 	// The arrows moved the selected room: the list scrolls to show it on the next frame.
 	bool lobbyReveal = false;
-	int sortCol = 2, sortDesc = 1;
-	int colW[5] = {170, 110, 80, 110, 0};
-	int resizeCol = -1, resizeStartX = 0, resizeStartW = 0;
+	// What the right button opened (mpui_menus.h).
+	ui::ContextMenu menu;
+	MenuSubject menuOn;
+	QuickScreen quick;
 	float uiScale = 1.0f;
 	// The size of the frame being painted, in the units of ScreenView: dialogs and menus over it are placed in it.
 	int viewW = 1920, viewH = 1080;
@@ -610,6 +634,14 @@ LeagueMatchInfo LeagueInfoOfRoom(const OnlineRoom &room);
 void RecordOnlineGameRaw(const RecoverInfo &r);
 void ClearOnlineGame();
 void CheckRecover();
+// Has it ready without asking, for the menus that open at another screen.
+void LoadRecover();
+// The game this player was cut off from can still be gone back to, and it is not being done already.
+bool RecoverOffered(const State &st);
+// The one offered is a game of that room (RecoverInfo::room).
+bool RecoverOfferedOf(const State &st, const std::string &room);
+// The header's buttons of every screen of Multiplayer: the way back to the game cut off, if there is one, before `back`.
+std::vector<GhostButton> HeaderButtons(const State &st, const std::string &back, bool returns = true);
 bool CanReturnToGame(const State &st, const OnlineLobby &g);
 void TryJoinNow(const OnlineLobby &g, const std::string &password, bool watch = false);
 void TryJoin(const OnlineLobby &g, const std::string &password, bool watch = false);
@@ -626,10 +658,11 @@ extern ListGeom g_optGeomOut;
 const int kDropRows = 12;
 // Every pane of the multiplayer screens, one id each: their scrolls share State::scrolls. Clear of the tournament bars (kBarList and up).
 constexpr int kPaneLobbyRooms = ui::kPaneIdBase + 0x20, kPaneRoomTable = ui::kPaneIdBase + 0x21, kPaneLeagueCard = ui::kPaneIdBase + 0x22,
-			  kPaneTourneyAccount = ui::kPaneIdBase + 0x30;
+			  kPaneMastery = ui::kPaneIdBase + 0x23, kPaneTourneyAccount = ui::kPaneIdBase + 0x30;
 constexpr int kPaneClanBoard = ui::kPaneIdBase + 0x60, kPaneClanMembers = ui::kPaneIdBase + 0x61, kPaneClanNews = ui::kPaneIdBase + 0x62,
-			  kPaneClanFriends = ui::kPaneIdBase + 0x63, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65;
-constexpr int kPaneGuideKeeps = ui::kPaneIdBase + 0x40;
+			  kPaneClanFriends = ui::kPaneIdBase + 0x63, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65, kPaneClanText = ui::kPaneIdBase + 0x66,
+			  kPaneClanErrands = ui::kPaneIdBase + 0x67, kPaneClanHistory = ui::kPaneIdBase + 0x68, kPaneClanWar = ui::kPaneIdBase + 0x69,
+			  kPaneClanWarNews = ui::kPaneIdBase + 0x6a, kPaneClanLevels = ui::kPaneIdBase + 0x6b;
 // Where the lobby's list of rooms was scrolled to in the frame just painted: the arrows' selection moves it.
 extern int g_lobbyScrollOut;
 
@@ -722,6 +755,7 @@ std::string SaveSlotNameFromOptions(const std::string &opts, int i);
 uint64_t MemberIdByName(const State &st, const std::string &name, bool skipMe = false);
 // The argument of kProfile says where the player was clicked.
 const int kProfileLobbySlot = 0, kProfileLobbyName = 0x1000, kProfileRoomSlot = 0x2000;
+uint64_t PlayerOfProfile(int arg);
 void ProfileHotspot(ui::Painter &p, const State &st, int x, int y, int w, int h, const std::string &name, int arg);
 // A player's name drawn at (x, y) in a box w wide: a click on it opens their Steam profile, and it is underlined under the pointer.
 // Only a person's account (not a staging test player's).
@@ -739,10 +773,6 @@ int VoiceMarkRoom(const State &st, uint64_t who, bool over);
 // buttons.
 bool TabTalks(const State &st);
 void PaintVoiceMark(ui::Painter &p, const State &st, int x, int cy, uint64_t who);
-// The lobby's table of rooms is this wide in a frame of viewW x viewH; the widths of its columns are kept in units of a table
-// kColumnBaseW wide, so the ones the player dragged follow the screen.
-int LobbyTableWidth(int viewW, int viewH);
-const int kColumnBaseW = 600;
 // The ranked search's ring: a faint track and an arc turning round it, centred on (cx, cy).
 void PaintSearchRing(Painter &p, float cx, float cy, float radius, float width, COLORREF c, DWORD tick);
 void PaintHeader(Painter &p, const State &st);
@@ -809,6 +839,18 @@ void EmojiPanelUnder(Painter &p, const ChatRow &row);
 void PaintRoomEmojiPanel(Painter &p, const State &st);
 // The longest line of the room's chat, in bytes.
 const size_t kRoomChatBytes = 200;
+// Those the room's chat can be written to: everyone, the player's allies when there are any, and each of the others.
+struct ChatRecipient {
+	int scope = 0;
+	uint64_t id = 0;
+	std::string name;
+	COLORREF ink = ui::pal::text;
+};
+std::vector<ChatRecipient> ChatRecipients(const State &st);
+// The place in that list of who is chosen, or -1 once they are gone.
+int ChatRecipientChosen(const State &st, const std::vector<ChatRecipient> &all);
+// The members of the room with the player's team, without the player.
+std::vector<uint64_t> RoomAllies(const State &st);
 // The player's colour in the room (0xRRGGBB).
 uint32_t OwnChatColor(const State &st);
 void PaintScreen(Painter &p, const State &st);
@@ -889,6 +931,9 @@ bool RankedRoomAction(int action, int arg);
 bool PaintRankedTab(Painter &p, const State &st);
 // The pill of the search in the header, between `left` and `right`: shorter where the room is short.
 void PaintRankedPill(Painter &p, const State &st, int right, int left);
+// The summary's coins, one for each civilization, and the window of one with the way up of its levels (mpui_paint_mastery.cpp).
+void PaintMasteryGrid(Painter &p, const State &st, const LeagueMeView &me, int x, int y, int w, int h);
+void PaintMasteryDialog(Painter &p, const State &st);
 // "Report a problem" with a ranked game: the dialog over the tab, its text field, and sending it.
 void PaintRankedDispute(Painter &p, const State &st);
 // The season is played with other content: switching to the profile that has it, or which one to activate.
@@ -899,7 +944,7 @@ void RankedFieldEnter();
 void PaintRankedResult(Painter &p, const State &st);
 // "How it works" (mpui_paint_guide.cpp), and its ladder of the ranks, `mine` lit, which the tab also shows before the account is linked.
 void PaintRankedGuide(Painter &p, const State &st);
-void PaintRankLadder(Painter &p, int x, int y, int w, int h, LeagueTier mine);
+void PaintRankLadder(Painter &p, const State &st, int x, int y, int w, int h, const LeagueRanked &rk);
 // The full leaderboard's filters, the card of the player picked and the season's ceremony (mpui_ranked_seasons.cpp): the arguments from
 // kRkArgEnd, the page with the filters, the season's menu, and the ceremony, which opens once over Multiplayer after a season closes.
 void RankedSeasonAction(int arg);
@@ -912,11 +957,10 @@ void RankedSeasonsFrame();
 void PaintCeremony(Painter &p, const State &st);
 // A small mark for the header of a ranked room; returns how wide it came out.
 int PaintRankedMark(Painter &p, const State &st, int x, int y, int h);
-// The 2v2 (mpui_ranked_team.cpp): the queue's name ("1 vs 1", "2 vs 2", translated), the duo's panel of the hub (as tall as
-// RankedDuoHeight says, no more than `maxH`), its dialog to invite a friend, what their buttons do, and the duo's notices in any menu.
+// The 2v2 (mpui_ranked_team.cpp): the queue's name ("1 vs 1", "2 vs 2", translated), the duo in the rank card (the two
+// players side by side, or the place of the one to invite), its dialog to invite a friend, what their buttons do, and the duo's notices in any menu.
 std::string RankedQueueLabel(const std::string &queue);
-int RankedDuoHeight(const LeagueDuoView &duo, int maxH);
-void PaintRankedDuo(Painter &p, const State &st, const LeagueDuoView &duo, int x, int y, int w, int h, bool inCard = false);
+void PaintRankedDuo(Painter &p, const State &st, const LeagueDuoView &duo, int x, int y, int w, int h);
 void PaintRankedInvite(Painter &p, const State &st);
 void RankedTeamAction(int arg);
 void RankedTeamGameThreadTick();
@@ -932,6 +976,9 @@ bool RankedPanelOpen(const State &st);
 bool RankedRoomHidden(const State &st);
 // A ranked room whose match is over or called off: it is only being left, and nothing of it is shown meanwhile.
 bool RankedRoomLeaving(const State &st);
+// The room of a battle between two clans says so in its "mode", as those of the 2v2 do.
+constexpr const char *kClanWarRoomMode = "Clan war";
+bool ClanWarLobby(const OnlineLobby &g);
 // The player pressed Ready (or Not ready) on the room's own screen: the ranked panel keeps it as theirs.
 void RankedReadyPressed();
 // The bottom of the panel while the match's room is made and played from it: the civilization and colour, Ready, Cancel match and the room's
@@ -969,7 +1016,7 @@ bool DecodeHostSetup(const std::string &text, RoomSetup &setup);
 bool CanTransferHost(const State &st);
 bool StepHostRoom(State &st, bool active);
 bool HostRoomReconnecting(const State &st);
-uint32_t HostRoomReconnectAddress(const State &st);
+uint32_t RoomOwnerAddress(const State &st);
 bool HostReconnectMayStart(const State &st);
 bool RetryHostRoomConnection(State &st);
 void CancelHostRoomReconnect(State &st);

@@ -67,6 +67,16 @@ bool LeagueParseParty(const Json &j, LeaguePartyState &out)
 		out.clan.invites = std::max(0, clan->GetInt("invites"));
 		out.clan.requests = std::max(0, clan->GetInt("requests"));
 		out.clan.challenges = std::max(0, clan->GetInt("challenges"));
+		out.clan.on = std::max(0, clan->GetInt("on"));
+		out.clan.fight = std::max<int64_t>(0, clan->GetInt64("fight"));
+		if (const Json *calls = clan->Get("calls"); calls && calls->type == Json::Array) {
+			for (const Json &c : calls->arr) {
+				if (c.type != Json::Object) continue;
+				const Json *rival = c.Get("rival");
+				ClanMuster m{c.GetInt64("id"), rival && rival->type == Json::Object ? rival->GetString("name") : std::string(), std::max(0, c.GetInt("missing")), std::max(0, c.GetInt("theirs")), c.GetInt("province", -1), c.GetInt64("playAt")};
+				if (m.id > 0 && !m.rival.empty()) out.clan.calls.push_back(m);
+			}
+		}
 	}
 	if (const Json *list = j.Get("invites"); list && list->type == Json::Array) {
 		for (const Json &i : list->arr) {
@@ -115,9 +125,10 @@ std::vector<LeaguePartyInvite> LeagueNewInvites(const std::vector<LeaguePartyInv
 	return out;
 }
 
-int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away)
+int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away, bool clan)
 {
 	if (missing) return 600000;
+	if (clan && !waiting && !(screen && !away)) return 45000;
 	if (away) return waiting ? 60000 : inDuo ? 300000 : 600000;
 	if (waiting) return 5000;
 	if (screen) return 15000;
@@ -258,6 +269,11 @@ int64_t LeagueVoteLeftMs(const LeagueVote &v, int64_t nowMs)
 bool LeagueVoteExpired(const LeagueVote &v, int64_t nowMs)
 {
 	return v.open && nowMs - v.since >= kLeagueVoteMs;
+}
+
+int LeagueVoteNeeded(int others)
+{
+	return std::max(1, (others + 1) / 2);
 }
 
 bool LeagueVoteAnswerCounts(const LeagueVote &v, int64_t atMs)

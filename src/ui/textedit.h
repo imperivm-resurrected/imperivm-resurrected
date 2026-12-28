@@ -93,7 +93,8 @@ inline bool EditDeleteSel(std::string &t, EditState &e)
 	return true;
 }
 
-inline std::string ClipboardGet()
+// `lines` keeps its line breaks, for a text of several.
+inline std::string ClipboardGet(bool lines = false)
 {
 	std::string out;
 	if (!OpenClipboard(nullptr)) return out;
@@ -108,7 +109,7 @@ inline std::string ClipboardGet()
 		}
 	}
 	CloseClipboard();
-	out.erase(std::remove_if(out.begin(), out.end(), [](char c) { return c == '\r' || c == '\n' || c == '\t'; }), out.end());
+	if (!lines) out.erase(std::remove_if(out.begin(), out.end(), [](char c) { return c == '\r' || c == '\n' || c == '\t'; }), out.end());
 	return out;
 }
 inline void ClipboardSet(const std::string &s)

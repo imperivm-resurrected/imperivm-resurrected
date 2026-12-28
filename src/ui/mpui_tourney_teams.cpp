@@ -171,7 +171,7 @@ void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const Dialog d = DialogBegin(p, st.viewW, st.viewH, w, h, Tr("Sign up my team"), pal::redText);
 	const int bx = d.BodyX(), bw = d.BodyW();
 	p.Font(3);
-	if (u.teamClans) ClansWatch(false, 0);
+	if (u.teamClans) ClansWatch({});
 	const std::string intro = Tr(u.teamClans ? "Choose your partner among the members of your clan. They accept from the game: until then your team takes no place."
 		: "Choose your partner among your Steam friends. They have to have the game linked to the league, and they accept from the game: "
 								 "until then your team takes no place.");

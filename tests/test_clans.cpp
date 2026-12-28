@@ -22,8 +22,8 @@ Json Parse(const std::string &text)
 
 const std::string kRow = R"("place":2,"id":7,"tag":"LEG","name":"Legio X","emblem":"1|romano|liso|c3c9cd|4b5157|4b5157","join":"open","active":1,"points":3100,"wins":4,"losses":1)";
 // The ladder counts the members and the page lists them, under the same name.
-const std::string kPage = "{" + kRow + R"(,"members":[{"steamId":"76561198000000001","name":"Marco","role":"leader","glory":2100,"counts":true,"active":true,"joinedAt":5},
-	{"steamId":"76561198000000002","name":null,"role":"duke","glory":null,"counts":false,"active":false,"joinedAt":6},{"name":"nobody"}],
+const std::string kPage = "{" + kRow + R"(,"members":[{"steamId":"76561198000000001","name":"Marco","role":"leader","glory":2100,"counts":true,"active":true,"seenDay":20815,"joinedAt":5},
+	{"steamId":"76561198000000002","name":null,"role":"duke","glory":null,"counts":false,"active":false,"seenDay":null,"joinedAt":6},{"name":"nobody"}],
 	"seasons":[{"season":0,"place":1,"points":900}],
 	"battles":[{"id":3,"at":77,"won":true,"size":2,"map":"Delta","counted":false,"challenge":null,"rival":{"id":9,"tag":"ORD","name":"Orda","emblem":""}},{"id":4,"rival":null}],"renameAt":99})";
 
@@ -55,6 +55,7 @@ void Reading()
 	CHECK_EQ(page.members.size(), 2u);
 	CHECK_EQ(page.row.members, 2);
 	CHECK(page.members[0].role == ClanRole::Leader && page.members[0].glory == 2100 && page.members[0].counts);
+	CHECK(page.members[0].seenDay == 20815 && page.members[1].seenDay == 0);
 	CHECK(page.members[1].role == ClanRole::Member && page.members[1].glory == -1 && page.members[1].name.empty());
 	CHECK_EQ(page.seasons.size(), 1u);
 	CHECK_EQ(page.battles.size(), 1u);
@@ -63,7 +64,7 @@ void Reading()
 	CHECK(!page.Present());
 
 	ClanMine mine;
-	CHECK(ParseClanMine(Parse(R"({"clan":)" + kPage + R"(,"role":"officer","requests":[{"steamId":"5","name":"Livia","at":1}],"invited":[],"invites":[],"asked":[],"waitUntil":0,
+	CHECK(ParseClanMine(Parse(R"({"clan":)" + kPage + R"(,"role":"officer","requests":[{"steamId":"5","name":"Livia","at":1}],"invited":[],"invites":[],"asked":[],
 		"challenges":[{"id":1,"sent":false,"status":"sent","size":2,"bestOf":3,"wins":0,"losses":0,"endsAt":50,"rival":{"id":9,"tag":"ORD","name":"Orda","emblem":""}},
 			{"id":2,"sent":true,"status":"later","rival":{"id":9,"tag":"ORD"}}]})"), mine));
 	CHECK(mine.clan.Present() && mine.role == ClanRole::Officer && mine.Runs());
@@ -73,9 +74,8 @@ void Reading()
 	CHECK(!mine.challenges[0].sent && !mine.challenges[0].on && !mine.challenges[0].done);
 
 	CHECK(ParseClanMine(Parse(R"({"clan":null,"role":null,"requests":[],"invited":[],"invites":[{"id":7,"tag":"LEG","name":"Legio X","emblem":"","members":3,"from":"Marco","at":8}],
-		"asked":[{"id":9,"tag":"ORD","name":"Orda","emblem":"","members":1,"from":null,"at":9}],"waitUntil":123,"challenges":[]})"), mine));
+		"asked":[{"id":9,"tag":"ORD","name":"Orda","emblem":"","members":1,"from":null,"at":9}],"challenges":[]})"), mine));
 	CHECK(!mine.clan.Present() && mine.role == ClanRole::None && !mine.Runs());
-	CHECK(mine.waitUntil == 123);
 	CHECK(mine.invites.size() == 1 && mine.invites[0].from == "Marco" && mine.asked.size() == 1);
 	CHECK(!ParseClanMine(Parse(R"({"error":"rate_limited"})"), mine));
 	CHECK(!ParseClanMine(Parse("[]"), mine));
@@ -94,7 +94,7 @@ void Rules()
 	CHECK(ClanCanRemove(ClanRole::Officer, ClanRole::Member));
 	CHECK(!ClanCanRemove(ClanRole::Officer, ClanRole::Officer));
 	CHECK(!ClanCanRemove(ClanRole::Member, ClanRole::Member));
-	for (const char *code : {"in_clan", "clan_full", "name_taken", "tag_taken", "wait", "renamed", "not_allowed", "invite_only", "clan_banned", "too_soon", "not_linked", "not_found", "no_clan",
+	for (const char *code : {"in_clan", "clan_full", "name_taken", "tag_taken", "joined_late", "renamed", "not_allowed", "invite_only", "clan_banned", "too_soon", "not_linked", "not_found", "no_clan",
 			 "bad_emblem", "bad_name", "bad_tag", "too_many", "challenged", "too_few", "busy"}) {
 		const ClanRefusal r = ClanRefusalOf(code);
 		CHECK(r.text != nullptr);
@@ -127,6 +127,10 @@ void Calls()
 	CHECK_EQ(line(a), std::string("DELETE /v1/clans/7/join"));
 	a.op = ClanOp::DeclineChallenge;
 	CHECK_EQ(line(a), std::string("POST /v1/clans/challenges/7/decline"));
+	a.op = ClanOp::Unready;
+	CHECK_EQ(line(a), std::string("POST /v1/clans/challenges/7/unready"));
+	a.op = ClanOp::Ready;
+	CHECK(line(a).find("POST /v1/clans/challenges/7/ready {") == 0);
 	a.op = ClanOp::Remove;
 	CHECK_EQ(line(a), std::string("DELETE /v1/clans/mine/members/76561198000000002"));
 	a.op = ClanOp::DeclineRequest;
@@ -144,6 +148,9 @@ void Calls()
 	const Json body = Parse(ClanCallOf(a).body);
 	CHECK(!body.Get("name") && !body.Get("tag") && body.GetString("emblem") == "1|x" && body.GetString("join") == "request");
 	CHECK_EQ(std::string(ClanCallOf(a).method), std::string("PATCH"));
+	CHECK(!body.Get("defence"));
+	a.defence = 0;
+	CHECK_EQ(Parse(ClanCallOf(a).body).GetInt("defence", -1), 0);
 }
 
 void Editing()
@@ -193,14 +200,14 @@ void Editing()
 	e.Mirror();
 	CHECK(e.emblem.layers.size() == 2 && e.Selected()->x == -kClanMaxX && e.Selected()->turn == -170 && e.Selected()->flip);
 	e.Remove();
-	for (int i = 1; i < kClanEditLayers; i++) CHECK(e.Add(i, 0));
+	for (int i = 1; i < kClanLayers; i++) CHECK(e.Add(i, 0));
 	CHECK(!e.Add(1, 0));
 	e.Duplicate();
-	CHECK_EQ(e.emblem.layers.size(), static_cast<size_t>(kClanEditLayers));
+	CHECK_EQ(e.emblem.layers.size(), static_cast<size_t>(kClanLayers));
 	e.Raise(-1, true);
-	CHECK(e.selected == 0 && e.emblem.layers[0].symbol == kClanEditLayers - 1);
+	CHECK(e.selected == 0 && e.emblem.layers[0].symbol == kClanLayers - 1);
 	e.Raise(1);
-	CHECK(e.selected == 1 && e.emblem.layers[1].symbol == kClanEditLayers - 1);
+	CHECK(e.selected == 1 && e.emblem.layers[1].symbol == kClanLayers - 1);
 	e.Remove();
 	CHECK_EQ(e.selected, 0);
 	e.Duplicate();

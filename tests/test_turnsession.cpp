@@ -360,6 +360,29 @@ void OwnerOpens()
 	CHECK(Wait(s, kWindow * kStepMs, kWindow * kStepMs + 500, f));
 	CHECK_EQ(opened().remaining, 3u);
 
+	// Everybody loads the match again, and one computer takes its time: it is waited for, as the game does.
+	Room again = r;
+	again.run = 5;
+	const auto here = [&](unsigned seat, uint64_t now) {
+		Packet p = Message(Kind::Ready, seat, 3);
+		p.match ^= again.run;
+		return s.Receive(r.roster[seat], Encode(p), now);
+	};
+	CHECK(s.Start(again, 1, 0));
+	CHECK(here(1, 10));
+	CHECK(!Wait(s, 100, 60000, f));
+	CHECK(!s.Running());
+	CHECK(here(2, 60000));
+	CHECK(s.Running());
+	CHECK_EQ(s.Mask(), 7u);
+	CHECK(s.Next(60000, f));
+	CHECK_EQ(f.tick, 1u);
+	CHECK(s.Start(again, 1, 0));
+	CHECK(here(1, 10));
+	CHECK(!Wait(s, 100, 89900, f));
+	CHECK(Wait(s, 90000, 90500, f));
+	CHECK_EQ(s.Mask(), 3u);
+
 	// All of them silent: this computer is the one cut off. With only one other player it goes on.
 	CHECK(s.Start(r, kFirst, 0));
 	CHECK(!Wait(s, 0, 30000, f));

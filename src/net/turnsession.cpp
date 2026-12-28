@@ -44,11 +44,7 @@ bool Session::Start(const Room &room, unsigned tick, uint64_t now)
 	ready_ = 1u << room.local;
 	costs_[room.local] = room.costs;
 	last_ = now;
-	Packet hello;
-	if (!CreateKey(hello.publicKey)) return Fail("cannot create match key");
-	publicKeys_[room.local] = hello.publicKey;
-	hello.costs = room.costs;
-	return Broadcast(std::move(hello));
+	return CreateKey(publicKeys_[room.local]) ? Hello() : Fail("cannot create match key");
 }
 
 bool Session::Fail(const std::string &reason)

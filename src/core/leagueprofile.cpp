@@ -143,6 +143,18 @@ bool LeagueParseProfile(const Json &j, LeagueProfile &out)
 		}
 		std::stable_sort(out.recent.begin(), out.recent.end(), [](const LeagueProfileGame &a, const LeagueProfileGame &b) { return a.at > b.at; });
 	}
+	if (const Json *rivals = j.Get("rivals"); rivals && rivals->type == Json::Array) {
+		out.rivalsKnown = true;
+		for (const Json &r : rivals->arr) {
+			if (r.type != Json::Object || r.GetIdText("steamId").empty()) continue;
+			LeagueProfileRival k;
+			k.steamId = r.GetIdText("steamId");
+			k.name = r.GetString("name");
+			k.wins = std::max(0, static_cast<int>(r.GetNumber("wins")));
+			k.losses = std::max(0, static_cast<int>(r.GetNumber("losses")));
+			if (k.wins + k.losses) out.rivals.push_back(k);
+		}
+	}
 	if (const Json *list = j.Get("trophies"); list && list->type == Json::Array) {
 		for (const Json &t : list->arr) {
 			if (t.type != Json::Object) continue;

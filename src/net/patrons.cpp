@@ -28,8 +28,10 @@ const DWORD kRollKeepMs = 5 * 60 * 1000;
 const size_t kMaxPerLookup = 16;
 const DWORD kKeepMs = 15 * 60 * 1000;
 // After a failed lookup, so a server that is down is not asked every second.
-const DWORD kRetryMs = 2 * 60 * 1000;
-// After the league server's lookup fails, the honour roll's is asked alone for a while.
+const DWORD kRetryMs = 2 * 60 * 1000, kRetryCapMs = 10 * 60 * 1000;
+// A lookup that is sent anyway also takes those this old, so that the players on show are not asked one by one.
+const DWORD kAlongMs = kKeepMs / 2;
+// After the lookup of a league server other than the official one fails, the honour roll's is asked alone for a while.
 const DWORD kPlayersRouteRestMs = 15 * 60 * 1000;
 
 struct Entry {
@@ -52,6 +54,7 @@ std::map<uint64_t, Entry> g_cache;
 std::map<uint64_t, Pending> g_announce;
 bool g_busy = false;
 DWORD g_failedAt = 0;
+int g_fails = 0;
 DWORD g_playersRouteFailedAt = 0;
 // The player whose marks changed after the last lookup of theirs began, and the one who hides their clan; 0 for none.
 uint64_t g_forgotten = 0, g_clanHidden = 0, g_clanTagged = 0;
@@ -124,7 +127,8 @@ bool LookupPlayers(const std::string &list, std::map<uint64_t, LeagueLookupEntry
 	std::string err = LeagueGetJson("/v1/players/lookup?ids=" + list, j);
 	if (err.empty() && !LeagueParsePlayersLookup(j, out)) err = "unexpected answer";
 	if (err.empty()) return true;
-	LogI("patrons", "the league's players lookup failed (%s); using the honour roll's for a while", err.c_str());
+	LogI("patrons", "the league's players lookup failed (%s)", err.c_str());
+	if (LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl))) return false;
 	std::lock_guard<std::mutex> lock(g_mx);
 	g_playersRouteFailedAt = GetTickCount();
 	return false;
@@ -158,9 +162,11 @@ void Lookup(std::vector<uint64_t> ids, bool fresh)
 	if (fresh) list += "&at=" + std::to_string(GetTickCount());
 	std::map<uint64_t, LeagueLookupEntry> found;
 	const bool badges = LookupPlayers(list, found);
-	bool ok = badges || LookupPatrons(list, found);
+	// The official league server is also the honour roll's: when it fails, asking it the other way only adds to its load.
+	const bool official = LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl));
+	const bool ok = badges || (!official && LookupPatrons(list, found));
 	// A league server other than the official one (the test server) has no honour roll: the laurels come from the official one.
-	if (badges && !LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl))) {
+	if (badges && !official) {
 		std::map<uint64_t, LeagueLookupEntry> roll;
 		if (LookupPatrons(list, roll)) {
 			for (const auto &kv : roll) {
@@ -176,9 +182,11 @@ void Lookup(std::vector<uint64_t> ids, bool fresh)
 		g_busy = false;
 		if (!ok) {
 			g_failedAt = GetTickCount();
+			g_fails++;
 			for (uint64_t id : ids) g_announce.erase(id);
 			return;
 		}
+		g_fails = 0;
 		const DWORD now = GetTickCount();
 		for (uint64_t id : ids) {
 			Entry &e = g_cache[id];
@@ -290,13 +298,23 @@ void PatronsWatch(const std::vector<uint64_t> &ids)
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		const DWORD now = GetTickCount();
-		if (g_busy || (g_failedAt && now - g_failedAt < kRetryMs)) return;
+		// Two minutes after a failure, then four, then eight: a server that is down is asked less and less.
+		const DWORD rest = std::min<DWORD>(kRetryCapMs, kRetryMs << std::min<int>(3, std::max<int>(1, g_fails) - 1));
+		if (g_busy || (g_failedAt && now - g_failedAt < rest)) return;
+		const auto take = [&](uint64_t id) {
+			if (wanted.size() < kMaxPerLookup && std::find(wanted.begin(), wanted.end(), id) == wanted.end()) wanted.push_back(id);
+		};
 		for (uint64_t id : ids) {
 			auto it = g_cache.find(id);
-			if (id && (it == g_cache.end() || !it->second.known || now - it->second.at > kKeepMs)) wanted.push_back(id);
-			if (wanted.size() == kMaxPerLookup) break;
+			if (id && (it == g_cache.end() || !it->second.known || now - it->second.at > kKeepMs)) take(id);
 		}
 		if (wanted.empty()) return;
+		for (uint64_t id : ids) {
+			const auto it = g_cache.find(id);
+			if (id && it != g_cache.end() && now - it->second.at > kAlongMs) take(id);
+		}
+		// In order, so that those who see the same players ask the same address, which the server keeps a minute.
+		std::sort(wanted.begin(), wanted.end());
 		g_busy = true;
 		g_failedAt = 0;
 		fresh = g_forgotten && std::find(wanted.begin(), wanted.end(), g_forgotten) != wanted.end();

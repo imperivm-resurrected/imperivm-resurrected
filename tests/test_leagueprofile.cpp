@@ -36,6 +36,7 @@ const char *const kFull = R"({"steamId":"76561198000000001","name":"Marcus","ava
 		"map":"forest","opponents":[{"steamId":"76561198000000002","name":"Brutus"}],"matchId":77},
 		{"at":9000,"kind":"ranked","queue":"2v2","cup":null,"civ":"rome","won":false,"durationMs":600000,"kills":10,"deaths":30,"map":"desert",
 		"opponents":[{"steamId":"76561198000000003","name":"A"},{"steamId":"76561198000000004","name":"B"}],"matchId":78}],
+		"rivals":[{"steamId":"76561198000000003","name":"A","wins":3,"losses":2},{"steamId":"76561198000000004","name":null,"wins":0,"losses":0},{"name":"C","wins":1}],
 	"trophies":[{"kind":"gold","title":"Copa I","season":1,"awardedAt":123},{"kind":"weird","title":"X","season":2}],
 	"cupTitles":[{"kind":"season","name":"Campeón de la temporada I","season":1}]})";
 
@@ -91,6 +92,9 @@ void Full()
 	CHECK(!ranked.won);
 	CHECK_EQ(ranked.civ, std::string("rome"));
 	CHECK_EQ(static_cast<int>(ranked.opponents.size()), 2);
+	CHECK(p.rivalsKnown);
+	CHECK_EQ(static_cast<int>(p.rivals.size()), 1);
+	CHECK_EQ(p.rivals[0].wins * 10 + p.rivals[0].losses, 32);
 	CHECK_EQ(ranked.opponents[0].first, std::string("76561198000000003"));
 	const LeagueProfileGame &cup = p.recent[1];
 	CHECK(cup.cup);

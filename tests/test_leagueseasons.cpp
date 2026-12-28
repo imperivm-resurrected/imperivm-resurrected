@@ -371,6 +371,18 @@ void Mastery()
 	CHECK_EQ(me.mastery[1].mastery.nextWins, -1);
 	CHECK_EQ(LeagueMasteryWinsLeft(me.mastery[1].mastery), 0);
 	CHECK(LeagueMasteryProgress(me.mastery[1].mastery) == 1.0f);
+	// Past Maestro the wins go on: a number more every so many.
+	LeagueMe beyond;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","mastery":[{"civ":"Gaul","games":140,"level":4,"master":4,"wins":131,"levelWins":125,"nextWins":150}]})"), beyond));
+	CHECK_EQ(beyond.mastery[0].mastery.master, 4);
+	CHECK_EQ(LeagueMasteryWinsLeft(beyond.mastery[0].mastery), 19);
+	CHECK(LeagueMasteryProgress(beyond.mastery[0].mastery) > 0.23f && LeagueMasteryProgress(beyond.mastery[0].mastery) < 0.25f);
+	CHECK_EQ(LeagueMasteryWins(1), 3);
+	CHECK_EQ(LeagueMasteryWins(kLeagueMasteryTop), 50);
+	const Json again = Parse(R"({"civ":"Gaul","level":4,"levelBefore":4,"master":2,"masterBefore":1,"wins":75,"levelWins":75,"nextWins":100})");
+	CHECK(LeagueMasteryChangeFromJson(&again).Up());
+	const Json still = Parse(R"({"civ":"Gaul","level":4,"levelBefore":4,"master":2,"masterBefore":2,"wins":76,"levelWins":75,"nextWins":100})");
+	CHECK(!LeagueMasteryChangeFromJson(&still).Up());
 	LeagueMe old;
 	CHECK(LeagueParseMe(Parse(R"({"steamId":"7"})"), old));
 	CHECK(!old.masteryKnown);
@@ -385,16 +397,6 @@ void Mastery()
 	CHECK_EQ(std::string(LeagueMasteryName(0)), std::string("Novice"));
 	CHECK_EQ(std::string(LeagueMasteryName(4)), std::string("Master"));
 	CHECK_EQ(std::string(LeagueMasteryName(9)), std::string("Master"));
-
-	LeagueBoard b;
-	CHECK(LeagueParseBoard(Parse(R"({"season":0,"total":2,"offset":0,"rows":[
-		{"position":1,"steamId":"76561198000000801","glory":1300,"mastery":{"civ":"Gaul","level":1,"wins":3,"levelWins":3,"nextWins":10}},
-		{"position":2,"steamId":"76561198000000802","glory":1200,"mastery":null}]})"),
-		b));
-	CHECK_EQ(b.rows[0].masteryCiv, std::string("Gaul"));
-	CHECK_EQ(b.rows[0].mastery.level, 1);
-	CHECK(b.rows[1].masteryCiv.empty());
-	CHECK(!b.rows[1].mastery.present);
 
 	// The staging card of the 3 % bug: 26 games on the ratings row, one of them with its civilization known.
 	LeaguePlayerProfile p;

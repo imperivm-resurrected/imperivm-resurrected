@@ -679,7 +679,8 @@ bool ZoomViewAcceptsMouse() { return ZoomViewOpen() && !GameDialogOpen(); }
 std::vector<ZoomRoute> ZoomViewRoutes()
 {
 	if (g_failed || g_routesFailed || !g_geo.valid || !(ZoomOpen() || BigMapShown())) return {};
-	std::vector<ZoomRoute> routes = g_routes;
+	std::vector<ZoomRoute> routes;
+	if (!SupplyRoutesHidden()) routes = g_routes;
 	AddCaveLinksGuarded(&routes);
 	return routes;
 }

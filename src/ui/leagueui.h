@@ -6,7 +6,9 @@
 #include <string>
 
 #include "core/clanemblem.h"
+#include "core/clans.h"
 #include "core/league.h"
+#include "ui/coverart.h"
 #include "ui/uikit.h"
 
 // The league next to names and on the screens: a player's badge to the right of their name (the patron's laurel stays on the left,
@@ -42,6 +44,18 @@ void DrawBadgeAfterName(ui::Painter &p, int nameX, int y, int nameW, int h, cons
 int ClanEmblemWidth(int h);
 void DrawClanEmblem(ui::Painter &p, int x, int y, int h, const std::string &code);
 void DrawClanEmblem(ui::Painter &p, int x, int y, int h, const ClanEmblem &emblem, bool quick);
+// The emblem in the frame its clan earned, with its level on the plate at its foot: `h` is the whole of it, of which the emblem is two
+// thirds. Without a frame only the emblem, in the same place.
+int ClanFramedWidth(int h);
+void DrawClanFramed(ui::Painter &p, int x, int y, int h, const std::string &code, ClanFrame frame, int level);
+// The colours of an emblem behind it, fading downwards into the card.
+void DrawClanBanner(ui::Painter &p, int x, int y, int w, int h, const std::string &code);
+// What a clan wears: its emblem in the metal of its symbols, the colour of its name, and what goes behind them in the same way: the
+// landscape of its card, dark towards the right when something is written beside the emblem, or else the colours of the emblem.
+std::string ClanDressed(const ClanRow &r);
+COLORREF ClanInkOf(int level);
+Landscape ClanLandscape(int level);
+void DrawClanBehind(ui::Painter &p, int x, int y, int w, int h, const ClanRow &r, bool beside = false);
 // Frees what the last one keeps, once the editor is closed.
 void DropEditedEmblem();
 // A light around (cx, cy) for an emblem to stand out of a dark card.
