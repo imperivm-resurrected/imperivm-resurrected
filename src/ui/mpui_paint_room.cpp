@@ -1164,8 +1164,12 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, sub, pal::textDim, line);
 		}
 		else {
+			// The name gives way to the level and civilization when those do not fit in what is left, down to two fifths of the row:
+			// squeezed into a fixed two fifths they wrapped to three lines and were cut.
+			p.Font(3);
+			const int subNeed = sub.empty() ? 0 : p.TextWidth(sub) + 8;
 			p.Font(0);
-			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : tw * 3 / 5);
+			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : std::max(tw * 2 / 5, tw - subNeed));
 			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
 			p.Font(3);
 			if (!sub.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, sub, pal::textDim, line);
