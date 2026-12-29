@@ -283,7 +283,10 @@ void TheFilesOpenedWhenUsedAndTheOnesNothingReadsAreSwitchedInPlace()
 	CHECK_EQ(HotSwapKindOf("ui/menu/bonuses.bmp"), static_cast<unsigned>(kHotArt));
 	CHECK_EQ(HotSwapKindOf("gameres/menu/button.bmp"), static_cast<unsigned>(kHotArt));
 	CHECK_EQ(HotSwapKindOf("currentlang/adventuredefault.bmp"), static_cast<unsigned>(kHotArt));
-	CHECK_EQ(HotSwapArtFiles({"currentlang/adventuredefault.bmp", "gameres/menu/button.bmp"})[1], "ui/menu/button.bmp");
+	const std::vector<std::string> menu = HotSwapArtFiles({"currentlang/adventuredefault.bmp", "gameres/menu/button.bmp"});
+	CHECK_EQ(menu.size(), size_t(2));
+	CHECK_EQ(menu[0], "currentlang/adventuredefault.bmp");
+	CHECK_EQ(menu[1], "ui/menu/button.bmp");
 	// Cursors are loaded once at start and stay.
 	CHECK(SwapDecide(false, {}, {"ui/cursors/arow.cur", "data/interface/cmdbar/cmdbar.ini"}) == HotSwap::kRestart);
 	const Files caesar = {"data/interface/cmdbar/frames.ini", "data/interface/editor/randommap.ini", "data/interface/ranks.xml", "terrain/autumn/a.vq", "movies/a.avi",
