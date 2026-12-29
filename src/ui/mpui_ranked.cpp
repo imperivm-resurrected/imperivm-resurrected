@@ -239,7 +239,8 @@ void CreateRoom(const LeagueRankedView &v)
 	const bool team = TeamTicket(v.ticket);
 	if (v.clan.on) s.name = TrFmt("%s vs %s", v.clan.attacking ? std::vector<std::string>{v.clan.own.name, v.clan.rival.name} : std::vector<std::string>{v.clan.rival.name, v.clan.own.name});
 	else if (team) {
-		const LeaguePlayerCard *partner = LeagueTeamPartner(LeagueTicketTeams(v.ticket), std::to_string(SteamOwnId()));
+		const std::vector<LeagueMatchTeam> teams = LeagueTicketTeams(v.ticket);
+		const LeaguePlayerCard *partner = LeagueTeamPartner(teams, std::to_string(SteamOwnId()));
 		s.name = TrFmt("Ranked 2 vs 2: %s and %s", {me, partner && !partner->name.empty() ? partner->name : Tr("your partner")});
 	}
 	else {

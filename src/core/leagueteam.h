@@ -103,8 +103,10 @@ std::vector<LeagueMatchTeam> LeagueTicketTeams(const LeagueMatchTicket &t);
 int LeagueSideOf(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 // The player of the ticket with that SteamID, with what the ticket's players say of it (accepted, in the room); null when absent.
 const LeaguePlayerCard *LeagueTicketCard(const LeagueMatchTicket &t, const std::string &steamId);
-// The first player of `steamId`'s side who is not them, from the teams; null when there is none.
+// The first player of `steamId`'s side who is not them, from the teams; null when there is none. It points into `teams`, which has to
+// outlive it: a temporary does not compile.
 const LeaguePlayerCard *LeagueTeamPartner(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
+const LeaguePlayerCard *LeagueTeamPartner(std::vector<LeagueMatchTeam> &&teams, const std::string &steamId) = delete;
 // The players of the other side.
 std::vector<LeaguePlayerCard> LeagueTeamOpponents(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 
