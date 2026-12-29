@@ -50,10 +50,19 @@ struct Row {
 	std::vector<PatronTier> tiers;
 };
 
+// A line of the index as the rail draws it: its label wrapped, and its height.
+struct RailItem {
+	std::vector<std::wstring> lines;
+	int h = 0;
+};
+
 struct Layout {
 	std::vector<Row> rows;
 	std::vector<int> entryY;
 	std::vector<std::string> labels;
+	// Made with the rows, so that a frame does not measure the labels again (BuildRail).
+	std::vector<RailItem> rail;
+	int railTotal = 0;
 	int height = 0;
 };
 
@@ -287,12 +296,46 @@ void BuildLayout(Painter &p, const Content &c, int width, Layout &out)
 		b.Names(names, tiers);
 	}
 	b.Rule();
-	size_t entry = 0;
-	for (size_t i = 0; i < c.game.items.size(); i++) {
-		for (; entry < c.game.index.size() && c.game.index[entry].item == i; entry++) b.Entry(c.game.index[entry].label);
-		b.Item(c.game.items[i]);
+	// The game's text, then the section of each package: laid out once, here, and not again until the width or the content changes.
+	for (const CreditsDoc *doc : {&c.game, &c.packs}) {
+		if (doc->items.empty()) continue;
+		if (doc == &c.packs) b.Rule();
+		size_t entry = 0;
+		for (size_t i = 0; i < doc->items.size(); i++) {
+			for (; entry < doc->index.size() && doc->index[entry].item == i; entry++) b.Entry(doc->index[entry].label);
+			b.Item(doc->items[i]);
+		}
 	}
 	out.height = b.y + 24;
+}
+
+// Wraps every label of the index in the bold of the current line, so that each line fits either way, and cuts the ones with too many lines.
+void BuildRail(Painter &p, Layout &L)
+{
+	L.rail.clear();
+	L.railTotal = 0;
+	const int textW = kRailW - 38;
+	p.Font(1);
+	for (const std::string &label : L.labels) {
+		RailItem it;
+		it.lines = p.WrapLines(label, 0, textW);
+		if (it.lines.size() > kRailLines) {
+			it.lines.resize(kRailLines);
+			std::wstring &end = it.lines.back();
+			while (!end.empty()) {
+				SIZE sz = {};
+				const std::wstring with = end + L"…";
+				sz = ui::TextExtent(p.dc, with);
+				if (sz.cx <= p.S(textW)) break;
+				end.pop_back();
+			}
+			while (!end.empty() && end.back() == L' ') end.pop_back();
+			end += L"…";
+		}
+		it.h = static_cast<int>(it.lines.size()) * 19 + 14;
+		L.railTotal += it.h + 4;
+		L.rail.push_back(std::move(it));
+	}
 }
 
 const Layout &CachedLayout(Painter &p, const Content &c, int width)
@@ -303,6 +346,7 @@ const Layout &CachedLayout(Painter &p, const Content &c, int width)
 	static float cachedS = 0;
 	if (stamp != c.stamp || cachedW != width || cachedS != p.s) {
 		BuildLayout(p, c, width, layout);
+		BuildRail(p, layout);
 		stamp = c.stamp;
 		cachedW = width;
 		cachedS = p.s;
@@ -406,7 +450,12 @@ void PaintColumn(Painter &p, const Layout &L, const RollFrame &f, int x, int w, 
 	for (int copy = 0; copy < 2; copy++) {
 		// One whole offset for every row, so that they move together pixel by pixel.
 		const int offset = static_cast<int>(std::floor((copy * period - scroll) * p.s + 0.5));
-		for (const Row &r : L.rows) {
+		// The rows are in order: skip to the first one that shows, so a frame costs what the screen shows and not the length of the text (a few rows back, for the ones
+		// whose height rounds differently).
+		const auto shown = std::partition_point(L.rows.begin(), L.rows.end(), [&](const Row &r) { return p.S(f.top + r.y) + offset + p.S(r.h) <= top; });
+		const size_t first = static_cast<size_t>(shown - L.rows.begin());
+		for (size_t i = first > 4 ? first - 4 : 0; i < L.rows.size(); i++) {
+			const Row &r = L.rows[i];
 			const int rowTop = p.S(f.top + r.y) + offset;
 			if (rowTop >= bottom) break;
 			if (rowTop + p.S(r.h) <= top) continue;
@@ -425,35 +474,9 @@ void PaintRail(Painter &p, const Layout &L, const RollFrame &f, int current, con
 {
 	const int railX = f.railX;
 	p.Font(0);
-	struct Item {
-		std::vector<std::wstring> lines;
-		int h;
-	};
-	std::vector<Item> items;
-	int total = 0;
+	const std::vector<RailItem> &items = L.rail;
+	const int total = L.railTotal;
 	const int textX = railX + 30, textW = kRailW - 38;
-	// Wrapped in the bold of the current line, so that each line fits either way.
-	p.Font(1);
-	for (const std::string &label : L.labels) {
-		Item it;
-		it.lines = p.WrapLines(label, 0, textW);
-		if (it.lines.size() > kRailLines) {
-			it.lines.resize(kRailLines);
-			std::wstring &end = it.lines.back();
-			while (!end.empty()) {
-				SIZE sz = {};
-				const std::wstring with = end + L"…";
-				sz = ui::TextExtent(p.dc, with);
-				if (sz.cx <= p.S(textW)) break;
-				end.pop_back();
-			}
-			while (!end.empty() && end.back() == L' ') end.pop_back();
-			end += L"…";
-		}
-		it.h = static_cast<int>(it.lines.size()) * 19 + 14;
-		total += it.h + 4;
-		items.push_back(std::move(it));
-	}
 	const int railTop = f.top + 6, railH = f.bottom - railTop;
 	int y = railTop;
 	// Too many lines for the rail: it follows the current one.
@@ -464,7 +487,12 @@ void PaintRail(Painter &p, const Layout &L, const RollFrame &f, int current, con
 	}
 	p.Clip(railX - 4, railTop, kRailW + 8, railH);
 	for (size_t i = 0; i < items.size(); i++) {
-		const Item &it = items[i];
+		const RailItem &it = items[i];
+		// Off the rail: not drawn, and no hit.
+		if (y + it.h < railTop || y > railTop + railH) {
+			y += it.h + 4;
+			continue;
+		}
 		const bool now = static_cast<int>(i) == current;
 		const bool hot = !now && p.Hover(railX, y, kRailW, it.h, v.mouseX, v.mouseY);
 		if (now) {

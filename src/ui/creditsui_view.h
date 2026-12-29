@@ -27,6 +27,8 @@ struct Content {
 	ModCredits mod;
 	std::vector<Patron> patrons;
 	CreditsDoc game;
+	// What the active packages add after the game's text, one section each.
+	CreditsDoc packs;
 	// Different for every Content made, so that the drawing knows when to lay the text out again.
 	unsigned stamp = 0;
 };

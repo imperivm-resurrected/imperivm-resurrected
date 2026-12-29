@@ -380,6 +380,13 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 			f.theme = true;
 			continue;
 		}
+		// The credits text of the package: read by the Credits screen from the folder. Like a document: not a loose file (so never a clash between packages),
+		// not gameplay, not in the hash that rooms compare.
+		if (owner < 0 && IsCreditsPath(rel)) {
+			f.credits = true;
+			documents++;
+			continue;
+		}
 		const bool inPacks = StartsWith(rel, "packs/") && rel.find('/', 6) == std::string::npos;
 		const bool inLocal = StartsWith(rel, "local/") && rel.find('/', 6) == std::string::npos;
 		if (inLocal && EndsWith(rel, ".pak")) {
@@ -502,7 +509,7 @@ ModInfo ScanMod(const std::string &folder, std::vector<ScanFile> &files)
 	if (m.declaredKind > m.kind) {
 		m.kind = m.declaredKind;
 		if (m.kind == kModRules) {
-			for (ScanFile &f : files) f.gameplay = f.gameplay || (f.layer.empty() && !f.theme);
+			for (ScanFile &f : files) f.gameplay = f.gameplay || (f.layer.empty() && !f.theme && !f.credits);
 			m.gameplay = true;
 		}
 		else {

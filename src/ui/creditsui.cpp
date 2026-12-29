@@ -62,13 +62,14 @@ std::vector<Patron> RollPatrons(bool &read)
 	return out;
 }
 
-// On the game thread: the game's text is read once, when its screen opens.
+// On the game thread: the game's text and the packages' are read once, when the screen opens.
 std::shared_ptr<Content> Build(std::vector<Patron> patrons)
 {
 	auto c = std::make_shared<Content>();
 	c->mod = ResurrectedCredits();
 	std::string text;
 	if (CreditsGameText(text)) c->game = ParseCredits(text);
+	c->packs = CreditsPackSections();
 	c->patrons = std::move(patrons);
 	c->stamp = ++g_stamp;
 	return c;
@@ -179,8 +180,8 @@ void CreditsUiGameTick()
 		bool read = false;
 		std::shared_ptr<Content> c = Build(RollPatrons(read));
 		const int speed = CreditsDialogSpeed();
-		LogI("ui", "credits: %d lines of the game's text in %d index lines, %d patrons", static_cast<int>(c->game.items.size()),
-			static_cast<int>(c->game.index.size()), static_cast<int>(c->patrons.size()));
+		LogI("ui", "credits: %d lines of the game's text in %d index lines, %d packages with credits, %d patrons", static_cast<int>(c->game.items.size()),
+			static_cast<int>(c->game.index.size()), static_cast<int>(c->packs.index.size()), static_cast<int>(c->patrons.size()));
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s = State();
 		g_s.dlg = dlg;

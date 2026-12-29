@@ -119,6 +119,18 @@ The credits screen shows `currentlang\credits.txt`. A mod can replace it for eve
 
 Imperivm Resurrected draws its own credits and its patrons first. Your file comes after them.
 
+### Your package's credits (they add to the game's)
+
+A package that wants its authors on the Credits screen, without replacing the game's credits, ships `credits\<language>.txt` in its root: `credits\english.txt`, `credits\spanish.txt`, `credits\italian.txt`... The format is the one below (UTF-8). What the screen does:
+
+- **One section for each active package**, after the game's credits, in the order of the profile. Each starts with a heading with the package's `name` and its version (`mod.json`), then the text of the file. Several packages add up: none replaces the game's credits or another package's.
+- **Which file:** the one of the game's language; if the package has none, `english.txt`; if it has no English either, the first by name. Another language is never shown as an error.
+- **Civilizations without a file:** a package that adds civilizations and has no credits file still gets its heading and the `authors` of its `mod.json`. Other packages without the file (maps, music...) get nothing.
+- **In the index:** one line for the package (its name). The sections of your file are drawn, but they are not in the index, so many packages do not bury the game's.
+- **Limits:** a file over 256 KB is skipped, a file that is not UTF-8 (UTF-16 included) is refused, and all packages together add at most 2 MB. The log says it (`credits: ...`). Control characters are dropped.
+- **Not gameplay:** these files are not game files. They are not part of what players must share online, they never count as a clash when two packages have the same path (the same `credits\english.txt` in thirteen packages is normal), and the manifest allows them. `validate-mod.js` checks the size and the encoding.
+- The screen reads them each time it opens: no restart needed.
+
 The file is plain text, saved as UTF-8. The screen lays it out from a few rules:
 
 ```
