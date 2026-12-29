@@ -68,6 +68,12 @@ bool IsDocumentation(const std::string &rel)
 	return false;
 }
 
+bool IsCreditsPath(const std::string &rel)
+{
+	const size_t n = strlen("credits/");
+	return StartsWith(rel, "credits/") && rel.size() > n + 4 && rel.find('/', n) == std::string::npos && EndsWith(rel, ".txt");
+}
+
 bool AllowedExtension(const std::string &rel)
 {
 	static const char *kAllowed[] = {".pak", ".bfhp", ".xml", ".ini", ".vs", ".bmp", ".tga", ".png", ".jpg", ".wav",

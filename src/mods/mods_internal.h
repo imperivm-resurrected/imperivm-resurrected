@@ -111,6 +111,8 @@ struct ScanFile {
 	size_t layerStrip = 0;
 	// Inside themes/ of the package root: a file for the DLL's painters, not for the game (mods/themes.h).
 	bool theme = false;
+	// credits/<language>.txt of the package root: text for the Credits screen, not for the game (IsCreditsPath).
+	bool credits = false;
 };
 
 extern std::map<std::string, std::vector<ScanFile>> g_scanFiles;

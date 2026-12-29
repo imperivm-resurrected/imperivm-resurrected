@@ -28,6 +28,7 @@ A mod is a folder in `mods\`. Folders starting with `.` or `_` are ignored. With
 | `loc\<language>.loc.xml`, `loc\<language>\*.loc.xml` | Texts added to the game's ([Languages](languages.md)) | No |
 | `local\<language>\<path>` | File the game sees as `currentlang\<path>`, only with that language | No |
 | `local\<language>.pak` | Language pack (also `<language>_something.pak`). Only the one for the game's language is mounted | Depends on its contents |
+| `credits\<language>.txt` | The package's own credits (`english.txt`, `spanish.txt`...), UTF-8: the Credits screen adds them after the game's, under the package's name and version. Not a game file: it is never a clash. See [Credits](languages.md#credits) | No |
 | `hidden.txt` | Game files the mod hides, one path per line; the ones after `[language]` are only hidden with that language. For old mods that removed files by replacing the game's packs; `shrink-mod.js` writes it | Yes, if it hides gameplay files |
 | `rulesets\<id>\…` | A ruleset: a folder laid out like a mod root that is only mounted when a room chooses it. Declared in `mod.json` (`rulesets`). See [Rulesets](rulesets.md) | Yes |
 | `rle.mmp.tail` | The mod's graphics: what it changes in or adds to the game's `rle.mmp`, which goes after it, with the fingerprint of the game's `rle.mmp` it was made for. `shrink-mod.js` writes it. Only one active pack can have it (several with `[Mods] MultiTail=1`, see below) | No |
@@ -54,7 +55,7 @@ Test folder `<game>\mod\` (no mod needed; it beats all mods):
 | `id` | text | folder name, lowercase with `-` | The mod's identifier |
 | `name` | text, or object per language | folder name | Name in the content manager |
 | `version` | text | empty | Version |
-| `authors` | list of texts | empty | Authors |
+| `authors` | list of texts | empty | Authors. Shown on the Help About page, and on the Credits screen for a package with civilizations and no `credits\<language>.txt` |
 | `description` | text, or object per language | empty | Description |
 | `license` | text | empty | License |
 | `redistributable` | boolean | `false` | The host may send the mod to someone who doesn't have it |

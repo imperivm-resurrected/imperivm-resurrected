@@ -518,6 +518,18 @@ if (!layerOf) {
 	if (stray.length) warn(stray[0], 0, `${stray.length} file(s) under themes/ are not inside any theme declared in mod.json ("themes"): the game treats them as ordinary files of the package`);
 }
 
+// --- credits (credits/<language>.txt): the text the Credits screen adds for the package ----------------------------------
+// Not a game file: it is never a clash with another package's, and does not count in what players must share. Plain text in UTF-8, read up to 256 KB.
+const kCreditsMax = 256 * 1024;
+for (const f of files.filter(f => /^credits\//i.test(f))) {
+	if (!/^credits\/[^/]+\.txt$/i.test(f)) { warn(f, 0, 'the Credits screen only reads credits/<language>.txt (english.txt, spanish.txt, italian.txt...): this file is not used'); continue; }
+	const buf = fs.readFileSync(path.join(modDir, f));
+	if (buf.length > kCreditsMax) error(f, 0, `${buf.length} bytes: the Credits screen does not read a credits file over ${kCreditsMax} bytes`);
+	else if (buf.includes(0) || (buf[0] === 0xFF && buf[1] === 0xFE) || (buf[0] === 0xFE && buf[1] === 0xFF)) error(f, 0, 'it is not UTF-8 (UTF-16?): save it as UTF-8; the Credits screen refuses it');
+	else if (!buf.toString('utf8').trim()) warn(f, 0, 'the file is empty: the package gets no section');
+	else if (buf.toString('utf8').includes('\uFFFD')) warn(f, 0, 'it has bytes that are not UTF-8 (a legacy encoding?): save it as UTF-8');
+}
+
 // --- extensions and paths ---------------------------------------------------------------------------------------------
 for (const f of files) {
 	const ext = path.extname(f);

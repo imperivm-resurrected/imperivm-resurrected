@@ -29,6 +29,9 @@ std::string MakeId(const std::string &folder);
 
 bool AllowedExtension(const std::string &rel);
 bool IsDocumentation(const std::string &rel);
+// credits/<language>.txt in the root of a package (normalized, relative to it): the text the Credits screen adds for the package. Not a game file, not gameplay,
+// and never a clash, whatever other package has the same path (tests/test_creditspack.cpp).
+bool IsCreditsPath(const std::string &rel);
 
 bool IsGameplayPath(const std::string &p);
 

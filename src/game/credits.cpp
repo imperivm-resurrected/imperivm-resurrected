@@ -6,12 +6,22 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "addr/ui.h"
 #include "core/log.h"
+#include "game/civs.h"
+#include "game/creditspack.h"
 #include "game/gamehook.h"
+#include "i18n/tr.h"
+#include "mods/mods.h"
 #include "mods/vfs.h"
 
 namespace {
@@ -54,6 +64,38 @@ void *__fastcall HookDeletingDtor(void *self, void *edx, unsigned flags)
 	return g_origDtor(self, edx, flags);
 }
 
+// Everything the packages add together: past this the rest is left out, so that many packages cannot make the screen heavy.
+const size_t kPacksTotalMax = 2 * 1024 * 1024;
+
+// The text of the credits/ file of a package's folder that suits the language (CreditsPackPick); empty when there is none or it cannot be used.
+std::string ReadPackCredits(const std::string &dir, const std::string &pack, const std::string &language)
+{
+	std::vector<std::string> names;
+	std::vector<DWORD> sizes;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA((dir + "\\credits\\*.txt").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) return "";
+	do {
+		if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+		names.push_back(fd.cFileName);
+		sizes.push_back(fd.nFileSizeHigh ? MAXDWORD : fd.nFileSizeLow);
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	const int at = CreditsPackPick(names, language);
+	if (at < 0) return "";
+	if (sizes[at] > kCreditsPackMax) {
+		LogW("ui", "credits: %s's credits/%s is %lu bytes, over the limit of %u; skipped", pack.c_str(), names[at].c_str(), static_cast<unsigned long>(sizes[at]),
+			static_cast<unsigned>(kCreditsPackMax));
+		return "";
+	}
+	std::ifstream in(dir + "\\credits\\" + names[at], std::ios::binary);
+	std::ostringstream all;
+	all << in.rdbuf();
+	const std::string text = CreditsPackClean(all.str());
+	if (text.empty()) LogW("ui", "credits: %s's credits/%s is empty or not UTF-8; skipped", pack.c_str(), names[at].c_str());
+	return text;
+}
+
 bool HookAt(uintptr_t at, void *detour, void **orig, const char *what)
 {
 	if (HookFunction(at, detour, orig)) return true;
@@ -80,6 +122,41 @@ bool CreditsGameText(std::string &out)
 	const bool ok = VfsReadUnpatched("currentlang/credits.txt", out);
 	if (!ok) LogW("ui", "could not read the game's credits text");
 	return ok;
+}
+
+CreditsDoc CreditsPackSections()
+{
+	CreditsDoc doc;
+	const std::string &language = ModsLanguage();
+	const std::vector<Civ> civs = CivsList();
+	std::set<std::string> done;
+	size_t total = 0;
+	for (const std::string &dir : ModsMountedDirs()) {
+		// The package's own folder, once: a ruleset's folder has no credits of its own.
+		if (ModsDirVfsName(dir).find('/') != std::string::npos) continue;
+		const std::string pack = ModsPackFolder(dir);
+		std::string key = pack;
+		for (char &c : key) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+		if (!done.insert(key).second) continue;
+		ModInfo info;
+		const bool known = ModsFind(pack, info);
+		CreditsPackSource src;
+		src.name = known && !info.name.empty() ? info.name : pack;
+		if (known) {
+			src.version = info.version;
+			src.authors = info.authors;
+		}
+		for (const Civ &c : civs) src.civs = src.civs || _stricmp(c.modFolder.c_str(), pack.c_str()) == 0;
+		src.text = ReadPackCredits(dir, pack, language);
+		if (!CreditsPackWanted(src)) continue;
+		if (total + src.text.size() > kPacksTotalMax) {
+			LogW("ui", "credits: the text of %s would pass the %u bytes the packages may add in all; left out", pack.c_str(), static_cast<unsigned>(kPacksTotalMax));
+			src.text.clear();
+		}
+		total += src.text.size();
+		CreditsPackAppend(doc, src, Tr("Version ") + src.version, Tr("Created by"));
+	}
+	return doc;
 }
 
 bool CreditsDialogClose()
