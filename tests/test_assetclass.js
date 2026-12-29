@@ -83,8 +83,9 @@ try {
 	write(path.join(mod, 'rulesets', 'r', 'rle.mmp.tail'));
 	require('fs').mkdirSync(path.join(mod, 'rulesets', 'r', 'packs'), { recursive: true });
 	require('fs').writeFileSync(path.join(mod, 'rulesets', 'r', 'packs', 'extra.pak'), require('../sdk/tools/lib/pakwrite').buildPak([
-		{ name: 'ui/icons/ok.bmp', data: Buffer.alloc(2) }, { name: 'ui/cursors/arrow.cur', data: Buffer.alloc(2) }, { name: 'civs/x.json', data: Buffer.alloc(2) }]));
+		{ name: 'ui/icons/ok.bmp', data: Buffer.alloc(2) }, { name: 'ui/cursors/arrow.cur', data: Buffer.alloc(2) }, { name: 'ui/cursors/pointer.bmp', data: Buffer.alloc(2) }, { name: 'civs/x.json', data: Buffer.alloc(2) }]));
 	write(path.join(mod, 'rulesets', 'r', 'ui', 'cursors', 'arrow.cur'));
+	write(path.join(mod, 'rulesets', 'r', 'ui', 'cursors', 'pointer.bmp'));
 	write(path.join(mod, 'rulesets', 'r', 'ui', 'icons', 'inplace.bmp'));
 	const without = run([mod]);
 	assert.equal(without.status, 0, without.text);
@@ -97,12 +98,14 @@ try {
 	const kept = require('../sdk/tools/lib/assetclass').restartKept;
 	for (const f of ['units/foo/foo.pass', 'data/interface/cmdbar/cmdbarirome.ini', 'patches/data/interface/editor/combo/itemicons.ini', 'gameini/help/help.init',
 		'data/interface/ranks.xml', 'ui/menu/bonuses.bmp', 'local/spanish/splash.ini']) assert.equal(kept(f), '', f);
-	for (const f of ['ui/cursors/arow.cur', 'data/interface/menu/mainmenu.ini', 'data/interface/common/a.ini', 'ui/menu/a.ini', 'data/cursors.xml']) assert.notEqual(kept(f), '', f);
+	for (const f of ['ui/cursors/arow.cur', 'gameres/cursors/a.CUR', 'cursors/a.cur']) assert.equal(kept(f), '', f);
+	for (const f of ['ui/cursors/pointer.bmp', 'data/interface/menu/mainmenu.ini', 'data/interface/common/a.ini', 'ui/menu/a.ini', 'data/cursors.xml']) assert.notEqual(kept(f), '', f);
 	assert.equal(require('../sdk/tools/lib/assetclass').restartKept('units/foo/foo.ent.xml'), '');
-	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member UI\\CURSORS\\ARROW\.CUR: switching to or from this ruleset restarts the game: a picture the game reads once/);
+	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member UI\\CURSORS\\POINTER\.BMP: switching to or from this ruleset restarts the game: a picture the game reads once/);
 	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member CIVS\\X\.JSON: .*civilization/);
 	assert.doesNotMatch(without.text, /member UI\\ICONS\\OK\.BMP/);
-	assert.match(without.text, /rulesets\/r\/ui\/cursors\/arrow\.cur .*restarts the game: a picture the game reads once/);
+	assert.match(without.text, /rulesets\/r\/ui\/cursors\/pointer\.bmp .*restarts the game: a picture the game reads once/);
+	assert.doesNotMatch(without.text, /arrow\.cur .*restarts the game/, 'a .cur is read by nothing');
 	assert.doesNotMatch(without.text, /inplace\.bmp .*restarts the game/);
 	assert.doesNotMatch(without.text, /gameres\/icons\/RHastatus\.bmp .*restarts the game/);
 	const withGame = run([mod, '--game', game]);

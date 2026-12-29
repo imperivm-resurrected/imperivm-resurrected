@@ -150,9 +150,11 @@ const RESTART_KEPT = [
 ];
 // The layouts of data/interface/ that the game reads each time (the command bar, the info bar, the help, ranks.xml, the editor's dialogs): switched in place.
 const READ_EACH_TIME = /^(patches\/)?(data\/interface|gameini)\/((cmdbar|infobar|help)\/.*\.(ini|init)|ranks\.xml)$|^(patches\/)?(data\/interface\/editor|editorini)\/.*\.ini$/;
+// A .cur in the cursors folder: the game takes its cursors from resources of gbr.exe and drops the file name of cursors.xml (CCursorManager::OnXmlElement, 006b1e30), so nothing reads it.
+const NEVER_READ_CUR = /^(gameres\/|ui\/)?cursors\/.*\.cur$/;
 function restartKept(rel) {
 	const p = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-	if (READ_EACH_TIME.test(p)) return '';
+	if (READ_EACH_TIME.test(p) || NEVER_READ_CUR.test(p)) return '';
 	for (const [re, why] of RESTART_KEPT) if (re.test(p)) return why;
 	return '';
 }

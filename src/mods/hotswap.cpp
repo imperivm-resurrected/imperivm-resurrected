@@ -141,11 +141,19 @@ bool OpenedWhenUsed(const std::string &f, const std::string &ext)
 
 // Files that nothing in the game or the DLL reads: the splash screens (the DLL turns the presentation off at start, tweaks.cpp HookLoadConfigIni, and WinMain,
 // 0074d590, shows them only when it is on), the stylesheets and the notes of a package's data\ (the game lists data\sound entities\ for *.xml only, 006af9c0, and
-// writes the name of the stylesheet scdoc.xsl into the documents it saves, 0069a3a0, without reading it), and the copies decors.ini.orig and decors.ini.generated
-// that tools leave next to the file the game reads.
+// writes the name of the stylesheet scdoc.xsl into the documents it saves, 0069a3a0, without reading it), the copies decors.ini.orig and decors.ini.generated
+// that tools leave next to the file the game reads, and the .cur files of ui/cursors/: CCursorManager::OnXmlElement (006b1e30) parses the file="..." of a cursor
+// and drops it, and CWinCursor (006787e0) loads the id="IDC_..." as a resource of gbr.exe (LoadCursorA(g_hInstance, id)); gbr.exe holds no ".cur" or "ui/cursors"
+// string, and the DLL reads none.
+bool CursorFile(const std::string &f, const std::string &ext)
+{
+	return ext == ".cur" && (StartsWith(f, "cursors/") || StartsWith(RealPath(f), "ui/cursors/"));
+}
+
 bool NeverRead(const std::string &f, const std::string &ext)
 {
 	if (HotSwapTextReadOnce(f)) return true;
+	if (CursorFile(f, ext)) return true;
 	if (StartsWith(f, "data/") && f != "data/copyrights.txt" && (ext == ".txt" || ext == ".xsl")) return true;
 	return StartsWith(f, "mapobjects/decors/decors.ini.");
 }
@@ -261,7 +269,7 @@ bool HotSwapReadOnce(const std::string &raw)
 	const std::string f = Normal(raw);
 	const std::string real = RealPath(f);
 	const std::string rel = InterfaceRel(f);
-	if (InterfaceLayout(rel, Extension(f)) || EditorLayout(rel, Extension(f))) return false;
+	if (InterfaceLayout(rel, Extension(f)) || EditorLayout(rel, Extension(f)) || CursorFile(f, Extension(f))) return false;
 	if (StartsWith(f, "fonts/") || StartsWith(f, "menuini/") || StartsWith(f, "gameini/") || StartsWith(f, "commonini/") || StartsWith(f, "editorini/") ||
 		StartsWith(f, "cursors/") || StartsWith(f, "data/interface/") || StartsWith(f, "patches/data/interface/") || f == "data/cursors.xml" ||
 		f == "patches/data/cursors.xml") {

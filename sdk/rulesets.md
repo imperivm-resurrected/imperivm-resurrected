@@ -93,7 +93,7 @@ The game reads classes, commands, items, skills, specials, scripts and `CONST.IN
 | Files opened when used: `minimap\zoom<n>\terrain\...\*.bmp`, `outlines\zoom<n>\*.bmp`, the grounds of `terrain\` (`.vq`, `.bmp`), `movies\*.avi`, `data\copyrights.txt` | nothing: the game opens them when a match, a minimap picture or a video asks, and keeps nothing |
 | `mapobjects\decors\decors.ini` | empties the entity cache as a new season does, so the next match reads it |
 | `.pass` files (and a file called `pass`) next to an `.ent.xml` | with the entity art: the entity loader reads the footprint when it loads the entity |
-| Files that nothing reads: `splash.ini`, `endsplash1.ini`, `endsplash2.ini`, `.txt` and `.xsl` under `data\` (but `copyrights.txt`), `decors.ini.orig`, `decors.ini.generated` | nothing |
+| Files that nothing reads: `splash.ini`, `endsplash1.ini`, `endsplash2.ini`, `.txt` and `.xsl` under `data\` (but `copyrights.txt`), `decors.ini.orig`, `decors.ini.generated`, `.cur` files in `cursors\` (`ui\cursors`, `gameres\cursors`: the game's cursors are resources of `gbr.exe` named by `id=` in `data\cursors.xml`, and the `file=` is dropped) | nothing: a ruleset cannot change the mouse cursors with a `.cur` |
 
 A ruleset may also hold nothing at all (the game's own rules and *<package> (original ruleset)* do).
 
@@ -116,7 +116,7 @@ A ruleset may also hold nothing at all (the game's own rules and *<package> (ori
 | Restarts: the file | Why |
 |---|---|
 | `civs\`, `specials\`, `options\`, `events\`, `rules\` | the game reads them once, when it starts |
-| `fonts\`, `cursors\`, `gameres\cursors`, `gameres\selections`, `data\cursors.xml` | the game loads them once, at start (`CCursorManager::LoadFile`, `LoadCursorA`) |
+| `fonts\`, the other files of `cursors\` and `gameres\cursors`, `gameres\selections`, `data\cursors.xml` | the game loads them once, at start (`CCursorManager::LoadFile`, `LoadCursorA`) |
 | `gameres\interface`, `gameres\common`, `gameres\editor` (also written `ui\...`) and anything else under `ui\` outside the folders of a match, and the menu pictures above | a window reads them when it is built and keeps them while it lives |
 | `menuini\`, `commonini\`, `data\interface\menu`, `data\interface\common` and the rest of `gameini\` and `data\interface\` (and patches to them) that the table above does not list | the layouts of the windows that stay, read once |
 | A `.pak` in `patches\` | only the paks of `packs\` and `local\` are mounted and taken out in place |

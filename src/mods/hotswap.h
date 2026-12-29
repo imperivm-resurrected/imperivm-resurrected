@@ -46,7 +46,7 @@ enum HotSwapKind : unsigned {
 unsigned HotSwapKindOf(const std::string &file);
 
 // Whether a file is one the game reads once, when it starts, or when a menu window is built, and never again for a match: the selection circles,
-// the cursors and their table (loaded once, CCursorManager::LoadFile, 006b17f0, from InitGameSubsystems), the fonts, the pictures of the other windows that are not a
+// the table of cursors (data/cursors.xml: loaded once, CCursorManager::LoadFile, 006b17f0, from InitGameSubsystems; its cursors are resources of gbr.exe, the .cur files are kHotInert), the fonts, the pictures of the other windows that are not a
 // match's, the layouts of the interface (gameini/, menuini/, data/interface/) except those that are read each time (kHotLayout, kHotEditor). A ruleset that has one
 // keeps the restart, and says so.
 bool HotSwapReadOnce(const std::string &file);
