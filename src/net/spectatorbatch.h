@@ -49,6 +49,18 @@ inline bool ReadSpectatorWord(const std::string &data, size_t &pos, uint32_t &va
 	return true;
 }
 
+// When the host may copy another record: a slow disk only takes a small share of the time, and never so little that the match gets ahead.
+class SpectatorPace {
+public:
+	static constexpr double kRest = 9, kMostRestMs = 100;
+
+	bool Ready(double now) const { return now >= next_; }
+	void Spent(double from, double to) { next_ = to + (std::min)(kMostRestMs, kRest * (std::max)(0.0, to - from)); }
+
+private:
+	double next_ = 0;
+};
+
 // Which record begins at that bucket, or the place after the last one when it ends there; -1 when no record does.
 inline int SpectatorRecordFrom(const std::vector<SpectatorRecord> &records, uint32_t bucket)
 {

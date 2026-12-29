@@ -29,6 +29,7 @@
 #include "core/leagueseats.h"
 #include "core/buildid.h"
 #include "core/log.h"
+#include "core/perfstats.h"
 #include "core/simrounding.h"
 #include "mods/savelib.h"
 #include "mods/modoptions.h"
@@ -272,7 +273,6 @@ const uint32_t kFarFromCopyMs = 150000;
 const DWORD kAskCopyMs = 8000;
 const size_t kCaptureChunk = 128;
 const uint32_t kRecordMs = 500;
-const int kRecordsAtOnce = 8;
 const DWORD kCopyAgainMs = 2000;
 // The size of a snapshot comes from the host: reserving more than this up front could throw out of the game's frame.
 const size_t kSnapReserveMax = 64 * 1024 * 1024;
@@ -327,6 +327,7 @@ struct Host {
 	std::vector<SpectatorRecord> recs;
 	std::vector<CamSample> cams;
 	size_t captured = 0;
+	SpectatorPace pace;
 	std::map<uint64_t, Client> clients;
 	uint32_t lastClock = 0;
 	uint32_t visible = 0;
@@ -670,24 +671,25 @@ void HostArmIfStarted(bool open, uint8_t *game)
 	LogD("spectator", "starting to copy the game for whoever watches");
 }
 
-// A record goes out whole, once its last order is visible: the ones that are not yet go in small ones, and none goes over the moment of a copy.
-size_t RecordEnd(uint8_t *game, size_t first, size_t count)
+// A record goes out whole, once its last order is visible: the ones after `due`, what the delay lets be seen by now, go in small ones, and none goes
+// over the moment of a copy.
+size_t RecordEnd(uint8_t *game, size_t first, size_t count, uint32_t due)
 {
 	size_t most = std::min(count, first + kCaptureChunk);
 	if (const uint32_t copy = g_hostShelf.Boundary(static_cast<uint32_t>(first))) most = std::min<size_t>(most, copy);
 	const uint32_t from = BucketTickAt(game, first);
 	size_t last = first + 1;
-	while (last < most && (BucketTickAt(game, last) <= g_h.visible || BucketTickAt(game, last) - from < kRecordMs)) last++;
+	while (last < most && (BucketTickAt(game, last) <= due || BucketTickAt(game, last) - from < kRecordMs)) last++;
 	return last;
 }
 
-void HostCapture(uint8_t *game)
+void HostCapture(uint8_t *game, uint32_t due)
 {
 	const size_t n = BucketCount(game);
 	if (g_h.captured >= n) return;
 	EnsureScratchDir();
 	const std::string vfs = ScratchVfs("bucket.tmp");
-	const size_t first = g_h.captured, last = RecordEnd(game, first, n);
+	const size_t first = g_h.captured, last = RecordEnd(game, first, n, due);
 	SpectatorRecord r;
 	r.first = static_cast<uint32_t>(first);
 	r.count = static_cast<uint32_t>(last - first);
@@ -717,12 +719,18 @@ void HostShelve(uint8_t *game)
 	if (tick) g_hostShelf.Tick(tick, std::exchange(g_h.copyWanted, false));
 }
 
-// The orders before the copy the first spectator starts from are of no use.
+// With nobody watching yet, the orders before the copy the next spectator starts from are of no use, nor are the ones kept for those who left.
 void HostSkipOrders(uint32_t visible)
 {
 	uint32_t at = 0, played = 0;
 	bool ready = false;
-	if (!g_h.captured && g_h.recs.empty() && g_hostShelf.Newest(visible, at, played, ready)) g_h.captured = played;
+	for (const auto &kv : g_h.clients) {
+		if (kv.second.state == 2) return;
+	}
+	if (!g_hostShelf.Newest(visible, at, played, ready) || played <= g_h.captured) return;
+	g_h.recs.clear();
+	g_h.captured = played;
+	g_h.pace = {};
 }
 
 // The newest copy before the moment a spectator goes back to.
@@ -743,21 +751,21 @@ void HostSendCopy(uint64_t peer, const std::string &data)
 	LogI("spectator", "copy of the match at tick %u sent to %llu, who goes back to %u (%u bytes)", at, peer, tick, static_cast<unsigned>(packed.size()));
 }
 
-// Whether the copy this spectator starts from is still to come: with no delay the last one may be a minute old.
-bool HostWaitsForCopy(Client &c, uint8_t *game, uint32_t visible, uint32_t delayMs)
+// Whether the copy this spectator starts from is still to come: with no delay the last one may be a minute old. The orders up to it have to be copied too.
+bool HostWaitsForCopy(Client &c, uint8_t *game, uint32_t visible, uint32_t due, uint32_t delayMs)
 {
 	uint32_t at = 0, played = 0;
 	bool ready = false;
 	const DWORD now = GetTickCount();
-	const bool any = g_hostShelf.Newest(visible, at, played, ready);
+	const bool any = g_hostShelf.Newest(due, at, played, ready);
 	if (!c.copyAsked) {
 		c.copyAsked = now | 1;
-		if (!delayMs && !GamePaused(game) && visible - (any ? at : 0) > kFreshCopyMs) {
+		if (!delayMs && !GamePaused(game) && due - (any ? at : 0) > kFreshCopyMs) {
 			g_h.copyWanted = true;
 			return true;
 		}
 	}
-	return static_cast<int>(now - c.copyAsked) < static_cast<int>(kCopyWaitMs) && (g_h.copyWanted || (any && !ready));
+	return static_cast<int>(now - c.copyAsked) < static_cast<int>(kCopyWaitMs) && (g_h.copyWanted || (any && (!ready || at > visible)));
 }
 
 void HostDrive(std::deque<Msg> &msgs)
@@ -769,9 +777,15 @@ void HostDrive(std::deque<Msg> &msgs)
 	HostArmIfStarted(open, game);
 	if (!g_h.armed || !game || game != g_h.game) return;
 	const uint32_t clock = At<uint32_t>(game, kGameTick), delayMs = static_cast<uint32_t>(delaySec) * 1000;
+	const uint32_t due = clock > delayMs ? clock - delayMs : 0;
 	if (!g_h.clients.empty()) {
-		HostSkipOrders(clock > delayMs ? clock - delayMs : 0);
-		for (int i = 0; i < kRecordsAtOnce && g_h.captured < BucketCount(game); i++) HostCapture(game);
+		HostSkipOrders(due);
+		// One at a time and with rests: this is the thread the players' turns go through, and whoever comes in late has minutes of orders to copy.
+		const double now = perf::QpcMs();
+		if (g_h.captured < BucketCount(game) && g_h.pace.Ready(now)) {
+			HostCapture(game, due);
+			g_h.pace.Spent(now, perf::QpcMs());
+		}
 	}
 	g_cameraClock = clock;
 	g_h.lastClock = g_h.captured < BucketCount(game) ? SpectatorClockBefore(clock, BucketTickAt(game, g_h.captured)) : clock;
@@ -782,7 +796,7 @@ void HostDrive(std::deque<Msg> &msgs)
 			static_cast<unsigned>(BucketCount(game)), static_cast<unsigned>(g_h.captured),
 			At<uint32_t>(game, kReplayData + 0x18) ? "yes" : "NO", static_cast<unsigned>(g_h.clients.size()));
 	}
-	const uint32_t V = (std::min)(clock > delayMs ? clock - delayMs : 0u, g_h.lastClock);
+	const uint32_t V = (std::min)(due, g_h.lastClock);
 	g_h.visible = V;
 	if (!g_h.decided) {
 		for (unsigned i = 0; i < spectatorpov::kPlayers; ++i) {
@@ -825,7 +839,7 @@ void HostDrive(std::deque<Msg> &msgs)
 				}
 				continue;
 			}
-			if (HostWaitsForCopy(c, game, V, delayMs)) continue;
+			if (HostWaitsForCopy(c, game, V, due, delayMs)) continue;
 			HostSendSnapshot(c, game, V, clock);
 		}
 		else if (c.state == 2) {

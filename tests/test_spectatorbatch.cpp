@@ -82,6 +82,24 @@ int main()
 	CHECK_EQ(limited.clock, 5999u);
 	CHECK_EQ(PlanSpectatorBatch(records, limited.end, 10000, SpectatorBatchKind::Ticks).clock, 10000u);
 
+	// Copying five minutes of orders takes a tenth of the time of the thread, and on a very slow disk it still goes faster than the match.
+	for (double cost : {0.5, 7.0, 60.0}) {
+		SpectatorPace pace;
+		double now = 1000, busy = 0;
+		int copied = 0;
+		CHECK(pace.Ready(now));
+		for (; now < 61000; now += 4) {
+			if (!pace.Ready(now)) continue;
+			pace.Spent(now, now + cost);
+			now += cost;
+			busy += cost;
+			++copied;
+			CHECK(!pace.Ready(now));
+		}
+		CHECK(copied >= 60 * 1000 / 250);
+		if (cost < 10) CHECK(busy <= 60000 * 0.11);
+	}
+
 	size_t buckets = 5;
 	uint32_t limit = 100;
 	int calls = 0;
