@@ -21,9 +21,13 @@ struct ScorePlayer {
 	uint32_t rgb = 0;
 	std::string name;
 	bool local = false, out = false;
+	// The team the room gave them, 1 to 4; 0 for none.
+	int roomTeam = 0;
 };
 struct ScoreTeam {
 	int id = 0, total = 0;
+	// Whose colour of the rooms it has (RoomTeamColor); 0 for who plays alone among teams, and for two sides the room gave no teams.
+	int color = 0;
 	// The local player's.
 	bool own = false;
 	std::vector<ScorePlayer> players;

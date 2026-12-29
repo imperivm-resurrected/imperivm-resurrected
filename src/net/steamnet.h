@@ -25,6 +25,8 @@ struct OnlineMod {
 struct OnlineSlot {
 	int type = 0;
 	std::string name;
+	// 1 to 4; 0 without a team, or when the host's version does not tell it.
+	int team = 0;
 };
 
 // The ids the room list gives the rooms of the local network: no Steam lobby has them.

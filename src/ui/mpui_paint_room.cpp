@@ -90,12 +90,16 @@ COLORREF Mix(COLORREF a, COLORREF b, int percent)
 		GetBValue(a) + (GetBValue(b) - GetBValue(a)) * percent / 100);
 }
 
-COLORREF TeamColor(int team)
-{
-	static const COLORREF kTeams[kRoomTeams] = {RGB(200, 78, 60), RGB(74, 128, 200), RGB(104, 168, 84), RGB(222, 184, 86)};
-	return team > 0 && team <= kRoomTeams ? kTeams[team - 1] : pal::hairline;
 }
 
+COLORREF TeamColor(int team)
+{
+	if (team < 1 || team > kRoomTeams) return pal::hairline;
+	const uint32_t rgb = RoomTeamColor(team);
+	return RGB(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255);
+}
+
+namespace {
 struct ShapeBuffer {
 	HBITMAP bmp = nullptr;
 	uint32_t *bits = nullptr;

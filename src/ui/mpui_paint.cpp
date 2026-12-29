@@ -289,10 +289,9 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 	if (!g.slots.empty()) {
 		int n = 0;
 		bool hostShown = false;
-		for (const OnlineSlot &s : g.slots) {
-			// The host publishes 0 open, 1 AI, 2 closed, 3 a player, 4 no position on the map, 5 a player in a slot the map no longer has.
-			if (s.type == 0) freePlaces++;
-			if (s.type != 1 && s.type != 3 && s.type != 5) continue;
+		// The host publishes 0 open, 1 AI, 2 closed, 3 a player, 4 no position on the map, 5 a player in a slot the map no longer has.
+		const auto taken = [](const OnlineSlot &s) { return s.type == 1 || s.type == 3 || s.type == 5; };
+		const auto row = [&](const OnlineSlot &s) {
 			n++;
 			const bool human = s.type != 1;
 			p.Text(x, y, 28, 26, std::to_string(n), pal::textDim);
@@ -308,6 +307,28 @@ void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, 
 				p.Text(x + w - 100, y, 100, 26, "host", pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			}
 			y += 28;
+		};
+		std::set<int> teams;
+		for (const OnlineSlot &s : g.slots) {
+			if (s.type == 0) freePlaces++;
+			if (taken(s)) teams.insert(s.team > 0 && s.team <= kRoomTeams ? s.team : kRoomTeams + 1);
+		}
+		// Team by team, and last who has none; a room without teams is a plain list.
+		const bool grouped = !teams.empty() && *teams.begin() <= kRoomTeams;
+		for (const int team : teams) {
+			if (grouped) {
+				p.Font(4);
+				p.raw = true;
+				p.Text(x, y, w, 20, team <= kRoomTeams ? TrFmt("Team %d", {std::to_string(team)}) : Tr("No team"), team <= kRoomTeams ? TeamColor(team) : pal::caption,
+					DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+				p.raw = false;
+				p.Font(3);
+				y += 24;
+			}
+			for (const OnlineSlot &s : g.slots) {
+				if (taken(s) && (s.team > 0 && s.team <= kRoomTeams ? s.team : kRoomTeams + 1) == team) row(s);
+			}
+			if (grouped) y += 6;
 		}
 	}
 	else if (g.playerNames.empty()) {

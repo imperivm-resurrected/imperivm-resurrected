@@ -12,6 +12,7 @@
 #include "addr/state.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "core/teamcolors.h"
 #include "game/allycolors.h"
 #include "game/gamelayout.h"
 #include "hooks/gameload.h"
@@ -492,6 +493,21 @@ std::shared_ptr<const StatsSnapshot> GameStatsSnapshot()
 	return g_snapshot;
 }
 
+namespace {
+int RoomTeamOf(int index)
+{
+	__try {
+		const char *settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);
+		if (!settings || index < 0 || index >= layout::kSettingsEntryCount) return 0;
+		const int team = Field<unsigned char>(settings, layout::kSettingsTeams + index);
+		return team <= kTeamCount ? team : 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0;
+	}
+}
+}
+
 bool GameStatsLive(std::vector<StatsLivePlayer> &players, uint32_t &clockMs)
 {
 	players.clear();
@@ -511,6 +527,7 @@ bool GameStatsLive(std::vector<StatsLivePlayer> &players, uint32_t &clockMs)
 		p.state = raw.state;
 		// 3 is the map's neutral player and 4 an unused slot: neither plays, nor joins two teams into one through its alliances.
 		p.playable = raw.control != 3 && raw.control != 4;
+		p.roomTeam = RoomTeamOf(index);
 		active[index] = p.playable;
 		players.push_back(p);
 	}

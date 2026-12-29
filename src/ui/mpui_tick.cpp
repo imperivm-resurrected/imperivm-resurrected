@@ -389,7 +389,8 @@ void MpUiGameThreadTick()
 						const GameRoomSlot &rs = snap.slots[i];
 						if (!rs.exists && !(rs.used && rs.type == 3)) continue;
 						const int type = !rs.exists ? 5 : rs.type;
-						slotsText += std::to_string(type) + "|" + ((rs.used || rs.type == 1) ? SlotLabel(rs) : std::string()) + "\n";
+						const std::string team = rs.team > 0 && rs.team <= kRoomTeams ? "." + std::to_string(rs.team) : std::string();
+						slotsText += std::to_string(type) + team + "|" + ((rs.used || rs.type == 1) ? SlotLabel(rs) : std::string()) + "\n";
 					}
 					SteamPublishSlots(slotsText);
 					int seats = 0;

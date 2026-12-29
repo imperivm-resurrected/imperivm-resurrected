@@ -10,6 +10,7 @@
 #include "ui/fullscreen.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
+#include "core/teamcolors.h"
 #include "core/transferrate.h"
 #include "mods/downloads.h"
 #include <functional>
@@ -801,7 +802,8 @@ const char *RoomOptionHelp(const char *label);
 void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool markers);
 std::string RoomNotice(const State &st, COLORREF &color);
 
-const int kRoomTeams = 4;
+const int kRoomTeams = kTeamCount;
+COLORREF TeamColor(int team);
 
 // What the room screen asks of the room that the game does not do yet; mpui_room_link.cpp keeps them together.
 void SetTeamTo(int slot, int team);

@@ -56,6 +56,42 @@ void Teams()
 	CHECK(!ScoreFaceToFace(ScoreTeams({P(0, 0, 5)}, false)) && ScoreTeams({}, false).empty());
 }
 
+ScorePlayer Room(ScorePlayer p, int team)
+{
+	p.roomTeam = team;
+	return p;
+}
+
+int ColorOf(const std::vector<ScoreTeam> &teams, int id)
+{
+	for (const ScoreTeam &t : teams) {
+		if (t.id == id) return t.color;
+	}
+	return -1;
+}
+
+void Colors()
+{
+	// The colour of the room's team, whatever the order of the totals; none for who plays alone among teams.
+	const auto t = ScoreTeams({Room(P(0, 0, 5, true), 3), Room(P(1, 0, 5), 3), Room(P(2, 2, 90), 1), Room(P(3, 2, 1), 1), Room(P(4, 4, 50), 2)}, false);
+	CHECK_EQ(ColorOf(t, 0), 3);
+	CHECK_EQ(ColorOf(t, 2), 1);
+	CHECK_EQ(ColorOf(t, 4), 0);
+	// A team agreed during the match takes a free one, after those of the room.
+	const auto agreed = ScoreTeams({P(0, 0, 5), P(1, 0, 5), Room(P(2, 2, 9), 1), Room(P(3, 2, 9), 1), P(4, 4, 7)}, false);
+	CHECK_EQ(ColorOf(agreed, 0), 2);
+	CHECK_EQ(ColorOf(agreed, 2), 1);
+	// Two teams that were one in the room do not share it.
+	const auto split = ScoreTeams({Room(P(0, 0, 5), 1), Room(P(1, 0, 5), 1), Room(P(2, 2, 9), 1), Room(P(3, 2, 9), 1), P(4, 4, 7)}, false);
+	CHECK(ColorOf(split, 0) == 1 && ColorOf(split, 2) == 2);
+	// Face to face: the room's, or none for either.
+	const auto pair = ScoreTeams({Room(P(0, 0, 5), 2), Room(P(1, 1, 5), 4)}, false);
+	CHECK(ColorOf(pair, 0) == 2 && ColorOf(pair, 1) == 4);
+	const auto plain = ScoreTeams({Room(P(0, 0, 5), 2), P(1, 1, 5)}, false);
+	CHECK(ColorOf(plain, 0) == 0 && ColorOf(plain, 1) == 0);
+	for (const ScoreTeam &one : ScoreTeams({Room(P(0, 0, 5), 1), Room(P(1, 1, 9), 2), P(2, 2, 7)}, false)) CHECK_EQ(one.color, 0);
+}
+
 void Pixels()
 {
 	const uint16_t key = 0x8421;
@@ -77,6 +113,7 @@ int main()
 {
 	Order();
 	Teams();
+	Colors();
 	Pixels();
 	return test::Summary("scoreboard");
 }

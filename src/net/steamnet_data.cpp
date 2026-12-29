@@ -244,7 +244,11 @@ OnlineLobby ReadLobby(uint64 id)
 			const size_t bar = line.find('|');
 			if (bar == std::string::npos) continue;
 			OnlineSlot s;
-			s.type = atoi(line.substr(0, bar).c_str());
+			// "type|name" or "type.team|name": a version that knows no teams reads the type all the same.
+			const std::string kind = line.substr(0, bar);
+			const size_t dot = kind.find('.');
+			s.type = atoi(kind.c_str());
+			if (dot != std::string::npos) s.team = atoi(kind.c_str() + dot + 1);
 			s.name = line.substr(bar + 1);
 			l.slots.push_back(s);
 		}

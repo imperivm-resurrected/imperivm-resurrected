@@ -38,6 +38,12 @@ float HueGap(const Hsv &c, float hue)
 
 }
 
+uint32_t RoomTeamColor(int team)
+{
+	static const uint32_t kTeams[kTeamCount] = {0xc84e3c, 0x4a80c8, 0x68a854, 0xdeb856};
+	return kTeams[std::min(std::max(team, 1), kTeamCount) - 1];
+}
+
 bool IsReservedPlayerColor(uint32_t rgb)
 {
 	// Compare the RGB555 values rendered on units so colours that round down to black are reserved too.

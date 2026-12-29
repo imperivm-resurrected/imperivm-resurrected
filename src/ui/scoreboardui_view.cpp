@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 
+#include "core/teamcolors.h"
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
 #include "ui/screenscale.h"
@@ -15,7 +16,7 @@
 using namespace ui;
 
 namespace {
-constexpr int kHead = 24, kRow = 20, kGap = 7, kBetween = 8, kBarW = 4, kBarH = 15, kDot = 9, kBadge = 18, kBadgeGap = 4, kNamesMin = 90, kNamesMax = 172;
+constexpr int kHead = 24, kRow = 20, kGap = 7, kBetween = 8, kBarW = 4, kBarH = 15, kDot = 9, kStripeW = 3, kStripeGap = 6, kBadge = 18, kBadgeGap = 4, kNamesMin = 90, kNamesMax = 172;
 constexpr COLORREF kOwn = RGB(0x7f, 0xb4, 0xf0), kRival = RGB(0xff, 0x6f, 0x6d);
 // Room for the rim of what touches the edges.
 constexpr int kRim = 2;
@@ -34,7 +35,8 @@ struct Sizes {
 
 class Board {
 public:
-	explicit Board(const ScoreboardView &view) : view_(view), pair_(ScoreFaceToFace(view.teams)), alone_(ScoreFreeForAll(view.teams)) {}
+	explicit Board(const ScoreboardView &view) : view_(view), pair_(ScoreFaceToFace(view.teams)), alone_(ScoreFreeForAll(view.teams)),
+		stripe_(!pair_ && std::any_of(view.teams.begin(), view.teams.end(), [](const ScoreTeam &t) { return t.color > 0; }) ? kStripeW + kStripeGap : 0) {}
 
 	void Measure(Painter &p)
 	{
@@ -58,9 +60,9 @@ public:
 			s_.values.push_back(ValuesWidth(p, all));
 			Head(p);
 			int head = p.TextWidth(Title());
-			for (size_t i = 0; !alone_ && i < view_.teams.size(); i++) head += 10 + p.TextWidth(Text(view_.teams[i].total));
-			s_.names[0] = std::max(s_.names[0], head - kDot - 2 * kGap - s_.values[0]);
-			s_.w = kDot + kGap + s_.names[0] + kGap + s_.values[0];
+			for (const ScoreTeam &t : view_.teams) head += t.color ? 10 + p.TextWidth(Text(t.total)) : 0;
+			s_.names[0] = std::max(s_.names[0], head - stripe_ - kDot - 2 * kGap - s_.values[0]);
+			s_.w = stripe_ + kDot + kGap + s_.names[0] + kGap + s_.values[0];
 			s_.h = kHead + kRow * static_cast<int>(all.size()) + (alone_ || view_.teams.empty() ? 0 : kGap * static_cast<int>(view_.teams.size() - 1));
 		}
 		s_.w += 2 * kRim;
@@ -128,7 +130,7 @@ private:
 			if (pair_) y = kRim + kHead;
 			for (const ScorePlayer &who : view_.teams[t].players) {
 				if (pair_) work(who, t ? kRim + Column(0) + kBetween : kRim, y, Column(static_cast<int>(t)), static_cast<int>(t));
-				else work(who, kRim, y, s_.w - 2 * kRim, 0);
+				else work(who, kRim + stripe_, y, s_.w - 2 * kRim - stripe_, 0);
 				y += kRow;
 			}
 			if (!alone_) y += kGap;
@@ -172,14 +174,15 @@ private:
 		p.Text(x, y, w, kRow, Text(who.value), pal::text, align | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
 	}
 
+	COLORREF PairInk(int side) const { return view_.teams[side].color ? ColorOf(RoomTeamColor(view_.teams[side].color)) : side ? kRival : kOwn; }
 	void PaintPair(Painter &p, Layer layer) const
 	{
 		const UINT line = DT_VCENTER | DT_SINGLELINE | DT_NOCLIP;
 		if (layer == Layer::Rimmed) {
 			Head(p);
 			p.Text(kRim, kRim, Column(0), kHead, Title(), pal::text, DT_LEFT | line);
-			p.Text(kRim, kRim, Column(0), kHead, Text(view_.teams[0].total), kOwn, DT_RIGHT | line);
-			p.Text(kRim + Column(0) + kBetween, kRim, Column(1), kHead, Text(view_.teams[1].total), kRival, DT_LEFT | line);
+			p.Text(kRim, kRim, Column(0), kHead, Text(view_.teams[0].total), PairInk(0), DT_RIGHT | line);
+			p.Text(kRim + Column(0) + kBetween, kRim, Column(1), kHead, Text(view_.teams[1].total), PairInk(1), DT_LEFT | line);
 		}
 		Rows([&](const ScorePlayer &who, int x, int y, int w, int side) {
 			const int names = s_.names[side], values = s_.values[side];
@@ -194,11 +197,21 @@ private:
 			Head(p);
 			p.Text(kRim, kRim, s_.w - 2 * kRim, kHead, Title(), pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
 			int right = s_.w - kRim;
-			for (size_t i = view_.teams.size(); !alone_ && i-- > 0;) {
+			// Only the teams: whoever plays alone has the same figure in their row.
+			for (size_t i = view_.teams.size(); i-- > 0;) {
+				if (!view_.teams[i].color) continue;
 				const std::string total = Text(view_.teams[i].total);
 				const int w = p.TextWidth(total);
-				p.Text(right - w, kRim, w, kHead, total, view_.teams[i].own ? kOwn : kRival, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+				p.Text(right - w, kRim, w, kHead, total, ColorOf(RoomTeamColor(view_.teams[i].color)), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
 				right -= w + 10;
+			}
+		}
+		else if (stripe_) {
+			int y = kRim + kHead;
+			for (const ScoreTeam &t : view_.teams) {
+				const int h = kRow * static_cast<int>(t.players.size());
+				if (t.color) p.Fill(kRim, y + 2, kStripeW, h - 4, ColorOf(RoomTeamColor(t.color)));
+				y += h + kGap;
 			}
 		}
 		Rows([&](const ScorePlayer &who, int x, int y, int w, int) {
@@ -210,6 +223,8 @@ private:
 
 	const ScoreboardView &view_;
 	const bool pair_, alone_;
+	// The room of the line beside each team, in its colour.
+	const int stripe_;
 	Sizes s_;
 };
 

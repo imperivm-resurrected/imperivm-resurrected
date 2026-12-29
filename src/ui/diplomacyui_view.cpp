@@ -130,8 +130,8 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 	p.Fill(x + 6, y, 1, kCardH, pal::shadow);
 
 	const int ix = x + kInnerPad + 6, iw = w - kInnerPad * 2 - 6;
-	std::string tag = Tr(c.ai ? "AI" : "Human");
-	if (c.team > 0) tag += "  ·  " + TrFmt("Team %d", {std::to_string(c.team)});
+	std::string tag = c.ai ? Tr("AI") : std::string();
+	if (c.team > 0) tag += (tag.empty() ? "" : "  ·  ") + TrFmt("Team %d", {std::to_string(c.team)});
 	p.Font(3);
 	Raw(p, true);
 	int right = ix + iw;
@@ -161,6 +161,10 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 			}
 			right = bx - 6;
 		}
+		const std::string mute = Tr("Mute");
+		const int muteW = p.TextWidth(mute) + 2;
+		p.Text(right - muteW, y + 12, muteW, 24, mute, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		right -= muteW + 12;
 	}
 	const int tagW = std::min((right - ix) / 2, p.TextWidth(tag) + 4);
 	p.Text(right - tagW, y + 12, tagW, 24, tag, pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);

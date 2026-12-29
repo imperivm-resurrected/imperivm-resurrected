@@ -32,6 +32,8 @@ struct StatsLivePlayer {
 	int state = 0;
 	// A player of the game, not the map's neutral one.
 	bool playable = true;
+	// The team the room gave them, 1 to 4; 0 for none.
+	int roomTeam = 0;
 };
 // The players as they are at this moment, without taking a sample, and the game's clock. False outside a game.
 bool GameStatsLive(std::vector<StatsLivePlayer> &players, uint32_t &clockMs);

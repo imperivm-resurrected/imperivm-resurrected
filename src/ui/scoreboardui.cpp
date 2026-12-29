@@ -53,6 +53,7 @@ std::shared_ptr<const ScoreboardView> Read(ScoreFigure figure, const std::array<
 		s.name = p.info.name;
 		s.local = p.info.local;
 		s.out = p.state == 2;
+		s.roomTeam = p.roomTeam;
 		players.push_back(std::move(s));
 	}
 	auto view = std::make_shared<ScoreboardView>();
