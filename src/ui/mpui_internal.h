@@ -659,7 +659,7 @@ const int kDropRows = 12;
 // Every pane of the multiplayer screens, one id each: their scrolls share State::scrolls. Clear of the tournament bars (kBarList and up).
 constexpr int kPaneLobbyRooms = ui::kPaneIdBase + 0x20, kPaneRoomTable = ui::kPaneIdBase + 0x21, kPaneLeagueCard = ui::kPaneIdBase + 0x22,
 			  kPaneMastery = ui::kPaneIdBase + 0x23, kPaneTourneyAccount = ui::kPaneIdBase + 0x30;
-constexpr int kPaneClanBoard = ui::kPaneIdBase + 0x60, kPaneClanMembers = ui::kPaneIdBase + 0x61, kPaneClanNews = ui::kPaneIdBase + 0x62,
+constexpr int kPaneClanMembers = ui::kPaneIdBase + 0x61, kPaneClanNews = ui::kPaneIdBase + 0x62,
 			  kPaneClanFriends = ui::kPaneIdBase + 0x63, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65, kPaneClanText = ui::kPaneIdBase + 0x66,
 			  kPaneClanErrands = ui::kPaneIdBase + 0x67, kPaneClanHistory = ui::kPaneIdBase + 0x68, kPaneClanWar = ui::kPaneIdBase + 0x69,
 			  kPaneClanWarNews = ui::kPaneIdBase + 0x6a, kPaneClanLevels = ui::kPaneIdBase + 0x6b;

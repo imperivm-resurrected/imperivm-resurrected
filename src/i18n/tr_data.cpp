@@ -4013,7 +4013,6 @@ extern const TrRow kTrRows[] = {
 	{"days a new Steam account waits", "días espera una cuenta nueva de Steam", "giorni di attesa per un account Steam nuovo"},
 	{"There are no clans yet", "Todavía no hay clanes", "Non ci sono ancora clan"},
 	{"No clan has that name.", "Ningún clan se llama así.", "Nessun clan ha questo nome."},
-	{"Show more", "Ver más", "Mostra altri"},
 	{"Invitations", "Invitaciones", "Inviti"},
 	{"Your own clan", "Tu propio clan", "Il tuo clan"},
 	{"Found a clan", "Fundar un clan", "Fonda un clan"},

@@ -26,7 +26,7 @@ struct State;
 
 // What a click on it does, as the argument of kClanAct: one of these and, over it, the clan, the row or the piece it is about.
 enum ClanClick {
-	kClShow, kClMine, kClLadder, kClOpen, kClMore, kClRetry, kClSearchClear,
+	kClShow, kClMine, kClLadder, kClOpen, kClPrev, kClNext, kClRetry, kClSearchClear,
 	kClJoin, kClUnask, kClAccept, kClDecline, kClFound, kClEdit,
 	kClInviteOpen, kClInvite, kClAskYes, kClAskNo, kClPlayer, kClMember,
 	// The dialogs: of a member, one that asks first (its button is kClDo), a report and a challenge.
@@ -87,6 +87,8 @@ struct ClansScreen {
 	// The ladder, which the tab opens in, or the player's clan; and the clan whose page is open over either, 0 for none.
 	bool ladder = true;
 	int page = 0;
+	// The page of the ladder on show, from 0.
+	int ladderPage = 0;
 	// The clan looked at over a room.
 	ClanMark card;
 	// Its tab; -1 for the one that suits it: the text, or the members of a clan that wrote none.
@@ -189,6 +191,9 @@ uint32_t ClansColorOf(const ClansScreen &c, int which);
 double ClanSizePart(int size);
 
 void PaintClans(ui::Painter &p, const State &st);
+// The rows of a page of the ladder, those that fit, and its pages.
+int ClanLadderRowsFor(const State &st);
+int ClanLadderPagesFor(const State &st);
 // The clan of ClansScreen::card over the room, to look at (State::setupDialog, kSetupOpenClan).
 void PaintClanCardDialog(ui::Painter &p, const State &st);
 void PaintClanEditor(ui::Painter &p, const State &st);

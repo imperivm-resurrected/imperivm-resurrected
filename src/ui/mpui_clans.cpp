@@ -359,6 +359,7 @@ void ClansFrame()
 	}
 	if (c.searchAt && GetTickCount() - c.searchAt >= kSearchRestMs) {
 		c.searchAt = 0;
+		c.ladderPage = 0;
 		ClansSearch(c.search);
 	}
 	const bool in = Mine().clan.Present();
@@ -395,9 +396,12 @@ void ClansFrame()
 	ClansWatch(watched);
 	c.view = ClansState();
 	ClanTextFrame();
-	// In any order but the ladder's own, the first of it may be on a page not read yet.
+	if (!ladder || !c.view->boardLoaded) return;
+	c.ladderPage = std::clamp(c.ladderPage, 0, ClanLadderPagesFor(g_s) - 1);
+	// The page on show may be past what was read; and in any order but the ladder's own, what comes first may be too.
 	const ui::TableView table = ui::TableOf(ui::kTableClans);
-	if (ladder && !c.view->boardLoading && !c.view->boardFailed && (table.prefs.sort != table.start.sort || table.prefs.desc)) ClansMore();
+	const bool past = (c.ladderPage + 1) * ClanLadderRowsFor(g_s) > static_cast<int>(c.view->board.rows.size());
+	if (!c.view->boardLoading && !c.view->boardFailed && (past || table.prefs.sort != table.start.sort || table.prefs.desc)) ClansMore();
 }
 
 bool ClansBack()
@@ -583,7 +587,8 @@ void ClansAction(int arg)
 		g_s.setupDialog = kSetupOpenClan;
 		g_s.dropOpen = false;
 		break;
-	case kClMore: ClansMore(); break;
+	case kClPrev: c.ladderPage = std::max(0, c.ladderPage - 1); break;
+	case kClNext: c.ladderPage = std::min(ClanLadderPagesFor(g_s) - 1, c.ladderPage + 1); break;
 	case kClRetry: ClansRetry(); break;
 	case kClSearchClear:
 		c.search.clear();

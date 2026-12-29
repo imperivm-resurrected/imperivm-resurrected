@@ -330,7 +330,7 @@ void TableOrdered(int table)
 		g_s.detail.scroll = 0;
 		g_s.scrolls.pos[kPaneLobbyRooms] = 0;
 	}
-	else if (table == kTableClans) g_s.scrolls.pos[kPaneClanBoard] = 0;
+	else if (table == kTableClans) g_s.clans.ladderPage = 0;
 	else if (table == kTableMembers) g_s.scrolls.pos[kPaneClanMembers] = 0;
 }
 
