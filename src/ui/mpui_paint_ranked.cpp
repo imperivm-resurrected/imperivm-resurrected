@@ -1013,6 +1013,8 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 	RawText(p, ix, boxY + boxH + 6, iw, 22, next, ink);
 }
 
+const int kBoardRowH = 43;
+
 void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int cardH)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -1035,7 +1037,14 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 	std::vector<uint64_t> ids;
 	for (const LeagueBoardRow &r : v.top.rows) ids.push_back(_strtoui64(r.steamId.c_str(), nullptr, 10));
 	if (!ids.empty()) PatronsWatch(ids);
-	const int rowH = 43;
+	// As many rows as the card holds (the server sends kLeagueHubRows), fewer on a short screen: the player's own row and the button keep their room
+	// under them. Their height takes up what is left over.
+	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
+	const int room = cardH - 82 - 64;
+	auto rowsIn = [](int space) { return std::max(1, std::min(kLeagueHubRows, (space + kBoardRowH / 2) / kBoardRowH)); };
+	const bool pinned = mine && mine->position > rowsIn(room);
+	const int space = pinned ? room - 78 : room, shown = std::max(pinned || !v.boardLoaded ? 1 : 3, rowsIn(space));
+	const int rowH = std::max(kBoardRowH - 3, std::min(kBoardRowH + 5, space / shown));
 	auto row = [&](const LeagueBoardRow &r, int ry, bool you) {
 		p.Font(you || r.position <= 3 ? 1 : 0);
 		RawText(p, ix, ry, 40, rowH, std::to_string(r.position), you || r.position <= 3 ? pal::text : pal::caption);
@@ -1048,18 +1057,11 @@ void PaintMiniBoard(Painter &p, const State &st, const HubLayout &h, int y, int 
 	};
 	if (!v.boardLoaded && v.boardFailed) PaintEmptyState(p, x, y + 79, w, cardH - 79 - 60, Tr("No connection to the league."));
 	else if (!v.boardLoaded) {
-		PaintSkeletonRows(p, ix, y + 82, iw, rowH, std::max(1, std::min(kLeagueHubRows, (cardH - 82 - 64) / rowH)),
+		PaintSkeletonRows(p, ix, y + 82, iw, rowH, shown,
 			{{ix, 40}, {ix + 40, nameW}, {ix + 40 + nameW + 16, glW}, {ix + iw - wlW, wlW}});
 	}
 	else if (v.top.rows.empty()) PaintEmptyState(p, x, y + 79, w, cardH - 79 - 60, Tr("Nobody ranked yet."), -1, -1, {}, EmptyArt::Podium);
 	bool listed = false;
-	// As many as the card holds (the server sends kLeagueHubRows), fewer on a short screen: the player's own row and the button keep their room under them.
-	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
-	const int room = cardH - 82 - 64;
-	int shown = std::min(kLeagueHubRows, room / rowH);
-	if (mine && mine->position > shown) shown = std::min(kLeagueHubRows, (room - 78) / rowH);
-	// On a short screen, fewer rows before the player's own.
-	shown = std::max(mine && mine->position > 3 ? 1 : 3, shown);
 	for (size_t i = 0; i < v.top.rows.size() && i < static_cast<size_t>(shown); i++) {
 		const LeagueBoardRow &r = v.top.rows[i];
 		const bool you = r.steamId == own;
