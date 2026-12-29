@@ -94,7 +94,10 @@ try {
 	// the files that keep the restart say why; the ones that switch in place say nothing
 	assert.match(without.text, /rulesets\/r\/rle\.mmp\.tail .*only while no package of the profile has an rle\.mmp\.tail in its root/);
 	assert.match(require('../sdk/tools/lib/assetclass').restartKept('patches/extra.pak'), /a \.pak in patches/);
-	assert.match(require('../sdk/tools/lib/assetclass').restartKept('units/foo/foo.pass'), /passability/);
+	const kept = require('../sdk/tools/lib/assetclass').restartKept;
+	for (const f of ['units/foo/foo.pass', 'data/interface/cmdbar/cmdbarirome.ini', 'patches/data/interface/editor/combo/itemicons.ini', 'gameini/help/help.init',
+		'data/interface/ranks.xml', 'ui/menu/bonuses.bmp', 'local/spanish/splash.ini']) assert.equal(kept(f), '', f);
+	for (const f of ['ui/cursors/arow.cur', 'data/interface/menu/mainmenu.ini', 'data/interface/common/a.ini', 'ui/menu/a.ini', 'data/cursors.xml']) assert.notEqual(kept(f), '', f);
 	assert.equal(require('../sdk/tools/lib/assetclass').restartKept('units/foo/foo.ent.xml'), '');
 	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member UI\\CURSORS\\ARROW\.CUR: switching to or from this ruleset restarts the game: a picture the game reads once/);
 	assert.match(without.text, /rulesets\/r\/packs\/extra\.pak .*member CIVS\\X\.JSON: .*civilization/);

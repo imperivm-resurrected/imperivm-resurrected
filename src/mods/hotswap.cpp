@@ -63,6 +63,93 @@ bool IsImage(const std::string &ext)
 	return ext == ".bmp" || ext == ".rle";
 }
 
+// The picture of a menu window, or of a screen that a language folder carries: the game's windows ask the resource cache for it by name each time the window
+// is made (CVXUIPreAdventureMenu::LoadAdventureLists, 006eb150, asks for CurrentLang/ConquestDefault.bmp that way). A window that is alive holds its picture, and
+// the art check of the reload (game/artcache.h) keeps the restart for a picture that something still uses.
+bool MenuPicture(const std::string &f, const std::string &real)
+{
+	if (Extension(f) != ".bmp") return false;
+	if (StartsWith(real, "ui/menu/")) return real.size() > 8;
+	return StartsWith(f, "currentlang/") && f.size() > 12 && f.find('/', 12) == std::string::npos;
+}
+
+// What the game reads from the folders of data/interface/ by the names of the volumes (gameini/, editorini/...), relative to that folder, or empty for a
+// path that is not one of them. A patch of data/interface/ is the same file (patches/data/interface/...).
+std::string InterfaceRel(const std::string &raw)
+{
+	const std::string f = StartsWith(raw, "patches/") ? raw.substr(8) : raw;
+	static const struct {
+		const char *volume;
+		const char *folder;
+	} volumes[] = {{"data/interface/", ""}, {"gameini/", ""}, {"editorini/", "editor/"}, {"commonini/", "common/"}, {"menuini/", "menu/"}};
+	for (const auto &v : volumes) {
+		if (StartsWith(f, v.volume)) return v.folder + f.substr(strlen(v.volume));
+	}
+	return std::string();
+}
+
+// The layouts that the game reads each time it makes the window or the match they are for: the command bar and the info bar of every race (CSelectionManager::
+// InitForPlayer, 005e80c0, reads cmdbar<Race>.ini, infobar_<race>.ini and empty_<race>.ini at the start of every match, through CHashINI::Load, which opens the
+// file again and keeps nothing), the help dialog (ShowHelp, 006bb7f0: the dialog is destroyed when it closes) and the update notes. Also ranks.xml, which the
+// game reads when the player enters online multiplayer (CreateRankIconTable, 007087a0) and frees when they leave it (DestroyRankIconTable, 00706580).
+bool InterfaceLayout(const std::string &rel, const std::string &ext)
+{
+	if (rel == "ranks.xml") return true;
+	if (ext != ".ini" && ext != ".init") return false;
+	return StartsWith(rel, "cmdbar/") || StartsWith(rel, "infobar/") || StartsWith(rel, "help/");
+}
+
+// The command bar's button frame (cmdbar/frames.ini) is the one of these that the game keeps: it loads it once per race (CreateCmdBarButtonImage, 006b29c0). The
+// reload makes it load again (game/artcache.cpp), so it goes with the images that are made again.
+bool CommandFrames(const std::string &f)
+{
+	return InterfaceRel(f) == "cmdbar/frames.ini";
+}
+
+// The dialogs of the editor read their layouts and their combo lists when they are shown (CUIAdvItemsDlg::OnShow 00467fe0, CObjPropsDlg::FillUnitIconAndTypeCombos
+// 004ad440, CUIAdvNoteDlg::OnShow 00471720: FillComboFromIniAndDir, 00465240, loads the ini each time), and the editor is a game of its own that is made after the switch.
+bool EditorLayout(const std::string &rel, const std::string &ext)
+{
+	return ext == ".ini" && StartsWith(rel, "editor/");
+}
+
+// minimap/zoom<n>/<folder>/...: n is digits. Returns the rest after zoom<n>/, or empty.
+std::string ZoomRest(const std::string &f, const char *root)
+{
+	const size_t base = strlen(root);
+	if (!StartsWith(f, root)) return std::string();
+	size_t i = base;
+	while (i < f.size() && isdigit(static_cast<unsigned char>(f[i]))) i++;
+	if (i == base || i >= f.size() || f[i] != '/') return std::string();
+	return f.substr(i + 1);
+}
+
+// Files the game opens when a match, a screen or a video asks, and keeps nothing of: the pictures of the minimap's terrain (MiniMapTerrainTiles::Load, 006183b0, made
+// again for each minimap picture), the outlines of the settlements' zoom icons (0061cff0, made for each settlement), the grounds of the terrains named in
+// data/terrains.xml (CTerrainType::LoadFromXml, 006226c0, in CreateWorldCore for each game), the videos (PlayMovieFile, 005f97d0, a window for each one) and the
+// text of the main menu (CVXUIMainMenu::OnShow, 006d82c0).
+bool OpenedWhenUsed(const std::string &f, const std::string &ext)
+{
+	if (f == "data/copyrights.txt") return true;
+	if (StartsWith(f, "movies/")) return f.size() > 7 && f.find('/', 7) == std::string::npos && ext == ".avi";
+	if (StartsWith(f, "terrain/")) return f.size() > 8 && f.back() != '/' && (ext == ".vq" || ext == ".bmp");
+	std::string rest = ZoomRest(f, "minimap/zoom");
+	if (StartsWith(rest, "terrain/")) return rest.size() > 8 && ext == ".bmp";
+	rest = ZoomRest(f, "outlines/zoom");
+	return !rest.empty() && rest.find('/') == std::string::npos && ext == ".bmp";
+}
+
+// Files that nothing in the game or the DLL reads: the splash screens (the DLL turns the presentation off at start, tweaks.cpp HookLoadConfigIni, and WinMain,
+// 0074d590, shows them only when it is on), the stylesheets and the notes of a package's data\ (the game lists data\sound entities\ for *.xml only, 006af9c0, and
+// writes the name of the stylesheet scdoc.xsl into the documents it saves, 0069a3a0, without reading it), and the copies decors.ini.orig and decors.ini.generated
+// that tools leave next to the file the game reads.
+bool NeverRead(const std::string &f, const std::string &ext)
+{
+	if (HotSwapTextReadOnce(f)) return true;
+	if (StartsWith(f, "data/") && f != "data/copyrights.txt" && (ext == ".txt" || ext == ".xsl")) return true;
+	return StartsWith(f, "mapobjects/decors/decors.ini.");
+}
+
 // minimap/zoom<n>/entities/<name>.bmp: made for each minimap picture (GenerateMiniMapImage keeps its entity cache on the stack).
 bool MinimapEntityPicture(const std::string &f)
 {
@@ -145,6 +232,8 @@ bool EntityArtFile(const std::string &f)
 	for (const char *root : roots) inRoot = inRoot || (StartsWith(f, root) && f.size() > strlen(root));
 	if (!inRoot || f.back() == '/') return false;
 	const std::string ext = Extension(f);
+	// The passability file an entity names (pass_file="...", read by the entity loader 005fdcc0): a .pass, or a file called pass in the entity's folder.
+	if (ext == ".pass" || f.compare(f.find_last_of('/') + 1, std::string::npos, "pass") == 0) return true;
 	return ext == ".rle" || ext == ".bmp" || (ext == ".xml" && f.size() > 8 && f.compare(f.size() - 8, 8, ".ent.xml") == 0) ||
 		(ext == ".mmp" && f.size() > 8 && f.compare(f.size() - 8, 8, ".rle.mmp") == 0);
 }
@@ -171,14 +260,15 @@ bool HotSwapReadOnce(const std::string &raw)
 {
 	const std::string f = Normal(raw);
 	const std::string real = RealPath(f);
-	if (HotSwapTextReadOnce(f)) return true;
+	const std::string rel = InterfaceRel(f);
+	if (InterfaceLayout(rel, Extension(f)) || EditorLayout(rel, Extension(f))) return false;
 	if (StartsWith(f, "fonts/") || StartsWith(f, "menuini/") || StartsWith(f, "gameini/") || StartsWith(f, "commonini/") || StartsWith(f, "editorini/") ||
 		StartsWith(f, "cursors/") || StartsWith(f, "data/interface/") || StartsWith(f, "patches/data/interface/") || f == "data/cursors.xml" ||
 		f == "patches/data/cursors.xml") {
 		return true;
 	}
 	// Anything else under ui/ that is not in one of a match's folders: selections, cursors, menu, interface, common, editor, update, debug...
-	return StartsWith(real, "ui/") && !MatchFolderOf(real);
+	return StartsWith(real, "ui/") && !MatchFolderOf(real) && !MenuPicture(f, real);
 }
 
 unsigned HotSwapKindOf(const std::string &raw)
@@ -186,8 +276,15 @@ unsigned HotSwapKindOf(const std::string &raw)
 	const std::string f = Normal(raw);
 	const std::string ext = Extension(f);
 	if (f == "hidden.txt") return kHotHidden;
+	const std::string rel = InterfaceRel(f);
+	if (EditorLayout(rel, ext)) return kHotEditor;
+	if (InterfaceLayout(rel, ext)) return kHotLayout;
+	if (NeverRead(f, ext)) return kHotInert;
 	if (HotSwapReadOnce(f)) return kHotOther;
 	const std::string real = RealPath(f);
+	if (f == "mapobjects/decors/decors.ini") return kHotDecors;
+	if (OpenedWhenUsed(f, ext)) return kHotUse;
+	if (MenuPicture(f, real)) return kHotArt;
 	if (TextFile(f, ext)) return kHotText;
 	if (SoundEntityFile(f, ext)) return kHotSoundData;
 	if (EntityArtFile(f)) return kHotEntity;
@@ -233,6 +330,11 @@ std::string HotSwapKindsText(unsigned kinds)
 	add(kHotEntity, "entity art");
 	add(kHotMap, "maps");
 	add(kHotTail, "graphics tail");
+	add(kHotLayout, "bar and help layouts");
+	add(kHotEditor, "editor layouts");
+	add(kHotUse, "files opened when used");
+	add(kHotDecors, "decors.ini");
+	add(kHotInert, "files nothing reads");
 	add(kHotOther, "other files");
 	return out.empty() ? "nothing" : out;
 }
@@ -307,7 +409,7 @@ std::vector<std::string> HotSwapArtFiles(const std::vector<std::string> &files)
 	std::vector<std::string> out;
 	for (const std::string &raw : files) {
 		const std::string f = Normal(raw);
-		if (HotSwapKindOf(f) != kHotArt) continue;
+		if (HotSwapKindOf(f) != kHotArt && !CommandFrames(f)) continue;
 		const std::string real = RealPath(f);
 		if (std::find(out.begin(), out.end(), real) == out.end()) out.push_back(real);
 	}

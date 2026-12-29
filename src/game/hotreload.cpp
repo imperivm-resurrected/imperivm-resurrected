@@ -535,6 +535,9 @@ bool HotReload(const void *game)
 	DWORD shutdownMs = 0, initMs = 0;
 	const ModsReloadChange change = ModsReloadChanged();
 	g_artChanged = change.art;
+	if (change.kinds & kHotEditor) {
+		LogI("game", "hot reload: layouts of the editor change: the editor reads them when each of its dialogs is shown (a picture it already holds stays until the editor is closed)");
+	}
 	if (change.kinds & kHotSoundData) {
 		unsigned before = 0, after = 0;
 		bool active = false;
@@ -564,6 +567,7 @@ bool HotReload(const void *game)
 		}
 		return false;
 	}
+	bool entityCacheEmptied = false;
 	if (!change.entityFolders.empty()) {
 		if (!g_entityHookOk) {
 			LogI("game", "hot reload: entity art changes (%u folders): the cache was emptied with the tables", static_cast<unsigned>(change.entityFolders.size()));
@@ -582,6 +586,7 @@ bool HotReload(const void *game)
 				// A decoration whose art changes: the cache is emptied as at a new season, and the decor entities are looked up again by the next match.
 				g_origClearEntityCache();
 				ResetEntityCaches();
+				entityCacheEmptied = true;
 				LogI("game", "hot reload: entity art of a decoration changes (%u folders): the whole entity cache was emptied, %u entities", static_cast<unsigned>(change.entityFolders.size()),
 					entities.cached);
 			}
@@ -592,6 +597,12 @@ bool HotReload(const void *game)
 					static_cast<unsigned>(entities.unloaded.size()), entities.cached, names.empty() ? "" : ": ", names.c_str());
 			}
 		}
+	}
+	if ((change.kinds & kHotDecors) && g_entityHookOk && !entityCacheEmptied) {
+		// decors.ini is read by CreateWorldCore only when the season of the entity cache is not the one of the match: emptied as for a new season, the next match reads it.
+		g_origClearEntityCache();
+		ResetEntityCaches();
+		LogI("game", "hot reload: decors.ini changes: the entity cache was emptied, the next match reads it again");
 	}
 	if (!g_artChanged.empty()) {
 		// The answers the rooms got about images are asked again: the caches are empty now.

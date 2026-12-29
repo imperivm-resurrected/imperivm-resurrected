@@ -32,16 +32,26 @@ bool HotSwapLayerOk(const std::vector<std::string> &files);
 // entity it loaded in a cache, and the reload takes out of it those whose folder holds a file that changed) and the maps (kHotMap: the .bfhp, .bmp and documents of
 // scenarios\, adventures\, conquests\ and conquestmaps\, the packs\*.bfhp, the random map pictures of randommap\ and the city templates of
 // randommapsettlements\; the game lists them from disk and opens them when a game is made: nothing is kept) and the graphics tail of the ruleset itself (kHotTail: its
-// rle.mmp.tail, which the DLL maps and answers the game's sprite data from; only when no package's root has one, see mods/mods_rle.cpp). kHotOther is anything else.
-enum HotSwapKind : unsigned { kHotNone = 0, kHotPatch = 1, kHotLoose = 2, kHotModes = 4, kHotHidden = 8, kHotOther = 16, kHotArt = 32, kHotText = 64, kHotSound = 128, kHotSoundData = 256, kHotEntity = 512, kHotMap = 1024, kHotTail = 2048 };
+// rle.mmp.tail, which the DLL maps and answers the game's sprite data from; only when no package's root has one, see mods/mods_rle.cpp). The art kind also holds the
+// pictures of the menu windows (ui\menu\, CurrentLang\*.bmp): the reload empties the caches, and a picture that a live window still holds keeps the restart.
+// The rest are files the game opens when a window, the editor, a match or a video asks, and keeps nothing of, so the reload has nothing to do for them: the
+// layouts of the command bar, the info bar and the help (kHotLayout; cmdbar/frames.ini also goes with the art, which makes the game load its frame again) and ranks.xml,
+// the layouts of the editor's dialogs (kHotEditor: the editor, a game of its own, reads them when it is made after the switch), the pictures and videos opened when used
+// (kHotUse: minimap and outline pictures, terrain grounds, movies\, data\copyrights.txt), decors.ini of mapobjects\decors (kHotDecors: the game reads it
+// only when the season of the entity cache changes, so the reload empties that cache as for a new season) and the files nothing reads (kHotInert). kHotOther is anything else.
+enum HotSwapKind : unsigned {
+	kHotNone = 0, kHotPatch = 1, kHotLoose = 2, kHotModes = 4, kHotHidden = 8, kHotOther = 16, kHotArt = 32, kHotText = 64, kHotSound = 128, kHotSoundData = 256,
+	kHotEntity = 512, kHotMap = 1024, kHotTail = 2048, kHotLayout = 4096, kHotEditor = 8192, kHotUse = 16384, kHotDecors = 32768, kHotInert = 65536
+};
 unsigned HotSwapKindOf(const std::string &file);
 
 // Whether a file is one the game reads once, when it starts, or when a menu window is built, and never again for a match: the selection circles,
-// the cursors and their table, the fonts, the pictures of the menus and of the other windows that are not a match's, the layouts of the
-// interface (gameini/, menuini/, data/interface/). A ruleset that has one keeps the restart, and says so.
+// the cursors and their table (loaded once, CCursorManager::LoadFile, 006b17f0, from InitGameSubsystems), the fonts, the pictures of the other windows that are not a
+// match's, the layouts of the interface (gameini/, menuini/, data/interface/) except those that are read each time (kHotLayout, kHotEditor). A ruleset that has one
+// keeps the restart, and says so.
 bool HotSwapReadOnce(const std::string &file);
 
-// Whether a file is a text of the game that is read once, at start (the splash screens): it keeps the restart although it is a text.
+// Whether a file is a text of the game that is read once, at start (the splash screens). The DLL turns the presentation off, so nothing reads it (kHotInert).
 bool HotSwapTextReadOnce(const std::string &file);
 
 // The folders (units/rhastatus, lowercase, "/") of the entity art among files (kHotEntity), once each. Every file of an entity (its .ent.xml and the images it

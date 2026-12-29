@@ -21,6 +21,7 @@
 #include "game/gamehook.h"
 #include "hooks/gamefiles.h"
 #include "hooks/media.h"
+#include "mods/mods.h"
 #include "core/winpath.h"
 
 namespace {
@@ -475,4 +476,9 @@ void BattlesPlayIntro()
 	g_introFile = IntroFile(entry.path);
 	if (g_introFile.empty()) return;
 	reinterpret_cast<PostMessage_t>(addr::kWindowPostMessage)(dlg, nullptr, dlg, kMsgPlayIntro, 0, 0, 0);
+}
+
+namespace {
+// A ruleset switched in place can bring other pictures (CurrentLang\ConquestDefault.bmp...): they are read again.
+const bool g_swapRegistered = (ModsOnRulesetSwapped([] { g_images.clear(); }), true);
 }

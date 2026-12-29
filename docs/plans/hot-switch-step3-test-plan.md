@@ -89,7 +89,7 @@ Make a throw-away copy of `clash-b` named `clash-t` (change `id` in `mod.json`, 
 | File to add | The sentence says |
 |---|---|
 | `gameres/selections/x.rle` (any bytes with the name) | *It has files the game reads only once, when it starts: gameres/selections/x.rle.* |
-| `local/<language>/splash.ini` | the same, with that file |
+| `ui/cursors/x.cur` | the same, with that file (the splash screens no longer restart: nothing reads them) |
 | `civs/x.json` | *It has files the game cannot swap in a running session (civilizations, specials, options, events, rle.mmp.tail...): civs/x.json.* |
 | `patches/x.pak` | the same sentence with that file (a pak in `packs/` is judged by its members, section 12) |
 
@@ -152,3 +152,18 @@ Order, one match each, no restart on any: Original -> **Tailed** -> Plain -> **T
 | the walkers of the game's caches (`artwalk`, `entitywalk`) | tested on a synthetic tree made with the VS2003 layout read from the decompile, not on the game's own memory |
 
 Known limits, to report if you meet them: the first switch of a session can restart by itself (with a window) if some long-lived holder uses a changed image that nothing has seen yet; a menu window that was open before a switch keeps its old texts and pictures until it is built again; `.pak` files and `rle.mmp.tail` in a ruleset restart; the first flush after the game starts reads a few hundred images again.
+
+## 15. The 13 big mods: interface layouts, editor, files opened when used (PR `feat/hotswap-interface`)
+
+Before this, a ruleset of 12 of the 13 big ported mods asked to restart because of `data/interface/editor/combo/*.ini`, `cmdbar`/`infobar` INIs, `help`, `ranks.xml`, menu pictures, minimap pictures and a few more files (the log said `a change of ruleset keeps the restart: the game reads these files once`). Which files, per pack, and why each one is now in place: the table of the PR. **Predicted, nothing has run in the game.** Setup: a profile with the 13 big mods that have a ruleset (Community, AsvrMod VII, Caesar, CGWar, Greek 1.8, 2.3, 2.5.3, 2.6.1, 4.2, Imperivm Legacy, MCI, Mediterranevm 3.6 and alpha) and no other rules package. `LogLevel` default.
+
+1. In the skirmish room, with **Original (HD)** active, pick each of the 13 rulesets in turn and back to **Original** (26 switches). Expected: the **Ruleset** row never says *(needs a restart)* and no dialog appears, except for **AsvrMod VII** (its two `ui/cursors/*.cur`: see 5). The log has no `keeps the restart` line for the others.
+2. Start a match with each ruleset right after the switch (the first one of a process is the most telling). In the log: `hot reload: ... starting`, then `hot reload (after LoadGameData)`, no `restarts`/`RestartNow` line. Greek and Legacy: `hot reload: decors.ini changes: the entity cache was emptied` (expected, one per switch with a `decors.ini`).
+3. **Command bar and info bar** (Caesar, CGWar, Greek *, Legacy, Mediterranevm 3.6): in the match, play a Roman (Greek: Rome I, `cmdbarirome.ini`) and look at the bar's layout and button frames (Caesar: `frames.ini`); switch to Original and start again: the game's own bar. Log: `image caches emptied ... command-bar frame set to load again`.
+4. **Editor** (Community, Caesar, Greek, Legacy, Mediterranevm 3.6, AsvrMod): with one of them mounted, open **Editor**, an object's properties: the **icon** combos list the pack's icons (`editor/combo/itemicons.ini`, `uniticons.ini`); close the editor, switch to Original, open the editor again: the game's lists. If the old lists stay, the editor keeps dialogs between sessions: say so (this is the one place where the plan can fail without a crash). Log: `hot reload: layouts of the editor change`.
+5. **What must still restart:** AsvrMod VII (`ui/cursors/arow.cur`, `sward.cur`): the dialog names `ui/cursors/...`. Everything else in the table of the PR that says *in place* must not.
+6. **Rank names** (Caesar `ranks.xml`): from the main menu choose *LAN / Internet*, open the Hall of Fame (online): rank names are the pack's; leave multiplayer, switch, enter again: the game's. (`CreateRankIconTable`/`DestroyRankIconTable` read and free the table on entering and leaving.)
+7. **Menu pictures** (`currentlang/AdventureDefault.bmp`, `ConquestDefault.bmp`, `menubackground...`, MCI `ui/menu/bonuses.bmp`): open *Great Battles* and the conquest picker under each ruleset: the default picture is the pack's (the conquest picker's comes from the DLL's own cache, cleared at the switch). If the game holds a picture alive it restarts by itself and says which file (`images that this switch replaces are still in use`): report which one.
+8. **Terrain and minimap** (Caesar, Legacy, Mediterranevm 3.6, Greek: `terrain/*.vq`, `minimap/zoom*/terrain/*`, `outlines`): the same map under Original and under each ruleset: terrain tiles, the minimap and the zoom outlines of settlements use the pack's; the lobby's map previews (their colours come from `minimap/zoom8/terrain`) change too.
+9. **Movies** (Caesar `cesar_vs_mixt.avi`, MCI): play the campaign/intro that uses one under each ruleset.
+10. **Two PCs**, same build: host Caesar, guest Original: the guest follows in place; the match starts for both with no desync warning (these files are cosmetic or per-match reads, not rules; a `.pass` of Caesar's walls or Community's decors changes the passability grid: that one is the rule the players must share).
