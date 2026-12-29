@@ -161,6 +161,44 @@ static void XmlSelectors()
 	CHECK_EQ(errors.size(), size_t(1));
 }
 
+static void XmlEntities()
+{
+	std::vector<std::string> errors;
+	const std::string game = "<commands>\n\t<cmd name=\"Gambler's Day\" costgold=\"5\"/>\n\t<cmd name=\"a&amp;b\"/>\n\t<cmd name=\"say &quot;hi&quot;\"/>\n</commands>\n";
+	// the lines of the community ruleset's TAVERN.XML and of the ITEMS.XML of caesar, mci, asvr and legacy
+	std::string data = game;
+	CHECK(Xml(data, "<patch><set select=\"/commands/cmd[@name=&quot;Gambler's Day&quot;]\" priority=\"20\" param=\"a &amp;lt; b\"/></patch>", errors));
+	CHECK(errors.empty());
+	CHECK(Contains(data, "<cmd name=\"Gambler's Day\" costgold=\"5\" priority=\"20\" param=\"a &amp;lt; b\"/>"));
+
+	data = "<items>\n\t<item id=\"King's Belt\" a=\"1\"/>\n</items>\n";
+	CHECK(Xml(data, "<patch><replace select=\"/items/item[@id=&quot;King's Belt&quot;]\"><item id=\"King's Belt\" a=\"2\"/></replace></patch>", errors));
+	CHECK(errors.empty());
+	CHECK(Contains(data, "<item id=\"King's Belt\" a=\"2\"/>"));
+
+	// &apos; and numeric references, in the selector and in the node; no double decoding
+	data = game;
+	CHECK(Xml(data, "<patch><set select='/commands/cmd[@name=\"Gambler&apos;s Day\"]' m=\"1\"/><set select=\"/commands/cmd[@name=&#39;Gambler&#x27;s Day&#39;]\" n=\"2\"/></patch>", errors));
+	CHECK(errors.empty());
+	CHECK(Contains(data, "m=\"1\" n=\"2\"/>"));
+	data = game;
+	CHECK(Xml(data, "<patch><set select=\"/commands/cmd[@name='a&amp;b']\" m=\"1\"/></patch>", errors));
+	CHECK(Contains(data, "name=\"a&amp;b\" m=\"1\""));
+	data = game;
+	CHECK(!Xml(data, "<patch><set select=\"/commands/cmd[@name='a&amp;amp;b']\" m=\"1\"/></patch>", errors));
+	data = game;
+	CHECK(Xml(data, "<patch><set select=\"/commands/cmd[@name='say &quot;hi&quot;']\" m=\"1\"/></patch>", errors));
+	CHECK(Contains(data, "m=\"1\""));
+
+	// the values and the label the clash view shows are the decoded ones
+	const std::vector<PatchedValue> v = PatchValues("data/commands/tavern.xml", "<patch><set select=\"/commands/cmd[@name=&quot;Gambler's Day&quot;]\" param=\"a &amp;amp; b\"/></patch>");
+	CHECK_EQ(v.size(), size_t(1));
+	if (v.size() == 1) {
+		CHECK_EQ(v[0].value, std::string("a &amp; b"));
+		CHECK_EQ(v[0].key, std::string("/commands/cmd[@name='gambler's day']/@param"));
+	}
+}
+
 static void XmlErrors()
 {
 	std::vector<std::string> errors;
@@ -848,6 +886,7 @@ int main()
 {
 	FormationDuplicatesKeepTheLast();
 	XmlSet();
+	XmlEntities();
 	XmlAdd();
 	XmlRemoveReplace();
 	XmlSelectors();

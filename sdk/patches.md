@@ -76,7 +76,7 @@ Only these conditions exist: `[@a='v']`, `[@a]` and `[n]`. You can chain several
 
 ### Rules
 
-- The patch has to be well-formed XML. In values, write `&` as `&amp;` and `<` as `&lt;`. If it's malformed, the whole patch is skipped, and the error shows in the log and on the mod's card.
+- The patch has to be well-formed XML. In values, write `&` as `&amp;` and `<` as `&lt;`. The `select` is read like any XML attribute, so a name with an apostrophe is written `select="/items/item[@id=&quot;King's Belt&quot;]"` (or `&apos;` inside single quotes). The five entities and `&#N;`/`&#xH;` are decoded once, in the `select` and in the game's own values it is compared with; the values a patch writes into the file stay as written. If it's malformed, the whole patch is skipped, and the error shows in the log and on the mod's card.
 - An operation that fails (a selector that matches nothing) is skipped with a warning. The others still apply.
 - The patch doesn't change the encoding: it uses the game file's (almost always ASCII).
 - The result loses the attribute indentation (attributes end up on one line). The content is the same.

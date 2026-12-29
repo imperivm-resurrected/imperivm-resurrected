@@ -8,6 +8,15 @@
 // script directive. The patches of the interface (data/interface/...) are exempt.
 'use strict';
 
+// An attribute value as XML reads it: the five entities and the numeric references, in one pass (like Unescape in src/mods/patchxml.cpp).
+function unescape(s) {
+	return s.replace(/&(?:#x([0-9a-fA-F]{1,8})|#(\d{1,8})|(amp|lt|gt|quot|apos));/g, (all, hex, dec, name) => {
+		if (name) return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name];
+		const cp = hex ? parseInt(hex, 16) : +dec;
+		return cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) ? String.fromCodePoint(cp) : all;
+	});
+}
+
 function parseXml(text) {
 	const root = { name: '#doc', attrs: [], kids: [], parent: null, game: true };
 	let cur = root;
@@ -19,7 +28,7 @@ function parseXml(text) {
 		const node = { name: m[2], attrs: [], kids: [], parent: cur, game: true };
 		const ar = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 		let a;
-		while ((a = ar.exec(m[3]))) node.attrs.push({ name: a[1], value: a[2] !== undefined ? a[2] : a[3] });
+		while ((a = ar.exec(m[3]))) node.attrs.push({ name: a[1], value: unescape(a[2] !== undefined ? a[2] : a[3]) });
 		cur.kids.push(node);
 		if (!m[4]) cur = node;
 	}

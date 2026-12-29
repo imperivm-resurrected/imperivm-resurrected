@@ -60,6 +60,8 @@ int LineAt(const std::string &s, size_t pos)
 	return 1 + static_cast<int>(std::count(s.begin(), s.begin() + static_cast<std::ptrdiff_t>((std::min)(pos, s.size())), '\n'));
 }
 
+// The value of an attribute as XML reads it: the five entities and the numeric references, in one pass (&amp;quot; is &quot;, not a quote).
+// What it does not know stays as written. shortcut: a reference above 0x7F is written as UTF-8, the game's files may be in another code page.
 std::string Unescape(const std::string &in)
 {
 	if (in.find('&') == std::string::npos) return in;
@@ -70,7 +72,25 @@ std::string Unescape(const std::string &in)
 	std::string out;
 	for (size_t i = 0; i < in.size(); i++) {
 		bool done = false;
-		if (in[i] == '&') {
+		if (in[i] == '&' && i + 2 < in.size() && in[i + 1] == '#') {
+			const bool hex = in[i + 2] == 'x';
+			size_t k = i + (hex ? 3 : 2);
+			const size_t digits = k;
+			unsigned long cp = 0;
+			while (k < in.size() && k - digits < 8 && (hex ? isxdigit(static_cast<unsigned char>(in[k])) : isdigit(static_cast<unsigned char>(in[k])))) {
+				const char c = in[k++];
+				cp = cp * (hex ? 16 : 10) + (isdigit(static_cast<unsigned char>(c)) ? c - '0' : (tolower(c) - 'a' + 10));
+			}
+			if (k > digits && k < in.size() && in[k] == ';' && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)) {
+				if (cp < 0x80) out += static_cast<char>(cp);
+				else if (cp < 0x800) out += {static_cast<char>(0xC0 | (cp >> 6)), static_cast<char>(0x80 | (cp & 0x3F))};
+				else if (cp < 0x10000) out += {static_cast<char>(0xE0 | (cp >> 12)), static_cast<char>(0x80 | ((cp >> 6) & 0x3F)), static_cast<char>(0x80 | (cp & 0x3F))};
+				else out += {static_cast<char>(0xF0 | (cp >> 18)), static_cast<char>(0x80 | ((cp >> 12) & 0x3F)), static_cast<char>(0x80 | ((cp >> 6) & 0x3F)), static_cast<char>(0x80 | (cp & 0x3F))};
+				i = k;
+				done = true;
+			}
+		}
+		else if (in[i] == '&') {
 			for (const auto &e : kEnt) {
 				const size_t n = strlen(e.ent);
 				if (in.compare(i, n, e.ent) == 0) {
@@ -423,7 +443,7 @@ std::vector<Node *> Select(Node *doc, const std::vector<Step> &steps)
 std::string Attribute(const Node &n, const char *name)
 {
 	for (const Attr &a : n.attrs) {
-		if (IEq(a.name, name)) return a.value;
+		if (IEq(a.name, name)) return Unescape(a.value);
 	}
 	return "";
 }
@@ -692,7 +712,7 @@ bool XmlPatchRun::Apply(const std::string &patch, std::vector<std::string> &erro
 							found = true;
 							// An attribute the game's node has is the game's to keep: another value is a change, the same one nothing.
 							if (game) {
-								if (a.value != pa.value) skippedHere = true;
+								if (Unescape(a.value) != Unescape(pa.value)) skippedHere = true;
 								continue;
 							}
 							a.value = pa.value;
@@ -704,7 +724,7 @@ bool XmlPatchRun::Apply(const std::string &patch, std::vector<std::string> &erro
 						t->attrs.push_back(pa);
 						touched = true;
 					}
-					if (values && (!found || !game)) values->push_back({"", t->key + "/@" + n, shown + "/@" + pa.name, pa.value, false});
+					if (values && (!found || !game)) values->push_back({"", t->key + "/@" + n, shown + "/@" + pa.name, Unescape(pa.value), false});
 				}
 				for (const std::string &name : unset) {
 					bool has = false;
@@ -1208,7 +1228,7 @@ void XmlValues(const std::string &file, const std::string &patch, std::vector<Pa
 		for (const Attr &a : op->attrs) {
 			const std::string name = Lower(a.name);
 			if (name == "select" || name == "optional" || name == "unset") continue;
-			out.push_back({file, node + "/@" + name, shown + "/@" + a.name, a.value, false});
+			out.push_back({file, node + "/@" + name, shown + "/@" + a.name, Unescape(a.value), false});
 		}
 		for (const std::string &name : NameList(Attribute(*op, "unset"))) out.push_back({file, node + "/@" + Lower(name), shown + "/@" + name, "", true});
 	}
