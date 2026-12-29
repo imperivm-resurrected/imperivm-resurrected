@@ -788,6 +788,20 @@ std::string AuthorsOf(const ModInfo &m)
 	return by;
 }
 
+// The authors in a line of `room` px that also holds `rest`: as many names as fit, then "+N" for the others, so a long list does not
+// push the size out of the row.
+std::string AuthorsFit(Painter &p, const ModInfo &m, int room, const std::string &rest)
+{
+	std::string out;
+	for (size_t n = m.authors.size(); n > 0; n--) {
+		out.clear();
+		for (size_t i = 0; i < n; i++) out += (i ? ", " : "") + m.authors[i];
+		if (n < m.authors.size()) out += " +" + std::to_string(m.authors.size() - n);
+		if (n == 1 || p.TextWidth(out + rest) <= room) break;
+	}
+	return out;
+}
+
 // Where the Details tab of the card puts the pack in the load order, and why.
 int PaintOrderBox(Painter &p, const State &st, const ModOrderEntry &e, int x, int y, int w)
 {
@@ -1296,7 +1310,9 @@ void PaintModCard(Painter &p, const State &st, const PanelLayout &l)
 		for (size_t k = 0; k < is->rulesets.size(); k++) {
 			if (y > textLimit) break;
 			p.Font(3);
-			y += 2 + p.TextWrapped(dx, y + 2, dw, 36, is->rulesets[k], k == 0 ? pal::text : pal::textDim);
+			// As tall as its lines need (up to what is left of the panel): "X is an alternative to Y (...)" takes two or three.
+			const int need = p.Measure(dw, is->rulesets[k]);
+			y += 2 + p.TextWrapped(dx, y + 2, dw, std::max(36, std::min(need, textLimit - y)), is->rulesets[k], k == 0 ? pal::text : pal::textDim);
 		}
 	}
 	if (active) {
@@ -1589,9 +1605,11 @@ void PaintInstalled(Painter &p, const State &st)
 		if (m) {
 			if (entry && entry->reason == kOrderNeeded) sub = OrderReasonText(st, *entry);
 			else {
-				const std::string by = AuthorsOf(*m);
-				sub = (by.empty() ? Tr("unknown author") : by) + "  ·  " + HumanBytes(m->totalBytes);
-				if (hasUpd) sub += "  ·  " + TrFmt("version %s available", {upd.version});
+				std::string rest = "  ·  " + HumanBytes(m->totalBytes);
+				if (hasUpd) rest += "  ·  " + TrFmt("version %s available", {upd.version});
+				p.Font(3);
+				const std::string by = m->authors.empty() ? std::string() : AuthorsFit(p, *m, nameW, rest);
+				sub = (by.empty() ? Tr("unknown author") : by) + rest;
 			}
 		}
 		p.Font(3);

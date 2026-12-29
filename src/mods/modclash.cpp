@@ -227,7 +227,9 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 		shared.push_back(std::move(s));
 	}
 	ClashReport out;
+	std::map<std::pair<size_t, size_t>, size_t> pairAt;
 	for (auto &kv : pairs) {
+		pairAt[kv.first] = out.pairs.size();
 		ClashPair &pr = kv.second;
 		pr.a = ordered[kv.first.first].folder;
 		pr.b = ordered[kv.first.second].folder;
@@ -272,6 +274,16 @@ ClashReport ClashAnalyze(const std::vector<ClashMod> &ordered, const std::vector
 						break;
 					}
 				}
+			}
+		}
+		for (size_t x = 0; x < s.owners.size(); x++) {
+			for (size_t y = x + 1; y < s.owners.size(); y++) {
+				const Owner &ox = s.owners[x], &oy = s.owners[y];
+				if (ox.hash != 0 && ox.hash == oy.hash) continue;
+				if (used != ox.mod && used != oy.mod) continue;
+				const auto key = Key(ox.mod, oy.mod);
+				ClashPair &pr = out.pairs[pairAt[key]];
+				(used == key.first ? pr.aWins : pr.bWins)++;
 			}
 		}
 		ClashFile f;

@@ -49,6 +49,10 @@ struct ClashPair {
 	int files = 0;
 	int gameplay = 0;
 	int content = 0;
+	// The shared files this pair has with other bytes that the file served is a's (aWins) or b's (bWins). A file where a and b have the same bytes is
+	// nobody's win, even if a third pack makes it a clash.
+	int aWins = 0;
+	int bWins = 0;
 	bool declared = false;
 	bool problem = false;
 	bool choosable = false;

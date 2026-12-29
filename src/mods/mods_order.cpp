@@ -380,6 +380,8 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		ov.gameplay = c.gameplay;
 		ov.declared = c.declared;
 		ov.choosable = c.choosable;
+		ov.mine = first ? c.aWins : c.bWins;
+		ov.theirs = first ? c.bWins : c.aWins;
 		ov.problem = c.problem && !HasFolder(reported, ov.folder);
 		if (ov.problem) out.problems.push_back(ClashProblemText(ov.name));
 		out.overlaps.push_back(ov);
@@ -402,8 +404,6 @@ ModIssues IssuesOf(const ModProfile &p, const std::vector<ModInfo> &all, const s
 		for (ModOverlap &ov : out.overlaps) {
 			if (!HasFolder(f.folders, ov.folder)) continue;
 			const bool mine = SameFolder(f.used, folder), theirs = SameFolder(f.used, ov.folder);
-			if (mine) ov.mine++;
-			else if (theirs) ov.theirs++;
 			if (!ov.choosable) continue;
 			if (theirs && LooseIn(f, folder)) ov.canUseMine = true;
 			if (mine && LooseIn(f, ov.folder)) ov.canUseTheirs = true;

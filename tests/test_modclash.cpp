@@ -705,8 +705,27 @@ void HashesOfLooseFiles()
 	CHECK(ClashHashOf("0000000000000001") != ClashHashOf("0000000000000002"));
 }
 
+void IdenticalCopyIsNobodysWin()
+{
+	// b and a ship the same x.bmp, c another: b's copy is served, and a has those same bytes, so a loses nothing to b there. They still clash on y.bmp,
+	// which b serves: that is the only file counted between the two (first in the order, b, wins it).
+	const ClashReport r = ClashAnalyze({Hashed("b", {{"ui/x.bmp", 1}, {"ui/y.bmp", 3}}), Hashed("a", {{"ui/x.bmp", 1}, {"ui/y.bmp", 4}}), Hashed("c", {{"ui/x.bmp", 2}})}, {});
+	const ClashPair *ab = Pair(r, "b", "a");
+	CHECK(ab != nullptr);
+	CHECK_EQ(ab ? ab->files : 0, 1);
+	CHECK_EQ(ab ? ab->aWins : -1, 1);
+	CHECK_EQ(ab ? ab->bWins : -1, 0);
+	const ClashPair *ac = Pair(r, "b", "c");
+	CHECK_EQ(ac ? ac->aWins : -1, 1);
+	CHECK_EQ(ac ? ac->bWins : -1, 0);
+	const ClashPair *bc = Pair(r, "a", "c");
+	CHECK_EQ(bc ? bc->aWins : -1, 0);
+	CHECK_EQ(bc ? bc->bWins : -1, 0);
+}
+
 int main()
 {
+	IdenticalCopyIsNobodysWin();
 	IdenticalBytesAreNotAClash();
 	DifferentBytesAreAClashAsBefore();
 	IdenticalThenOneDiffers();
