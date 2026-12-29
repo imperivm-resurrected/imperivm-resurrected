@@ -35,6 +35,12 @@ const char *LeagueTierName(LeagueTier t);
 bool LeagueTierHasDivisions(LeagueTier t);
 // The Glory a rank starts at: 300 a rank, 100 a division. -1 for the ranks that go by position.
 int LeagueTierGloryFrom(LeagueTier t);
+// The figures of a season's Glory, as the server has them (glicko.ts of the league): what a game against an equal moves, the most one
+// can, what the hidden level adds at most, and the Glory Consul asks for. The test season has its own.
+struct LeagueScale {
+	int even, most, pull, consulFrom;
+};
+LeagueScale LeagueScaleOf(bool testSeason);
 // 3, 2 or 1 (III is the lowest); 0 when there is none. Numbers or Roman numerals.
 int LeagueDivisionFromJson(const Json *v);
 // The same for a rank of `tier`: 0 when the tier has no divisions, whatever `v` says.
@@ -89,6 +95,8 @@ struct LeagueFrame {
 	LeagueTier tier = LeagueTier::None;
 	// Won in the test season with no rank given: the Founder's colours.
 	bool founder = false;
+	// The final place of a Consul or an Imperator; 0 for any other rank, or when the server does not tell it.
+	int place = 0;
 	std::string seasonName;
 	bool Shown() const { return season >= 0; }
 };

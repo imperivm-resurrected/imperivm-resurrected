@@ -57,7 +57,8 @@ PresenceLook PresenceLookOf(FriendPresence presence);
 // The colour of a rank, the caption's before there is one.
 COLORREF Ink(LeagueTier t);
 // "Centurion II", translated; before there is a rank, "Unranked" or "In placement".
-std::string RankName(LeagueTier t, int division);
+// `place`: in the leaderboard, for the ranks that go by it.
+std::string RankName(LeagueTier t, int division, int place = 0);
 std::string RankOrPlacement(LeagueTier t, int division);
 // The badge of a rank, none before there is one.
 LeagueBadge RankBadge(LeagueTier t, int division);

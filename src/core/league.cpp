@@ -357,6 +357,11 @@ LeagueBadge LeagueBadgeFromJson(const Json *v)
 	return b;
 }
 
+LeagueScale LeagueScaleOf(bool testSeason)
+{
+	return testSeason ? LeagueScale{20, 40, 10, 1500} : LeagueScale{25, 50, 13, 1600};
+}
+
 LeagueFrame LeagueFrameFromJson(const Json *v)
 {
 	LeagueFrame f;
@@ -370,6 +375,7 @@ LeagueFrame LeagueFrameFromJson(const Json *v)
 	f.tier = LeagueTierFromJson(v->Get("tier"));
 	if (f.tier == LeagueTier::None) f.tier = LeagueTierFromJson(v->Get("peakTier"));
 	f.founder = f.tier == LeagueTier::None && FounderTier(v->Get("tier"));
+	if (f.tier != LeagueTier::None && !LeagueTierHasDivisions(f.tier)) f.place = std::max(0, v->GetInt("place"));
 	f.seasonName = v->GetString("seasonName", v->GetString("name"));
 	return f;
 }

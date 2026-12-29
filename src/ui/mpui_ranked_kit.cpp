@@ -140,9 +140,9 @@ COLORREF Ink(LeagueTier t)
 	return t == LeagueTier::None ? pal::caption : LeagueTierInk(t);
 }
 
-std::string RankName(LeagueTier t, int division)
+std::string RankName(LeagueTier t, int division, int place)
 {
-	return t == LeagueTier::None ? Tr("Unranked") : LeagueRankLabel(t, division);
+	return t == LeagueTier::None ? Tr("Unranked") : LeagueTierHasDivisions(t) ? LeagueRankLabel(t, division) : LeagueTierPlaced(t, place);
 }
 
 std::string RankOrPlacement(LeagueTier t, int division)

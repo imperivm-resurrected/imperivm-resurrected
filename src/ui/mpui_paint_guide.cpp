@@ -31,22 +31,27 @@ namespace {
 
 const int kGap = 24, kPad = 24;
 
+LeagueScale ScaleOf(const State &st)
+{
+	return LeagueScaleOf(st.ranked.view.seasonLoaded && st.ranked.view.season.beta);
+}
+
 // The Glory a rank asks for: its hundreds for the six with divisions, the least Glory of the elite for Consul and Imperator.
-std::string RangeText(LeagueTier tier)
+std::string RangeText(LeagueTier tier, int consulFrom)
 {
 	const int from = LeagueTierGloryFrom(tier);
 	if (tier == LeagueTier::Legate) return TrFmt("From %s Glory", {std::to_string(from)});
 	if (from >= 0) return TrFmt("%s to %s Glory", {std::to_string(from), std::to_string(from + 299)});
-	return TrFmt("%s Glory or more", {tier == LeagueTier::Imperator ? "1700" : "1500"});
+	return TrFmt("%s Glory or more", {std::to_string(tier == LeagueTier::Imperator ? 1700 : consulFrom)});
 }
 
 // Without "Glory", for a narrow column.
-std::string ShortRange(LeagueTier tier)
+std::string ShortRange(LeagueTier tier, int consulFrom)
 {
 	const int from = LeagueTierGloryFrom(tier);
 	if (tier == LeagueTier::Legate) return std::to_string(from) + "+";
 	if (from >= 0) return std::to_string(from) + " \xE2\x80\x93 " + std::to_string(from + 299);
-	return tier == LeagueTier::Imperator ? "1700+" : "1500+";
+	return std::to_string(tier == LeagueTier::Imperator ? 1700 : consulFrom) + "+";
 }
 
 const UINT kMiddle = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
@@ -71,7 +76,8 @@ void PaintStep(Painter &p, const State &st, int x, int y, int w, int h, int embl
 	p.TextCaps(x + 4, y + 10, w - 8, 34, name, ink, kMiddle, p.CapsWidth(name, 1) > w - 8 ? 0 : 1);
 	p.raw = false;
 	Body(p, wide ? 17 : 15);
-	RawText(p, x + 4, y + 44, w - 8, 22, brief ? ShortRange(tier) : RangeText(tier), rk ? pal::text : pal::body, kMiddle);
+	const int consulFrom = ScaleOf(st).consulFrom;
+	RawText(p, x + 4, y + 44, w - 8, 22, brief ? ShortRange(tier, consulFrom) : RangeText(tier, consulFrom), rk ? pal::text : pal::body, kMiddle);
 	if (!LeagueTierHasDivisions(tier)) {
 		p.Font(3);
 		p.Text(x + 4, y + 66, w - 8, 20, tier == LeagueTier::Imperator ? "Places 1 to 10" : "Places 11 to 50", pal::caption, kMiddle);
@@ -210,6 +216,7 @@ void PaintWay(Painter &p, const State &st, int x, int y, int w, int h)
 		p.TextCaps(cx - aw / 2, cy - size / 2 - 4, aw, size + 8, text, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 		p.raw = false;
 	};
+	const std::string won = "+" + std::to_string(ScaleOf(st).even);
 	PaintGuideRow(p, st, x, y, w, h, 28, {
 		{"Search", "1 vs 1 or 2 vs 2, alone or with your duo.",
 			"Pick 1 vs 1 or 2 vs 2, alone or with your duo. The league picks the map and the options of the season.",
@@ -241,7 +248,7 @@ void PaintWay(Painter &p, const State &st, int x, int y, int w, int h)
 			[&](int cx, int cy, int aw, int ah) {
 				const COLORREF gold = LeagueMetalInk(LeagueMetal::Gold);
 				PaintRays(p, cx, cy, std::min(ah, 170) / 2, gold, 70);
-				big(cx, cy, aw, std::min(ah * 60 / 100, 84), "+20", gold);
+				big(cx, cy, aw, std::min(ah * 60 / 100, 84), won.c_str(), gold);
 			}},
 	}, true);
 }
@@ -259,7 +266,7 @@ void PaintRankLadder(Painter &p, const State &st, int x, int y, int w, int h, co
 	Body(p, cw >= 170 ? 17 : 15);
 	bool brief = false;
 	p.raw = true;
-	for (int i = 1; i <= kLeagueTierCount; i++) brief = brief || p.TextWidth(RangeText(static_cast<LeagueTier>(i))) > cw - 12;
+	for (int i = 1; i <= kLeagueTierCount; i++) brief = brief || p.TextWidth(RangeText(static_cast<LeagueTier>(i), ScaleOf(st).consulFrom)) > cw - 12;
 	p.raw = false;
 	for (int i = 0; i < kLeagueTierCount; i++) {
 		const LeagueTier tier = static_cast<LeagueTier>(i + 1);
@@ -294,16 +301,20 @@ void PaintRankedGuide(Painter &p, const State &st)
 	PaintWay(p, st, m, y0, inner, wayH);
 	// The figures of the rules, each whole under the mouse: seven columns across the three cards.
 	const int col = (inner - 2 * kGap) / 7, gloryW = col * 3, fairW = col * 2;
+	const LeagueScale scale = ScaleOf(st);
+	const std::string even = std::to_string(scale.even), pull = std::to_string(scale.pull);
+	const std::string eachGame = TrFmt("Between 5 and %s Glory: about %s against a rival of your level, more for beating a stronger one, less for a weaker one.", {std::to_string(scale.most), even});
+	const std::string hidden = TrFmt("Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to %s more and lose up to %s less.", {pull, pull});
 	PaintGuideFigures(p, st, m, fy, gloryW, fh, "Glory", {
-		{"\xC2\xB1" "20", "against a rival of your level", "Each game", "Between 5 and 40 Glory: about 20 against a rival of your level, more for beating a stronger one, less for a weaker one."},
-		{"\xC2\xB1" "10", "while your Glory is behind your level", "Hidden level", "Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to 10 more and lose up to 10 less."},
+		{"\xC2\xB1" + even, "against a rival of your level", "Each game", eachGame.c_str()},
+		{"\xC2\xB1" + pull, "while your Glory is behind your level", "Hidden level", hidden.c_str()},
 		{"5", "placement games each season", "Placement", "Your first 5 games of a season. You start on the cautious side of your level, at most Centurion I, and climb faster from there."},
 		{"100", "to go up a division", "Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
 		{"75", "in the division below, when you drop", "Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
 		{"\xC2\xBD", "from the 3rd game a day against the same players", "Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
 	}, 3);
 	PaintGuideFigures(p, st, m + gloryW + kGap, fy, fairW, fh, "Fair play", {
-		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "Or letting the 20 seconds go by: 5 minutes out of the queue, twice as long for each other time that day. Calling the match off once accepted, or not being ready in time, also costs 30 Glory, except in placement."},
+		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "5 minutes out of the queue, twice as long for each other time that day. Letting the 20 seconds go by does the same, except the first time each day. Calling the match off once accepted, or not being ready in time, also costs 30 Glory, except in placement."},
 		{TrFmt("%s min", {"10"}), "or more for leaving a game", "Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
 		{"0", "Glory while the reports disagree", "Reports that disagree", "No Glory for anyone until the league's team reviews the game. You can report a problem from the result."},
 		{"24 h", "to report a problem with a result", "Disputes", "You have 24 hours from the end of a game to report a problem with its result."},

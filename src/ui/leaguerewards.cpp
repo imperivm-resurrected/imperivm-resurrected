@@ -118,7 +118,8 @@ void PaintLeagueFrame(Painter &p, int x, int y, int size, const LeagueFrame &fra
 	p.raw = true;
 	// Without the rank the plate only says the season.
 	const std::string who = TierWord(frame);
-	p.TextCaps(px, py + 1, pw, ph, who.empty() ? LeagueRoman(frame.season) : LeagueFramePlate(who, frame.season), c.light, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+	// The elite's says the place it ended in.
+	p.TextCaps(px, py + 1, pw, ph, who.empty() ? LeagueRoman(frame.season) : frame.place > 0 ? "#" + std::to_string(frame.place) + " \xC2\xB7 " + LeagueRoman(frame.season) : LeagueFramePlate(who, frame.season), c.light, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 	p.raw = false;
 }
 
@@ -149,7 +150,7 @@ std::string LeagueTitleLabel(const LeagueFrame &title)
 {
 	// A title is a rank's: without it there is nothing to write.
 	if (!title.Shown() || (title.tier == LeagueTier::None && !title.founder)) return std::string();
-	return LeagueSeasonTitle(title.tier, title.founder, title.seasonName, title.season);
+	return LeagueSeasonTitle(title.tier, title.founder, title.seasonName, title.season, title.place);
 }
 
 COLORREF LeagueFrameInk(const LeagueFrame &frame)

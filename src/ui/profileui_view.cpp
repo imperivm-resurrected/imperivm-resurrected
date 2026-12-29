@@ -302,7 +302,7 @@ void PaintPublicStanding(Painter &p, const View &v, int x, int rankY, int w, int
 	p.Font(1);
 	for (const LeagueRanked *rk : {&v.me.ranked, &v.me.ranked2v2}) {
 		if (!rk->present || rk->tier == LeagueTier::None || rk->placementLeft > 0) continue;
-		std::string text = LeagueRankLabel(rk->tier, rk->division);
+		std::string text = LeagueTierHasDivisions(rk->tier) ? LeagueRankLabel(rk->tier, rk->division) : LeagueTierPlaced(rk->tier, rk->position);
 		const std::string queue = Tr(rk->queue == "2v2" ? "2 vs 2" : "1 vs 1");
 		if (cx > x) {
 			const std::string dot = "  \xC2\xB7  ";

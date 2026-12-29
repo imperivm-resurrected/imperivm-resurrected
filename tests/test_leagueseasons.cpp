@@ -139,6 +139,9 @@ void LookupFrames()
 	CHECK(!LeagueFrameFromJson(nullptr).Shown());
 	const Json text = Json::MakeString("3");
 	CHECK_EQ(LeagueFrameFromJson(&text).season, 3);
+	const Json first = Parse(R"({"season":1,"tier":"imperator","place":1})"), tribune = Parse(R"({"season":1,"tier":"tribune","place":9})");
+	CHECK_EQ(LeagueFrameFromJson(&first).place, 1);
+	CHECK_EQ(LeagueFrameFromJson(&tribune).place, 0);
 	const Json negative = Json::MakeNumber(-1);
 	CHECK(!LeagueFrameFromJson(&negative).Shown());
 }
@@ -257,6 +260,10 @@ void Texts()
 	g_language = "english";
 	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "Trial of Arms", 0), std::string("Tribune of Trial of Arms"));
 	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "", 1), std::string("Tribune of Season I"));
+	// Only the ranks that go by place tell it.
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Imperator, false, "Hispania", 1, 1), std::string("Imperator no. 1 of Hispania"));
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Imperator, false, "Hispania", 1), std::string("Imperator of Hispania"));
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "Hispania", 1, 4), std::string("Tribune of Hispania"));
 	CHECK_EQ(LeagueStreakText(3), std::string("W3"));
 	CHECK_EQ(LeagueStreakText(-2), std::string("L2"));
 	CHECK_EQ(LeagueStreakText(0), std::string("\xE2\x80\x94"));
@@ -348,6 +355,10 @@ void RewardsToday()
 	CHECK_EQ(f.season, 1);
 	CHECK_EQ(TierNumber(f.tier), TierNumber(LeagueTier::Tribune));
 	CHECK(!f.founder);
+	r.place = 7;
+	CHECK_EQ(LeagueFrameOfReward(r).place, 0);
+	r.tier = LeagueTier::Praetorian;
+	CHECK_EQ(LeagueFrameOfReward(r).place, 7);
 }
 
 // The mastery as the league's test/mastery.spec.ts gets it from the server: in /me, the leaderboard, the card and a match's result.

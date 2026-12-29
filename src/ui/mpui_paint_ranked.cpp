@@ -656,7 +656,7 @@ void PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 	// While the standing is read, the shape of a rank; when it can't be read, that: never a "Placement" and a 0-0 that are not this player's.
 	const bool waiting = !me.loaded && me.loading && !me.failed;
 	if (me.loaded) {
-		p.TextCaps(x, nameY, w, nameH, placing ? Tr("Placement") : RankName(tier, rk.division), Ink(placing ? LeagueTier::None : tier),
+		p.TextCaps(x, nameY, w, nameH, placing ? Tr("Placement") : RankName(tier, rk.division, rk.position), Ink(placing ? LeagueTier::None : tier),
 			DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 	}
 	else if (waiting) PaintSkeleton(p, cx - 120, nameY + nameH / 2 - 14, 240, 28);
@@ -1223,11 +1223,11 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	DrawLeagueEmblem(p, ix - 4, ey, emblem, tier);
 	Display(p, tight ? 42 : 50);
 	p.raw = true;
-	p.TextCaps(rx, ey + (tight ? 2 : 10), rw, tight ? 46 : 54, RankName(tier, division), Ink(tier), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+	p.TextCaps(rx, ey + (tight ? 2 : 10), rw, tight ? 46 : 54, RankName(tier, division, place), Ink(tier), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 	p.raw = false;
 	p.Font(0);
 	const int gloryY = ey + (tight ? 50 : 66);
-	RawText(p, rx, gloryY, rw, 24, (place > 0 ? "#" + std::to_string(place) + "  \xC2\xB7  " : std::string()) + TrFmt("%s Glory", {std::to_string(glory)}), pal::body);
+	RawText(p, rx, gloryY, rw, 24, (place > 0 && (tier == LeagueTier::None || LeagueTierHasDivisions(tier)) ? "#" + std::to_string(place) + "  \xC2\xB7  " : std::string()) + TrFmt("%s Glory", {std::to_string(glory)}), pal::body);
 	// An elite player's peak by Glory sits below the rank the place gives them now: then the line says nothing new.
 	const bool peakBelow = c.peak.tier != LeagueTier::None && static_cast<int>(c.peak.tier) < static_cast<int>(tier) && !LeagueTierHasDivisions(tier);
 	if (ready && !peakBelow && c.peak.present && (c.peak.tier != LeagueTier::None || c.peak.place > 0)) {
