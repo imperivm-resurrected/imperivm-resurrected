@@ -4,7 +4,8 @@
 #include "game/helpfiles.h"
 
 #include <fstream>
-#include <set>
+#include <algorithm>
+#include <map>
 #include <sstream>
 
 #include "core/log.h"
@@ -45,28 +46,29 @@ std::vector<HelpText> HelpPackTexts()
 	const std::string &lang = ModsLanguage();
 	if (lang.empty()) return out;
 	const std::vector<Civ> civs = CivsList();
-	std::set<std::string> aboutDone;
+	// One entry per package: a ruleset mounts a folder of its own, before or after its package's (a hot switch puts it before).
+	std::map<std::string, size_t> entryOf;
 	for (const std::string &dir : ModsMountedDirs()) {
 		const std::string pack = ModsPackFolder(dir);
 		ModInfo info;
 		const bool known = ModsFind(pack, info);
 		const std::string name = known && !info.name.empty() ? info.name : pack;
-		HelpText t;
-		t.name = name;
+		const auto added = entryOf.emplace(pack, out.size());
+		if (added.second) out.push_back({name, {}, {}});
+		HelpText &t = out[added.first->second];
 		// As the language files of a package are served (LangLooseFile): a root file that is ignored is not read.
 		std::vector<char> data;
-		if (!ModsRootFileIgnored(pack, "currentlang/help.xml") && ReadGameFile(("mods/" + ModsDirVfsName(dir) + "/Local/" + lang + "/help.xml").c_str(), 1, data)) {
+		if (t.text.empty() && !ModsRootFileIgnored(pack, "currentlang/help.xml") && ReadGameFile(("mods/" + ModsDirVfsName(dir) + "/Local/" + lang + "/help.xml").c_str(), 1, data)) {
 			t.text.assign(data.begin(), data.end());
 		}
-		// The About page goes with the first folder of the package that is mounted (a ruleset's folder comes after its package's own).
-		if (known && aboutDone.insert(pack).second) {
+		if (known && added.second) {
 			std::vector<std::string> names;
 			for (const Civ &c : civs) {
 				if (_stricmp(c.modFolder.c_str(), pack.c_str()) == 0) names.push_back(CivDisplayName(c));
 			}
 			t.about = HelpAboutEntries(info, names);
 		}
-		if (!t.text.empty() || !t.about.empty()) out.push_back(std::move(t));
 	}
+	out.erase(std::remove_if(out.begin(), out.end(), [](const HelpText &t) { return t.text.empty() && t.about.empty(); }), out.end());
 	return out;
 }
