@@ -12,6 +12,7 @@
 #include "mods/gbref.h"
 #include "mods/modoptions.h"
 #include "mods/modvars.h"
+#include "mods/needload.h"
 #include "mods/civindices.h"
 #include "mods/civsets.h"
 
@@ -186,6 +187,12 @@ bool ModsOnSaveWritten(const std::string &gamePath, bool online)
 		mods.arr.push_back(e);
 	}
 	j.Set("mods", mods);
+	// The packs whose classes the game had left out ([Mods] LoadNeeded): the game that loads this reads the same ones, nothing it holds can be missing.
+	if (std::vector<std::string> left; ModsNeedHeld(left)) {
+		Json arr = Json::MakeArray();
+		for (const std::string &folder : left) arr.arr.push_back(Json::MakeString(folder));
+		j.Set("needLeft", arr);
+	}
 	if (CivIndicesAutomatic()) {
 		const std::string hash = HashFile(file);
 		if (hash.empty()) return false;

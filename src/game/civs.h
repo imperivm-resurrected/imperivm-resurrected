@@ -53,6 +53,9 @@ int CivsPlayerCiv(int player);
 // `seed`, which every computer of an online game has the same (the game's own sync seed, settings+0xdbc). Players with a mask of game civilizations and
 // players nobody sits at are drawn as the game does. Fills `races` (if given) with the race of every seated player. Returns how many were drawn.
 int CivsDrawAhead(char *settings, uint32_t seed, std::vector<int> *races);
+// The same list of races for a game whose settings are not ours to change (an adventure, a conquest): nothing is drawn. Returns how many seated players still ask the
+// game to draw their civilization (Random, or Mutable unless askMutable is false) and so could play any.
+int CivsSeatsRead(const char *settings, bool askMutable, std::vector<int> *races);
 
 void *CivsLocalPlayer();
 struct CivRaceAsBase {

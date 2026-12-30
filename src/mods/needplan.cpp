@@ -26,19 +26,79 @@ bool LoadedWithTheClasses(const std::string &path)
 }
 }
 
-std::vector<NeedVerdict> NeedPlan(const std::vector<NeedPack> &packs, const std::vector<int> &played)
+void NeedCollectNames(const std::string &text, bool script, NeedFacts &out)
 {
-	std::vector<NeedVerdict> out(packs.size());
-	for (size_t i = 0; i < packs.size(); i++) {
-		const NeedPack &p = packs[i];
-		if (!p.keepWhy.empty()) out[i].why = p.keepWhy;
-		else if (p.civs.empty()) out[i].why = "no civilizations";
-		else if (const auto it = std::find_first_of(p.civs.begin(), p.civs.end(), played.begin(), played.end()); it != p.civs.end()) {
-			out[i].why = "plays civilization " + std::to_string(*it);
+	const size_t n = text.size(), kLongest = 120, kRunaway = 1u << 16;
+	for (size_t i = 0; i < n; i++) {
+		if (text[i] != '"') continue;
+		// The whole string is walked even when it is too long to be a name, so that its closing quote is not taken for an opening one.
+		std::string s;
+		size_t j = i + 1;
+		for (; j < n && text[j] != '"' && j - i < kRunaway; j++) {
+			if (script && (text[j] == '\n' || text[j] == '\r')) break;
+			if (text[j] == '\\' && j + 1 < n && text[j + 1] != '\n' && text[j + 1] != '\r') j++;
+			if (s.size() <= kLongest) s += static_cast<char>(tolower(static_cast<unsigned char>(text[j])));
 		}
-		else out[i].load = false;
+		if (j >= n || text[j] != '"') {
+			i = j;
+			continue;
+		}
+		i = j;
+		const size_t first = s.find_first_not_of(' '), last = s.find_last_not_of(' ');
+		if (first == std::string::npos || s.size() > kLongest) continue;
+		s = s.substr(first, last - first + 1);
+		if (s.find_first_not_of("0123456789.-") == std::string::npos) continue;
+		out.names.insert(s);
+		size_t k = j + 1;
+		while (k < n && isspace(static_cast<unsigned char>(text[k]))) k++;
+		if (s.size() >= 3 && k < n && text[k] == '+') out.prefixes.insert(s);
 	}
-	// What a kept pack requires is kept (and what that requires, until nothing changes).
+}
+
+std::string NeedClassId(const std::string &xml)
+{
+	const size_t open = xml.find("<class");
+	if (open == std::string::npos) return "";
+	const size_t end = xml.find('>', open);
+	const std::string tag = xml.substr(open, end == std::string::npos ? std::string::npos : end - open);
+	for (size_t at = tag.find("id"); at != std::string::npos; at = tag.find("id", at + 1)) {
+		if (at == 0 || !isspace(static_cast<unsigned char>(tag[at - 1]))) continue;
+		size_t p = at + 2;
+		while (p < tag.size() && isspace(static_cast<unsigned char>(tag[p]))) p++;
+		if (p >= tag.size() || tag[p] != '=') continue;
+		p++;
+		while (p < tag.size() && isspace(static_cast<unsigned char>(tag[p]))) p++;
+		if (p >= tag.size() || tag[p] != '"') continue;
+		const size_t close = tag.find('"', p + 1);
+		if (close == std::string::npos) return "";
+		std::string id = tag.substr(p + 1, close - p - 1);
+		std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(tolower(ch)); });
+		return id;
+	}
+	return "";
+}
+
+namespace {
+// Why the map needs this pack, or empty; named: the class, if it is one the map names.
+std::string WhatTheMapNames(const NeedPack &p, const NeedFacts &facts, std::string &named)
+{
+	for (const std::string &c : p.classes) {
+		if (!facts.names.count(c)) continue;
+		named = c;
+		return "the map names its class \"" + c + "\"";
+	}
+	for (const std::string &prefix : facts.prefixes) {
+		const auto it = p.classes.lower_bound(prefix);
+		if (it != p.classes.end() && it->compare(0, prefix.size(), prefix) == 0) return "a script builds class names from \"" + prefix + "\"";
+	}
+	return "";
+}
+}
+
+namespace {
+// What a kept pack requires is kept (and what that requires, until nothing changes).
+void KeepRequired(const std::vector<NeedPack> &packs, std::vector<NeedVerdict> &out)
+{
 	for (bool changed = true; changed;) {
 		changed = false;
 		for (size_t i = 0; i < packs.size(); i++) {
@@ -53,6 +113,53 @@ std::vector<NeedVerdict> NeedPlan(const std::vector<NeedPack> &packs, const std:
 			}
 		}
 	}
+}
+}
+
+std::vector<NeedVerdict> NeedPlan(const std::vector<NeedPack> &packs, const std::vector<int> &played, const NeedFacts *facts)
+{
+	std::vector<NeedVerdict> out(packs.size());
+	for (size_t i = 0; i < packs.size(); i++) {
+		const NeedPack &p = packs[i];
+		if (!p.keepWhy.empty()) out[i].why = p.keepWhy;
+		else if (p.civs.empty()) out[i].why = "no civilizations";
+		else if (const auto it = std::find_first_of(p.civs.begin(), p.civs.end(), played.begin(), played.end()); it != p.civs.end()) {
+			out[i].why = "plays civilization " + std::to_string(*it);
+		}
+		else if (const std::string why = facts ? WhatTheMapNames(p, *facts, out[i].namedClass) : std::string(); !why.empty()) out[i].why = why;
+		else out[i].load = false;
+	}
+	KeepRequired(packs, out);
+	return out;
+}
+
+std::vector<NeedVerdict> NeedPlanChecked(std::vector<NeedPack> packs, const std::vector<int> &played, const NeedFacts &facts, const NeedFileIds &fileIds)
+{
+	for (;;) {
+		std::vector<NeedVerdict> out = NeedPlan(packs, played, &facts);
+		bool changed = false;
+		for (size_t i = 0; i < packs.size(); i++) {
+			const std::string name = out[i].namedClass;
+			if (!out[i].load || name.empty()) continue;
+			const std::vector<std::string> ids = fileIds(i, name);
+			const bool declared = ids.empty() || std::any_of(ids.begin(), ids.end(), [&](const std::string &id) { return id.empty() || id == name; });
+			if (declared) continue;
+			packs[i].classes.erase(name);
+			changed = true;
+		}
+		if (!changed) return out;
+	}
+}
+
+std::vector<NeedVerdict> NeedPlanSaved(const std::vector<NeedPack> &packs, const std::vector<std::string> &left)
+{
+	std::vector<NeedVerdict> out(packs.size());
+	for (size_t i = 0; i < packs.size(); i++) {
+		const bool named = std::any_of(left.begin(), left.end(), [&](const std::string &f) { return Same(f, packs[i].folder); });
+		out[i].load = !named || !packs[i].keepWhy.empty();
+		out[i].why = !packs[i].keepWhy.empty() ? packs[i].keepWhy : named ? "the saved game left it out" : "the saved game read it";
+	}
+	KeepRequired(packs, out);
 	return out;
 }
 
