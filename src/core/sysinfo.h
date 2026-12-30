@@ -5,15 +5,19 @@
 #include <string>
 #include <vector>
 
+#include "core/addrbudget.h"
+
 std::string DescribeWindows();
 
 std::string DescribeCpu();
 
 std::string DescribeMemory();
-// What the game takes now and what is left: of the memory, of what Windows can give (with its page file) and of the game's 4 GB.
+// What the game holds now and what is left: of the memory, of what Windows can give (with its page file) and of the game's 4 GB.
 std::string DescribeMemoryNow();
-// The largest run of free addresses of the process, in MB (no allocation: it runs while the heap may be out). A heap grows by one piece,
-// so this says more than the sum of the free addresses.
+// The game's 4 GB now: free, the largest run of it and what is committed (no allocation: it runs while the heap may be out). A heap grows by
+// one piece, so the largest run says more than the sum of the free addresses.
+AddressRoom AddressRoomNow();
+// The largest run of free addresses, in MB.
 unsigned LargestFreeBlockMb();
 
 std::string DescribeLanguage();

@@ -2,7 +2,6 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
-#include <psapi.h>
 
 #include "core/sysinfo.h"
 
@@ -114,14 +113,23 @@ std::string DescribeMemory()
 	return text;
 }
 
-unsigned LargestFreeBlockMb()
+AddressRoom AddressRoomNow()
 {
-	SIZE_T biggest = 0;
+	AddressRoom room;
+	MEMORYSTATUSEX m = {};
+	m.dwLength = sizeof(m);
+	if (GlobalMemoryStatusEx(&m)) room.free = m.ullAvailVirtual;
 	MEMORY_BASIC_INFORMATION mbi;
 	for (uintptr_t p = 0x10000; p < 0xFFFF0000 && VirtualQuery(reinterpret_cast<const void *>(p), &mbi, sizeof(mbi)) && mbi.RegionSize; p += mbi.RegionSize) {
-		if (mbi.State == MEM_FREE && mbi.RegionSize > biggest) biggest = mbi.RegionSize;
+		if (mbi.State == MEM_FREE && mbi.RegionSize > room.largest) room.largest = mbi.RegionSize;
+		if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) room.committed += mbi.RegionSize;
 	}
-	return static_cast<unsigned>(biggest >> 20);
+	return room;
+}
+
+unsigned LargestFreeBlockMb()
+{
+	return static_cast<unsigned>(AddressRoomNow().largest >> 20);
 }
 
 std::string DescribeMemoryNow()
@@ -129,12 +137,12 @@ std::string DescribeMemoryNow()
 	MEMORYSTATUSEX m = {};
 	m.dwLength = sizeof(m);
 	if (!GlobalMemoryStatusEx(&m)) return "unknown memory";
-	PROCESS_MEMORY_COUNTERS_EX p = {};
-	K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&p), sizeof(p));
-	char text[192];
-	sprintf_s(text, "the game takes %u MB; free: %u MB of memory, %u MB with the page file, %u MB of the game's addresses (largest block %u MB)",
-		static_cast<unsigned>(p.PrivateUsage >> 20), static_cast<unsigned>(m.ullAvailPhys >> 20), static_cast<unsigned>(m.ullAvailPageFile >> 20),
-		static_cast<unsigned>(m.ullAvailVirtual >> 20), LargestFreeBlockMb());
+	// PrivateUsage reads 0 under Wine (seen in a log), so what the game holds is what it has committed, counted from its own addresses.
+	const AddressRoom room = AddressRoomNow();
+	char text[200];
+	sprintf_s(text, "the game holds %u MB; free: %u MB of memory, %u MB with the page file, %u MB of the game's addresses (largest block %u MB)",
+		static_cast<unsigned>(room.committed >> 20), static_cast<unsigned>(m.ullAvailPhys >> 20), static_cast<unsigned>(m.ullAvailPageFile >> 20),
+		static_cast<unsigned>(room.free >> 20), static_cast<unsigned>(room.largest >> 20));
 	return text;
 }
 

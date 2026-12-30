@@ -21,7 +21,9 @@
 #include "addr/engine.h"
 #include "addr/state.h"
 #include "addr/world.h"
+#include "core/addrbudget.h"
 #include "core/log.h"
+#include "core/sysinfo.h"
 #include "core/workers.h"
 #include "game/gamelayout.h"
 #include "game/landpaint.h"
@@ -64,6 +66,8 @@ const ptrdiff_t kTerrainHeights = 0x103c, kTerrainHeightsRow = 0x104c, kTerrainL
 const ptrdiff_t kTerrainTypes = 0x1094, kTerrainTypesRow = 0x10a4, kGridLastCol = 4, kGridLastRow = 8;
 // What the far land's texture of its water may take of the card's memory.
 const size_t kWaterBudget = static_cast<size_t>(24) << 20;
+// The least the land may be given of the game's addresses, which is a land at 1:4 of the largest maps.
+const size_t kLandAddressLeast = static_cast<size_t>(32) << 20;
 const int kSlotDelete = 2, kSlotCreate = 3, kSlotPixel = 4;
 
 // A strip: RenderRect draws columns of 32 pixels and each one costs its height plus some 300 rows for the relief, so strips are tall and
@@ -780,11 +784,19 @@ void Start(const int bounds[4], void *game, void *map, void *terrain, int maxSid
 		Off("the map is too big for RenderRect");
 		return;
 	}
+	// The card may hold `budget`, but the game's own addresses are what a 32-bit process runs out of (13 mods leave 2 GB of them after loading):
+	// the land is made coarser before it takes what the game needs.
+	const AddressRoom room = AddressRoomNow();
+	const size_t fit = static_cast<size_t>(AddressBudget(budget, kLandAddressLeast, room));
+	if (fit < budget) {
+		LogW("game", "zoom: %u MB of the game's addresses are free (largest block %u MB): the far view's land may take %u MB, not the %u MB of the card", static_cast<unsigned>(room.free >> 20),
+			static_cast<unsigned>(room.largest >> 20), static_cast<unsigned>(fit >> 20), static_cast<unsigned>(budget >> 20));
+	}
 	// The scale doubles until the texture fits, its mips (a third more) included.
 	for (b.scale = 1; b.scale <= kMaxScale; b.scale *= 2) {
 		b.w = (spanX + b.scale - 1) / b.scale;
 		b.h = (spanY + b.scale - 1) / b.scale;
-		if (b.w <= maxSide && b.h <= maxSide && static_cast<size_t>(b.w) * b.h * texelBytes / 3 * 4 <= budget) break;
+		if (b.w <= maxSide && b.h <= maxSide && static_cast<size_t>(b.w) * b.h * texelBytes / 3 * 4 <= fit) break;
 	}
 	if (b.scale > kMaxScale) {
 		Off("no scale fits a texture");
