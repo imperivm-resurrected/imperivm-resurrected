@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,11 +20,14 @@
 #include "mods/hotswap.h"
 #include "mods/mods.h"
 #include "mods/needload.h"
+#include "mods/needplan.h"
 
 namespace {
 std::vector<LoadNeededVeto> g_vetoes;
 bool g_hiding = false;
-unsigned g_hidden = 0;
+// The class files this match leaves out (empty: it reads every pack), and what the game's class registry holds from the match before.
+std::set<std::string> g_wanted;
+NeedHeld g_held;
 
 // settings+0xdac: the settings are those of a game being loaded (CVXBasicGame::StartGame reads it as the "loading" flag); settings+0xdbc: the seed of the
 // game's shared generator, which CVXGame::StartGame hands to the game's generator and BuildGameSettings fills from the room (the same on every computer).
@@ -76,9 +80,10 @@ void LoadNeededAddVeto(LoadNeededVeto veto)
 	g_vetoes.push_back(veto);
 }
 
-void LoadNeededBegin(void *game)
+void LoadNeededPlan(void *game)
 {
 	g_hiding = false;
+	g_wanted.clear();
 	if (!GetConfig().loadNeeded || !game) return;
 	char *settings = *reinterpret_cast<char **>(addr::kGameSettings);
 	const GameKind kind = GameKindOfVtable(*reinterpret_cast<const uintptr_t *>(game));
@@ -107,18 +112,35 @@ void LoadNeededBegin(void *game)
 		civsOfPack[folder].push_back(c.index);
 	}
 	NeedReport report;
-	g_hiding = ModsNeedBegin(civsOfPack, played, mapPack, report);
-	g_hidden = report.hiddenClasses;
+	g_wanted = ModsNeedPlan(civsOfPack, played, mapPack, report);
 	std::string seats;
 	for (const int race : played) seats += (seats.empty() ? "" : " ") + std::to_string(race);
 	LogI("content", "load needed: %d Random civilizations drawn (%s seed %08x); seats play %s; loaded: %s; left out: %s; %u class files hidden", drawn,
 		kind == GameKind::kMultiplayer ? "shared" : "local", seed, seats.c_str(), Join(report.loaded).c_str(), Join(report.left).c_str(), report.hiddenClasses);
 }
 
-void LoadNeededEnd()
+bool LoadNeededHeldDiffers(unsigned *missing, unsigned *extra)
 {
-	if (!g_hiding) return;
-	g_hiding = false;
-	const unsigned asked = ModsNeedEnd();
-	LogI("content", "load needed: the game asked for %u of the %u hidden class files while it read its data", asked, g_hidden);
+	const NeedChange change = NeedReloadFor(g_held, g_wanted);
+	*missing = change.missing;
+	*extra = change.extra;
+	return change.reload;
+}
+
+void LoadNeededBegin()
+{
+	g_hiding = !g_wanted.empty();
+	if (g_hiding) ModsNeedHide(g_wanted);
+}
+
+void LoadNeededEnd(bool ok)
+{
+	if (g_hiding) {
+		g_hiding = false;
+		const unsigned asked = ModsNeedEnd();
+		LogI("content", "load needed: the game asked for %u of the %u hidden class files while it read its data", asked, static_cast<unsigned>(g_wanted.size()));
+	}
+	// What the registry holds now, for the next match to compare with (and, if this read failed, not known).
+	g_held = NeedHeldAfter(g_wanted, ok);
+	g_wanted.clear();
 }

@@ -498,6 +498,8 @@ ModsReloadChange ModsReloadChanged()
 		engine = g_engineRules;
 		mounted = g_mount.profile.ruleset;
 	}
+	// A reload for other classes with the same rules (game/loadneeded.h): no file changes, so no text, picture or entity is touched.
+	if (ModsSameMount(engine, mounted)) return change;
 	std::vector<std::string> fromFiles, toFiles;
 	if (!LayerFiles(engine, mounted, fromFiles) || !LayerFiles(mounted, engine, toFiles)) return change;
 	change.kinds = HotSwapKinds(fromFiles) | HotSwapKinds(toFiles);

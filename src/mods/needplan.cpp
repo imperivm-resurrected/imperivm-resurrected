@@ -70,6 +70,28 @@ std::set<std::string> NeedHidden(const std::vector<const std::vector<std::string
 	return out;
 }
 
+NeedChange NeedReloadFor(const NeedHeld &held, const std::set<std::string> &wanted)
+{
+	NeedChange out;
+	if (held.state == NeedHeld::kNothing) return out;
+	if (held.state == NeedHeld::kUnknown) {
+		out.reload = true;
+		return out;
+	}
+	for (const std::string &p : held.hidden) out.missing += wanted.count(p) ? 0u : 1u;
+	for (const std::string &p : wanted) out.extra += held.hidden.count(p) ? 0u : 1u;
+	out.reload = out.missing || out.extra;
+	return out;
+}
+
+NeedHeld NeedHeldAfter(const std::set<std::string> &hidden, bool ok)
+{
+	NeedHeld out;
+	out.state = ok ? NeedHeld::kSet : NeedHeld::kUnknown;
+	if (ok) out.hidden = hidden;
+	return out;
+}
+
 int NeedRandom::Range(int lo, int hi)
 {
 	if (hi <= lo) return lo;

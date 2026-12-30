@@ -35,6 +35,29 @@ std::vector<NeedVerdict> NeedPlan(const std::vector<NeedPack> &packs, const std:
 std::set<std::string> NeedHidden(const std::vector<const std::vector<std::string> *> &left, const std::vector<const std::vector<std::string> *> &kept,
 	const std::function<bool(const std::string &)> &gameHas);
 
+// What the game's class registry holds, and so whether the next match can use it. The game reads its classes once per process (LoadGameData fills a registry
+// that only ShutdownGameDataSystems/InitGameDataSystems, the hot reload, empties), so a match that needs other classes than the ones held has to make the game
+// read its data again, or it plays with the classes of the match before.
+// kNothing: no match has read them yet (a process start or a reload just made); kSet: they were read with these class files hidden (empty: every pack);
+// kUnknown: a read that did not end well.
+struct NeedHeld {
+	enum State { kNothing, kSet, kUnknown } state = kNothing;
+	std::set<std::string> hidden;
+};
+
+struct NeedChange {
+	bool reload = false;
+	// Class files the registry lacks and the match needs (hidden before, wanted now); and those it holds and the match does not need (to be freed).
+	unsigned missing = 0, extra = 0;
+};
+
+// Whether a match that wants these class files hidden needs the game to read its data again. Either direction: a class it needs is not held (missing) or a
+// class it does not need is (extra, memory). An unknown state reloads.
+NeedChange NeedReloadFor(const NeedHeld &held, const std::set<std::string> &wanted);
+
+// The state after LoadGameData read the classes with these hidden. ok: it returned without an error.
+NeedHeld NeedHeldAfter(const std::set<std::string> &hidden, bool ok);
+
 // The game's own generator of random numbers (CRandomLcg32::GetRandomRange, 0063ff00) on a seed of ours: the same on every computer that has
 // the same seed, which is how the civilization of a Random seat is drawn before the data is read (see CivsDrawAhead).
 struct NeedRandom {
