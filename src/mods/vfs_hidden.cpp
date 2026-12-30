@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -31,13 +32,33 @@ FindClose_t g_origFindClose = nullptr;
 const size_t kFindNameOffset = 0x10;
 
 std::mutex g_lock;
-std::shared_ptr<const std::set<std::string>> g_hidden;
+// What the packs hide (hidden.txt), what a match leaves out (VfsSetHiddenExtra) and both together, which is what the hooks read.
+std::shared_ptr<const std::set<std::string>> g_hidden, g_extra, g_both;
 std::map<void *, std::string> g_findDirs;
+std::atomic<unsigned> g_extraHits{0};
 
 std::shared_ptr<const std::set<std::string>> Hidden()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
-	return g_hidden;
+	return g_both;
+}
+
+// Called with g_lock held.
+void JoinHidden()
+{
+	if (!g_extra || g_extra->empty()) {
+		g_both = g_hidden;
+		return;
+	}
+	auto both = std::make_shared<std::set<std::string>>(*g_extra);
+	if (g_hidden) both->insert(g_hidden->begin(), g_hidden->end());
+	g_both = both;
+}
+
+bool IsExtra(const std::string &path)
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_extra && g_extra->count(path) != 0;
 }
 
 bool FoundIsHidden(void *find, const std::set<std::string> &hidden)
@@ -51,7 +72,10 @@ bool FoundIsHidden(void *find, const std::set<std::string> &hidden)
 		if (it == g_findDirs.end()) return false;
 		dir = it->second;
 	}
-	return hidden.count(dir + HiddenNormalize(name)) != 0;
+	const std::string path = dir + HiddenNormalize(name);
+	if (hidden.count(path) == 0) return false;
+	if (IsExtra(path)) g_extraHits++;
+	return true;
 }
 
 const char *SkipHidden(void *find, const char *err)
@@ -66,7 +90,11 @@ int __cdecl HookFileExists(const char *path)
 {
 	if (path) {
 		const std::shared_ptr<const std::set<std::string>> hidden = Hidden();
-		if (hidden && !hidden->empty() && hidden->count(HiddenNormalize(path))) return 0;
+		const std::string normal = hidden && !hidden->empty() ? HiddenNormalize(path) : std::string();
+		if (!normal.empty() && hidden->count(normal)) {
+			if (IsExtra(normal)) g_extraHits++;
+			return 0;
+		}
 	}
 	return g_origExists(path);
 }
@@ -116,6 +144,16 @@ void VfsSetHidden(const std::set<std::string> &paths)
 	auto copy = std::make_shared<const std::set<std::string>>(paths);
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_hidden = copy;
+	JoinHidden();
+}
+
+unsigned VfsSetHiddenExtra(const std::set<std::string> &paths)
+{
+	auto copy = std::make_shared<const std::set<std::string>>(paths);
+	std::lock_guard<std::mutex> lock(g_lock);
+	g_extra = copy;
+	JoinHidden();
+	return g_extraHits.exchange(0);
 }
 
 bool VfsIsHidden(const std::string &rel)

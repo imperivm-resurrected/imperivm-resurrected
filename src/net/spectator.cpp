@@ -22,6 +22,7 @@
 #include "hooks/audio.h"
 #include "game/civs.h"
 #include "game/gamehook.h"
+#include "game/loadneeded.h"
 #include "game/controls.h"
 #include "game/tickparts.h"
 #include "net/spectator.h"
@@ -2599,6 +2600,7 @@ void __cdecl HookQuickLoad()
 void InstallSpectator(bool knownExe)
 {
 	if (!knownExe) return;
+	LoadNeededAddVeto([] { return SpectatorWatching() || SpectatorJumping() ? "a spectator" : nullptr; });
 	if (!HookFunction(addr::kQuickLoadGame, &HookQuickLoad, &g_origQuickLoad)) LogE("spectator", "the quick load could not be hooked");
 	LoadCurtainOnMatchEnd([] {
 		if (!g_sk.reloading) g_watchShelf.Clear();

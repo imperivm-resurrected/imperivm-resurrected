@@ -41,6 +41,9 @@ constexpr int kStatePlaying = 1;
 // the type (0 human, 1 AI), the bonus and the slot of the room.
 constexpr size_t kSettingsTeams = 0x54, kSettingsRaces = 0x5c, kSettingsEntries = 0xa4, kSettingsEntrySize = 0xc0;
 constexpr size_t kEntryRace = 0, kEntryType = 8, kEntryBonus = 0x38, kEntrySlot = 0xa0;
+// The mask of game races the entry may be given when it asks for Random (CVXBasicGame::StartGame), the word StartGame's loop tests before it makes the player a name
+// (somebody is there: matchtick.cpp reads it as "in the match"), and the "plays" flag that ApplyToPlayer copies to the player (kPlayerActive).
+constexpr size_t kEntryRaceMask = 4, kEntryOccupied = 0xc, kEntryPlays = 0x5c;
 constexpr int kSettingsEntryCount = 8, kEntryTypeAi = 1;
 
 inline const char *PlayerAt(const char *game, int index)

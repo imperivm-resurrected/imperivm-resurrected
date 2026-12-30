@@ -15,12 +15,14 @@
 #include "core/log.h"
 #include "core/simrounding.h"
 #include "mods/mods.h"
+#include "mods/needplan.h"
 #include "mods/civindices.h"
 #include "i18n/tr.h"
 #include "mods/features.h"
 #include "hooks/diag.h"
 
 #include <algorithm>
+#include <functional>
 #include <mutex>
 #include <memory>
 #include <cstdint>
@@ -270,18 +272,11 @@ const unsigned char kRandomDrawOriginal[21] = {0x8b, 0x93, 0xa0, 0x12, 0x00, 0x0
 // built, read once by that player's draw.
 int g_randomGroup[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 
-int __cdecl PickRandomRace(char *game, char *frame)
+// The civilization a player that asked for Random plays: the mode's pool, else the mod the slot asked for, else any. rand(lo, hi) is the generator's.
+int DrawRace(const std::function<int(int, int)> &rand, const char *gs, int slot, int modGroup, bool log)
 {
-	const char *gs = *reinterpret_cast<char **>(frame + 8);
-	const int slot = *reinterpret_cast<int *>(frame - 0x18);
 	const bool isAi = gs && slot >= 0 && slot < layout::kSettingsEntryCount && Field<int>(layout::SettingsEntry(gs, slot), layout::kEntryType) == layout::kEntryTypeAi;
 	const std::vector<const Civ *> civs = SortedCivs();
-	void *rng = game + 0x12a0;
-	void **vt = *reinterpret_cast<void ***>(rng);
-	auto rand = reinterpret_cast<int(__fastcall *)(void *, void *, int, int)>(vt[0x14 / 4]);
-	// "Random within a mod": the slot asked for it in the room (CivsBuildEnd kept it for this one draw).
-	const int modGroup = slot >= 0 && slot < 8 ? g_randomGroup[slot] : -1;
-	if (slot >= 0 && slot < 8) g_randomGroup[slot] = -1;
 	std::vector<int> inGroup;
 	if (modGroup >= 0) inGroup = CivRandomPoolIn(RandomCivs(civs, true), isAi, GameInRoom(), modGroup);
 	if (const GameMode *mode = GameModeOfSettings(gs)) {
@@ -293,25 +288,38 @@ int __cdecl PickRandomRace(char *game, char *frame)
 		}
 		if (!both.empty()) allowed = both;
 		if (!allowed.empty()) {
-			const int race = allowed[rand(rng, nullptr, 0, static_cast<int>(allowed.size()) - 1)];
-			LogD("civilizations", "random civilization of player %d%s in the mode \"%s\"%s -> %d", slot, isAi ? " (AI)" : "", mode->key.c_str(), both.empty() ? "" : " within mod group", race);
+			const int race = allowed[rand(0, static_cast<int>(allowed.size()) - 1)];
+			if (log) LogD("civilizations", "random civilization of player %d%s in the mode \"%s\"%s -> %d", slot, isAi ? " (AI)" : "", mode->key.c_str(), both.empty() ? "" : " within mod group", race);
 			return race;
 		}
 	}
 	if (!inGroup.empty()) {
-		const int race = inGroup[rand(rng, nullptr, 0, static_cast<int>(inGroup.size()) - 1)];
-		LogD("civilizations", "random civilization of player %d%s within mod group %d -> %d", slot, isAi ? " (AI)" : "", modGroup, race);
+		const int race = inGroup[rand(0, static_cast<int>(inGroup.size()) - 1)];
+		if (log) LogD("civilizations", "random civilization of player %d%s within mod group %d -> %d", slot, isAi ? " (AI)" : "", modGroup, race);
 		return race;
 	}
-	if (modGroup >= 0) LogW("civilizations", "player %d asked for a random civilization of mod group %d, which has none to draw: any is drawn", slot, modGroup);
+	if (modGroup >= 0 && log) LogW("civilizations", "player %d asked for a random civilization of mod group %d, which has none to draw: any is drawn", slot, modGroup);
 	std::vector<std::vector<int>> groups = CivRandomGroups(RandomCivs(civs, true), isAi, GameInRoom());
 	if (groups.empty()) groups = CivRandomGroups(RandomCivs(civs, false), isAi, true);
-	const std::vector<int> &group = groups[rand(rng, nullptr, 0, static_cast<int>(groups.size()) - 1)];
+	const std::vector<int> &group = groups[rand(0, static_cast<int>(groups.size()) - 1)];
 	const Civ *first = group[0] >= 10 ? FindByIndex(group[0]) : nullptr;
-	const int race = first && first->replacesBase ? group[rand(rng, nullptr, 0, static_cast<int>(group.size()) - 1)] : group[0];
+	const int race = first && first->replacesBase ? group[rand(0, static_cast<int>(group.size()) - 1)] : group[0];
 	static int logged = 0;
-	if (logged++ < 20) LogD("civilizations", "random civilization of player %d%s -> %d", slot, isAi ? " (AI)" : "", race);
+	if (log && logged++ < 20) LogD("civilizations", "random civilization of player %d%s -> %d", slot, isAi ? " (AI)" : "", race);
 	return race;
+}
+
+int __cdecl PickRandomRace(char *game, char *frame)
+{
+	const char *gs = *reinterpret_cast<char **>(frame + 8);
+	const int slot = *reinterpret_cast<int *>(frame - 0x18);
+	void *rng = game + 0x12a0;
+	void **vt = *reinterpret_cast<void ***>(rng);
+	auto rand = [&](int lo, int hi) { return reinterpret_cast<int(__fastcall *)(void *, void *, int, int)>(vt[0x14 / 4])(rng, nullptr, lo, hi); };
+	// "Random within a mod": the slot asked for it in the room (CivsBuildEnd kept it for this one draw).
+	const int modGroup = slot >= 0 && slot < 8 ? g_randomGroup[slot] : -1;
+	if (slot >= 0 && slot < 8) g_randomGroup[slot] = -1;
+	return DrawRace(rand, gs, slot, modGroup, true);
 }
 
 bool PatchRandomDraw()
@@ -1199,6 +1207,33 @@ void CivsBuildEnd(void *settings)
 			s.group >= 0 ? " (random within a mod)" : useBase ? " (AI: the base of the chosen civilization)" : "");
 	}
 	g_slotCivs.clear();
+}
+
+int CivsDrawAhead(char *gs, uint32_t seed, std::vector<int> *races)
+{
+	NeedRandom generator(seed ^ 0x9e3779b9u);
+	auto rand = [&](int lo, int hi) { return generator.Range(lo, hi); };
+	int drawn = 0;
+	for (int i = 0; i < layout::kSettingsEntryCount; i++) {
+		char *entry = layout::SettingsEntry(gs, i);
+		int &race = At<int>(entry, layout::kEntryRace);
+		const bool seated = Field<int>(entry, layout::kEntryOccupied) != 0 || Field<int>(entry, layout::kEntryPlays) != 0;
+		// CVXBasicGame::StartGame draws for 8, and for 9 (the room's separator) outside the editor, unless the entry has a mask of game civilizations to pick
+		// from (it picks among those itself, and none is a mod's).
+		const unsigned mask = Field<unsigned>(entry, layout::kEntryRaceMask);
+		const bool asks = (race == 8 || race == 9) && (mask == 0 || mask == 0xffffffffu || (mask & 0xff) == 0);
+		if (asks) {
+			const int modGroup = g_randomGroup[i];
+			g_randomGroup[i] = -1;
+			// Nobody sits there: one of the game's own, which needs no pack.
+			race = seated ? DrawRace(rand, gs, i, modGroup, false) : rand(0, 7);
+			At<signed char>(gs, layout::kSettingsRaces + i) = static_cast<signed char>(race);
+			LogD("civilizations", "player %d (%s) asked for Random: %d, drawn before the data is read", i, seated ? "seated" : "nobody", race);
+			drawn++;
+		}
+		if (races && (seated || race >= 10)) races->push_back(race);
+	}
+	return drawn;
 }
 
 void InstallCivs(bool knownExe)

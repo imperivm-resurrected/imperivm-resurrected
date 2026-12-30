@@ -27,6 +27,7 @@
 #include "game/cmdcheck.h"
 #include "game/entitycache.h"
 #include "game/hotreload.h"
+#include "game/loadneeded.h"
 #include "game/memcensus.h"
 #include "game/memtrace.h"
 #include "game/scriptevents.h"
@@ -667,7 +668,10 @@ void *__fastcall HookLoadGameData(void *self, void *edx)
 	default:
 		break;
 	}
+	// Which packs this match reads (game/loadneeded.cpp): after the reload above, which read the data of every pack, and until the classes are in.
+	LoadNeededBegin(self);
 	void *result = g_origLoadGameData(self, edx);
+	LoadNeededEnd();
 	if (reloaded) CheckAfterLoad(result);
 	else if (GetConfig().memoryTrace) {
 		LogProcessState("after LoadGameData, nothing reloaded");

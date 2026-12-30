@@ -11,6 +11,7 @@
 #include "MinHook.h"
 #include "hooks/gamestate.h"
 #include "core/log.h"
+#include "game/loadneeded.h"
 #include "net/steamnet.h"
 #include "net/vnet.h"
 #include "i18n/tr.h"
@@ -35,6 +36,8 @@ bool g_hooksReady = false;
 void InstallRejoin(bool knownExe)
 {
 	if (!knownExe) return;
+	// The game of a player coming back is made from the host's copy of the match: its seats are what they are, and every pack it needs is read.
+	LoadNeededAddVeto([] { return RejoinBusy() || RejoinClientActive() || RejoinReloading() ? "a game being rejoined" : nullptr; });
 	bool ok = HookAt(addr::kAdvanceTick, reinterpret_cast<void *>(&HookAdvanceTick), reinterpret_cast<void **>(&g_orig.advance));
 	ok = HookAt(addr::kStartThread, reinterpret_cast<void *>(&HookStartThread), reinterpret_cast<void **>(&g_orig.startThread)) && ok;
 	ok = HookAt(addr::kRescheduleThread, reinterpret_cast<void *>(&HookRescheduleThread), reinterpret_cast<void **>(&g_orig.reschedule)) && ok;
