@@ -1209,6 +1209,34 @@ void CivsBuildEnd(void *settings)
 	g_slotCivs.clear();
 }
 
+namespace {
+// Whether an entry of the settings asks CVXBasicGame::StartGame to draw its civilization: Random (8), or 9 (the room's separator) outside the editor, unless the
+// entry has a mask of game civilizations to pick from (it picks among those itself, and none is a mod's).
+bool AsksForDraw(const char *entry, bool askMutable)
+{
+	const int race = Field<int>(entry, layout::kEntryRace);
+	const unsigned mask = Field<unsigned>(entry, layout::kEntryRaceMask);
+	return (race == 8 || (race == 9 && askMutable)) && (mask == 0 || mask == 0xffffffffu || (mask & 0xff) == 0);
+}
+
+bool EntryIsSeated(const char *entry)
+{
+	return Field<int>(entry, layout::kEntryOccupied) != 0 || Field<int>(entry, layout::kEntryPlays) != 0;
+}
+}
+
+int CivsSeatsRead(const char *gs, bool askMutable, std::vector<int> *races)
+{
+	int asking = 0;
+	for (int i = 0; i < layout::kSettingsEntryCount; i++) {
+		const char *entry = layout::SettingsEntry(gs, i);
+		const bool seated = EntryIsSeated(entry);
+		if (seated && AsksForDraw(entry, askMutable)) asking++;
+		if (races && (seated || Field<int>(entry, layout::kEntryRace) >= 10)) races->push_back(Field<int>(entry, layout::kEntryRace));
+	}
+	return asking;
+}
+
 int CivsDrawAhead(char *gs, uint32_t seed, std::vector<int> *races)
 {
 	NeedRandom generator(seed ^ 0x9e3779b9u);
@@ -1217,12 +1245,8 @@ int CivsDrawAhead(char *gs, uint32_t seed, std::vector<int> *races)
 	for (int i = 0; i < layout::kSettingsEntryCount; i++) {
 		char *entry = layout::SettingsEntry(gs, i);
 		int &race = At<int>(entry, layout::kEntryRace);
-		const bool seated = Field<int>(entry, layout::kEntryOccupied) != 0 || Field<int>(entry, layout::kEntryPlays) != 0;
-		// CVXBasicGame::StartGame draws for 8, and for 9 (the room's separator) outside the editor, unless the entry has a mask of game civilizations to pick
-		// from (it picks among those itself, and none is a mod's).
-		const unsigned mask = Field<unsigned>(entry, layout::kEntryRaceMask);
-		const bool asks = (race == 8 || race == 9) && (mask == 0 || mask == 0xffffffffu || (mask & 0xff) == 0);
-		if (asks) {
+		const bool seated = EntryIsSeated(entry);
+		if (AsksForDraw(entry, true)) {
 			const int modGroup = g_randomGroup[i];
 			g_randomGroup[i] = -1;
 			// Nobody sits there: one of the game's own, which needs no pack.
