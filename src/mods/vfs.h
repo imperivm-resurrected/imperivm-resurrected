@@ -19,6 +19,9 @@ void VfsLogPhase(const char *what);
 
 void VfsSetHidden(const std::set<std::string> &paths);
 bool VfsIsHidden(const std::string &rel);
+// More paths the game does not see while a match loads its classes and scripts (game/loadneeded.cpp): the files of the packs that match leaves out.
+// An empty set takes them back. Returns how many times the game asked for one of them (a name it listed or opened) since the last call.
+unsigned VfsSetHiddenExtra(const std::set<std::string> &paths);
 void InstallHiddenHooks();
 
 // The file from the game's own files, with the patches applied, without the loose files of a mod's language folder (Local\<language>\ in a

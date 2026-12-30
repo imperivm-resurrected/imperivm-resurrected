@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -46,6 +47,12 @@ std::string CivDisplayName(const Civ &c);
 const char *GameCivName(int index);
 int GameCivByName(const std::string &name);
 int CivsPlayerCiv(int player);
+
+// The Random players of a new game's settings get their civilization now instead of when the game starts (CVXBasicGame::StartGame), so that the
+// data of the packs they play is known before it is read. The pools and the chances are those of the draw StartGame makes (DrawRace); the numbers come from
+// `seed`, which every computer of an online game has the same (the game's own sync seed, settings+0xdbc). Players with a mask of game civilizations and
+// players nobody sits at are drawn as the game does. Fills `races` (if given) with the race of every seated player. Returns how many were drawn.
+int CivsDrawAhead(char *settings, uint32_t seed, std::vector<int> *races);
 
 void *CivsLocalPlayer();
 struct CivRaceAsBase {

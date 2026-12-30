@@ -112,6 +112,9 @@ struct Config {
 	bool modOverrides = true;
 	// [Mods] LayerIndex: an open asks the scan of each mounted pack's folder before it asks the disk (mods/layerindex.h). 0 goes back to asking the disk.
 	bool layerIndex = true;
+	// [Mods] LoadNeeded: a match reads the classes and scripts of the packs whose civilizations it plays, not those of every pack (mods/needplan.h). 0 reads them all
+	// and leaves the draw of the Random civilizations where the game has it.
+	bool loadNeeded = true;
 	// [Mods] MultiTail=1: every package's rle.mmp.tail is served by the DLL from a window of its own after the game's rle.mmp, so several can be on at once (mods/rletail.h,
 	// docs/plans/multi-rle-tail.md). Off until it has been tried in a game.
 	bool multiTail = false;
