@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -15,6 +16,7 @@
 #include "core/guard.h"
 #include "core/log.h"
 #include "hooks/gamefiles.h"
+#include "mods/mods.h"
 
 namespace {
 const int kPreviewSide = 256;
@@ -34,6 +36,8 @@ bool g_running = false;
 unsigned g_generation = 0;
 bool g_logged = false;
 std::map<std::string, std::vector<MapLayerColor>> g_layers;
+// Counts the ruleset switches: the colours of the terrain come from its table and its minimap pictures, which a ruleset can bring.
+std::atomic<unsigned> g_switches{0};
 
 std::string Key(const std::string &path)
 {
@@ -57,6 +61,11 @@ bool ReadFirst(const std::string &path, std::vector<char> &bytes)
 const std::vector<MapLayerColor> &LayersFor(const std::string &season)
 {
 	const std::string key = season.empty() ? "spring" : season;
+	static unsigned seen = 0;
+	if (seen != g_switches.load()) {
+		seen = g_switches.load();
+		g_layers.clear();
+	}
 	const auto found = g_layers.find(key);
 	if (found != g_layers.end()) return found->second;
 	std::vector<MapLayerColor> layers;
@@ -241,4 +250,14 @@ void MapPreviewReset()
 	g_queued.clear();
 	g_paths.clear();
 	g_logged = false;
+}
+
+namespace {
+void OnRulesetSwapped()
+{
+	g_switches++;
+	MapPreviewReset();
+}
+
+const bool g_swapRegistered = (ModsOnRulesetSwapped(&OnRulesetSwapped), true);
 }

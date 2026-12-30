@@ -122,7 +122,7 @@ What the table proves (counts of the first reading): the five Greek lines, Caesa
 - Themes do not touch this: their files are left out of the loose files (§2.2), so they never clash.
 
 ### 4.3 Rulesets and the hot switch
-- Menu INIs, `gameini`, `commonini`, `editorini`, `data/interface` and every `ui/` folder that is not a match's stay **read once** (`HotSwapReadOnce`, `mods/hotswap.cpp`), so a layer with them restarts (`sdk/rulesets.md:107`). An engine-drawn skin could not hot-apply, one more reason for not building A.
+- Menu INIs, `commonini`, `data/interface` (except the bars, help, `ranks.xml` and the editor's, read each time: #59) and every `ui/` folder that is not a match's or the menu pictures stay **read once** (`HotSwapReadOnce`, `mods/hotswap.cpp`), so a layer with them restarts (`sdk/rulesets.md`). An engine-drawn skin could not hot-apply, one more reason for not building A.
 - A **DLL theme does** hot-apply (§2.2, **tested in game**). A theme is not a ruleset: the host does not choose it.
 
 ### 4.4 Lobby and hash

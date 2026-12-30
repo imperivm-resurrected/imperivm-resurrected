@@ -99,7 +99,7 @@ void OnlyTheKindsOfFileTheGameCanReadAgainAreSwitched()
 	// Anything else restarts, whichever side has it.
 	const Files bad[] = {{"patches/data/const.ini", "units/rle.mmp.tail"}, {"civs/gaul.json"}, {"specials/x.json"}, {"options/speed.json"},
 		{"events/ongamestart.vs"}, {"packs/units.pak"}, {"patches/units/rhastatus.ent.xml"}, {"patches/currentlang/game.bmp"},
-		{"patches/data/readme.txt"}, {"patches/data/"}, {"data/"}, {"data/sounds/x.wav"}, {"data/readme.txt"}, {"local/spanish/game.pak"},
+		{"patches/data/readme.txt"}, {"patches/data/"}, {"data/"}, {"data/sounds/x.wav"}, {"local/spanish/game.pak"},
 		{"rules/game.json"}, {"modes/sub/x.json"}, {"modes/x.xml"}, {"gameres/selections/x.rle"}, {"hidden.txt.bak"}, {"gameres/icons/x.wav"}, {"gameres/icons/"}};
 	for (const Files &b : bad) {
 		CHECK(SwapDecide(false, both, b) == HotSwap::kRestart);
@@ -198,16 +198,18 @@ void TheImagesOfAMatchAreSwitchedInPlaceAndTheOnesReadOnceAreNot()
 		"minimap/zoom16/entities/mapobjects-druins1-druins1.bmp", "minimap/zoom8/entities/x.bmp", "ui/icons/sub/deep.bmp"};
 	for (const char *f : art) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotArt));
 	// The ones that are read once, or are not images of a match, keep the restart and say why.
-	const char *const once[] = {"gameres/selections/a.rle", "ui/cursors/arrow.cur", "ui/cursors/a.bmp", "gameres/menu/button.bmp", "ui/menu/profileicons/a.bmp",
+	const char *const once[] = {"gameres/selections/a.rle", "ui/cursors/a.bmp",
 		"ui/interface/currentlang/x.bmp", "gameres/common/check.bmp", "ui/editor/a.bmp", "gameres/frame.bmp", "fonts/tahoma13.apf", "data/cursors.xml",
-		"data/interface/menu/mainmenu.ini", "gameini/cmdbar/frames.ini", "menuini/mainmenu.ini", "patches/data/interface/menu/template.ini", "patches/data/cursors.xml"};
+		"data/interface/menu/mainmenu.ini", "menuini/mainmenu.ini", "data/interface/common/scriptedit.ini", "gameini/cmdbar/frames.bmp", "data/interface/cmdbar/x.xml",
+		"data/interface/editor/x.bmp", "data/interface/ranks.ini", "patches/data/interface/menu/template.ini", "patches/data/cursors.xml"};
 	for (const char *f : once) {
 		CHECK(HotSwapReadOnce(f));
 		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
 	}
 	// Not read once, not covered yet.
-	for (const char *f : {"packs/a.pak", "sprites/a.rle", "gameres/icons/x.db", "gameres/icons/x.png", "minimap/zoom16/terrain/a.bmp",
-			 "minimap/zoom16/entities/sub/a.bmp", "minimap/zoomx/entities/a.bmp", "minimap/zoom16/entities/", "units/rhastatus.pass"}) {
+	for (const char *f : {"packs/a.pak", "sprites/a.rle", "gameres/icons/x.db", "gameres/icons/x.png",
+			 "minimap/zoom16/entities/sub/a.bmp", "minimap/zoomx/entities/a.bmp", "minimap/zoom16/entities/", "minimap/zoom16/other/a.bmp", "minimap/zoom16/terrain/",
+			 "terrain/", "terrain/a.txt", "movies/a/b.avi", "outlines/zoom8/sub/a.bmp", "outlines/zoomx/a.bmp", "data/copyrights.md"}) {
 		CHECK(!HotSwapReadOnce(f));
 		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
 	}
@@ -228,26 +230,95 @@ void TheImagesOfAMatchAreSwitchedInPlaceAndTheOnesReadOnceAreNot()
 	CHECK(HotSwapArtFiles({}).empty());
 }
 
+void TheLayoutsTheGameReadsEachTimeAreSwitchedInPlace()
+{
+	// The command bar, the info bar and the help, in each name the game and a mod give them (the volume gameini/, the real folder, a patch).
+	const char *const layouts[] = {"data/interface/cmdbar/cmdbarirome.ini", "DATA\\INTERFACE\\INFOBAR\\infobar_irome.ini", "gameini/cmdbar/empty_rome.ini",
+		"patches/data/interface/cmdbar/cmdbar.ini", "data/interface/cmdbar/frames.ini", "gameini/infobar/infobar_gaul.ini", "data/interface/help/help.ini",
+		"data/interface/help/help.init", "gameini/help/update.ini", "data/interface/ranks.xml", "patches/data/interface/ranks.xml"};
+	for (const char *f : layouts) {
+		CHECK(!HotSwapReadOnce(f));
+		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotLayout));
+	}
+	// The editor's, in the same names and with the volume editorini/.
+	const char *const editor[] = {"data/interface/editor/combo/itemicons.ini", "patches/data/interface/editor/combo/uniticons.ini", "editorini/combo/itemsounds.ini",
+		"data/interface/editor/MapPlace.ini", "patches/data/interface/editor/randommap.ini", "data/interface/editor/combo/note_icons.ini"};
+	for (const char *f : editor) {
+		CHECK(!HotSwapReadOnce(f));
+		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotEditor));
+	}
+	// Every other layout (menus, common, the game's cursors table) is built once, with the windows that stay: it keeps the restart.
+	for (const char *f : {"data/interface/menu/mainmenu.ini", "gameini/gamemenu.ini", "commonini/scriptedit.ini", "data/interface/common/a.ini", "data/interface/okmsgbox.ini",
+			 "data/interface/cmdbar/readme.xml", "data/interface/editor/a.xml", "data/interface/ranks.ini", "data/interface/x/cmdbar/a.ini"}) {
+		CHECK(HotSwapReadOnce(f));
+		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
+	}
+	// The frame of the command bar's buttons is the one the game keeps: it goes with the images the caches are emptied for.
+	const std::vector<std::string> art = HotSwapArtFiles({"gameini/cmdbar/frames.ini", "data/interface/cmdbar/cmdbar.ini", "data/interface/editor/combo/itemicons.ini"});
+	CHECK_EQ(art.size(), size_t(1));
+	CHECK_EQ(art[0], "gameini/cmdbar/frames.ini");
+	// Nothing else of the two needs more than that: a ruleset with all of them is reloaded.
+	const Files all = {"data/interface/cmdbar/cmdbar.ini", "data/interface/infobar/infobar_irome.ini", "data/interface/help/help.ini", "data/interface/ranks.xml",
+		"data/interface/editor/combo/itemicons.ini", "patches/data/const.ini"};
+	CHECK(SwapDecide(false, all, {}) == HotSwap::kReload);
+	CHECK_EQ(HotSwapKindsText(HotSwapKinds(all)), "patches of data/, bar and help layouts, editor layouts");
+}
+
+void TheFilesOpenedWhenUsedAndTheOnesNothingReadsAreSwitchedInPlace()
+{
+	const char *const used[] = {"minimap/zoom8/terrain/spring/grass1.bmp", "Minimap\\Zoom32\\Terrain\\transitions\\a.bmp", "minimap/zoom16/terrain/winter/a/b.bmp",
+		"outlines/zoom8/rome_red.bmp", "terrain/spring/grass1.vq", "terrain/ground.vq", "movies/intro.avi", "data/copyrights.txt"};
+	for (const char *f : used) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotUse));
+	const char *const never[] = {"ui/cursors/arow.cur", "UI\\CURSORS\\SWARD.CUR", "gameres/cursors/a.cur", "cursors/a.cur", "data/subai/scdoc.xsl", "data/sound entities/ambient sounds.txt", "data/ai/default/dummy.txt", "data/readme.txt", "mapobjects/decors/decors.ini.orig",
+		"mapobjects/decors/decors.ini.generated"};
+	for (const char *f : never) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotInert));
+	// decors.ini is read only when the season of the entity cache changes: the reload empties that cache.
+	CHECK_EQ(HotSwapKindOf("mapobjects/decors/decors.ini"), static_cast<unsigned>(kHotDecors));
+	CHECK_EQ(HotSwapKindOf("MapObjects\\Decors\\decors.ini"), static_cast<unsigned>(kHotDecors));
+	// The pictures of the menu windows and of CurrentLang\ are made again with the images, and a picture a window still holds keeps the restart.
+	for (const char *f : {"ui/menu/bonuses.bmp", "gameres/menu/button.bmp", "ui/menu/profileicons/a.bmp", "currentlang/adventuredefault.bmp",
+			 "CurrentLang\\ConquestDefault.bmp"}) {
+		CHECK(!HotSwapReadOnce(f));
+	}
+	CHECK_EQ(HotSwapKindOf("ui/menu/bonuses.bmp"), static_cast<unsigned>(kHotArt));
+	CHECK_EQ(HotSwapKindOf("gameres/menu/button.bmp"), static_cast<unsigned>(kHotArt));
+	CHECK_EQ(HotSwapKindOf("currentlang/adventuredefault.bmp"), static_cast<unsigned>(kHotArt));
+	const std::vector<std::string> menu = HotSwapArtFiles({"currentlang/adventuredefault.bmp", "gameres/menu/button.bmp"});
+	CHECK_EQ(menu.size(), size_t(2));
+	CHECK_EQ(menu[0], "currentlang/adventuredefault.bmp");
+	CHECK_EQ(menu[1], "ui/menu/button.bmp");
+	// The .cur files are read by nothing (the cursors are resources of gbr.exe); the picture folder and cursors.xml are loaded once at start and stay.
+	CHECK(SwapDecide(false, {}, {"ui/cursors/arow.cur", "data/interface/cmdbar/cmdbar.ini"}) == HotSwap::kReload);
+	CHECK(!HotSwapReadOnce("ui/cursors/arow.cur"));
+	CHECK(SwapDecide(false, {}, {"ui/cursors/a.bmp", "data/interface/cmdbar/cmdbar.ini"}) == HotSwap::kRestart);
+	const Files caesar = {"data/interface/cmdbar/frames.ini", "data/interface/editor/randommap.ini", "data/interface/ranks.xml", "terrain/autumn/a.vq", "movies/a.avi",
+		"mapobjects/decors/decors.ini", "mapobjects/decors/decors.ini.orig", "local/english/splash.ini", "data/ai/default/dummy.txt", "buildings/bwalls/wallsw/wallsw.pass"};
+	CHECK(SwapDecide(false, caesar, {}) == HotSwap::kReload);
+}
+
 void TextsAreSwitchedInPlaceExceptTheSplashScreens()
 {
 	const char *const text[] = {"loc/english.loc.xml", "loc/spanish/extra.loc.xml", "Loc\\Italian.loc.xml", "local/spanish/tips.xml", "local/english/help.xml",
 		"local/spanish/copyrights.txt", "local/spanish/sub/more.ini", "patches/currentlang/game.loc.xml", "currentlang/tips.xml"};
 	for (const char *f : text) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotText));
 	// Read once at start, voices, paks, pictures and what is not a text keep the restart.
-	const char *const other[] = {"local/spanish/splash.ini", "local/english/endsplash1.ini", "currentlang/endsplash2.ini",
-		"local/spanish/game.pak", "local/spanish/conquestdefault.bmp", "loc/english.txt", "loc/", "local/spanish.xml", "local//a.xml", "patches/currentlang/a.bmp",
+	const char *const other[] = {"local/spanish/game.pak", "local/spanish/conquestdefault.bmp", "loc/english.txt", "loc/", "local/spanish.xml", "local//a.xml", "patches/currentlang/a.bmp",
 		"patches/currentlang/voices/a.xml"};
 	for (const char *f : other) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
 	CHECK(HotSwapTextReadOnce("local/spanish/splash.ini"));
 	CHECK(!HotSwapTextReadOnce("local/spanish/tips.xml"));
-	CHECK(HotSwapReadOnce("currentlang/splash.ini"));
-	// A layer of texts and images is reloaded; with a splash screen it is not and says why.
+	for (const char *f : {"local/spanish/splash.ini", "local/english/endsplash1.ini", "currentlang/endsplash2.ini", "currentlang/splash.ini"}) {
+		CHECK(!HotSwapReadOnce(f));
+		CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotInert));
+	}
+	// A layer of texts and images is reloaded, and the splash screens, which nothing reads, do not matter.
 	const Files mixed = {"loc/english.loc.xml", "local/spanish/tips.xml", "gameres/icons/a.bmp", "patches/data/const.ini"};
 	CHECK(SwapDecide(false, {}, mixed) == HotSwap::kReload);
 	CHECK_EQ(HotSwapKinds(mixed), static_cast<unsigned>(kHotText | kHotArt | kHotPatch));
 	CHECK_EQ(HotSwapKindsText(kHotText), "texts");
-	CHECK(SwapDecide(false, {}, {"loc/english.loc.xml", "local/spanish/splash.ini"}) == HotSwap::kRestart);
-	const RestartReason r = HotSwapRestartReason({}, {"loc/english.loc.xml", "local/spanish/splash.ini"});
+	CHECK(SwapDecide(false, {}, {"loc/english.loc.xml", "local/spanish/splash.ini"}) == HotSwap::kReload);
+	CHECK(SwapDecide(false, {}, {"loc/english.loc.xml", "data/cursors.xml"}) == HotSwap::kRestart);
+	const RestartReason r = HotSwapRestartReason({}, {"loc/english.loc.xml", "data/cursors.xml"});
 	CHECK(r.why == RestartWhy::kReadOnce);
 	CHECK_EQ(r.files.size(), size_t(1));
 }
@@ -260,7 +331,7 @@ void SoundsAreSwitchedInPlaceAndTheEntityTableIsReadAgain()
 	const char *const entity[] = {"data/sound entities/VoiceRHastatus.xml", "patches/data/sound entities/BarracksSelect.xml", "Data\\Sound Entities\\a.xml"};
 	for (const char *f : entity) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotSoundData));
 	// What is not an audio file of those folders, or is another kind of file in them.
-	const char *const other[] = {"sounds/a.txt", "sounds/", "music/a.mp3", "local/spanish/a.wav", "local/spanish/voices/", "data/sounds/x.wav", "data/sound entities/a.txt",
+	const char *const other[] = {"sounds/a.txt", "sounds/", "music/a.mp3", "local/spanish/a.wav", "local/spanish/voices/", "data/sounds/x.wav",
 		"local/voices/a.wav", "sounds"};
 	for (const char *f : other) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
 	// The entity files were data (kHotLoose, kHotPatch) that the game never read again: they are now the kind that makes the reload build the table again.
@@ -274,10 +345,11 @@ void SoundsAreSwitchedInPlaceAndTheEntityTableIsReadAgain()
 void EntityArtIsSwitchedInPlaceByFolder()
 {
 	const char *const art[] = {"units/RHastatus/Idle.rle", "Units\\RHastatus\\RHastatus.ent.xml", "buildings/BBarracks/BBarracks.ent.xml", "mapobjects/decors/tr1/tr1_s.rle",
-		"visuals/arrow/arrow1.rle", "units/rhastatus/idle.rle.mmp", "units/x/y.bmp"};
+		"visuals/arrow/arrow1.rle", "units/rhastatus/idle.rle.mmp", "units/x/y.bmp", "units/rhastatus/rhastatus.pass", "mapobjects/decors/tr9/s/pass",
+		"buildings/bwalls/wallsw/WALLSW.PASS"};
 	for (const char *f : art) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotEntity));
-	// The passability and everything else of an entity folder is gameplay or not covered: it keeps the restart.
-	const char *const other[] = {"units/rhastatus/rhastatus.pass", "units/rhastatus/readme.txt", "units/", "units/a.xml", "units/rhastatus/", "x/rle.mmp.tail", "unitsx/a.rle",
+	// The passability file an entity names (pass_file) is the entity's own. Everything else of an entity folder is not covered: it keeps the restart.
+	const char *const other[] = {"units/rhastatus/readme.txt", "units/rhastatus/passage.txt", "units/", "units/a.xml", "units/rhastatus/", "x/rle.mmp.tail", "unitsx/a.rle",
 		"data/units/a.rle", "units/rhastatus/idle.mmp"};
 	for (const char *f : other) CHECK_EQ(HotSwapKindOf(f), static_cast<unsigned>(kHotOther));
 	const std::vector<std::string> folders = HotSwapEntityFolders({"units/RHastatus/Idle.rle", "Units\\RHastatus\\Walk.rle", "units/rhastatus/rhastatus.ent.xml",
@@ -373,7 +445,7 @@ void TheRestartSaysWhyBeforeItHappens()
 	CHECK(HotSwapRestartReason({}, {}).why == RestartWhy::kNone);
 	CHECK(HotSwapRestartReason({"gameres/icons/a.bmp", "patches/data/const.ini"}, {"modes/a.json"}).why == RestartWhy::kNone);
 	// A file read once is the reason even when a sound comes first.
-	RestartReason r = HotSwapRestartReason({"packs/a.pak"}, {"gameres/icons/a.bmp", "gameres/selections/a.rle", "ui/cursors/b.cur"});
+	RestartReason r = HotSwapRestartReason({"packs/a.pak"}, {"gameres/icons/a.bmp", "gameres/selections/a.rle", "ui/cursors/b.bmp"});
 	CHECK(r.why == RestartWhy::kReadOnce);
 	CHECK_EQ(r.files.size(), size_t(2));
 	CHECK_EQ(r.files[0], "gameres/selections/a.rle");
@@ -387,6 +459,8 @@ void TheRestartSaysWhyBeforeItHappens()
 int main()
 {
 	TheImagesOfAMatchAreSwitchedInPlaceAndTheOnesReadOnceAreNot();
+	TheLayoutsTheGameReadsEachTimeAreSwitchedInPlace();
+	TheFilesOpenedWhenUsedAndTheOnesNothingReadsAreSwitchedInPlace();
 	TextsAreSwitchedInPlaceExceptTheSplashScreens();
 	SoundsAreSwitchedInPlaceAndTheEntityTableIsReadAgain();
 	EntityArtIsSwitchedInPlaceByFolder();

@@ -142,15 +142,19 @@ function gameFiles(gameDir) {
 // or '' if it is switched in place.
 const RESTART_KEPT = [
 	[/^patches\/.*\.pak$/, 'a .pak in patches\\: only the paks of packs\\ and local\\ are mounted and taken out in place'],
-	[/^(gameres|ui)\/(selections|cursors|menu|interface|common|editor|update|debug)\//, 'a picture the game reads once, at start or when a menu window is built'],
+	[/^(gameres|ui)\/menu\/.*(?<!\.bmp)$/, 'a file of the menu windows that is not a picture: the game reads it when the window is built'],
+	[/^(gameres|ui)\/(selections|cursors|interface|common|editor|update|debug)\//, 'a picture the game reads once, at start or when a menu window is built'],
 	[/^(gameres|ui)\/[^/]+\.bmp$/, 'a picture the game reads once, at start or when a menu window is built'],
 	[/^(fonts\/|menuini\/|gameini\/|commonini\/|editorini\/|cursors\/|data\/interface\/|patches\/data\/interface\/)|^(patches\/)?data\/cursors\.xml$/, 'a font, a cursor or a layout of the interface: the game reads it once'],
-	[/(^|\/)(splash|endsplash1|endsplash2)\.ini$/, 'a splash screen: the game reads it once, at start and exit'],
 	[/^(civs|specials|options|events|rules)\//, 'a civilization, special, option, event or rule: the game reads it once, at start'],
-	[/\.pass$/, 'a passability file: gameplay that the reload does not read again'],
 ];
+// The layouts of data/interface/ that the game reads each time (the command bar, the info bar, the help, ranks.xml, the editor's dialogs): switched in place.
+const READ_EACH_TIME = /^(patches\/)?(data\/interface|gameini)\/((cmdbar|infobar|help)\/.*\.(ini|init)|ranks\.xml)$|^(patches\/)?(data\/interface\/editor|editorini)\/.*\.ini$/;
+// A .cur in the cursors folder: the game takes its cursors from resources of gbr.exe and drops the file name of cursors.xml (CCursorManager::OnXmlElement, 006b1e30), so nothing reads it.
+const NEVER_READ_CUR = /^(gameres\/|ui\/)?cursors\/.*\.cur$/;
 function restartKept(rel) {
 	const p = rel.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+	if (READ_EACH_TIME.test(p) || NEVER_READ_CUR.test(p)) return '';
 	for (const [re, why] of RESTART_KEPT) if (re.test(p)) return why;
 	return '';
 }
