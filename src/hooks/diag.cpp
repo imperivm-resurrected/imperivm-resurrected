@@ -11,6 +11,7 @@
 
 #include "hooks/hookcount.h"
 #include "hooks/diag.h"
+#include "core/crashlog.h"
 #include "core/log.h"
 #include "hooks/tweaks.h"
 #include "addr/engine.h"
@@ -82,8 +83,37 @@ void DiagSetClassNameMapper(const char *(*mapper)(void *registry, const char *na
 	g_classNameMapper = mapper;
 }
 
+// The game can close with no crash at all (the log ends "cleanly"): these say who asked for it.
+typedef void(WINAPI *ExitProcess_t)(UINT);
+ExitProcess_t g_origExitProcess = nullptr;
+typedef void(WINAPI *PostQuitMessage_t)(int);
+PostQuitMessage_t g_origPostQuit = nullptr;
+
+void WINAPI HookExitProcess(UINT code)
+{
+	LogI("crash", "exit: ExitProcess(%u)", code);
+	CrashLogCaller("exit");
+	g_origExitProcess(code);
+}
+
+void WINAPI HookPostQuitMessage(int code)
+{
+	LogI("crash", "exit: PostQuitMessage(%d)", code);
+	CrashLogCaller("exit");
+	g_origPostQuit(code);
+}
+
+void InstallExitTrace()
+{
+	const auto exitProcess = reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "ExitProcess"));
+	const auto postQuit = reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("user32.dll"), "PostQuitMessage"));
+	if (exitProcess) HookInstall(exitProcess, reinterpret_cast<void *>(&HookExitProcess), reinterpret_cast<void **>(&g_origExitProcess));
+	if (postQuit) HookInstall(postQuit, reinterpret_cast<void *>(&HookPostQuitMessage), reinterpret_cast<void **>(&g_origPostQuit));
+}
+
 void InstallDiag(bool knownExe)
 {
+	InstallExitTrace();
 	if (!knownExe) return;
 	if (!HookInstall(addr::kSetPaused, &HookSetPaused, &g_origSetPaused)) {
 		LogE("game", "diagnostics: could not hook SetPaused");
