@@ -180,6 +180,14 @@ bool CrashLogLoadingEnd()
 	return true;
 }
 
+void CrashLogCaller(const char *tag)
+{
+	CONTEXT c = {};
+	RtlCaptureContext(&c);
+	const int words = StackWords(&c);
+	LogContext(tag, &c, kLogInfo, reinterpret_cast<const uintptr_t *>(c.Esp), words);
+}
+
 void InstallCrashLog()
 {
 	g_bootTick = GetTickCount();
