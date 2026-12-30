@@ -1385,8 +1385,13 @@ void PaintDropList(Painter &p, const State &st)
 	if (st.dropKind == kDropBonus) {
 		for (size_t i = 0; i < shown.size() && i < st.game.bonuses.size(); i++) shown[i].tip = st.game.bonuses[i].description;
 	}
-	PaintDropMenu(p, g_dropAnchor, shown, sel, st.dropScroll, st.viewW, st.viewH, kGDropPick, kGDropClose, st.mouseX, st.mouseY,
-		st.dropKind == kDropBonus ? 150 : st.dropKind == kDropProfile && st.dropIndex == 1 ? 480 : 200, st.dropBar);
+	int minW = st.dropKind == kDropBonus ? 150 : st.dropKind == kDropProfile && st.dropIndex == 1 ? 480 : 200;
+	// Mod names are long: the list widens to the longest one, or its text would be drawn smaller than the rest.
+	if (st.dropKind == kDropMod || st.dropKind == kDropRace) {
+		p.Font(0);
+		for (const DropItem &item : shown) minW = std::max(minW, std::min(p.TextWidth(item.text) + 36, 440));
+	}
+	PaintDropMenu(p, g_dropAnchor, shown, sel, st.dropScroll, st.viewW, st.viewH, kGDropPick, kGDropClose, st.mouseX, st.mouseY, minW, st.dropBar);
 }
 }
 

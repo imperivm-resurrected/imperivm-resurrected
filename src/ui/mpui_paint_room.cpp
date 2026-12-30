@@ -359,7 +359,7 @@ Columns TableColumns(int x, int w, bool statusOn, bool modOn)
 	c.teamW = width(140, 190);
 	// With a Mod dropdown the civilization one is the narrower: the names no longer carry the mod's.
 	c.civW = modOn ? width(130, 170) : width(170, 230);
-	c.modW = width(100, 130);
+	c.modW = width(150, 220);
 	c.colorW = width(64, 76);
 	c.bonusW = width(150, 200);
 	c.statusW = width(150, 190);
