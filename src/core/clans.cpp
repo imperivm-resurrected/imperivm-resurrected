@@ -73,6 +73,7 @@ bool ReadPage(const Json *v, ClanPage &out)
 		o.counted = b.GetBool("counted", true);
 		o.challenge = b.GetInt64("challenge") > 0;
 		o.size = b.GetInt("size");
+		o.durationMs = static_cast<uint32_t>(std::max<int64_t>(0, b.GetInt64("durationMs")));
 		o.map = b.GetString("map");
 		o.rival = ClanMarkFromJson(b.Get("rival"));
 		return o.rival.Shown();

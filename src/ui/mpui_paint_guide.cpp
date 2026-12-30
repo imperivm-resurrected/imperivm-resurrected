@@ -304,27 +304,27 @@ void PaintRankedGuide(Painter &p, const State &st)
 	const LeagueScale scale = ScaleOf(st);
 	const std::string even = std::to_string(scale.even), pull = std::to_string(scale.pull);
 	const std::string eachGame = TrFmt("Between 5 and %s Glory: about %s against a rival of your level, more for beating a stronger one, less for a weaker one.", {std::to_string(scale.most), even});
-	const std::string hidden = TrFmt("Who is stronger goes by a level of your results that isn't shown, not by Glory: a rival with more Glory than you can have a lower level. While your Glory is behind your level, you win up to %s more and lose up to %s less.", {pull, pull});
+	const std::string hidden = TrFmt("Each player's level comes from their results, not from their Glory, and isn't shown. While your Glory is below your level, you win up to %s more and lose up to %s less.", {pull, pull});
 	PaintGuideFigures(p, st, m, fy, gloryW, fh, "Glory", {
-		{"\xC2\xB1" + even, "against a rival of your level", "Each game", eachGame.c_str()},
-		{"\xC2\xB1" + pull, "while your Glory is behind your level", "Hidden level", hidden.c_str()},
-		{"5", "placement games each season", "Placement", "Your first 5 games of a season. You start on the cautious side of your level, at most Centurion I, and climb faster from there."},
-		{"100", "to go up a division", "Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
-		{"75", "in the division below, when you drop", "Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
-		{"\xC2\xBD", "from the 3rd game a day against the same players", "Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
+		{"\xC2\xB1" + even, "Against a rival of your level", "Each game", eachGame.c_str()},
+		{"\xC2\xB1" + pull, "While your Glory is behind your level", "Hidden level", hidden.c_str()},
+		{"5", "Placement games each season", "Placement", "Your first 5 games of a season. You start a little below your level, at most at Centurion I, and climb faster from there."},
+		{"100", "To go up a division", "Going up", "At 100 Glory you go up a division, with no series. A promotion gives a shield: you don't drop for 3 games."},
+		{"75", "In the division below, when you drop", "Going down", "A loss leaves you at 0 in your division at most; losing again at 0 drops you to the one below with 75."},
+		{"\xC2\xBD", "From the 3rd game a day against the same players", "Same rivals", "Within a day, the 3rd and 4th games against the same players count half, and from the 5th on nothing."},
 	}, 3);
 	PaintGuideFigures(p, st, m + gloryW + kGap, fy, fairW, fh, "Fair play", {
-		{TrFmt("%s min", {"5"}), "out of the queue for declining a match", "Declining a match", "5 minutes out of the queue, twice as long for each other time that day. Letting the 20 seconds go by does the same, except the first time each day. Calling the match off once accepted, or not being ready in time, also costs 30 Glory, except in placement."},
-		{TrFmt("%s min", {"10"}), "or more for leaving a game", "Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
+		{TrFmt("%s min", {"5"}), "Out of the queue for declining a match", "Declining a match", "5 minutes out of the queue, twice as long for each other time that day. Letting the 20 seconds go by does the same, except the first time each day. Calling the match off once accepted, or not being ready in time, also costs 30 Glory, except in placement."},
+		{TrFmt("%s min", {"10"}), "Or more for leaving a game", "Leaving a game", "A loss (or a void game before minute 3), and 10 minutes, 30 minutes, 2 hours and then a day out of the queue, by your abandons of the last 30 days."},
 		{"0", "Glory while the reports disagree", "Reports that disagree", "No Glory for anyone until the league's team reviews the game. You can report a problem from the result."},
-		{"24 h", "to report a problem with a result", "Disputes", "You have 24 hours from the end of a game to report a problem with its result."},
+		{"24 h", "To report a problem with a result", "Disputes", "You have 24 hours from the end of a game to report a problem with its result."},
 	}, 2);
 	const int sx = m + gloryW + fairW + 2 * kGap;
 	PaintGuideFigures(p, st, sx, fy, m + inner - sx, fh, "Duo and seasons", {
-		{"600", "Glory between the two of a duo, at most", "2 vs 2", "Search alone and the league finds you a partner and rivals, or invite a friend to your duo: the leader searches for both, and the two can be at most 600 Glory apart."},
-		{"3", "months each season", "Seasons", "Three months each, and the next one starts on its own. Your level moves 30 % back towards the middle and you play your placement games again."},
-		{"2", "new maps each season", "Maps", "Each season keeps one map of the last one and brings two new ones."},
-		{"14", "days a new Steam account waits", "New accounts", "A Steam account younger than 14 days waits before the ranked queue."},
+		{"600", "Glory apart, at most, in a duo", "2 vs 2", "Search alone and the league finds you a partner and rivals, or invite a friend to your duo: the leader searches for both, and the two can be at most 600 Glory apart."},
+		{"3", "Months each season", "Seasons", "Three months each, and the next one starts on its own. Your level moves 30 % back towards the middle and you play your placement games again."},
+		{"2", "New maps each season", "Maps", "Each season keeps one map of the last one and brings two new ones."},
+		{"14", "Days a new Steam account waits", "New accounts", "A Steam account younger than 14 days waits before the ranked queue."},
 	}, 2);
 }
 

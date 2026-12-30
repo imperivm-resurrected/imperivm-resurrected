@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "ui/fullscreen.h"
 #include "ui/gameart.h"
@@ -48,10 +50,10 @@ void PaintTrio(Painter &p, int cx, int y, int h, bool warriors)
 	DrawGameArt(p, cx - GameArtWidth(tall) / 2, foot - tall, tall, who[1]);
 }
 
-}
-
-void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, int mx, int my, const EmptyButton &button, EmptyArt art)
+void PaintEmpty(Painter &p, int x, int y, int w, int h, std::string line, int mx, int my, const EmptyButton &button, EmptyArt art, const char *picture)
 {
+	const std::string said = line;
+	const bool raw = p.raw;
 	if (!line.empty() && line.back() == '.') line.pop_back();
 	const bool press = !button.label.empty(), low = h < 240;
 	const int buttonH = press ? (low ? 40 : 44) : 0, buttonGap = press ? (low ? 10 : 24) : 0, room = w - 40;
@@ -61,12 +63,20 @@ void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, i
 		SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
 		if (size <= 20 || p.CapsWidth(line, 1) <= room) break;
 	}
-	const int lineH = size + (low ? 4 : 8), markPad = low ? 8 : 20;
+	std::vector<std::wstring> wrapped;
+	if (p.CapsWidth(line, 1) > room) {
+		p.Font(0);
+		p.raw = true;
+		wrapped = p.WrapLines(said, 0, room);
+		p.raw = false;
+	}
+	constexpr int kWrapH = 24;
+	const int lineH = wrapped.empty() ? size + (low ? 4 : 8) : static_cast<int>(wrapped.size()) * kWrapH, markPad = low ? 8 : 20;
 	// What the line and the button leave of a low card.
 	mark = std::min(mark, h - 16 - markPad - lineH - buttonGap - buttonH);
 	if (mark < 44) mark = 0;
 	const int markGap = mark ? markPad : 0;
-	const bool rule = mark >= 90;
+	const bool rule = mark >= 90 && wrapped.empty();
 	const int ruleGap = rule ? 14 : 0, ruleH = rule ? 9 : 0;
 	const int total = mark + markGap + lineH + ruleGap + ruleH + buttonGap + buttonH, cx = x + w / 2;
 	int cy = y + std::max(0, (h - total) / 2);
@@ -74,15 +84,25 @@ void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, i
 		// The light stays inside the card it is painted on.
 		const int r = std::min({mark * 9 / 10, w / 2, cy + mark / 2 - y, y + h - cy - mark / 2});
 		if (r > mark / 3) DrawClanGlow(p, cx, cy + mark / 2, r);
-		if (art == EmptyArt::Mark) PaintIsotype(p, cx, cy + mark / 2, mark, 225);
+		if (picture) DrawGameArtAt(p, cx, cy + mark / 2, std::min(mark, 152), picture);
+		else if (art == EmptyArt::Mark) PaintIsotype(p, cx, cy + mark / 2, mark, 225);
 		else if (art == EmptyArt::Podium) PaintPodium(p, cx, cy, mark);
 		else PaintTrio(p, cx, cy, mark, art == EmptyArt::Swords);
 		cy += mark + markGap;
 	}
-	SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
-	p.raw = true;
-	p.TextCaps(x + 20, cy, room, lineH, line, mark ? pal::text : pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
-	p.raw = false;
+	if (wrapped.empty()) {
+		SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
+		p.raw = true;
+		p.TextCaps(x + 20, cy, room, lineH, line, mark ? pal::text : pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		p.raw = false;
+	}
+	else {
+		p.Font(0);
+		p.raw = true;
+		p.TextWrapped(x + 20, cy, room, lineH, said, pal::textDim, DT_CENTER);
+		p.raw = false;
+	}
+	p.raw = raw;
 	cy += lineH + ruleGap;
 	if (rule) {
 		const int rw = std::min(room, mark * 3 / 2);
@@ -93,4 +113,16 @@ void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, i
 	p.Font(4);
 	const int bw = std::min(room, std::max(180, p.CapsWidth(button.label, 1) + 48));
 	p.Button(cx - bw / 2, cy, bw, buttonH, button.label, button.action, button.arg, mx, my, button.enabled, false);
+}
+
+}
+
+void PaintEmptyState(Painter &p, int x, int y, int w, int h, std::string line, int mx, int my, const EmptyButton &button, EmptyArt art)
+{
+	PaintEmpty(p, x, y, w, h, std::move(line), mx, my, button, art, nullptr);
+}
+
+void PaintEmptyThing(Painter &p, int x, int y, int w, int h, std::string line, const char *picture, int mx, int my, const EmptyButton &button)
+{
+	PaintEmpty(p, x, y, w, h, std::move(line), mx, my, button, EmptyArt::Mark, picture);
 }

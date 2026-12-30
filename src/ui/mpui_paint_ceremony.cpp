@@ -196,10 +196,10 @@ void PaintYourSeason(Painter &p, const State &st, const LeagueCeremony &c, const
 	else FitCaps(p, x + 24, y + k.titleY, w - 48, k.titleH, LeagueTitleLabel(title), ink, {72, 58, 46});
 	// The highest rank and the last, the games, the share won and the place at the close.
 	std::string facts = TrFmt("Highest rank: %s", {Tr(r.tier != LeagueTier::None ? LeagueTierName(r.tier) : "Unranked")});
-	if (c.finalTier != LeagueTier::None) facts += "  \xC2\xB7  " + TrFmt("final: %s", {RankName(c.finalTier, c.finalDivision)});
+	if (c.finalTier != LeagueTier::None) facts += "  \xC2\xB7  " + TrFmt("Final: %s", {RankName(c.finalTier, c.finalDivision)});
 	facts += "  \xC2\xB7  " + (r.games == 1 ? Tr("1 game") : TrFmt("%s games", {std::to_string(r.games)}));
 	if (c.wins + c.losses > 0) facts += "  \xC2\xB7  " + TrFmt("%s of victories", {std::to_string(LeagueWinRate(c.wins, c.losses)) + " %"});
-	if (r.place > 0) facts += "  \xC2\xB7  " + TrFmt("final place #%s", {std::to_string(r.place)});
+	if (r.place > 0) facts += "  \xC2\xB7  " + TrFmt("Final place #%s", {std::to_string(r.place)});
 	FitLine(p, x + 24, y + k.factsY, w - 48, 26, facts, pal::textDim);
 
 	PaintRewards(p, st, c, k, x + 44, y + k.boxesY, w - 88);

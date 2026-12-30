@@ -95,8 +95,9 @@ bool MatchClock(uint32_t &clock)
 	}
 }
 
-// CSelectionManager's effective selection is also updated by control groups, the command bar and keyboard shortcuts.
-unsigned ReadSelection(uint16_t *handles)
+}
+
+unsigned PlayerPovSelection(uint16_t *handles)
 {
 	__try {
 		const char *manager = *reinterpret_cast<const char **>(addr::kSelectionManager);
@@ -119,6 +120,7 @@ unsigned ReadSelection(uint16_t *handles)
 	}
 }
 
+namespace {
 bool UnitPoint(uint16_t handle, PovPoint &point)
 {
 	__try {
@@ -192,7 +194,7 @@ void PlayerPovCollect(uint32_t clock, int width, int height, std::vector<PlayerP
 	} else if (g.allowMouse && DisplayGameCursor(x, y)) frame.cursor = CapturePoint(x, y);
 	if (g.dragging && frame.cursor.space == PovSpace::Map) frame.dragStart = g.down;
 	uint16_t handles[kPovMaxSelection];
-	const unsigned n = ReadSelection(handles);
+	const unsigned n = PlayerPovSelection(handles);
 	g.samples.Observe(std::move(frame), handles, n, out);
 }
 

@@ -242,7 +242,7 @@ int PaintProvince(Painter &p, const State &st, const Shown &s, int x, int y, int
 		RawText(p, ix + 56, y + 2, iw - 56, 26, owner->name, pal::text);
 		p.Font(3);
 		const int64_t since = s.past ? 0 : v.war.held[i].since;
-		if (since) RawText(p, ix + 56, y + 26, iw - 56, 22, TrFmt("held for %s", {ClanTimeText(now - since)}), pal::caption);
+		if (since) RawText(p, ix + 56, y + 26, iw - 56, 22, TrFmt("Held for %s", {ClanTimeText(now - since)}), pal::caption);
 		p.AddHit(x + 1, y - 4, w - 2, 56, kClanAct, ClanArg(kClOpen, owner->id));
 		y += 60;
 	}
@@ -324,9 +324,9 @@ std::string LineText(const WarLine &l)
 	if (l.how == "claimed") return TrFmt("%s plants its standard", {l.clan.name});
 	if (l.how == "held") return TrFmt("%s defends it against %s", {l.clan.name, l.other.name});
 	if (l.how == "ceded") return TrFmt("%s gives it up to %s", {l.other.name, l.clan.name});
-	if (l.how == "unanswered") return TrFmt("%s takes it: %s did not answer", {l.clan.name, l.other.name});
+	if (l.how == "unanswered") return TrFmt("For %s: %s did not answer", {l.clan.name, l.other.name});
 	if (l.how == "absent") return TrFmt("For %s: %s did not come", {l.clan.name, l.other.name});
-	return TrFmt("%s takes it from %s", {l.clan.name, l.other.name});
+	return TrFmt("%s captures it from %s", {l.clan.name, l.other.name});
 }
 
 int PaintSideClans(Painter &p, const State &st, const Shown &s, int x, int y, int w, int h)
@@ -413,7 +413,7 @@ int PaintSideNews(Painter &p, const State &st, const Shown &s, int x, int y, int
 	}
 	if (!s.past && !v.war.log.empty()) {
 		divide();
-		Heading(p, x, y, w, Tr("What has happened"));
+		Heading(p, x, y, w, Tr("Recent activity"));
 		y += 50;
 		for (const WarLine &l : v.war.log) {
 			if (l.province < 0) continue;
@@ -502,7 +502,7 @@ void PaintClanWar(Painter &p, const State &st, int x, int y, int w, int h)
 		p.Text(right - nw, y, nw, 50, n, purse.standards ? pal::text : pal::disabled, kRight);
 		p.raw = false;
 		DrawGameArt(p, right - nw - 34, y + 8, 34, "standard", purse.standards ? GameArtLook::Cut : GameArtLook::CutFaded);
-		HoverTip(p, right - nw - 38, y + 4, nw + 40, 42, st.mouseX, st.mouseY, Tr("Standards"), Tr("What a clan moves with: one for each province it takes or attacks. Each errand of the week gives one."));
+		HoverTip(p, right - nw - 38, y + 4, nw + 40, 42, st.mouseX, st.mouseY, Tr("Standards"), Tr("They are spent to take or attack provinces, one for each. Each errand of the week gives one."));
 		right -= nw + 34 + 22;
 	}
 	Display(p, 30);
@@ -537,7 +537,7 @@ void PaintClanWar(Painter &p, const State &st, int x, int y, int w, int h)
 		Caps(p, bx + 128, by + 34, bw - 148, 22, "The war for the provinces", pal::redText, kLeft, 1);
 		BigName(p, bx + 128, by + 56, bw - 148, 46, when.empty() ? Tr("It starts soon") : TrFmt("It starts on %s", {when}), 38);
 		p.Font(3);
-		if (!when.empty()) RawText(p, bx + 128, by + 100, bw - 148, 22, TrFmt("in %s", {ClanTimeText(v.war.nextAt - now)}), pal::caption);
+		if (!when.empty()) RawText(p, bx + 128, by + 100, bw - 148, 22, TrFmt("%s from now", {ClanTimeText(v.war.nextAt - now)}), pal::caption);
 		if (v.war.content.mods.set) RawText(p, bx + 128, by + 122, bw - 148, 22, LeagueModsRuleText(v.war.content.mods), pal::textDim);
 	}
 	// Until the first campaign the rules fill the column, and under them, always in sight, the way to the whole of them.
@@ -584,7 +584,7 @@ void PaintAttackDialog(Painter &p, const State &st)
 	if (rival) DrawClanEmblem(p, d.BodyX() + d.BodyW() - 30 - ew, y, eh, rival->emblem);
 	BigName(p, cx - 170, y + 14, 340, 54, Tr(WarProvinces()[province].name), 48, kMiddle);
 	Body(p, 17);
-	RawText(p, cx - 170, y + 68, 340, 24, rival ? TrFmt("of %s", {rival->name}) : std::string(), pal::caption, kMiddle);
+	RawText(p, cx - 170, y + 68, 340, 24, rival ? TrFmt("Of %s", {rival->name}) : std::string(), pal::caption, kMiddle);
 	y += eh + 18;
 	const int left = (d.BodyW() - 24) * 54 / 100, half = d.BodyW() - 24 - left, rx = d.BodyX() + left + 24;
 	Caps(p, d.BodyX(), y, left, 20, "Players", pal::caption, kLeft, 1);
@@ -592,7 +592,7 @@ void PaintAttackDialog(Painter &p, const State &st)
 	std::vector<std::pair<std::string, int>> sizes = {{Tr("2 vs 2"), ClanArg(kClSize, 2)}, {Tr("3 vs 3"), ClanArg(kClSize, 3)}, {Tr("4 vs 4"), ClanArg(kClSize, 4)}};
 	sizes.resize(static_cast<size_t>(std::max(2, std::min(4, v.mine.clan.row.members)) - 1));
 	Choices(p, st, d.BodyX(), y + 26, left, sizes, c.ask.size - 2);
-	Choices(p, st, rx, y + 26, half, {{TrFmt("best of %s", {"3"}), ClanArg(kClBest, 3)}, {TrFmt("best of %s", {"5"}), ClanArg(kClBest, 5)}}, c.ask.bestOf == 5 ? 1 : 0);
+	Choices(p, st, rx, y + 26, half, {{TrFmt("Best of %s", {"3"}), ClanArg(kClBest, 3)}, {TrFmt("Best of %s", {"5"}), ClanArg(kClBest, 5)}}, c.ask.bestOf == 5 ? 1 : 0);
 	y += 84;
 	Caps(p, d.BodyX(), y, d.BodyW(), 20, "Three days, within the hours they defend at", pal::caption, kLeft, 1);
 	y += 28;

@@ -18,6 +18,8 @@ struct ClanErrand {
 		int n = 0;
 	};
 	std::string kind;
+	// The civilization it asks for, by the league's key; empty when it is none.
+	std::string civ;
 	int target = 0, progress = 0;
 	bool done = false;
 	std::vector<Share> shares;
@@ -29,7 +31,8 @@ struct ClanErrands {
 	std::vector<ClanErrand> list;
 };
 void ReadClanErrands(const Json *j, ClanErrands &out);
-// "Win %s league or cup games": what is asked, for TrFmt with the target; and the picture of the game that goes with it (ui/gameart).
+// "Win %s league or cup games": what is asked, for TrFmt with the target and the civilization, if it asks for one; and the picture of
+// the game that goes with it (ui/gameart), empty for the portrait of that civilization.
 const char *ClanErrandText(const std::string &kind, int target = 0);
 const char *ClanErrandArt(const std::string &kind);
 

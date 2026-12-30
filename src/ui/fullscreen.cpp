@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/keypixel.h"
 #include "core/log.h"
 #include "ui/brandart.h"
 
@@ -448,6 +449,65 @@ bool BeginWindow(PanelRender &r, int designW, int designH, int margin, float for
 		}
 	}
 	return true;
+}
+
+void EndWindowThrough(PanelRender &r, const RECT &cleared, uint32_t shape, const std::function<void(PanelRender &)> &paint)
+{
+	// How much of each pixel is the window's, kept a moment: what moves over it (a light, a picture) hardly changes it, and painting the
+	// window twice for each frame would.
+	static std::vector<uint32_t> dark, opacity;
+	static RECT keptRect = {}, keptMap = {};
+	static uint32_t keptShape = 0;
+	static DWORD keptAt = 0, keepMs = 0;
+	const Canvas &c = r.canvas;
+	GdiFlush();
+	const uint32_t *from = c.bits;
+	const RECT rect = {r.ox, r.oy, r.ox + c.w, r.oy + c.h};
+	const size_t size = static_cast<size_t>(c.w) * c.h;
+	const DWORD now = GetTickCount();
+	const int x0 = std::max<int>(0, cleared.left - r.ox), x1 = std::max<int>(x0, std::min<int>(c.w, cleared.right - r.ox));
+	const int y0 = std::max<int>(0, cleared.top - r.oy), y1 = std::min<int>(c.h, cleared.bottom - r.oy);
+	if (opacity.size() != size || !EqualRect(&rect, &keptRect) || !EqualRect(&cleared, &keptMap) || shape != keptShape || now - keptAt >= keepMs) {
+		dark.assign(c.bits, c.bits + size);
+		from = dark.data();
+		PanelRender again(r.canvas, r.buf, r.w, r.h);
+		if (!BeginWindow(again, r.designW, r.designH, 0, r.s, false)) return;
+		for (int y = y0; y < y1; y++) {
+			uint32_t *row = c.bits + static_cast<size_t>(y) * c.w;
+			std::fill(row + x0, row + x1, 0xffffffu);
+		}
+		paint(again);
+		GdiFlush();
+		opacity.assign(size, 0xff000000u);
+		for (int y = y0; y < y1; y++) {
+			const size_t row = static_cast<size_t>(y) * c.w;
+			for (size_t i = row + x0; i < row + x1; i++) opacity[i] = SeeThroughArgb(dark[i], c.bits[i]) & 0xff000000u;
+		}
+		keptRect = rect;
+		keptMap = cleared;
+		keptShape = shape;
+		keptAt = GetTickCount();
+		// The larger the screen, the longer it takes and the less often it is done.
+		keepMs = std::max<DWORD>(120, (keptAt - now) * 6);
+	}
+	const int left = std::max(0, -r.ox), right = std::min(c.w, r.w - r.ox);
+	for (int y = std::max(0, -r.oy); y < std::min(c.h, r.h - r.oy); y++) {
+		const size_t row = static_cast<size_t>(y) * c.w;
+		uint32_t *to = r.buf + static_cast<ptrdiff_t>(r.oy + y) * r.w + r.ox;
+		int x = left;
+		const __m128i colour = _mm_set1_epi32(0xffffff);
+		// Never less opaque than its brightest channel: the colour is multiplied by the opacity.
+		for (; x + 4 <= right; x += 4) {
+			const __m128i px = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(from + row + x)), colour);
+			const __m128i kept = _mm_loadu_si128(reinterpret_cast<const __m128i *>(opacity.data() + row + x));
+			const __m128i most = _mm_max_epu8(_mm_max_epu8(_mm_slli_epi32(px, 8), _mm_slli_epi32(px, 16)), _mm_max_epu8(_mm_slli_epi32(px, 24), kept));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(to + x), _mm_or_si128(_mm_andnot_si128(colour, most), px));
+		}
+		for (; x < right; x++) {
+			const uint32_t px = from[row + x] & 0xffffff;
+			to[x] = std::max({px << 24, px << 8 & 0xff000000u, px << 16 & 0xff000000u, opacity[row + x]}) | px;
+		}
+	}
 }
 
 void PaintWindowCard(Painter &p, int w, int h)

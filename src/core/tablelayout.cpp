@@ -211,3 +211,57 @@ bool TableShown(const TablePrefs &prefs, int column)
 	const size_t at = PlaceOf(prefs, column);
 	return at < prefs.columns.size() && !prefs.columns[at].hidden;
 }
+
+int TablePages::Of(int row) const
+{
+	int page = 0;
+	while (page + 1 < Pages() && starts[page + 1] <= row) page++;
+	return page;
+}
+
+int TableShare(int room, int rows, int i) { return room / rows + (i < room % rows ? 1 : 0); }
+
+int TablePages::Tall(int row) const
+{
+	if (rooms.empty()) return rowH;
+	const int page = Of(row), rows = End(page) - First(page), i = row - First(page), whole = End(0);
+	int like = 0;
+	for (int k = 0; k < rows; k++) like += TableShare(rooms[0], whole, k);
+	const bool last = page + 1 == Pages() && rows <= whole && like <= rooms[page];
+	return std::max(rowH, last ? TableShare(rooms[0], whole, i) : TableShare(rooms[page], rows, i));
+}
+
+TablePages TablePaged(int count, int room, int foot, int rowH, int headH, const std::function<bool(int)> &heads)
+{
+	TablePages out;
+	out.count = std::max(0, count);
+	out.rowH = std::max(1, rowH);
+	int whole = out.count * out.rowH;
+	if (heads) {
+		for (int r = 0; r < out.count; r++) whole += heads(r) ? headH : 0;
+	}
+	if (whole <= room) return out;
+	room -= foot;
+	if (!heads) {
+		const int per = std::max(1, room / out.rowH);
+		out.rowH = std::max(out.rowH, room / per);
+		for (int r = per; r < out.count; r += per) out.starts.push_back(r);
+		out.rooms.assign(out.starts.size(), std::max(0, room));
+		return out;
+	}
+	int used = 0;
+	for (int r = 0; r < out.count; r++) {
+		const int first = headH + out.rowH, need = used && !heads(r) ? out.rowH : first;
+		if (used && used + need > room) {
+			out.starts.push_back(r);
+			used = first;
+		}
+		else used += need;
+	}
+	for (int page = 0; page < out.Pages(); page++) {
+		int left = room;
+		for (int r = out.First(page); r < out.End(page); r++) left -= r == out.First(page) || heads(r) ? headH : 0;
+		out.rooms.push_back(std::max(0, left));
+	}
+	return out;
+}

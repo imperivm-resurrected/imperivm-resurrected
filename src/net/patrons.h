@@ -29,6 +29,8 @@ LeagueFrame PlayerFrameOf(uint64_t id);
 // The clan the player is in, from the same lookup; and what is known of the player's own at once, without another.
 ClanMark PlayerClanOf(uint64_t id);
 void PlayerClanSet(uint64_t id, const ClanMark &clan);
+// Their Glory of the season, from the same lookup.
+LeagueQueuesGlory PlayerGloryOf(uint64_t id);
 // Whether the player keeps their clan from showing beside their name, and whether its tag goes with it: PlayerClanSet follows them.
 void PlayerClanLook(uint64_t id, bool hide, bool tag);
 // Whether the player has linked the game to the league, from the same lookup.

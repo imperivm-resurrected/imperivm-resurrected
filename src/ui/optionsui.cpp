@@ -294,7 +294,7 @@ void SetUpdateStatus(Values &v)
 	const UpdaterInfo info = UpdaterGetInfo();
 	std::string text;
 	switch (info.state) {
-	case UpdaterInfo::kAvailable: text = TrFmt("Version %s is out: see the main menu", {info.newVersion}); break;
+	case UpdaterInfo::kAvailable: text = TrFmt("Version %s available in the main menu", {info.newVersion}); break;
 	case UpdaterInfo::kDownloading: text = TrFmt("Downloading %s...", {info.newVersion}) + " " + std::to_string(info.percent) + " %"; break;
 	case UpdaterInfo::kReady: text = TrFmt("Version %s installed: restart the game", {info.newVersion}); break;
 	case UpdaterInfo::kFailed: text = Tr("Couldn't update: see the main menu"); break;

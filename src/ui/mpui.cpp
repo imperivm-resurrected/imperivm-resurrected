@@ -57,7 +57,7 @@ std::vector<ListLine> BuildModLines(const std::vector<ModRow> &rows, const std::
 	if (!optional.empty()) {
 		lines.push_back({Tr("Optional content") + " (" + std::to_string(optional.size()) + ")", pal::textDim, true});
 		for (const ModRow *r : optional) {
-			const std::string tag = r->kind == 1 ? Tr("maps and campaigns") : Tr("cosmetic");
+			const std::string tag = r->kind == 1 ? Tr("Maps and campaigns") : Tr("Cosmetic");
 			lines.push_back({"\xE2\x80\xA2  " + r->name + "  \xC2\xB7  " + tag + (r->status.empty() ? "" : "  \xC2\xB7  " + r->status), r->color == pal::text ? pal::textDim : r->color, false});
 		}
 	}
@@ -86,14 +86,16 @@ Canvas g_canvas;
 }
 
 namespace mpui_impl {
+std::string SpectatorCount(int count)
+{
+	return count == 1 ? Tr("1 spectator") : TrFmt("%s spectators", {std::to_string(count)});
+}
+
 std::string SpectatorText(bool enabled, int delay)
 {
-	if (!enabled) return "No spectators";
-	if (delay <= 0) return "Live";
-	if (delay == 30) return "With a 30 s delay";
-	if (delay == 60) return "With a 60 s delay";
-	if (delay == 120) return "With a 120 s delay";
-	return Tr("With ") + std::to_string(delay) + Tr(" s delay");
+	// Translated here: with who is watching after it, it is no longer a text the translations know.
+	if (!enabled) return Tr("No spectators");
+	return delay <= 0 ? Tr("Live") : TrFmt("With a %s s delay", {std::to_string(delay)});
 }
 
 bool RoomHasNoSeat(const State &st)
@@ -232,9 +234,9 @@ std::vector<ModRow> OnlineModRows(const State &st, const std::vector<OnlineMod> 
 			const bool have = ExactMod(st, m) != nullptr;
 			const bool other = !have && OtherCopy(st, m);
 			const ModInfo *old = have || other ? nullptr : OlderInstalled(st, m);
-			r.status = have ? Tr("you have it")
-				: other ? Tr("you have another copy") + " \xC2\xB7 " + HumanBytes(m.bytes)
-				: old ? Tr("you have ") + old->version + " \xC2\xB7 " + HumanBytes(m.bytes)
+			r.status = have ? Tr("Installed")
+				: other ? Tr("Another copy installed") + " \xC2\xB7 " + HumanBytes(m.bytes)
+				: old ? TrFmt("Version %s installed", {old->version}) + " \xC2\xB7 " + HumanBytes(m.bytes)
 				: HumanBytes(m.bytes);
 			r.color = have ? pal::ok : pal::redText;
 		}
@@ -326,14 +328,18 @@ uint64_t LobbyPlayerId(const OnlineLobby &g, const std::string &name)
 	return 0;
 }
 
-std::vector<ListLine> OnlineLobbyLines(const State &st, const OnlineLobby &g, bool withStatus)
+std::vector<ModRow> OnlineLobbyRows(const State &st, const OnlineLobby &g, bool withStatus)
 {
 	std::vector<ModRow> rows = OnlineModRows(st, g.mods, withStatus);
 	if (g.modsRequiredOnly) {
 		for (ModRow &r : rows) r.kind = 2;
 	}
-	std::vector<ListLine> lines = BuildModLines(rows, "None: the original game");
-	return lines;
+	return rows;
+}
+
+std::vector<ListLine> OnlineLobbyLines(const State &st, const OnlineLobby &g, bool withStatus)
+{
+	return BuildModLines(OnlineLobbyRows(st, g, withStatus), "None: the original game");
 }
 
 std::vector<OnlineMod> MissingMods(const State &st, const OnlineLobby &g)

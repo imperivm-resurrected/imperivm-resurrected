@@ -48,14 +48,14 @@ int64_t EpochNow()
 	return LeagueServerNowMs();
 }
 
-// "40 min ago", "3 h ago", "yesterday" or the date.
+// "40 min ago", "3 h ago", "Yesterday" or the date.
 std::string AgoText(int64_t at, int64_t now)
 {
 	const int64_t minutes = std::max<int64_t>(0, (now - at) / 60000);
-	if (minutes < 1) return Tr("just now");
+	if (minutes < 1) return Tr("Just now");
 	if (minutes < 60) return TrFmt("%s min ago", {std::to_string(minutes)});
 	if (minutes < 24 * 60) return TrFmt("%s h ago", {std::to_string(minutes / 60)});
-	if (minutes < 48 * 60) return Tr("yesterday");
+	if (minutes < 48 * 60) return Tr("Yesterday");
 	return DateText(LocalTime(at));
 }
 
@@ -175,6 +175,22 @@ bool AnyCiv(const LeagueHistoryGame &g)
 	return false;
 }
 
+// The heroes of the player's civilization and of the rivals', those who lost without their colour; the width they take.
+int PaintCivHeroes(Painter &p, const LeagueHistoryGame &g, int x, int y, int h)
+{
+	const bool won = g.result == LeagueGameResult::Win, lost = g.result == LeagueGameResult::Loss;
+	std::vector<std::string> theirs = g.opponentCivs;
+	if (theirs.empty()) theirs.push_back(g.opponentCiv);
+	const int each = GameArtWidth(h);
+	DrawGameArt(p, x, y, h, CivPortrait(g.myCiv), lost ? GameArtLook::Faded : GameArtLook::Tile);
+	int w = each + 10;
+	for (const std::string &civ : theirs) {
+		DrawGameArt(p, x + w, y, h, CivPortrait(civ), won ? GameArtLook::Faded : GameArtLook::Tile);
+		w += each + 3;
+	}
+	return w - 3;
+}
+
 // "Livia and Brennus": both opponents of a 2v2 game.
 std::string OpponentsText(const LeagueHistoryGame &g)
 {
@@ -277,7 +293,7 @@ void PaintSeasonBand(Painter &p, const State &st, const HubLayout &h)
 	const int64_t now = EpochNow();
 	const bool started = s.startsAt <= now, over = s.endsAt <= now;
 	std::string state = TrFmt("Season %s", {LeagueRoman(s.number)});
-	if (over || !started) state += "  \xC2\xB7  " + (over ? Tr("finished") : TrFmt("starts on %s", {DateText(LocalTime(s.startsAt))}));
+	if (over || !started) state += "  \xC2\xB7  " + (over ? Tr("Season over") : TrFmt("Starts on %s", {DateText(LocalTime(s.startsAt))}));
 	p.raw = true;
 	Caps(p, x + 120, y + 14, 700, 18, state, pal::redText);
 	p.raw = false;
@@ -689,7 +705,7 @@ void PaintRankCard(Painter &p, const State &st, const HubLayout &h, const League
 		const int total = st.ranked.view.top.total;
 		std::string line = TrFmt("%s Glory", {std::to_string(rk.glory)});
 		// The place only motivates in the top half; below it the bar says more.
-		if (LeaguePlaceShown(rk.position, total)) line += "  \xC2\xB7  " + TrFmt("place %s of %s", {std::to_string(rk.position), std::to_string(total)});
+		if (LeaguePlaceShown(rk.position, total)) line += "  \xC2\xB7  " + TrFmt("Place %s of %s", {std::to_string(rk.position), std::to_string(total)});
 		RawText(p, x, lineY, w, 24, line, pal::body, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		const LeagueGloryPlace gp = LeagueGloryPlaceOf(rk.glory);
 		const bool elite = !LeagueTierHasDivisions(tier);
@@ -824,7 +840,9 @@ void PaintGameRow(Painter &p, const LeagueHistoryGame &g, int x, int ry, int w, 
 	p.raw = true;
 	const int agoW = std::min(rightW, p.TextWidth(ago) + 12);
 	p.raw = false;
-	const int tx = deltaX + deltaW + 8, factsW = std::max(40, x + w - agoW - tx);
+	int tx = deltaX + deltaW + 8;
+	if (AnyCiv(g) && x + w - agoW - tx >= 300) tx += PaintCivHeroes(p, g, tx, ry + (rowH - 38) / 2, 38) + 14;
+	const int factsW = std::max(40, x + w - agoW - tx);
 	// A narrow row has no room for "when" at its right: it leads the facts line instead.
 	const bool stacked = factsW < 140;
 	const int tw = stacked ? std::max(40, x + w - tx) : factsW;
@@ -832,7 +850,7 @@ void PaintGameRow(Painter &p, const LeagueHistoryGame &g, int x, int ry, int w, 
 	if (g.opponents.size() >= 2) {
 		p.Font(0);
 		RawText(p, tx, ry + 3, tw, 26, OpponentsText(g), pal::text);
-		std::string facts = TrFmt("with %s", {g.partner.name.empty() ? Tr("your partner") : g.partner.name});
+		std::string facts = TrFmt("With %s", {g.partner.name.empty() ? Tr("your partner") : g.partner.name});
 		const std::string rest = GameFacts(g);
 		if (!rest.empty()) facts += "  \xC2\xB7  " + rest;
 		p.Font(3);
@@ -888,6 +906,11 @@ void PaintRecent(Painter &p, const State &st, const HubLayout &h, const LeagueMe
 	const int64_t now = EpochNow();
 	for (int i = 0; i < rows; i++) {
 		const int ry = y + kRecentTop + i * (kRecentRowH + 1);
+		if (v.recent[i].id) {
+			if (p.Hover(x + 1, ry, w - 2, kRecentRowH, mx, my)) p.Fill(x + 1, ry, w - 2, kRecentRowH, pal::raised);
+			// Under the name's badge, which keeps its own click.
+			p.AddHit(x + 1, ry, w - 2, kRecentRowH, kRankedAct, kRkGameRecent + i);
+		}
 		PaintGameRow(p, v.recent[i], ix, ry, iw, kRecentRowH, now, mx, my, 110);
 		p.Fill(x + 1, ry + kRecentRowH, w - 2, 1, pal::hairline);
 	}
@@ -985,11 +1008,11 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 	DrawLeagueBadge(p, ix + (slotW - pic) / 2, sy, pic, LeagueVexillumBadge(today.tier, today.founder, season));
 	const bool vexillum = today.vexillum && !today.placing;
 	PaintRewardSlot(p, ix, sy, slotW, pic, today.founder ? Tr("The Founder's vexillum") : Tr("Vexillum"),
-		vexillum ? Tr("next to your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueVexillumGames), std::to_string(kLeagueVexillumWins)}), vexillum);
+		vexillum ? Tr("Next to your name") : TrFmt("From %s games and %s wins", {std::to_string(kLeagueVexillumGames), std::to_string(kLeagueVexillumWins)}), vexillum);
 	const int fx = ix + slotW + 8;
 	PaintFramedAvatar(p, fx + (slotW - pic + 4) / 2, sy, pic - 4, SteamOwnId(), st.player, frame);
 	const bool framed = today.frame && !today.placing;
-	PaintRewardSlot(p, fx, sy, slotW, pic, Tr("Avatar frame"), framed ? Tr("around your avatar") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}),
+	PaintRewardSlot(p, fx, sy, slotW, pic, Tr("Avatar frame"), framed ? Tr("Around your avatar") : TrFmt("From %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}),
 		framed);
 	const int tx = fx + slotW + 8;
 	// The name over its title; a title too long for one line takes the name's place, on two lines.
@@ -1005,7 +1028,7 @@ void PaintSeasonRewards(Painter &p, const State &st, const HubLayout &h, const L
 		p.Font(3);
 		RawText(p, tx + 6, sy + lift + 32, slotW - 12, 20, title, LeagueFrameInk(frame), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
-	PaintRewardSlot(p, tx, sy, slotW, pic, Tr("Season title"), framed ? Tr("under your name") : TrFmt("from %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}), framed);
+	PaintRewardSlot(p, tx, sy, slotW, pic, Tr("Season title"), framed ? Tr("Under your name") : TrFmt("From %s games and %s wins", {std::to_string(kLeagueFrameGames), std::to_string(kLeagueFrameWins)}), framed);
 	p.Fill(ix + slotW + 4, boxY + 12, 1, boxH - 24, pal::hairline);
 	p.Fill(tx - 4, boxY + 12, 1, boxH - 24, pal::hairline);
 
@@ -1126,7 +1149,7 @@ std::string BoardSeasonText(const State &st)
 	const LeagueSeasonInfo *s = LeagueSeasonById(sv.seasons, season);
 	const bool closed = s ? s->closed : st.ranked.boardSeason >= 0;
 	// The season being played goes by its number alone; a closed one says so.
-	return TrFmt("Season %s", {LeagueRoman(season)}) + (closed ? "  \xC2\xB7  " + Tr("closed") : std::string());
+	return TrFmt("Season %s", {LeagueRoman(season)}) + (closed ? "  \xC2\xB7  " + Tr("Season closed") : std::string());
 }
 
 // The card of the player picked in the table: their frame, title and rank, their figures, the civilizations they play most and their last
@@ -1280,9 +1303,11 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	// games may name none).
 	const int civY = ty + tileH + (tight ? 12 : 18), civStep = tight ? 28 : 32;
 	Caps(p, ix, civY, iw, 20, "Civilizations", pal::caption);
-	if (c.civs.empty()) {
-		p.Font(3);
-		p.Text(ix, civY + 26, iw, 24, "No games in this season yet.", pal::caption);
+	// Without games, the three places waiting for them.
+	for (int i = 0; c.civs.empty() && i < 3; i++) {
+		const int ry = civY + 24 + i * civStep, badge = tight ? 18 : 20;
+		DrawGameArt(p, ix, ry + (civStep - 4 - badge) / 2, badge, "standard", GameArtLook::CutFaded);
+		p.Fill(ix + badge + 12, ry + (civStep - 4) / 2 - 2, iw - badge - 12, 4, pal::hairline);
 	}
 	const bool liveSeason = st.ranked.boardSeason < 0 || (v.seasonLoaded && v.season.active && c.season == v.season.number);
 	for (size_t i = 0; i < c.civs.size(); i++) {
@@ -1348,6 +1373,9 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 		p.Font(4);
 		if (won || lost) p.TextCaps(cx, cy, chipW, chipH, ResultLetter(won), won ? pal::ok : pal::bad, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 		else RawText(p, cx, cy, chipW, chipH, "\xE2\x80\x93", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		if (!c.recent[i].id) continue;
+		if (p.Hover(cx, cy, chipW, chipH, mx, my)) p.Frame(cx, cy, chipW, chipH, pal::textDim);
+		p.AddHit(cx, cy, chipW, chipH, kRankedAct, kRkGameCard + i);
 	}
 	if (c.recent.empty()) {
 		p.Font(3);
@@ -1370,7 +1398,7 @@ void PaintPlayerCard(Painter &p, const State &st, const std::string &seasonText,
 	if (LeagueVsCivExtremes(c, best, worst) && ly + 22 <= bottom - 8) {
 		auto record = [](const LeagueCivShare &s) { return std::to_string(s.wins) + "\xE2\x80\x93" + std::to_string(s.games - s.wins); };
 		std::string line = TrFmt("Best against %s (%s)", {CivText(best.civ), record(best)});
-		if (worst.civ != best.civ) line += "  \xC2\xB7  " + TrFmt("worst against %s (%s)", {CivText(worst.civ), record(worst)});
+		if (worst.civ != best.civ) line += "  \xC2\xB7  " + TrFmt("Worst against %s (%s)", {CivText(worst.civ), record(worst)});
 		p.Font(3);
 		RawText(p, ix, ly, iw, 22, line, pal::caption);
 	}
@@ -1436,18 +1464,17 @@ void PaintBoard(Painter &p, const State &st)
 	int tableW = frame.tableW;
 	const LeagueBoard &b = v.page;
 	const int rows = RankedBoardRowsFor(st);
-	const int pages = std::max(1, (b.total + rows - 1) / rows), page = b.offset / rows + 1;
 	const bool defaultView = DefaultBoard(st);
 
-	// The tool bar: back to the summary, the queue, the season, everyone or the friends, the own place and the pages. When the table is
-	// narrow, "Summary" keeps only its arrow and the season's menu narrows; if that is not enough, everyone or the friends, the own
-	// place and the pages go to a second row, so the pages can always be turned.
+	// The tool bar: back to the summary, the queue, the season, everyone or the friends, and the own place. When the table is
+	// narrow, "Summary" keeps only its arrow and the season's menu narrows; if that is not enough, everyone or the friends and the own
+	// place go to a second row.
 	const int queueW = QueueSegmentsWidth(p, st);
 	const int segW = std::max(ChipWidth(p, "All", 96), ChipWidth(p, "Friends", 96));
-	const int meW = ChipWidth(p, "My place", 130), pagerW = 2 * 48 + 8;
+	const int meW = ChipWidth(p, "My place", 130);
 	const bool twoRows = frame.secondRow > 0;
 	int summaryW = 150, seasonW = std::max(220, std::min(300, tableW * 22 / 100));
-	const auto need = [&] { return summaryW + 16 + queueW + 16 + seasonW + (twoRows ? 0 : 16 + 2 * segW + 16 + meW + 12 + pagerW); };
+	const auto need = [&] { return summaryW + 16 + queueW + 16 + seasonW + (twoRows ? 0 : 16 + 2 * segW + 16 + meW); };
 	if (need() > tableW) summaryW = 56;
 	if (need() > tableW) seasonW = std::max(170, seasonW - (need() - tableW));
 	if (twoRows) seasonW = std::max(seasonW, std::min(300, tableW - (summaryW + 16 + queueW + 16)));
@@ -1467,23 +1494,7 @@ void PaintBoard(Painter &p, const State &st)
 	Segment(p, tx, barY, segW, 44, "All", !st.ranked.boardFriends, kRkBoardAll, mx, my);
 	Segment(p, tx + segW - 1, barY, segW, 44, "Friends", st.ranked.boardFriends, kRkBoardFriends, mx, my);
 	tx += 2 * segW + 16;
-	const int right = m + tableW;
-	const bool paged = !v.pageLoaded || pages > 1 || b.offset > 0;
-	if (v.around.me > 0 && tx + meW + 12 + (paged ? pagerW : 0) <= right) {
-		Ghost(p, tx, barY, meW, 44, "My place", kRkBoardMe, v.around.me > 0, mx, my);
-		tx += meW + 12;
-	}
-	// The pages go last and never leave: at worst they take the own place's room.
-	if (paged) {
-		tx = std::min(tx, right - pagerW);
-		Ghost(p, tx, barY, 48, 44, "\xE2\x80\xB9", kRkBoardPrev, v.pageLoaded && b.offset > 0, mx, my);
-		Ghost(p, tx + 56, barY, 48, 44, "\xE2\x80\xBA", kRkBoardNext, v.pageLoaded && page < pages, mx, my);
-		tx += pagerW + 12;
-	}
-	if (paged && v.pageLoaded && right - tx >= 90) {
-		p.Font(3);
-		RawText(p, tx, barY, right - tx, 44, TrFmt("Page %s of %s", {std::to_string(page), std::to_string(pages)}), pal::caption);
-	}
+	if (v.around.me > 0 && tx + meW <= m + tableW) Ghost(p, tx, barY, meW, 44, "My place", kRkBoardMe, true, mx, my);
 	// The name to look for, over the player's card.
 	const int dx = m + tableW + 32;
 	{
@@ -1508,7 +1519,19 @@ void PaintBoard(Painter &p, const State &st)
 	const std::vector<TableCell> cells = TableLayout(kTableLeague, m + 20, tableW - 40, kTableGap);
 	PaintTableHead(p, kTableLeague, m, y0, tableW, 44, h - 45, kTable, mx, my);
 	const std::string own = std::to_string(SteamOwnId());
-	const int rowH = 46;
+	// The numbers of the pages go at the foot, with the player's own row over them when it is on another page.
+	Pager pager;
+	pager.pages = std::max(1, (b.total + rows - 1) / rows);
+	pager.page = std::min(b.offset / rows, pager.pages - 1);
+	pager.busy = v.pageLoading || !v.pageLoaded;
+	PaintPager(p, m, y0 + h - kPagerH, tableW, pager, kTurnPage, [](int page) { return PageArg(kPagesBoard, page); }, mx, my, h - kPagerH);
+	const int bottom = y0 + h - (pager.Shown() ? kPagerH : 0);
+	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
+	const bool pinned = mine && defaultView && v.pageLoaded && !v.pageLoading && !LeagueBoardFind(b, own);
+	// A table of several pages fills each one down to its numbers, with the Imperator line and the player's own row in their place.
+	int room = bottom - y0 - 44 - (pinned ? 54 : 0);
+	for (size_t i = 0; i < b.rows.size(); i++) room -= LeagueImperatorLineAfter(b.rows[i], i + 1 < b.rows.size() ? &b.rows[i + 1] : nullptr) ? 28 : 0;
+	const auto tall = [&](int i) { return pager.Shown() ? std::max(46, TableShare(room, rows, i)) : 46; };
 	auto paintRow = [&](const LeagueBoardRow &r, int ry, int rh, bool you, bool selected, int index) {
 		if (selected || you) p.Fill(m + 1, ry, tableW - 2, rh, selected ? pal::raised : pal::selected);
 		if (you) p.Fill(m + 1, ry, 3, rh, pal::red);
@@ -1523,11 +1546,10 @@ void PaintBoard(Painter &p, const State &st)
 	int ry = y0 + 44;
 	// What was asked for takes the place of what was there from the click on: the old rows are of another season, queue or page.
 	const bool waiting = v.pageLoading || (!v.pageLoaded && v.pageError.empty());
-	bool listed = false;
 	if (waiting) {
 		std::vector<std::pair<int, int>> bars;
 		for (const TableCell &c : cells) bars.push_back({c.x, c.w});
-		PaintSkeletonRows(p, m + 1, ry, tableW - 2, rowH, std::max(1, std::min(rows, (y0 + h - ry) / rowH)), bars);
+		PaintSkeletonRows(p, m + 1, ry, tableW - 2, tall(rows - 1), std::max(1, std::min(rows, (bottom - ry) / tall(rows - 1))), bars);
 	}
 	else if (!v.pageLoaded) {
 		PaintEmptyState(p, m, ry, tableW, y0 + h - ry, Tr(v.pageError));
@@ -1543,7 +1565,7 @@ void PaintBoard(Painter &p, const State &st)
 	for (size_t i = 0; !waiting && i < b.rows.size() && i < static_cast<size_t>(rows); i++) {
 		const LeagueBoardRow &r = b.rows[i];
 		const bool you = r.steamId == own;
-		listed = listed || you;
+		const int rowH = tall(static_cast<int>(i));
 		paintRow(r, ry, rowH, you, !st.ranked.boardPick.empty() && st.ranked.boardPick == r.steamId, static_cast<int>(i));
 		ry += rowH;
 		// The line under the last Imperator, before the first one who is not, with the Glory it takes: what the best ones play for.
@@ -1558,9 +1580,8 @@ void PaintBoard(Painter &p, const State &st)
 			ry += 28;
 		}
 	}
-	const LeagueBoardRow *mine = LeagueBoardFind(v.around, own);
-	if (mine && !listed && !waiting && v.pageLoaded && defaultView) {
-		const int py = y0 + h - 52;
+	if (pinned) {
+		const int py = bottom - 52;
 		p.Fill(m + 1, py - 2, tableW - 2, 2, pal::lineStrong);
 		paintRow(*mine, py, 51, true, st.ranked.boardPick == own, -1);
 		p.AddHit(m, py, tableW, 51, kRankedAct, kRkBoardMe);
@@ -1570,186 +1591,16 @@ void PaintBoard(Painter &p, const State &st)
 }
 
 // The player's ranked games, ten a page, newest first: what each gave, against whom, where and with which civilizations, and
-// "Report a problem" for a day after each.
-// The page of one game: what the chart can show, by kRkDetailMetric's argument.
-struct DetailMetric {
-	StatMetric metric;
-	const char *label;
-};
-const DetailMetric kDetailMetrics[] = {
-	{kStatArmyStrength, "Army"}, {kStatScore, "Score"}, {kStatUnitsAlive, "Units"}, {kStatKilled, "Killed"}, {kStatGoldTotal, "Gold"},
-};
-// One colour a player, in the order the page lists them.
-const COLORREF kDetailLines[] = {RGB(86, 156, 214), RGB(214, 92, 80), RGB(110, 190, 110), RGB(222, 180, 70), RGB(170, 120, 210), RGB(90, 200, 200),
-	RGB(230, 140, 60), RGB(200, 200, 200)};
-
-LeagueGameResult DetailResult(const std::string &r)
-{
-	if (r == "win") return LeagueGameResult::Win;
-	if (r == "loss") return LeagueGameResult::Loss;
-	if (r == "void") return LeagueGameResult::Void;
-	return LeagueGameResult::Pending;
-}
-
-std::string DetailCheckText(const std::string &check, COLORREF &ink)
-{
-	ink = pal::caption;
-	if (check == "verified") {
-		ink = pal::ok;
-		return Tr("Both players' games gave the same numbers");
-	}
-	if (check == "mismatch") {
-		ink = pal::warn;
-		return Tr("The two players' games gave different numbers: they may not be exact");
-	}
-	if (check == "single") return Tr("Only one player's game sent numbers");
-	return Tr("No numbers were sent for this game");
-}
-
-void PaintMatchDetail(Painter &p, const State &st)
-{
-	const int mx = st.mouseX, my = st.mouseY;
-	const LeagueRankedView &v = st.ranked.view;
-	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
-	const int m = l.margin, top = l.top, inner = l.w - 2 * m;
-	const bool ready = v.detailLoaded && v.detailId == st.ranked.detailMatch;
-	const LeagueMatchDetail &d = v.detail;
-	if (ready) {
-		std::string head = d.mapName.empty() ? std::string("\xE2\x80\x94") : LeagueMapText(d.mapName);
-		if (!d.mapSize.empty()) head += "  \xC2\xB7  " + LeagueMapText(d.mapSize);
-		if (d.durationMs) head += "  \xC2\xB7  " + TrFmt("%s min", {std::to_string(d.durationMs / 60000)});
-		if (d.playedAt) head += "  \xC2\xB7  " + DateText(LocalTime(d.playedAt), true);
-		p.Font(0);
-		RawText(p, m, top, inner, 44, head, pal::text);
-	}
-	const int y0 = top + 72, h = l.h - m - y0;
-	PaintGlassCard(p, m, y0, inner, h);
-	if (!ready) {
-		p.Font(0);
-		if (!v.detailLoading && !v.detailError.empty()) p.Text(m + 24, y0 + 24, inner - 48, 28, v.detailError, pal::bad);
-		else PaintSkeletonRows(p, m + 1, y0 + 24, inner - 2, 56, 4, {{m + 24, inner / 3}, {m + inner / 2, inner / 3}});
-		return;
-	}
-	COLORREF checkInk = pal::caption;
-	const std::string check = DetailCheckText(d.statsCheck, checkInk);
-	p.Font(3);
-	RawText(p, m + 24, y0 + 12, inner - 48, 28, check, checkInk);
-
-	// The table: one row a player, with what the game counted by its end.
-	struct Col {
-		const char *label;
-		int w;
-		StatMetric metric;
-	};
-	const int nameW = std::max(220, inner / 4);
-	const Col cols[] = {{"Score", 0, kStatScore}, {"Killed", 0, kStatKilled}, {"Lost", 0, kStatLost}, {"Units made", 0, kStatUnitsBuilt},
-		{"Largest army", 0, kStatUnitsMax}, {"Gold", 0, kStatGoldTotal}};
-	const int resultW = 190, n = static_cast<int>(sizeof(cols) / sizeof(cols[0]));
-	const int colW = std::max(80, (inner - 48 - nameW - resultW - 16) / n);
-	int ty = y0 + 48;
-	Caps(p, m + 24, ty, nameW, 36, "Player", pal::caption);
-	Caps(p, m + 24 + nameW, ty, resultW, 36, "Result", pal::caption);
-	for (int i = 0; i < n; i++) Caps(p, m + 24 + nameW + resultW + i * colW, ty, colW - 8, 36, cols[i].label, pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	ty += 36;
-	p.Fill(m + 1, ty - 1, inner - 2, 1, pal::lineStrong);
-	const int rowH = 52;
-	std::vector<std::pair<const LeagueDetailStats *, COLORREF>> lines;
-	for (size_t i = 0; i < d.players.size(); i++) {
-		const LeagueDetailPlayer &pl = d.players[i];
-		const COLORREF color = kDetailLines[i % (sizeof(kDetailLines) / sizeof(kDetailLines[0]))];
-		const LeagueDetailStats *s = LeagueDetailStatsOf(d, pl);
-		if (s) lines.push_back({s, color});
-		p.Fill(m + 24, ty + rowH / 2 - 6, 12, 12, color);
-		p.Font(0);
-		RawText(p, m + 44, ty + 4, nameW - 28, 26, pl.name.empty() ? Tr("Player") : pl.name, pal::text);
-		p.Font(3);
-		RawText(p, m + 44, ty + 28, nameW - 28, 20, pl.civ.empty() ? std::string("\xE2\x80\x94") : CivText(pl.civ), pal::caption);
-		const int chip = PaintResultChip(p, DetailResult(pl.result), m + 24 + nameW, ty, rowH, 90, 26);
-		if (pl.hasDelta) {
-			p.Font(0);
-			RawText(p, m + 24 + nameW + chip + 10, ty, resultW - chip - 10, rowH, SignedText(pl.gloryDelta), pl.gloryDelta >= 0 ? pal::ok : pal::bad);
-		}
-		p.Font(0);
-		for (int c = 0; c < n; c++) {
-			const std::string value = s ? StatsFormatShort(s->points.back().values[cols[c].metric]) : std::string("\xE2\x80\x94");
-			p.Text(m + 24 + nameW + resultW + c * colW, ty, colW - 8, rowH, value, pal::body, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-		}
-		ty += rowH;
-		p.Fill(m + 1, ty - 1, inner - 2, 1, pal::hairline);
-	}
-	if (lines.empty()) return;
-
-	// The chart: the chosen number of every player through the game.
-	const int metricIndex = std::max(0, std::min(st.ranked.detailMetric, static_cast<int>(sizeof(kDetailMetrics) / sizeof(kDetailMetrics[0])) - 1));
-	const StatMetric metric = kDetailMetrics[metricIndex].metric;
-	int cx = m + 24;
-	const int chipsY = ty + 20;
-	for (int i = 0; i < static_cast<int>(sizeof(kDetailMetrics) / sizeof(kDetailMetrics[0])); i++) {
-		p.Font(3);
-		const int w = p.TextWidth(Tr(kDetailMetrics[i].label)) + 32;
-		const bool on = i == metricIndex;
-		if (on) p.Fill(cx, chipsY, w, 34, pal::selected);
-		else if (p.Hover(cx, chipsY, w, 34, mx, my)) p.Fill(cx, chipsY, w, 34, pal::raised);
-		p.Text(cx, chipsY, w, 34, Tr(kDetailMetrics[i].label), on ? pal::text : pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.AddHit(cx, chipsY, w, 34, kRankedAct, kRkDetailMetric + i);
-		cx += w + 8;
-	}
-	const int gx = m + 84, gy = chipsY + 56, gw = inner - 84 - 32, gh = y0 + h - 40 - gy;
-	if (gh < 80) return;
-	uint32_t lastMs = 1;
-	int maximum = 1;
-	for (const auto &line : lines) {
-		for (const LeagueStatsPoint &pt : line.first->points) {
-			lastMs = std::max(lastMs, pt.ms);
-			maximum = std::max(maximum, static_cast<int>(pt.values[metric]));
-		}
-	}
-	const StatsAxis axis = StatsNiceAxis(maximum);
-	p.Font(3);
-	for (int v2 = 0; v2 <= axis.top; v2 += axis.step) {
-		const int y = gy + gh - static_cast<int>(static_cast<int64_t>(gh) * v2 / axis.top);
-		p.Fill(gx, y, gw, 1, v2 ? pal::hairline : pal::lineStrong);
-		p.Text(m + 8, y - 10, gx - m - 16, 20, StatsFormatShort(v2), pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	}
-	for (int k = 0; k <= 4; k++) {
-		const uint32_t at = static_cast<uint32_t>(static_cast<uint64_t>(lastMs) * k / 4);
-		p.Text(gx + gw * k / 4 - 40, gy + gh + 6, 80, 20, StatsFormatTime(at), pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
-	for (const auto &line : lines) {
-		int px = -1, py = -1;
-		for (const LeagueStatsPoint &pt : line.first->points) {
-			const int x = gx + static_cast<int>(static_cast<int64_t>(gw) * pt.ms / lastMs);
-			const int y = gy + gh - static_cast<int>(static_cast<int64_t>(gh) * std::max(0, static_cast<int>(pt.values[metric])) / axis.top);
-			if (px >= 0) p.Line(px, py, x, y, line.second, 2);
-			px = x;
-			py = y;
-		}
-	}
-}
-
+// "Report a problem" for a day after each. A row opens the game's page.
 void PaintHistory(Painter &p, const State &st)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const LeagueRankedView &v = st.ranked.view;
-	if (st.ranked.detailMatch) {
-		PaintMatchDetail(p, st);
-		return;
-	}
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
 	const int m = l.margin, top = l.top, inner = l.w - 2 * m;
-	const int page = static_cast<int>(st.ranked.historyBack.size()) + 1;
 
 	SummaryButton(p, m, top, 150, mx, my);
-	int tx = m + 150 + 16;
-	const int chipW = QueueSegmentsWidth(p, st);
-	QueueSegments(p, st, tx + chipW, top, 44);
-	tx += chipW + 16;
-	Ghost(p, tx, top, 150, 44, "Newest", kRkHistoryNewest, v.historyLoaded && page > 1, mx, my);
-	tx += 166;
-	Ghost(p, tx, top, 52, 44, "\xE2\x80\xB9", kRkHistoryPrev, page > 1 && !v.historyLoading, mx, my);
-	Ghost(p, tx + 60, top, 52, 44, "\xE2\x80\xBA", kRkHistoryNext, v.historyLoaded && v.history.more && !v.historyLoading, mx, my);
-	p.Font(0);
-	if (v.historyLoaded) RawText(p, tx + 128, top, m + inner - tx - 128, 44, TrFmt("Page %s", {std::to_string(page)}), pal::caption);
+	QueueSegments(p, st, m + 150 + 16 + QueueSegmentsWidth(p, st), top, 44);
 
 	const int y0 = top + 72, h = l.h - m - y0;
 	PaintGlassCard(p, m, y0, inner, h);
@@ -1786,11 +1637,21 @@ void PaintHistory(Painter &p, const State &st)
 	};
 	const Col cols[] = {col("Result", resultW), col(LeagueQueueIsTeam(v.queue) ? "Opponents" : "Opponent", opponentW), col("Map", mapW), col("Civilizations", civsW),
 		col("Length", durationW), col("Played", playedW), col("", reportW)};
+	std::vector<TableTitle> titles;
 	for (const Col &c : cols) {
-		if (*c.label) Caps(p, m + c.x, y0, c.w, 44, c.label, pal::caption);
+		if (*c.label) titles.push_back({c.label, m + c.x, c.w});
 	}
-	p.Fill(m + 1, y0 + 43, inner - 2, 1, pal::lineStrong);
-	const int rowH = 56;
+	PaintTableTitles(p, titles, m, y0, inner, 44);
+	Pager pager;
+	pager.pages = 0;
+	pager.page = static_cast<int>(st.ranked.historyBack.size());
+	pager.more = v.historyLoaded && v.history.more;
+	pager.busy = v.historyLoading;
+	PaintPager(p, m, y0 + h - kPagerH, inner, pager, kTurnPage, [](int page) { return PageArg(kPagesHistory, page); }, mx, my, h - kPagerH);
+	// The ten games of a page always fit.
+	const int bodyH = h - 45 - (pager.Shown() ? kPagerUnderRows - 1 : 0);
+	// Those of a page with more after it fill it down to its numbers.
+	const auto tall = [&](int i) { return pager.Shown() ? std::max(44, TableShare(bodyH, kLeagueHistoryPage, i)) : std::max(44, std::min(60, bodyH / kLeagueHistoryPage)); };
 	int ry = y0 + 44;
 	if (!v.historyLoaded || v.historyLoading) {
 		const bool failed = !v.historyLoading && !v.historyError.empty();
@@ -1803,22 +1664,23 @@ void PaintHistory(Painter &p, const State &st)
 		for (const Col &c : cols) {
 			if (*c.label) bars.push_back({m + c.x, c.w});
 		}
-		PaintSkeletonRows(p, m + 1, ry, inner - 2, rowH, std::max(1, std::min(10, (y0 + h - ry) / rowH)), bars);
+		PaintSkeletonRows(p, m + 1, ry, inner - 2, tall(kLeagueHistoryPage - 1), kLeagueHistoryPage, bars);
 		return;
 	}
 	if (v.history.games.empty()) {
-		PaintEmptyState(p, m, ry, inner, y0 + h - ry, Tr("No games yet."));
+		PaintEmptyState(p, m, ry, inner, bodyH, Tr("No games yet."), -1, -1, {}, EmptyArt::Swords);
 		return;
 	}
 	std::vector<uint64_t> ids;
 	for (const LeagueHistoryGame &g : v.history.games) ids.push_back(_strtoui64(g.opponent.steamId.c_str(), nullptr, 10));
 	PatronsWatch(ids);
 	const int64_t now = EpochNow();
-	for (size_t i = 0; i < v.history.games.size() && ry + rowH <= y0 + h; i++) {
+	for (size_t i = 0; i < v.history.games.size(); i++) {
 		const LeagueHistoryGame &g = v.history.games[i];
+		const int rowH = tall(static_cast<int>(i)), text = ry + (rowH - 56) / 2;
 		if (p.Hover(m, ry, inner, rowH, mx, my)) p.Fill(m + 1, ry, inner - 2, rowH, pal::raised);
 		// The whole row opens the game's page; the name's badge and "Report" over it keep their own clicks.
-		p.AddHit(m, ry, inner, rowH, kRankedAct, kRkDetailOpen + static_cast<int>(i));
+		p.AddHit(m, ry, inner, rowH, kRankedAct, kRkGameHistory + static_cast<int>(i));
 		const int chipW2 = PaintResultChip(p, g.result, m + cols[0].x, ry, rowH, 96, 26);
 		PaintDelta(p, g, m + cols[0].x + chipW2 + 12, ry, cols[0].w - chipW2 - 12, rowH);
 		const uint64_t id = _strtoui64(g.opponent.steamId.c_str(), nullptr, 10);
@@ -1826,9 +1688,9 @@ void PaintHistory(Painter &p, const State &st)
 		if (!PaintAvatar(p, m + cols[1].x, ry + (rowH - av) / 2, av, id)) p.Fill(m + cols[1].x, ry + (rowH - av) / 2, av, av, pal::hairline);
 		if (g.opponents.size() >= 2) {
 			p.Font(0);
-			RawText(p, m + cols[1].x + av + 12, ry + 6, cols[1].w - av - 12, 24, OpponentsText(g), pal::text);
+			RawText(p, m + cols[1].x + av + 12, text + 4, cols[1].w - av - 12, 24, OpponentsText(g), pal::text);
 			p.Font(3);
-			RawText(p, m + cols[1].x + av + 12, ry + 30, cols[1].w - av - 12, 20, TrFmt("with %s", {g.partner.name.empty() ? Tr("your partner") : g.partner.name}),
+			RawText(p, m + cols[1].x + av + 12, text + 28, cols[1].w - av - 12, 20, TrFmt("With %s", {g.partner.name.empty() ? Tr("your partner") : g.partner.name}),
 				pal::caption);
 		}
 		else {
@@ -1839,19 +1701,25 @@ void PaintHistory(Painter &p, const State &st)
 		std::string map = g.map.name.empty() ? std::string("\xE2\x80\x94") : LeagueMapText(g.map.name);
 		if (!g.map.size.empty()) map += "  \xC2\xB7  " + LeagueMapText(g.map.size);
 		RawText(p, m + cols[2].x, ry, cols[2].w, rowH, map, pal::body);
-		const std::string civs = !AnyCiv(g) ? std::string("\xE2\x80\x94") : CivsText(g);
-		RawText(p, m + cols[3].x, ry, cols[3].w, rowH, civs, pal::body);
+		if (!AnyCiv(g)) RawText(p, m + cols[3].x, ry, cols[3].w, rowH, "\xE2\x80\x94", pal::body);
+		else {
+			const int side = std::min(50, rowH - 10), heroes = PaintCivHeroes(p, g, m + cols[3].x, ry + (rowH - side) / 2, side) + 12;
+			p.Font(3);
+			if (cols[3].w - heroes >= 90) RawText(p, m + cols[3].x + heroes, ry, cols[3].w - heroes, rowH, CivsText(g), pal::body);
+			HoverTip(p, m + cols[3].x, ry, cols[3].w, rowH, mx, my, CivsText(g), "");
+			p.Font(0);
+		}
 		RawText(p, m + cols[4].x, ry, cols[4].w, rowH, g.durationMs ? TrFmt("%s min", {std::to_string(g.durationMs / 60000)}) : std::string("\xE2\x80\x94"), pal::body);
 		p.Font(3);
-		RawText(p, m + cols[5].x, ry + 6, cols[5].w, 22, DateText(LocalTime(g.playedAt), true), pal::body);
-		RawText(p, m + cols[5].x, ry + 28, cols[5].w, 20, AgoText(g.playedAt, now), pal::caption);
+		RawText(p, m + cols[5].x, text + 4, cols[5].w, 22, DateText(LocalTime(g.playedAt), true), pal::body);
+		RawText(p, m + cols[5].x, text + 26, cols[5].w, 20, AgoText(g.playedAt, now), pal::caption);
 		const bool reported = std::find(v.disputed.begin(), v.disputed.end(), g.id) != v.disputed.end();
 		if (reported) {
 			p.Font(3);
 			p.Text(m + cols[6].x, ry, cols[6].w, rowH, "Problem reported", pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 		else if (LeagueDisputeOpen(g.playedAt, now)) {
-			Ghost(p, m + cols[6].x, ry + 10, cols[6].w, rowH - 20, "Report", kRkDisputeHistory + static_cast<int>(i), !v.disputeBusy, mx, my);
+			Ghost(p, m + cols[6].x, ry + (rowH - std::min(40, rowH - 20)) / 2, cols[6].w, std::min(40, rowH - 20), "Report", kRkDisputeHistory + static_cast<int>(i), !v.disputeBusy, mx, my);
 		}
 		ry += rowH;
 		p.Fill(m + 1, ry - 1, inner - 2, 1, pal::hairline);

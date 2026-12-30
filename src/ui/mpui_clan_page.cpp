@@ -144,7 +144,7 @@ static void Settle(const std::string &before, int from, int to)
 	ClanDraft &d = Draft();
 	if (d.text.size() > kClanTextBytes) {
 		d.text = before;
-		ModUiToast(Tr("The page has no room for more."), true);
+		ModUiToast(Tr("The page has reached its maximum size."), true);
 	}
 	else {
 		g_s.edit.anchor = from;
@@ -230,7 +230,7 @@ std::string ClanTemplateText(int which)
 	const auto sub = [](const char *title) { return std::string("## {gold:") + Tr(title) + "}\n"; };
 	switch (which) {
 	case 0:
-		return head("legionary", "standard", "praetorian", "We are looking for people") + "= *" + Tr("To play calmly and win together") + "*\n---\n" + sub("What we ask") +
+		return head("legionary", "standard", "praetorian", "We are looking for members") + "= *" + Tr("To play calmly and win together") + "*\n---\n" + sub("What we ask") +
 			items({"That you like playing in a team", "That you say so when you can't come", "Any level: here you learn"}) + sub("How to join") + "> " + Tr("Ask to join from this page, or write to an officer.");
 	case 1:
 		return head("scout", "campaign", "numidian", "When we play") + "---\n" +
@@ -238,7 +238,7 @@ std::string ClanTemplateText(int which)
 	case 2:
 		return head("defence", "scroll", "temple", "The rules of the house") + "---\n" +
 			items({"**Respect** for everyone, ours and rivals", "Nobody leaves a game halfway", "What is agreed in the clan stays in the clan", "The errands are done between all of us"}) + "\n= {red:" +
-			Tr("Whoever breaks them is out.") + "}";
+			Tr("Whoever breaks them is expelled from the clan.") + "}";
 	default:
 		return head("eagle", "caesar", "victory", "Our history") + "---\n" + Tr("Write here how the clan was born, who founded it and why it has that name.") + "\n" + sub("Our great battles") +
 			items({"**The first victory:** against whom, and how it went", "**The first province:** which one, and who took it"}) + "\n= {gold:*" + Tr("Strength and honour") + "*}";
@@ -259,7 +259,7 @@ bool ClanWriteFits()
 {
 	switch (ClanTextCheck(Draft().text)) {
 	case ClanTextFault::None: return true;
-	case ClanTextFault::Long: ModUiToast(Tr("The page has no room for more."), true); break;
+	case ClanTextFault::Long: ModUiToast(Tr("The page has reached its maximum size."), true); break;
 	case ClanTextFault::Lines: ModUiToast(TrFmt("%s lines are the most.", {std::to_string(kClanTextLines)}), true); break;
 	case ClanTextFault::Links: ModUiToast(TrFmt("%s links are the most.", {std::to_string(kClanTextLinks)}), true); break;
 	case ClanTextFault::NotHttps: ModUiToast(Tr("Every link has to start with https://"), true); break;

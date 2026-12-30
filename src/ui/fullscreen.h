@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,6 +74,10 @@ void PaintScreenInfo(Painter &p, const ScreenLayout &l, const std::string &text,
 // The windows over a running game keep their size and the map around them, with the look of the full screens but no backdrop.
 // BeginWindow copies the current game frame into the canvas before the window is painted.
 bool BeginWindow(PanelRender &r, int designW, int designH, int margin = 24, float forceScale = 0.0f, bool dimBackdrop = true);
+// Its end, in place of End, over a frame that has nothing in `cleared` because the map goes under it on the card: `paint` paints it again
+// over white, which tells how much of each pixel is the window's, and the map shows through the rest. `shape`
+// tells one look of the window from another.
+void EndWindowThrough(PanelRender &r, const RECT &cleared, uint32_t shape, const std::function<void(PanelRender &)> &paint);
 // The whole window as one solid card, which hides the game's own dialog under it.
 void PaintWindowCard(Painter &p, int w, int h);
 // A window's title: League Gothic, uppercase, `size` pixels, at the left of its box; returns how wide it came out.

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -583,6 +584,7 @@ void PaintWho(Painter &p, const State &st, int x, int cy, int w, uint64_t who, c
 	else {
 		p.Text(tx, nameY, textW, nameH, name, pal::text, fmt);
 	}
+	HoverPlayerRank(p, tx, nameY, std::min(textW, p.TextWidth(name)), nameH, who, name, mx, my);
 	DrawBadgeAfterName(p, tx, nameY, textW, nameH, name, badge, mx, my, who);
 	int afterX = tx;
 	if (voice || typing) {
@@ -827,7 +829,9 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	}
 	{
 		const bool editable = RaceEditable(g, s, load) && !frozen;
-		const bool hidden = (g.rules & kRuleBlindPick) && !load && !s.local && !(g.host && s.type == 1);
+		// Only from the rivals: a team picks its civilizations together.
+		const bool ally = s.team > 0 && std::any_of(std::begin(g.slots), std::end(g.slots), [&](const GameRoomSlot &o) { return o.local && o.team == s.team; });
+		const bool hidden = (g.rules & kRuleBlindPick) && !load && !s.local && !ally && !(g.host && s.type == 1);
 		const std::string race = hidden ? "Hidden"
 			: s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) ? (RaceSeparator(s.raceNames) && s.race == 9 ? "—" : s.raceNames[s.race])
 																			: "?";
@@ -896,7 +900,7 @@ void PaintPlayerTable(Painter &p, const State &st, const RoomFacts &f, int x, in
 	if (c.statusOn) p.TextCaps(c.status, hy, c.statusW, hh, "Status", pal::caption, head, 2);
 	const auto explain = [&](int cx, int cw, const char *title, const char *text) { HoverTip(p, cx, hy, cw, hh, st.mouseX, st.mouseY, title, text); };
 	explain(c.team, c.teamW, "Team", "Players with the same team begin as allies.");
-	explain(c.civ, c.civW, "Civilization", "The people each player begins with: their units and their buildings.");
+	explain(c.civ, c.civW, "Civilization", "The civilization each player begins with: their units and their buildings.");
 	explain(c.bonus, c.bonusW, "Bonus", "The boost each player begins with: gold or a level 12 hero.");
 	if (c.statusOn) explain(c.status, c.statusW, "Status", "The game can start when every player is ready.");
 
@@ -977,7 +981,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 		ScreenLayout shifted = l;
 		const int mark = PaintRankedMark(p, st, l.margin, l.infoY, l.infoH);
 		shifted.margin += mark + 16;
-		add(Tr("the league sets the options"));
+		add(Tr("The league sets the options"));
 		PaintScreenInfo(p, shifted, info);
 		return;
 	}

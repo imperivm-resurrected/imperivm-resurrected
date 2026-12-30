@@ -39,6 +39,7 @@ struct Entry {
 	LeagueBadge badge;
 	LeagueFrame frame;
 	ClanMark clan;
+	LeagueQueuesGlory glory;
 	bool linked = false;
 	DWORD at = 0;
 	bool known = false;
@@ -193,6 +194,7 @@ void Lookup(std::vector<uint64_t> ids, bool fresh)
 			const LeagueBadge badge = e.badge;
 			const LeagueFrame frame = e.frame;
 			const ClanMark clan = e.clan;
+			const LeagueQueuesGlory glory = e.glory;
 			const bool linked = e.linked;
 			e = Entry();
 			e.at = now;
@@ -200,6 +202,7 @@ void Lookup(std::vector<uint64_t> ids, bool fresh)
 			e.badge = badges ? LeagueBadge() : badge;
 			e.frame = badges ? LeagueFrame() : frame;
 			e.clan = badges ? ClanMark() : clan;
+			e.glory = badges ? LeagueQueuesGlory() : glory;
 			e.linked = !badges && linked;
 			auto p = found.find(id);
 			if (p != found.end()) {
@@ -209,6 +212,7 @@ void Lookup(std::vector<uint64_t> ids, bool fresh)
 					e.badge = p->second.badge;
 					e.frame = p->second.frame;
 					e.clan = p->second.clan;
+					e.glory = p->second.glory;
 					e.linked = p->second.linked;
 				}
 			}
@@ -262,6 +266,13 @@ ClanMark PlayerClanOf(uint64_t id)
 	std::lock_guard<std::mutex> lock(g_mx);
 	const auto it = g_cache.find(id);
 	return it == g_cache.end() ? ClanMark() : it->second.clan;
+}
+
+LeagueQueuesGlory PlayerGloryOf(uint64_t id)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	const auto it = g_cache.find(id);
+	return it == g_cache.end() ? LeagueQueuesGlory() : it->second.glory;
 }
 
 void PlayerClanSet(uint64_t id, const ClanMark &clan)

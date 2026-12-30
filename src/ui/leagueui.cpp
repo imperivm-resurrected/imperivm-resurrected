@@ -135,6 +135,9 @@ struct Tip {
 	const char *hint = nullptr;
 	int x = 0, y = 0;
 	LeagueBadge badge;
+	// Whose: their Glory goes with it, and their name where there is no badge.
+	uint64_t id = 0;
+	std::string name;
 };
 Tip g_tip;
 
@@ -433,6 +436,7 @@ void DrawBadgeAfterName(Painter &p, int nameX, int y, int nameW, int h, const st
 	g_tip.x = bx;
 	g_tip.y = by + kLeagueBadgeSize + 6;
 	g_tip.badge = badge;
+	g_tip.id = id;
 }
 
 void HoverLeagueBadge(Painter &p, int x, int y, int size, const LeagueBadge &badge, int mx, int my)
@@ -443,6 +447,21 @@ void HoverLeagueBadge(Painter &p, int x, int y, int size, const LeagueBadge &bad
 	g_tip.x = x;
 	g_tip.y = y + size + 6;
 	g_tip.badge = badge;
+	g_tip.id = 0;
+}
+
+void HoverPlayerRank(Painter &p, int x, int y, int w, int h, uint64_t id, const std::string &name, int mx, int my)
+{
+	if (!id || !p.Hover(x, y, w, h, mx, my)) return;
+	const LeagueBadge badge = PlayerBadgeOf(id);
+	if (!badge.Shown() && !PlayerGloryOf(id).Any()) return;
+	g_tip.show = true;
+	g_tip.clickable = false;
+	g_tip.x = x;
+	g_tip.y = y + h + 4;
+	g_tip.badge = badge;
+	g_tip.id = id;
+	g_tip.name = name;
 }
 
 void LeagueBadgeClicksBegin(int action, int firstArg, int count, const char *hint)
@@ -833,11 +852,17 @@ void PaintLeagueBadgeTip(Painter &p, int screenW, int screenH)
 	if (!g_tip.show) return;
 	g_tip.show = false;
 	const LeagueBadge &b = g_tip.badge;
-	const COLORREF ink = b.kind == LeagueBadgeKind::Trophy ? LeagueMetalInk(b.metal) : b.founder ? Ref(LeagueFounderColors().text) : LeagueTierInk(b.tier);
+	const LeagueQueuesGlory glory = g_tip.id ? PlayerGloryOf(g_tip.id) : LeagueQueuesGlory();
+	const COLORREF ink = !b.Shown() ? pal::text : b.kind == LeagueBadgeKind::Trophy ? LeagueMetalInk(b.metal) : b.founder ? Ref(LeagueFounderColors().text) : LeagueTierInk(b.tier);
 	std::string title, line;
 	switch (b.kind) {
+	case LeagueBadgeKind::None:
+		title = g_tip.name;
+		break;
 	case LeagueBadgeKind::Rank:
 		title = LeagueRankLabel(b.tier, b.division);
+		// Its Glory says which queue it is of.
+		if ((b.id == "2v2" ? glory.duo : glory.solo) >= 0) break;
 		if (b.id == "2v2") line = Tr(LeagueTierHasDivisions(b.tier) ? "Ranked 2 vs 2 league" : "Ranked 2 vs 2 league, by place in the leaderboard");
 		else line = Tr(LeagueTierHasDivisions(b.tier) ? "Ranked 1 vs 1 league" : "Ranked 1 vs 1 league, by place in the leaderboard");
 		break;
@@ -861,7 +886,13 @@ void PaintLeagueBadgeTip(Painter &p, int screenW, int screenH)
 	if (b.kind == LeagueBadgeKind::Trophy && b.count >= 2) title += "  \xC3\x97" + std::to_string(b.count);
 	const std::string click = g_tip.clickable && g_tip.hint ? Tr(g_tip.hint) : std::string();
 	p.raw = true;
-	std::vector<TipLine> lines = {{line, pal::caption}};
+	std::vector<TipLine> lines;
+	if (!line.empty()) lines.push_back({line, pal::caption});
+	const auto add = [&](const char *queue, int points) {
+		if (points >= 0) lines.push_back({std::string(Tr(queue)) + ": " + TrFmt("%s Glory", {std::to_string(points)}), pal::body});
+	};
+	add("Ranked 1 vs 1", glory.solo);
+	add("Ranked 2 vs 2", glory.duo);
 	if (!click.empty()) lines.push_back({click, pal::textDim});
 	PaintTipBox(p, g_tip.x, g_tip.y, 40, title, ink, lines, screenW, screenH);
 	p.raw = false;

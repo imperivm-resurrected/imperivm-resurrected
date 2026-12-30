@@ -252,7 +252,7 @@ TourneyMap ChooserMap(const Ui &u)
 std::string CupMapLine(const TourneyMap &m)
 {
 	if (!m.Scenario()) return Tr("Random map") + " \xC2\xB7 " + MapText(m);
-	return m.title + " \xC2\xB7 " + Tr(m.kind == TourneyMapKind::Game ? "scenario of the game" : "uploaded scenario");
+	return m.title + " \xC2\xB7 " + Tr(m.kind == TourneyMapKind::Game ? "Scenario of the game" : "Uploaded scenario");
 }
 
 void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
@@ -353,14 +353,13 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		}
 		if (rows.empty() && tabRows > 0) PaintEmptyState(p, listX, listY, listW, listH, Tr("No map matches the search."));
 		else if (rows.empty()) {
-			p.Font(0);
 			// Every scenario for two or more is listed, those this cup cannot use with the reason.
 			std::string empty = Tr("Looking for the scenarios...");
 			if (v.loaded && u.chooserTab == 1) empty = Tr("No scenario of the game for two players or more was found. Check the game's files in Steam.");
 			else if (v.loaded) {
 				empty = Tr("You have no scenarios of your own for two players or more. Put them in the game's Scenarios folder, or install a content pack of maps.");
 			}
-			p.TextWrapped(listX + 16, listY + 16, listW - 32, listH - 32, empty, pal::textDim);
+			PaintEmptyState(p, listX, listY, listW, listH, empty);
 		}
 		p.Unclip();
 		SetScrollArea(p, out.chooserArea, listX, listY, listW, listH, maxScroll);
@@ -377,7 +376,8 @@ void PaintMapChooser(Painter &p, const State &st, const Ui &u, PaintOut &out)
 			if (u.chooserTab == 2 && v.fromRules > 0) {
 				text = TrFmt("%s scenarios of content packs that change the rules are not listed: they go with the cup's content.", {std::to_string(v.fromRules)});
 			}
-			p.TextWrapped(dx + pad, listY + pad, dw - 2 * pad, listH - 2 * pad, text, pal::textDim);
+			if (text.empty()) PaintEmptyThing(p, dx, listY, dw, listH, Tr("Choose a scenario from the list to see it here."), "campaign");
+			else p.TextWrapped(dx + pad, listY + pad, dw - 2 * pad, listH - 2 * pad, text, pal::textDim);
 		}
 		else {
 			const bool large = !s->game && s->bytes > static_cast<uint64_t>(kTourneyScenarioMaxBytes);
@@ -447,7 +447,7 @@ void PaintCupMapsState(Painter &p, const State &st, const TourneyDetail &d, int 
 	p.raw = true;
 	PaintCaps(p, x + pad, y + 20, w - 2 * pad, 20, Tr("Maps of the cup"), pal::caption);
 	p.Font(3);
-	p.Text(x + pad, y + 20, w - 2 * pad, 20, ready ? Tr("All ready") : retry ? Tr("Something is missing") : Tr("Getting them ready..."), ready ? pal::ok : retry ? pal::bad : pal::textDim,
+	p.Text(x + pad, y + 20, w - 2 * pad, 20, ready ? Tr("All ready") : retry ? Tr("Maps missing") : Tr("Getting them ready..."), ready ? pal::ok : retry ? pal::bad : pal::textDim,
 		DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	int ry = y + 52;
 	for (size_t i = 0; i < maps.size(); i++) {

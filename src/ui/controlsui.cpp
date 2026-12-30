@@ -17,6 +17,7 @@
 #include "addr/state.h"
 #include "game/controls.h"
 #include "ui/controlsui.h"
+#include "ui/emptystate.h"
 #include "ui/optionsui.h"
 #include "ui/optionpreview.h"
 #include "ui/fullscreen.h"
@@ -1570,9 +1571,8 @@ ListOut PaintListView(Painter &p, const State &st, const Layout &l, int mx, int 
 		y += ItemHeight(st, it);
 	}
 	if (view.empty()) {
-		p.Font(0);
-		p.Text(l.listX + 10, listTop + 20, l.listW - 20, 30,
-			st.search.empty() ? std::string("The game's commands could not be read (see the log in Logs\\imperivm).") : Tr("Nothing matches «") + st.search + "».", pal::textDim);
+		PaintEmptyState(p, l.listX, listTop, l.listW, listH,
+			st.search.empty() ? Tr("The game's commands could not be read (see the log in Logs\\imperivm).") : Tr("Nothing matches «") + st.search + "».");
 	}
 	p.Unclip();
 	ListState bar = st.list;

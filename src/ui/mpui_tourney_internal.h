@@ -81,7 +81,7 @@ inline int ArgOf(int sub, int64_t value)
 }
 
 // The tab's scroll bars, as their hits name them.
-enum Bar { kBarList = 0x7100, kBarBracketY, kBarSide, kBarForm, kBarChooser, kBarFriends, kBarPageSide, kBarSummary, kBarMatchRules };
+enum Bar { kBarBracketY = 0x7100, kBarSide, kBarForm, kBarChooser, kBarPageSide, kBarSummary, kBarMatchRules };
 
 // Where something scrolls, in the canvas' pixels, and how far it can go.
 struct ScrollArea {
@@ -145,8 +145,8 @@ struct Ui {
 	bool listPlayable = false;
 	std::string slug;
 	int pageTab = 0;
-	int listScroll = 0, bracketX = 0, bracketY = 0, sideScroll = 0;
-	ScrollArea listArea, bracketArea, sideArea;
+	int bracketX = 0, bracketY = 0, sideScroll = 0;
+	ScrollArea bracketArea, sideArea;
 	// The bracket's zoom in percent, and its drag: by the bracket itself (0) or by its bottom bar's thumb (1).
 	int bracketZoom = 100;
 	bool panning = false;
@@ -207,8 +207,6 @@ struct Ui {
 	bool teamClans = false;
 	uint64_t teamPartner = 0;
 	std::string teamPartnerName, teamName, teamSearch, teamError;
-	int teamScroll = 0;
-	ScrollArea teamArea;
 	// The friends of the list as it was painted, so a click picks the one it was on while the list is read again.
 	std::vector<SteamFriendInfo> teamRows;
 	// The sides the last claim gave, and its match: the room keeps its teams by them.
@@ -221,7 +219,7 @@ extern Ui g_tourney;
 
 // What a frame painted that the input needs: the scrolling areas.
 struct PaintOut {
-	ScrollArea listArea, bracketArea, sideArea, formArea, chooserArea, teamArea, pageSideArea, summaryArea, matchRulesArea;
+	ScrollArea bracketArea, sideArea, formArea, chooserArea, pageSideArea, summaryArea, matchRulesArea;
 	BracketPanGeom pan;
 	// How tall the scrolled blocks came out, for the next frame's limits: -1 when this frame did not paint them.
 	int pageSideH = -1, summaryH = -1, matchRulesH = -1;
@@ -421,8 +419,8 @@ std::string DurationText(int64_t ms);
 // "2 d 4 h" from two days on, otherwise as DurationText.
 std::string LongWaitText(int64_t ms);
 // A moment some days away, after "until" or "from": "until today, 20:00", "until Thursday 20:00", "until Thursday 26, 20:00".
-std::string UntilText(int64_t ms);
-std::string FromText(int64_t ms);
+std::string UntilText(int64_t ms, bool alone = false);
+std::string FromText(int64_t ms, bool alone = false);
 // "Thu 20:00", "Today 20:00".
 std::string ShortWhenText(int64_t ms);
 std::string StageText(TourneyStage stage, int round);

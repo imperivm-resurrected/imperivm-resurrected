@@ -21,6 +21,17 @@ const ErrandKind kErrands[] = {
 	{"together", "Play %s games with someone of the clan", "together"},
 	{"battle", "Fight %s battles against other clans", "battle"},
 	{"battle_win", "Win %s battles against other clans", "victory"},
+	{"duo_play", "Play %s league or cup games of 2 vs 2", "defence"},
+	{"weekend", "Play %s league or cup games at the weekend", "arena"},
+	{"civs", "Play with %s different civilizations", "officer"},
+	{"civ", "Play %s league or cup games with %s", ""},
+	{"win_civs", "Win with %s different civilizations", "medal"},
+	{"duo_win", "Win %s games of 2 vs 2 with someone of the clan", "streak"},
+	{"civ_win", "Win %s league or cup games with %s", ""},
+	{"captures", "Take %s settlements in league or cup games", "townhall"},
+	{"rivals", "Fight battles against %s different clans", "campaign"},
+	{"big_win", "Win %s battles of 3 vs 3 or larger", "cup"},
+	{"battle_captures", "Take %s settlements in battles against other clans", "assault"},
 };
 
 const char *const kFrames[kClanFrames] = {"none", "bronze", "silver", "gold", "iron", "purple", "conqueror", "eagle"};
@@ -77,11 +88,12 @@ void ReadClanErrands(const Json *j, ClanErrands &out)
 		if (v.type != Json::Object) continue;
 		ClanErrand e;
 		e.kind = v.GetString("kind");
+		e.civ = v.GetString("civ");
 		e.target = v.GetInt("target");
 		e.progress = std::max(0, std::min(e.target, v.GetInt("progress")));
 		e.done = v.GetBool("done");
 		// One this version does not know cannot be told.
-		if (e.target <= 0 || !ClanErrandText(e.kind)) continue;
+		if (e.target <= 0 || !ClanErrandText(e.kind) || (e.civ.empty() && !*ClanErrandArt(e.kind))) continue;
 		if (const Json *shares = v.Get("shares")) {
 			for (const Json &s : shares->arr) {
 				ClanErrand::Share o;
@@ -99,6 +111,7 @@ const char *ClanErrandText(const std::string &kind, int target)
 {
 	if (target == 1 && kind == "battle") return "Fight a battle against another clan";
 	if (target == 1 && kind == "battle_win") return "Win a battle against another clan";
+	if (target == 1 && kind == "big_win") return "Win a battle of 3 vs 3 or larger";
 	for (const ErrandKind &k : kErrands) {
 		if (kind == k.id) return k.text;
 	}

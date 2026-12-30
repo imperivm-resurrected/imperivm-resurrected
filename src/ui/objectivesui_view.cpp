@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "i18n/tr.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/ornaments.h"
 #include "ui/widgets.h"
@@ -367,12 +368,7 @@ void PaintText(Painter &p, const View &v, const ObjectiveEntry &e, PaintOut &out
 
 void PaintEmpty(Painter &p)
 {
-	const int cx = kPaneX + kPaneW / 2, top = 236;
-	const int big = 3 * kIconBox;
-	// The flag of the list, three times larger.
-	p.Shape(cx - big / 2, top, big, big, InFlag, pal::edge);
-	p.Font(2);
-	p.Text(kPaneX, top + 80, kPaneW, 32, Tr("No objectives yet"), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	PaintEmptyThing(p, kPaneX, kTop, kPaneW, kBottom - kTop, Tr("No objectives yet"), "scroll");
 }
 
 }

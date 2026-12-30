@@ -74,6 +74,8 @@ void WorldTerrainSetPresenter(int maxSide, int bytesPerTexel, size_t budget);
 void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs);
 // Game thread: the match is over; the land is dropped.
 void WorldTerrainForget();
+// Game thread: the match goes and is loaded again at another moment. A land drawn whole stays for it, if its map has the same one.
+void WorldTerrainLetGo();
 // Game thread: the frames of the water the game is at.
 WorldWaterNow WorldTerrainWaterNow();
 // Game thread: every strip of the land is drawn and the presenter has taken them all.

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 
 void StatsHistory::Clear()
 {
@@ -184,6 +185,13 @@ void StatsGroupTeams(const bool active[kStatMaxPlayers], const bool allied[kStat
 	}
 }
 
+std::vector<StatsPlayerInfo> StatsSeated(const std::vector<StatsPlayerInfo> &players)
+{
+	std::vector<StatsPlayerInfo> seated;
+	std::copy_if(players.begin(), players.end(), std::back_inserter(seated), [](const StatsPlayerInfo &info) { return info.index < kStatSeats; });
+	return seated;
+}
+
 std::vector<StatsTeam> StatsTeams(const std::vector<StatsPlayerInfo> &players)
 {
 	std::vector<StatsTeam> teams;
@@ -287,19 +295,19 @@ int StatsBestPlayer(const StatsHistory &history, const std::vector<StatsPlayerIn
 	return best;
 }
 
-StatsWindow StatsZoom(StatsWindow window, double a, double b, uint32_t minSpan, StatsWindow limits)
+StatsWindow StatsZoom(StatsWindow window, double a, double b, int64_t minSpan, StatsWindow limits)
 {
 	if (a > b) std::swap(a, b);
 	a = std::max(0.0, std::min(1.0, a));
 	b = std::max(0.0, std::min(1.0, b));
 	const double length = window.to > window.from ? static_cast<double>(window.to - window.from) : 0.0;
 	StatsWindow out;
-	out.from = window.from + static_cast<uint32_t>(length * a);
-	out.to = window.from + static_cast<uint32_t>(length * b);
-	const uint32_t total = limits.to > limits.from ? limits.to - limits.from : 0;
+	out.from = window.from + static_cast<int64_t>(length * a);
+	out.to = window.from + static_cast<int64_t>(length * b);
+	const int64_t total = limits.to > limits.from ? limits.to - limits.from : 0;
 	minSpan = std::min(minSpan, total);
 	if (out.to - out.from < minSpan) {
-		const uint32_t missing = minSpan - (out.to - out.from);
+		const int64_t missing = minSpan - (out.to - out.from);
 		out.from = out.from - limits.from > missing / 2 ? out.from - missing / 2 : limits.from;
 		out.to = out.from + minSpan;
 	}
@@ -333,6 +341,24 @@ StatsAxis StatsNiceAxis(int maximum)
 	axis.step = step;
 	axis.top = (maximum + step - 1) / step * step;
 	return axis;
+}
+
+StatsAxis StatsAxisAround(int lowest, int highest)
+{
+	// A little room around the line, so that a flat one does not lie on the axis.
+	const int lo = std::max(0, lowest - 10), hi = std::max(lowest, highest) + 10;
+	static const int steps[] = {10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000};
+	StatsAxis a;
+	a.step = steps[sizeof(steps) / sizeof(steps[0]) - 1];
+	for (int s : steps) {
+		if (((hi / s + 1) * s - lo / s * s) / s <= 5) {
+			a.step = s;
+			break;
+		}
+	}
+	a.low = lo / a.step * a.step;
+	a.top = (hi / a.step + 1) * a.step;
+	return a;
 }
 
 std::string StatsFormatTime(uint32_t ms)

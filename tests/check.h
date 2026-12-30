@@ -29,6 +29,7 @@ inline std::string Show(const std::string &s)
 inline std::string Show(int v) { return std::to_string(v); }
 inline std::string Show(unsigned v) { return std::to_string(v); }
 inline std::string Show(long v) { return std::to_string(v); }
+inline std::string Show(long long v) { return std::to_string(v); }
 inline std::string Show(unsigned long v) { return std::to_string(v); }
 inline std::string Show(unsigned long long v) { return std::to_string(v); }
 inline std::string Show(bool v) { return v ? "true" : "false"; }

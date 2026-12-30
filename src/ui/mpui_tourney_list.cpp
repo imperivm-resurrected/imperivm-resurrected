@@ -387,8 +387,12 @@ void OrderCups(std::vector<const TourneySummary *> &rows, bool grouped)
 	});
 }
 
+const int kCupRowH = 68;
+
 void PaintCupCell(Painter &p, const TableCell &c, const TourneySummary &t, const TourneyMineView &mine, int ry, int rowH)
 {
+	// What it says keeps its places in the middle of a taller row.
+	const int mid = ry + (rowH - kCupRowH) / 2;
 	const UINT left = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	const auto say = [&](int font, int y, int h, const std::string &text, COLORREF ink) {
 		p.Font(font);
@@ -406,16 +410,16 @@ void PaintCupCell(Painter &p, const TableCell &c, const TourneySummary &t, const
 		p.raw = true;
 		TableSaw(kTableCups, c.column, p.TextWidth(t.name) + (modeW ? modeW + 10 : 0) + 4);
 		const int titleW = t.Teams() ? std::min(c.w - modeW - 10, p.TextWidth(t.name) + 2) : c.w;
-		p.Text(c.x, ry + 12, titleW, 24, t.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(c.x, mid + 12, titleW, 24, t.name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.raw = false;
-		if (t.Teams()) PaintTag(p, c.x + titleW + 10, ry + 13, "2v2", pal::edgeHot, pal::textDim, true);
+		if (t.Teams()) PaintTag(p, c.x + titleW + 10, mid + 13, "2v2", pal::edgeHot, pal::textDim, true);
 		p.Font(3);
 		const bool mineIn = e && (TourneyEntryActive(e->status) || e->placement);
 		const std::string organizer = OrganizerText(t);
 		std::string sub = t.official ? Tr("Official cup") : organizer.empty() ? Tr("Community") : organizer;
 		const TourneyInvite *invite = !mineIn ? TourneyInviteOf(mine.mine, t.id) : nullptr;
 		if (e && e->placement) sub = TrFmt("You finished in place %s", {std::to_string(e->placement)});
-		else if (mineIn) sub = Tr(e->status == TourneyEntryStatus::Waitlist ? "You are on the waiting list" : t.Teams() ? "Your team is in" : "You are in");
+		else if (mineIn) sub = Tr(e->status == TourneyEntryStatus::Waitlist ? "You are on the waiting list" : t.Teams() ? "Your team has a place" : "Place confirmed");
 		else if (invite) sub = TrFmt("%s invites you to their team", {invite->from.name.empty() ? Tr("A friend") : invite->from.name});
 		else if (e && e->Pending()) sub = Tr("Waiting for your partner");
 		if (!t.official && (mineIn || (e && e->placement)) && !organizer.empty()) sub = organizer + " \xC2\xB7 " + sub;
@@ -423,23 +427,23 @@ void PaintCupCell(Painter &p, const TableCell &c, const TourneySummary &t, const
 		const bool open = t.status == TourneyStatus::Signup || t.status == TourneyStatus::Checkin;
 		if (open && !mineIn && !invite && !(e && e->Pending()) && !IsOrganizer(t) && t.requirements.Any()) {
 			const TourneyUnmet unmet = CupUnmet(t.requirements, mine);
-			sub += " \xC2\xB7 " + (unmet == TourneyUnmet::None ? RequirementsText(t.requirements) : TrFmt("you can't sign up: %s", {RequirementsText(t.requirements)}));
+			sub += " \xC2\xB7 " + (unmet == TourneyUnmet::None ? RequirementsText(t.requirements) : TrFmt("You can't sign up: %s", {RequirementsText(t.requirements)}));
 			if (unmet != TourneyUnmet::None) subInk = pal::bad;
 		}
-		say(3, ry + 36, 20, sub, subInk);
+		say(3, mid + 36, 20, sub, subInk);
 		break;
 	}
 	// The format over its pace.
 	case kColFormat:
-		say(0, ry + 12, 24, Tr(CupFormatName(t)), pal::body);
-		say(3, ry + 36, 20, PaceText(t), t.pace == TourneyPace::Rounds ? pal::textDim : pal::caption);
+		say(0, mid + 12, 24, Tr(CupFormatName(t)), pal::body);
+		say(3, mid + 36, 20, PaceText(t), t.pace == TourneyPace::Rounds ? pal::textDim : pal::caption);
 		break;
 	case kColPlaces: {
 		// Before the draw of its teams, a cup of drawn teams counts its players, two to a place.
 		const int places = t.DrawPending() ? t.maxEntries * 2 : t.maxEntries, barW = std::min(110, c.w);
-		say(0, ry + 14, 22, TrFmt(t.Teams() && !t.DrawPending() ? "%s of %s teams" : "%s of %s players", {std::to_string(t.entries), std::to_string(places)}), pal::body);
-		p.Fill(c.x, ry + 42, barW, 4, pal::button);
-		if (places > 0) p.Fill(c.x, ry + 42, barW * std::min(t.entries, places) / places, 4, pal::textDim);
+		say(0, mid + 14, 22, TrFmt(t.Teams() && !t.DrawPending() ? "%s of %s teams" : "%s of %s players", {std::to_string(t.entries), std::to_string(places)}), pal::body);
+		p.Fill(c.x, mid + 42, barW, 4, pal::button);
+		if (places > 0) p.Fill(c.x, mid + 42, barW * std::min(t.entries, places) / places, 4, pal::textDim);
 		break;
 	}
 	case kColContent: say(0, ry, rowH, ContentText(t), pal::body); break;
@@ -450,16 +454,16 @@ void PaintCupCell(Painter &p, const TableCell &c, const TourneySummary &t, const
 			say(0, ry, rowH, t.status == TourneyStatus::Finished ? DayText(t.startsAt) : WhenText(t.startsAt), pal::body);
 			break;
 		}
-		say(0, ry + 12, 24,
+		say(0, mid + 12, 24,
 			total >= t.currentRound ? TrFmt("Round %s of %s", {std::to_string(t.currentRound), std::to_string(total)}) : TrFmt("Round %s", {std::to_string(t.currentRound)}), pal::body);
-		if (t.roundEndsAt > 0) say(3, ry + 36, 20, UntilText(t.roundEndsAt), pal::textDim);
+		if (t.roundEndsAt > 0) say(3, mid + 36, 20, UntilText(t.roundEndsAt, true), pal::textDim);
 		break;
 	}
 	default: break;
 	}
 }
 
-void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView &lists, const TourneyMineView &mine, int x, int y, int w, int h, PaintOut &out)
+void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView &lists, const TourneyMineView &mine, int x, int y, int w, int h)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	PaintGlassCard(p, x, y, w, h);
@@ -492,26 +496,19 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 	const std::vector<TableCell> cells = TableLayout(kTableCups, x + pad, actX - 16 - x - pad, kTableGap);
 	PaintTableHead(p, kTableCups, x, y, w, 44, h - 45, kTable, mx, my);
 	OrderCups(rows, u.filter == 0);
-	const int top = y + 44, rowH = 68, viewH = y + h - top, groupH = 30;
+	const int top = y + 44, viewH = y + h - top, groupH = 30, count = static_cast<int>(rows.size());
 	// Under "Active", the cups open for sign-up and those being played, each group under its heading with its count, as the rooms are.
 	const bool grouped = u.filter == 0;
-	auto groupOf = [](const TourneySummary &t) { return t.status == TourneyStatus::Signup || t.status == TourneyStatus::Checkin ? 0 : 1; };
-	auto startsGroup = [&](size_t i) { return grouped && (i == 0 || groupOf(*rows[i]) != groupOf(*rows[i - 1])); };
+	auto groupOf = [&](int i) { return rows[static_cast<size_t>(i)]->status == TourneyStatus::Signup || rows[static_cast<size_t>(i)]->status == TourneyStatus::Checkin ? 0 : 1; };
+	auto startsGroup = [&](int i) { return i == 0 || groupOf(i) != groupOf(i - 1); };
 	int groupCount[2] = {};
-	std::vector<int> rowY(rows.size());
-	int total = 0;
-	for (size_t i = 0; i < rows.size(); i++) {
-		if (grouped) groupCount[groupOf(*rows[i])]++;
-		if (startsGroup(i)) total += groupH;
-		rowY[i] = total;
-		total += rowH;
-	}
-	const int maxScroll = std::max(0, total - viewH), scroll = std::min(u.listScroll, maxScroll);
-	SetScrollArea(p, out.listArea, x, top, w, viewH, maxScroll);
+	for (int i = 0; i < count; i++) groupCount[groupOf(i)]++;
+	const TablePages pages = grouped ? TablePaged(count, viewH, kPagerH, kCupRowH, groupH, startsGroup) : TablePaged(count, viewH, kPagerH, kCupRowH);
+	const int page = pages.Clamp(st.pages[kPagesCups]);
 	if (rows.empty() && !lists.loaded && !lists.failed) {
 		std::vector<std::pair<int, int>> bars;
 		for (const TableCell &c : cells) bars.push_back({c.x, c.w});
-		PaintSkeletonRows(p, x + 1, top, w - 2, rowH, std::max(1, std::min(6, viewH / rowH)), bars);
+		PaintSkeletonRows(p, x + 1, top, w - 2, pages.rowH, std::max(1, std::min(6, viewH / pages.rowH)), bars);
 		return;
 	}
 	if (rows.empty()) {
@@ -522,34 +519,32 @@ void PaintTable(Painter &p, const State &st, const Ui &u, const TourneyListsView
 		PaintEmptyState(p, x, top, w, viewH, Tr(empty), mx, my, lists.loaded ? EmptyButton() : EmptyButton{"Try again", kTourney, ArgOf(kSubRefresh, 0)});
 		return;
 	}
-	// The rows' buttons stay clickable only where they show.
-	ClipArea view(p, x + 1, top, w - 2, viewH);
-	for (size_t i = 0; i < rows.size(); i++) {
-		const TourneySummary &t = *rows[i];
-		const int ry = top + rowY[i] - scroll;
-		if (startsGroup(i) && ry > top && ry - groupH < top + viewH) {
+	int ry = top;
+	for (int i = pages.First(page); i < pages.End(page); i++) {
+		const TourneySummary &t = *rows[static_cast<size_t>(i)];
+		const int rowH = pages.Tall(i);
+		if (grouped && (i == pages.First(page) || startsGroup(i))) {
 			static const char *const kGroups[] = {"Sign-up open", "Live"};
-			const int group = groupOf(t), gy = ry - groupH;
-			p.Fill(x + 1, gy, w - 2, 1, pal::hairline);
+			const int group = groupOf(i);
+			p.Fill(x + 1, ry, w - 2, 1, pal::hairline);
 			p.Font(4);
 			const int labelW = p.CapsWidth(kGroups[group], 2) + 4;
-			p.TextCaps(x + pad, gy, labelW, groupH, kGroups[group], group == 1 ? pal::redText : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
+			p.TextCaps(x + pad, ry, labelW, groupH, kGroups[group], group == 1 ? pal::redText : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
 			p.Font(3);
 			p.raw = true;
-			p.Text(x + pad + labelW + 8, gy, 60, groupH, std::to_string(groupCount[group]), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+			p.Text(x + pad + labelW + 8, ry, 60, groupH, std::to_string(groupCount[group]), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 			p.raw = false;
+			ry += groupH;
 		}
-		if (ry + rowH < top || ry > top + viewH) continue;
 		p.Fill(x + 1, ry, w - 2, 1, pal::hairline);
-		const int vy = std::max(ry, top), vh = std::min(ry + rowH, top + viewH) - vy;
-		if (vh > 0 && p.Hover(x, vy, w, vh, mx, my)) p.Fill(x + 1, ry + 1, w - 2, rowH - 1, pal::raised);
-		if (vh > 0) p.AddHit(x, vy, w, vh, kTourney, ArgOf(kSubOpen, t.id));
+		if (p.Hover(x, ry, w, rowH, mx, my)) p.Fill(x + 1, ry + 1, w - 2, rowH - 1, pal::raised);
+		p.AddHit(x, ry, w, rowH, kTourney, ArgOf(kSubOpen, t.id));
 		for (const TableCell &c : cells) PaintCupCell(p, c, t, mine, ry, rowH);
 		PaintAct(p, ActionFor(t, mine), actX, ry + (rowH - 38) / 2, actW, 38, mx, my);
+		ry += rowH;
 	}
+	PaintPages(p, st, kPagesCups, pages, x, y, w, h);
 	TablePainted(kTableCups);
-	view.End();
-	if (maxScroll > 0) PaintScrollbar(p, kBarList, x + w - 10, top, viewH, {scroll, maxScroll, viewH}, st.dropBar, mx, my);
 }
 
 // The match being played that the side card shows: a live one, else one ready, of the first tournament being played.
@@ -618,7 +613,7 @@ int PaintLiveCard(Painter &p, const State &st, const TourneyListsView &lists, in
 	p.Font(3);
 	p.raw = true;
 	const std::string played = m->status == TourneyMatchStatus::Live && m->startedAt ? TrFmt("%s of play", {DurationText(NowMs() - m->startedAt)}) : Tr("Waiting for the players");
-	p.Text(x + pad, cy, w - 2 * pad, 20, played + " \xC2\xB7 " + (TourneySpecDelay(t->settings) ? TrFmt("spectators %s s behind", {std::to_string(TourneySpecDelay(t->settings))}) : Tr("no spectators")), pal::textDim,
+	p.Text(x + pad, cy, w - 2 * pad, 20, played + " \xC2\xB7 " + (TourneySpecDelay(t->settings) ? TrFmt("Spectators %s s behind", {std::to_string(TourneySpecDelay(t->settings))}) : Tr("No spectators")), pal::textDim,
 		DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.raw = false;
 	cy += 34;
@@ -795,7 +790,7 @@ void PaintListScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		PaintCupButtons(p, mine, m + mainW, tableY - 4, 40, mx, my);
 		tableY += 40 + 10;
 	}
-	PaintTable(p, st, u, lists, mine, m, tableY, mainW, bottom - tableY, out);
+	PaintTable(p, st, u, lists, mine, m, tableY, mainW, bottom - tableY);
 
 	std::vector<uint64_t> ids;
 	int y = top;

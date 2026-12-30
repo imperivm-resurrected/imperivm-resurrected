@@ -12,16 +12,13 @@
 #include "core/squeeze.h"
 
 namespace {
-// How far a match is from its last copy at most, in ms of its clock: what a jump has to run. Longer where a copy could be noticed.
-const uint32_t kEvery = 60000, kEverySlow = 180000;
 const uint32_t kSlowMs = 32;
-const size_t kMost = 45;
 }
 
-bool MatchShelf::Tick(uint32_t tick, bool now)
+bool MatchShelf::Tick(uint32_t tick, When when)
 {
-	if (!now && !copyshelf::Due(copies_, tick, lastMs_ > kSlowMs ? kEverySlow : kEvery)) return false;
-	if (failedAt_ && tick - failedAt_ < kEvery) return false;
+	if (when != kNow && !copyshelf::Due(copies_, tick, when == kSeen && lastMs_ > kSlowMs ? everySlow_ : every_)) return false;
+	if (failedAt_ && tick - failedAt_ < every_) return false;
 	const DWORD start = GetTickCount();
 	try {
 		MatchCopy copy;
@@ -40,7 +37,7 @@ bool MatchShelf::Tick(uint32_t tick, bool now)
 				return std::string();
 			}
 		}).share();
-		copyshelf::Insert(copies_, std::move(kept), kMost);
+		copyshelf::Insert(copies_, std::move(kept), most_);
 	}
 	catch (...) {
 		LogW("game", "copy of the match: not enough memory for it");
@@ -70,7 +67,7 @@ void MatchShelf::Add(uint32_t tick, uint32_t buckets, std::string packed)
 {
 	std::promise<std::string> done;
 	done.set_value(std::move(packed));
-	copyshelf::Insert(copies_, Copy{tick, buckets, done.get_future().share()}, kMost);
+	copyshelf::Insert(copies_, Copy{tick, buckets, done.get_future().share()}, most_);
 }
 
 uint32_t MatchShelf::Boundary(uint32_t buckets) const

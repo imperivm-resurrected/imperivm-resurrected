@@ -183,6 +183,12 @@ void Flash()
 	}, hwnd).detach();
 }
 
+// The tables of a cup's page from their first one.
+void FirstPages()
+{
+	for (const PagedTable t : {kPagesEntrants, kPagesStandings, kPagesRound, kPagesLog}) g_s.pages[t] = 0;
+}
+
 // Under g_lock: the page of a tournament, on one of its tabs.
 void OpenPage(const std::string &slug, int tab)
 {
@@ -192,6 +198,7 @@ void OpenPage(const std::string &slug, int tab)
 	u.screen = kScreenPage;
 	u.pageTab = tab;
 	u.bracketX = u.bracketY = u.sideScroll = u.pageSideScroll = 0;
+	FirstPages();
 }
 
 // The scenarios of a cup, looked for on this computer and downloaded when missing.
@@ -882,16 +889,18 @@ std::string LongWaitText(int64_t ms)
 	return TrFmt("%s d %s h", {std::to_string(hours / 24), std::to_string(hours % 24)});
 }
 
-std::string UntilText(int64_t ms)
+std::string UntilText(int64_t ms, bool alone)
 {
 	static const char *const kTemplates[4] = {"until today, %s", "until tomorrow, %s", "until %s %s", "until %s %s, %s"};
-	return DayWords(ms, kTemplates);
+	static const char *const kAlone[4] = {"Until today, %s", "Until tomorrow, %s", "Until %s %s", "Until %s %s, %s"};
+	return DayWords(ms, alone ? kAlone : kTemplates);
 }
 
-std::string FromText(int64_t ms)
+std::string FromText(int64_t ms, bool alone)
 {
 	static const char *const kTemplates[4] = {"from today, %s", "from tomorrow, %s", "from %s %s", "from %s %s, %s"};
-	return DayWords(ms, kTemplates);
+	static const char *const kAlone[4] = {"From today, %s", "From tomorrow, %s", "From %s %s", "From %s %s, %s"};
+	return DayWords(ms, alone ? kAlone : kTemplates);
 }
 
 std::string ShortWhenText(int64_t ms)
@@ -913,7 +922,7 @@ std::string FormatText(const TourneySummary &t)
 {
 	return Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
 		Tr(t.Teams() ? "2 vs 2" : "1 vs 1") +
-		(t.teamDraw ? " \xC2\xB7 " + Tr("drawn teams") : t.clanOnly ? " \xC2\xB7 " + Tr("for clans") : std::string());
+		(t.teamDraw ? " \xC2\xB7 " + Tr("Drawn teams") : t.clanOnly ? " \xC2\xB7 " + Tr("For clans") : std::string());
 }
 
 std::string ContentText(const TourneySummary &t)
@@ -952,7 +961,7 @@ std::string RoundText(const TourneySummary &t)
 	const int total = TourneyRoundCount(t);
 	std::string out = total >= t.currentRound ? TrFmt("Round %s of %s", {std::to_string(t.currentRound), std::to_string(total)})
 											  : TrFmt("Round %s", {std::to_string(t.currentRound)});
-	if (t.roundEndsAt > 0) out += " \xC2\xB7 " + UntilText(t.roundEndsAt);
+	if (t.roundEndsAt > 0) out += " \xC2\xB7 " + UntilText(t.roundEndsAt, true);
 	return out;
 }
 
@@ -1461,13 +1470,11 @@ void PaintTournaments(Painter &p, const State &st)
 		UseScreenFonts(p);
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
-	g_tourney.listArea = out.listArea;
 	g_tourney.bracketArea = out.bracketArea;
 	g_tourney.pan = out.pan;
 	g_tourney.sideArea = out.sideArea;
 	g_tourney.formArea = out.formArea;
 	g_tourney.chooserArea = out.chooserArea;
-	g_tourney.teamArea = out.teamArea;
 	g_tourney.pageSideArea = out.pageSideArea;
 	g_tourney.summaryArea = out.summaryArea;
 	g_tourney.matchRulesArea = out.matchRulesArea;
@@ -1517,7 +1524,7 @@ void TourneyAction(int arg)
 		break;
 	case kSubFilter:
 		u.filter = static_cast<int>(value);
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		break;
 	case kSubListKind:
 	case kSubListFormat: {
@@ -1538,13 +1545,14 @@ void TourneyAction(int arg)
 	}
 	case kSubListPlayable:
 		u.listPlayable = !u.listPlayable;
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		break;
 	case kSubOpen: OpenPage(SlugOf(value), 0); break;
 	case kSubManage: OpenPage(SlugOf(value), 0); break;
 	case kSubPageTab:
 		u.pageTab = static_cast<int>(value);
 		u.bracketX = u.bracketY = u.sideScroll = 0;
+		FirstPages();
 		break;
 	case kSubSignUp:
 	case kSubTeamOpen:
@@ -2123,12 +2131,8 @@ bool TourneyWheel(int delta, bool shift, bool ctrl)
 	// A touchpad sends small deltas: each one still moves a little.
 	int step = -delta * 60 / WHEEL_DELTA;
 	if (!step && delta) step = delta > 0 ? -1 : 1;
-	if (u.teamCup) {
-		if (u.teamArea.valid && PtInRect(&u.teamArea.r, at)) u.teamScroll = std::max(0, std::min(u.teamArea.max, u.teamScroll + (delta > 0 ? -1 : 1)));
-		return true;
-	}
 	// A dialog over the screen takes the wheel, so nothing scrolls under it.
-	if (u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen || (u.screen == kScreenCreate && u.cupOptions)) return true;
+	if (u.teamCup || u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen || (u.screen == kScreenCreate && u.cupOptions)) return true;
 	// Ctrl and the wheel over the bracket zoom it about the pointer.
 	if (ctrl && u.screen == kScreenPage && u.bracketArea.valid && PtInRect(&u.bracketArea.r, at) && u.pan.contentW > 0) {
 		const float scale = std::max(0.1f, g_s.uiScale);
@@ -2161,10 +2165,6 @@ bool TourneyWheel(int delta, bool shift, bool ctrl)
 	if (u.bracketArea.valid && PtInRect(&u.bracketArea.r, at)) {
 		if (shift || u.bracketArea.max <= 0) u.bracketX = std::max(0, std::min(u.bracketArea.maxX, u.bracketX + step));
 		else u.bracketY = std::max(0, std::min(u.bracketArea.max, u.bracketY + step));
-		return true;
-	}
-	if (u.listArea.valid && PtInRect(&u.listArea.r, at)) {
-		u.listScroll = std::max(0, std::min(u.listArea.max, u.listScroll + step));
 		return true;
 	}
 	if (u.sideArea.valid && PtInRect(&u.sideArea.r, at)) {
@@ -2246,12 +2246,10 @@ bool TourneyScrollTo(int bar, int pos)
 {
 	Ui &u = g_tourney;
 	switch (bar) {
-	case kBarList: u.listScroll = std::max(0, std::min(u.listArea.max, pos)); return true;
 	case kBarBracketY: u.bracketY = std::max(0, std::min(u.bracketArea.max, pos)); return true;
 	case kBarSide: u.sideScroll = std::max(0, std::min(u.sideArea.max, pos)); return true;
 	case kBarForm: u.formScroll = std::max(0, std::min(u.formArea.max, pos)); return true;
 	case kBarChooser: u.chooserScroll = std::max(0, std::min(u.chooserArea.max, pos)); return true;
-	case kBarFriends: u.teamScroll = std::max(0, std::min(u.teamArea.max, pos)); return true;
 	case kBarPageSide: u.pageSideScroll = std::max(0, std::min(u.pageSideArea.max, pos)); return true;
 	case kBarSummary: u.summaryScroll = std::max(0, std::min(u.summaryArea.max, pos)); return true;
 	case kBarMatchRules: u.matchRulesScroll = std::max(0, std::min(u.matchRulesArea.max, pos)); return true;
@@ -2312,7 +2310,7 @@ void TourneyFieldEdited(int field)
 		return;
 	}
 	if (field == kTeamSearchField) {
-		g_tourney.teamScroll = 0;
+		g_s.pages[kPagesFriends] = 0;
 		return;
 	}
 	if (field == kCupTimeField) {
@@ -2405,7 +2403,7 @@ void TourneyDropPick(int index, int item)
 		Ui &u = g_tourney;
 		if (item < 0 || item >= (index == kCupMenuListKind ? 3 : 4)) return;
 		(index == kCupMenuListKind ? u.listKind : u.listFormat) = item;
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		return;
 	}
 	if (index == kCupMenuCiv) {

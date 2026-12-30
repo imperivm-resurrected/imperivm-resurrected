@@ -31,6 +31,7 @@ UpdateFog g_update = nullptr;
 HidesObject g_hides = nullptr;
 MoveFog g_move = nullptr;
 UpdateZoom g_zoom = nullptr;
+Refresh g_outline = nullptr;
 
 char *Game() { return *reinterpret_cast<char **>(addr::kGame); }
 
@@ -59,6 +60,12 @@ int __fastcall MoveWorldFog(void *fog)
 void *__fastcall UpdateZoomMap(void *zoom)
 {
 	return WithPovFog([&] { return g_zoom(zoom); });
+}
+
+// On a timer of its own, out of the map's update: as the neutral viewer it showed again every outline that the update had hidden.
+void __fastcall UpdateOutlineIcon(void *icon)
+{
+	WithPovFog([&] { g_outline(icon); });
 }
 
 void RefreshView(char *fog, void *manager)
@@ -116,6 +123,7 @@ void InstallPovFog(bool knownExe)
 		HookFunction(addr::kWorldFogHidesObject, &WorldFogHidesObject, &g_hides) &&
 		HookFunction(addr::kWorldFogViewChanged, &MoveWorldFog, &g_move) &&
 		HookFunction(addr::kWorldFogUpdate, &UpdateWorldFog, &g_update) &&
-		HookFunction(addr::kZoomMapUpdate, &UpdateZoomMap, &g_zoom);
+		HookFunction(addr::kZoomMapUpdate, &UpdateZoomMap, &g_zoom) &&
+		HookFunction(addr::kZoomOutlineIconUpdateVisibility, &UpdateOutlineIcon, &g_outline);
 	LogAt(g_ready ? kLogInfo : kLogError, "spectator", "player fog: %s", g_ready ? "ready" : "NOT available");
 }

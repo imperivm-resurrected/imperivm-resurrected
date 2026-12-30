@@ -24,6 +24,7 @@
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/clanemblemart.h"
+#include "ui/emptystate.h"
 #include "ui/leaguemapthumb.h"
 #include "ui/hovertip.h"
 #include "ui/leagueui.h"
@@ -109,7 +110,8 @@ std::vector<SteamFriendInfo> FriendsShown(const State &st)
 
 struct InviteLayout {
 	Dialog d;
-	int listY = 0, rows = 0;
+	int listY = 0, listH = 0;
+	TablePages Pages(size_t friends) const { return TablePaged(static_cast<int>(friends), listH, kPagerUnderRows, kInviteRowH); }
 };
 
 InviteLayout InviteFor(int viewW, int viewH)
@@ -120,18 +122,8 @@ InviteLayout InviteFor(int viewW, int viewH)
 	l.d.x = (viewW - l.d.w) / 2;
 	l.d.y = (viewH - l.d.h) / 2;
 	l.listY = l.d.y + 168;
-	l.rows = std::max(3, (l.d.FooterTop() - 16 - l.listY) / kInviteRowH);
+	l.listH = l.d.FooterTop() - 16 - l.listY;
 	return l;
-}
-
-int InvitePages(size_t count, int rows)
-{
-	return std::max(1, (static_cast<int>(count) + rows - 1) / rows);
-}
-
-int InvitePageOf(int page, size_t count, int rows)
-{
-	return std::max(0, std::min(page, InvitePages(count, rows) - 1));
 }
 
 // "4:12" left of something the server ends at `until` (its clock).
@@ -299,30 +291,26 @@ void PaintRankedInvite(Painter &p, const State &st)
 	PaintEditField(p, d.BodyX(), d.y + 112, d.BodyW(), 40, st.ranked.inviteSearch, Tr("Look for a friend by name..."), st.focus == kRankedField, false, st.edit,
 		kFieldRanked);
 	const std::vector<SteamFriendInfo> friends = FriendsShown(st);
-	const int pages = InvitePages(friends.size(), l.rows);
-	const int page = InvitePageOf(st.ranked.invitePage, friends.size(), l.rows);
+	const TablePages pages = l.Pages(friends.size());
+	const int first = pages.First(st.pages[kPagesFriends]), end = pages.End(st.pages[kPagesFriends]);
 	const int ix = d.BodyX(), iw = d.BodyW();
 	if (friends.empty()) {
-		p.Font(0);
-		p.TextWrapped(ix, l.listY + 12, iw, 60,
-			!SteamOnlineReady()				  ? "Steam is not available. Open Steam and try again."
-			: st.ranked.inviteSearch.empty() ? "Reading your Steam friends..."
-											   : "None of your Steam friends has that name.",
-			pal::caption);
+		PaintEmptyState(p, ix, l.listY, iw, d.FooterTop() - 16 - l.listY,
+			Tr(!SteamOnlineReady()				  ? "Steam is not available. Open Steam and try again."
+				: st.ranked.inviteSearch.empty() ? "Reading your Steam friends..."
+												   : "None of your Steam friends has that name."));
 	}
 	const std::string invite = Tr("Invite");
 	const int bw = std::max(110, CapsWidth(p, invite, 1) + 36);
-	const size_t first = static_cast<size_t>(page * l.rows);
 	std::vector<uint64_t> visible;
-	for (size_t k = first; k < friends.size() && k < first + static_cast<size_t>(l.rows); k++) visible.push_back(friends[k].id);
+	for (int k = first; k < end; k++) visible.push_back(friends[static_cast<size_t>(k)].id);
 	PatronsWatch(visible);
 	const std::string league = Tr("League");
-	for (int i = 0; i < l.rows; i++) {
-		const size_t k = first + static_cast<size_t>(i);
-		if (k >= friends.size()) break;
-		const SteamFriendInfo &f = friends[k];
-		const int ry = l.listY + i * kInviteRowH;
-		if (p.Hover(ix, ry, iw, kInviteRowH, mx, my)) p.Fill(ix, ry, iw, kInviteRowH, pal::raised);
+	int top = l.listY;
+	for (int i = 0; i < end - first; top += pages.Tall(first + i++)) {
+		const SteamFriendInfo &f = friends[static_cast<size_t>(first + i)];
+		const int rowH = pages.Tall(first + i), ry = top + (rowH - kInviteRowH) / 2;
+		if (p.Hover(ix, top, iw, rowH, mx, my)) p.Fill(ix, top, iw, rowH, pal::raised);
 		Avatar(p, ix + 8, ry + 8, 36, f.id, f.name);
 		int chipW = 0;
 		if (PlayerLinkedOf(f.id) || PlayerBadgeOf(f.id).kind != LeagueBadgeKind::None || PlayerFrameOf(f.id).Shown()) {
@@ -337,16 +325,9 @@ void PaintRankedInvite(Painter &p, const State &st)
 		p.Font(3);
 		RawText(p, ix + 71, ry + 28, tw - 15, 20, look.label, look.ink);
 		p.Button(ix + iw - bw, ry + 8, bw, 36, invite, kRankedAct, kRkDuoFriend + i, mx, my, true, false);
-		p.Fill(ix, ry + kInviteRowH - 1, iw, 1, pal::hairline);
+		p.Fill(ix, top + rowH - 1, iw, 1, pal::hairline);
 	}
-	// The pages, at the foot on the left; the button to close on the right.
-	if (pages > 1) {
-		const int fy = d.FooterTop();
-		FitGhost(p, ix, fy, 48, kDialogBtnH, "\xE2\x80\xB9", kRkDuoFriendsPrev, page > 0, mx, my);
-		FitGhost(p, ix + 56, fy, 48, kDialogBtnH, "\xE2\x80\xBA", kRkDuoFriendsNext, page + 1 < pages, mx, my);
-		p.Font(3);
-		RawText(p, ix + 120, fy, 200, kDialogBtnH, TrFmt("Page %s of %s", {std::to_string(page + 1), std::to_string(pages)}), pal::caption);
-	}
+	PaintPages(p, st, kPagesFriends, pages, ix, l.listY, iw, l.listH);
 	DialogButtons(p, d, {{"Close", kRankedAct, kRkDuoInviteClose}}, mx, my);
 }
 
@@ -484,7 +465,7 @@ void RankedTeamAction(int arg)
 	if (arg >= kRkDuoFriend && arg < kRkTeamArgEnd) {
 		const InviteLayout l = InviteFor(g_s.viewW, g_s.viewH);
 		const std::vector<SteamFriendInfo> friends = FriendsShown(g_s);
-		const size_t k = static_cast<size_t>(InvitePageOf(r.invitePage, friends.size(), l.rows) * l.rows + (arg - kRkDuoFriend));
+		const size_t k = static_cast<size_t>(l.Pages(friends.size()).First(g_s.pages[kPagesFriends]) + arg - kRkDuoFriend);
 		if (k >= friends.size()) return;
 		LeagueDuoInvite(std::to_string(friends[k].id), friends[k].name);
 		r.inviteOpen = false;
@@ -518,7 +499,7 @@ void RankedTeamAction(int arg)
 		break;
 	case kRkDuoInviteOpen:
 		r.inviteOpen = true;
-		r.invitePage = 0;
+		g_s.pages[kPagesFriends] = 0;
 		r.inviteSearch.clear();
 		FocusField(kRankedField);
 		break;
@@ -527,14 +508,6 @@ void RankedTeamAction(int arg)
 		if (g_s.focus == kRankedField) g_s.focus = kNoField;
 		break;
 	case kRkDuoLeave: LeagueDuoLeave(); break;
-	case kRkDuoFriendsPrev:
-	case kRkDuoFriendsNext: {
-		// From the page on screen: a search that shortens the list leaves invitePage past its end.
-		const InviteLayout l = InviteFor(g_s.viewW, g_s.viewH);
-		const int page = InvitePageOf(r.invitePage, FriendsShown(g_s).size(), l.rows);
-		r.invitePage = arg == kRkDuoFriendsPrev ? std::max(0, page - 1) : page + 1;
-		break;
-	}
 	default: break;
 	}
 }

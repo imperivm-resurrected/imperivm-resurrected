@@ -183,7 +183,7 @@ struct LeagueRankedGame {
 	// What this player did, from the game's own record: units killed, lost and produced, the largest army, the gold gathered and the unit that
 	// reached the highest level (the game's name for it, for GameText). `stats` is false when the game could not be read.
 	bool stats = false;
-	uint32_t killed = 0, lost = 0, armyMax = 0, gold = 0, bestLevel = 0, produced = 0;
+	uint32_t killed = 0, lost = 0, armyMax = 0, gold = 0, bestLevel = 0, produced = 0, damage = 0;
 	std::string bestUnit;
 };
 
@@ -281,11 +281,6 @@ struct LeagueRankedView {
 	int64_t historyBefore = 0;
 	LeagueHistoryPage history;
 	std::string historyError;
-	// The page of one game of the history (GET /v1/league/matches/:id/detail): which game, and its answer.
-	bool detailLoading = false, detailLoaded = false;
-	int64_t detailId = 0;
-	LeagueMatchDetail detail;
-	std::string detailError;
 	// Who uses the queue now.
 	bool statsLoaded = false;
 	LeagueStats stats;
@@ -314,8 +309,20 @@ constexpr int kLeagueHubRows = 20;
 void LeagueRecentRefresh(bool force = false);
 // A page of the full history: the games played before `before` (0: the newest).
 void LeagueHistoryRequest(int64_t before);
-// The page of a finished ranked game, for anyone: who played and every player's numbers through it.
-void LeagueMatchDetailRequest(int64_t matchId);
+// The page of a finished game, for anyone: who played and every player's numbers through it. By the number of the ranked match, of the
+// battle between clans or of the game itself (a cup's).
+enum class LeagueGameKind { Match, Battle, Game };
+struct LeagueGameDetailView {
+	bool loading = false, loaded = false;
+	LeagueGameKind kind = LeagueGameKind::Match;
+	int64_t id = 0;
+	std::shared_ptr<const LeagueMatchDetail> detail;
+	std::string error;
+	// Goes up with every change.
+	unsigned serial = 0;
+};
+void LeagueGameDetailRequest(LeagueGameKind kind, int64_t id);
+LeagueGameDetailView LeagueGameDetailState();
 // The 1v1 record of `a` against `b` (GET /v1/league/players/:a/vs/:b): asked once a pair, kept until another pair is asked.
 struct LeagueHeadToHeadView {
 	bool loaded = false, loading = false;

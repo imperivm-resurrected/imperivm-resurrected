@@ -22,6 +22,10 @@ void DrawPatron(ui::Painter &p, int x, int y, int size, int nameX, int nameY, in
 // The laurel wreath of the honour roll, whole, in a square of `size` at (x, y): also the frame of a civilization mastered in the league,
 // the crown of a community cup's champion and the laurels of the adventures won.
 void PaintWreath(ui::Painter &p, int x, int y, int size, COLORREF color);
+// Where that light is now for a laurel and a name between `left` and `right` that it crosses leaning `slant`: the middle of its lower
+// edge, or nothing while it rests.
+bool PatronLight(int left, int right, int slant, DWORD now, int &centre);
+constexpr int kPatronLightSoft = 30;
 // Behind the row of a top-three patron.
 void DrawPatronRowGlow(ui::Painter &p, int x, int y, int w, int h, PatronTier tier);
 // Click area and tooltip of a laurel. The tooltip is drawn by PaintPatronTip after everything else, so nothing covers it.

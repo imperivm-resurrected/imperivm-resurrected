@@ -52,6 +52,18 @@ inline uint32_t KeyPixelArgb(uint16_t p)
 	return (eighths * 255u + 4u) / 8u << 24 | part(8) << 16 | part(4) << 8 | part(0);
 }
 
+// The same from two pixels of 32 bits: what something see-through gives over black and over white, as ARGB with its colour multiplied by
+// its opacity.
+inline uint32_t SeeThroughArgb(uint32_t black, uint32_t white)
+{
+	int through = 0, most = 0;
+	for (int shift = 0; shift < 24; shift += 8) {
+		through += (std::max)(0, static_cast<int>(white >> shift & 255) - static_cast<int>(black >> shift & 255));
+		most = (std::max)(most, static_cast<int>(black >> shift & 255));
+	}
+	return static_cast<uint32_t>((std::max)(most, 255 - (through + 1) / 3)) << 24 | (black & 0xffffff);
+}
+
 // The opacity, in the top byte, of an ARGB pixel with its colour multiplied by it once something of opacity a (0 to 255) is blended over
 // it. What is blended onto the game's picture has to leave this: the world shows through what is left, and with the pixel made opaque its
 // empty places, which are black, would show instead.

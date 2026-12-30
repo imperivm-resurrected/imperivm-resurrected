@@ -2,6 +2,7 @@
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -57,3 +58,26 @@ void TableMove(const std::vector<TableColumn> &spec, TablePrefs &prefs, int colu
 void TableToggle(const std::vector<TableColumn> &spec, TablePrefs &prefs, int column);
 void TableSort(const std::vector<TableColumn> &spec, TablePrefs &prefs, int column);
 bool TableShown(const TablePrefs &prefs, int column);
+
+// The rows of a table parted into the pages its card has room for.
+struct TablePages {
+	// The first row of each page, and what its rows share between them, headings apart. `rowH` is the least a row takes.
+	std::vector<int> starts = {0}, rooms;
+	int count = 0, rowH = 0;
+
+	int Pages() const { return static_cast<int>(starts.size()); }
+	// The page nearest to `page` there is.
+	int Clamp(int page) const { return page < 0 ? 0 : page < Pages() ? page : Pages() - 1; }
+	int First(int page) const { return starts[Clamp(page)]; }
+	int End(int page) const { return Clamp(page) + 1 < Pages() ? starts[Clamp(page) + 1] : count; }
+	// The page a row is in.
+	int Of(int row) const;
+	// How tall a row is painted: those of a page fill it to the last pixel, and the last page keeps the heights of the first.
+	int Tall(int row) const;
+};
+// What row `i` of `rows` takes of `room`, the pixels left over going one to each of the first ones.
+int TableShare(int room, int rows, int i);
+// `room` is what the rows have while they are a single page, and `foot` what the numbers of the pages take of it when they are more: the
+// rows then share out what is left under the last one. `heads` tells the rows with a heading `headH` tall over them; the first row of a
+// page has it too.
+TablePages TablePaged(int count, int room, int foot, int rowH, int headH = 0, const std::function<bool(int)> &heads = nullptr);

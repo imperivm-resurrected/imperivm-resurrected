@@ -171,7 +171,7 @@ void PaintStage(Painter &p, const State &st, const LeagueMeView &me, int x, int 
 		p.raw = false;
 		p.Font(3);
 		RawText(p, cx - reach - labelW / 2, y + L.sideSubY, labelW, 20,
-			r.tierBefore == LeagueTier::None ? Tr("placement") : TrFmt("%s Glory before", {std::to_string(r.gloryBefore)}), pal::caption,
+			r.tierBefore == LeagueTier::None ? Tr("Placement") : TrFmt("%s Glory before", {std::to_string(r.gloryBefore)}), pal::caption,
 			DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (nt != LeagueTier::None) {
 			DrawLeagueEmblem(p, cx + reach - L.side / 2, y + L.sideY, L.side, nt, 60);
@@ -180,7 +180,7 @@ void PaintStage(Painter &p, const State &st, const LeagueMeView &me, int x, int 
 			p.TextCaps(cx + reach - labelW / 2, y + L.sideLabelY, labelW, 24, LeagueRankLabel(nt, nd), Ink(nt), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 			p.raw = false;
 			p.Font(3);
-			p.Text(cx + reach - labelW / 2, y + L.sideSubY, labelW, 20, "next division", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			p.Text(cx + reach - labelW / 2, y + L.sideSubY, labelW, 20, "Next division", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
 		const int arrow = (reach - L.side / 2 + L.emblem / 2) / 2;
 		p.ArrowRight(cx - arrow - 6, y + L.arrowY, 12, 16, pal::edgeHot);
@@ -269,7 +269,7 @@ void PaintStage(Painter &p, const State &st, const LeagueMeView &me, int x, int 
 		p.Font(1);
 		RawText(p, sx, sy, sw, L.shieldH,
 			(r.shield == 1 ? Tr("Rank shield: 1 more game") : TrFmt("Rank shield: %s more games", {std::to_string(r.shield)})) + "  \xC2\xB7  " +
-				Tr("a loss does not take you down"),
+				Tr("A loss does not take you down"),
 			pal::ok, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 
@@ -326,8 +326,9 @@ void PaintStatsGrid(Painter &p, const LeagueRankedGame &g, int x, int y, int w, 
 		const char *label;
 		std::string value;
 	};
-	const Cell cells[] = {{"Units killed", Grouped(g.killed)}, {"Units lost", Grouped(g.lost)}, {"Peak army", Grouped(g.armyMax)}, {"Gold gathered", Grouped(g.gold)},
-		{"Units produced", Grouped(g.produced)}};
+	const uint32_t tenths = (g.killed * 10 + std::max(1u, g.lost) / 2) / std::max(1u, g.lost);
+	const Cell cells[] = {{"Kills", Grouped(g.killed)}, {"Losses", Grouped(g.lost)}, {"Kills per loss", TrFmt("%s.%s", {Grouped(tenths / 10), std::to_string(tenths % 10)})},
+		{"Damage dealt", Grouped(g.damage)}, {"Gold gathered", Grouped(g.gold)}};
 	for (int i = 0; i < 5; i++) {
 		const int cx = x + (i % 3) * colW, cy = y + (i / 3) * rowH;
 		FitCaps(p, cx, cy, colW - 12, 16, cells[i].label, pal::caption);
@@ -427,8 +428,8 @@ void PaintSummary(Painter &p, const State &st, const LeagueMeView &me, int x, in
 			p.raw = false;
 		};
 		heading(ix, "Your team", g.won);
-		member(ix, py + 20, SteamOwnId(), st.player, g.left ? "left the game" : nullptr);
-		member(ix, py + 46, _strtoui64(g.partnerId.c_str(), nullptr, 10), g.partner.empty() ? Tr("Your partner") : g.partner, g.partnerLeft ? "left the game" : nullptr);
+		member(ix, py + 20, SteamOwnId(), st.player, g.left ? "Left the game" : nullptr);
+		member(ix, py + 46, _strtoui64(g.partnerId.c_str(), nullptr, 10), g.partner.empty() ? Tr("Your partner") : g.partner, g.partnerLeft ? "Left the game" : nullptr);
 		Display(p, 24);
 		p.TextCaps(ix + half, py + 18, 60, 52, "VS", pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 		heading(ix + half + 60, "The other team", !g.won);
@@ -579,8 +580,8 @@ void PaintRankedResult(Painter &p, const State &st)
 		if (v.seasonLoaded) info += "  \xC2\xB7  " + TrFmt("Season %s", {LeagueRoman(v.season.number)});
 		if (!o.game.map.empty()) info += "  \xC2\xB7  " + LeagueMapText(o.game.map);
 		if (o.game.durationMs) info += "  \xC2\xB7  " + TrFmt("%s min", {std::to_string(o.game.durationMs / 60000)});
-		if (team && !o.game.partner.empty()) info += "  \xC2\xB7  " + TrFmt("with %s", {o.game.partner});
-		else if (!team && !o.game.opponent.empty()) info += "  \xC2\xB7  " + TrFmt("against %s", {o.game.opponent});
+		if (team && !o.game.partner.empty()) info += "  \xC2\xB7  " + TrFmt("With %s", {o.game.partner});
+		else if (!team && !o.game.opponent.empty()) info += "  \xC2\xB7  " + TrFmt("Against %s", {o.game.opponent});
 		p.raw = true;
 		PaintScreenInfo(p, l, info);
 		p.raw = false;

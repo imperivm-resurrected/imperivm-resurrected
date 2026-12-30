@@ -223,7 +223,7 @@ ProfileSummary ProfileSummaryFor(const std::string &profile)
 		ModRow r;
 		if (!ModsFind(folder, m)) {
 			r.name = folder;
-			r.status = Tr("not installed");
+			r.status = Tr("Not installed");
 			r.color = pal::bad;
 		}
 		else {

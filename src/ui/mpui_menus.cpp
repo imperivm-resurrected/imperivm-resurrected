@@ -113,6 +113,11 @@ MenuSubject ClanSubject(int arg)
 	if (!g_s.clans.view) return MenuSubject();
 	const ClansView &v = *g_s.clans.view;
 	if (click == kClOpen || click == kClCard) return OfClanId(arg >> 8);
+	if (click == kClBattle) {
+		for (const ClanBattle &b : ClansPageShown(g_s.clans).battles) {
+			if (b.id == arg >> 8) return OfClanId(b.rival.id);
+		}
+	}
 	if (click == kClMine && g_s.clans.ladder) return OfClanId(v.mine.clan.row.id);
 	const std::vector<ClanMember> &members = click == kClMember ? v.mine.clan.members : ClansPageShown(g_s.clans).members;
 	if ((click == kClPlayer || click == kClMember) && at < members.size()) return Player(IdOf(members[at].steamId), members[at].name);
@@ -312,6 +317,7 @@ bool MenuShowRoom(uint64_t id)
 			if (g_s.lobbies[vis[i]].id != id) continue;
 			SelectRoom(static_cast<int>(i));
 			g_s.detail.scroll = 0;
+			g_s.lobbyReveal = true;
 			return true;
 		}
 		return false;
@@ -328,10 +334,11 @@ void TableOrdered(int table)
 	if (table == kTableRooms) {
 		SelectRoom(0);
 		g_s.detail.scroll = 0;
-		g_s.scrolls.pos[kPaneLobbyRooms] = 0;
+		g_s.pages[kPagesRooms] = 0;
 	}
-	else if (table == kTableClans) g_s.clans.ladderPage = 0;
-	else if (table == kTableMembers) g_s.scrolls.pos[kPaneClanMembers] = 0;
+	else if (table == kTableClans) g_s.pages[kPagesClans] = 0;
+	else if (table == kTableMembers) g_s.pages[kPagesMembers] = 0;
+	else if (table == kTableCups) g_s.pages[kPagesCups] = 0;
 }
 
 bool MenuOpenAt(POINT at)

@@ -149,6 +149,15 @@ PatronColors PatronColorsOf(PatronTier tier)
 	}
 }
 
+bool PatronLight(int left, int right, int slant, DWORD now, int &centre)
+{
+	const int travel = right - left + kPatronLightSoft * 2 + slant;
+	const int sweepMs = 600 + travel * 7, periodMs = sweepMs + 2600;
+	const int t = static_cast<int>(now % periodMs);
+	centre = left - kPatronLightSoft - slant + travel * t / sweepMs;
+	return t < sweepMs;
+}
+
 void DrawPatron(ui::Painter &p, int x, int y, int size, int nameX, int nameY, int nameW, int nameH, const std::string &name,
 	PatronTier tier, UINT fmt)
 {
@@ -162,17 +171,14 @@ void DrawPatron(ui::Painter &p, int x, int y, int size, int nameX, int nameY, in
 	const int textX = nameX + ((fmt & DT_CENTER) ? (nameW - textW) / 2 : (fmt & DT_RIGHT) ? nameW - textW : 0);
 	const int left = size > 0 ? std::min(x, textX) : textX, right = std::max(size > 0 ? x + size : textX, textX + textW);
 	const int top = std::min(y, nameY), bottom = std::max(y + size, nameY + nameH);
-	const int slant = (bottom - top) / 2, soft = 30;
-	const int travel = right - left + soft * 2 + slant;
-	const int sweepMs = 600 + travel * 7, periodMs = sweepMs + 2600;
-	const int t = static_cast<int>(GetTickCount() % periodMs);
-	if (t >= sweepMs) return;
-	// Centre of the band at the bottom edge; the top is `slant` further right, so it leans like the one on the website.
-	const int centre = left - soft - slant + travel * t / sweepMs;
+	// The top of the band is `slant` further right, so it leans like the one on the website.
+	const int slant = (bottom - top) / 2;
+	int centre = 0;
+	if (!PatronLight(left, right, slant, GetTickCount(), centre)) return;
 	struct Pass {
 		int width, percent;
 	};
-	for (const Pass pass : {Pass{soft, 45}, Pass{10, 100}}) {
+	for (const Pass pass : {Pass{kPatronLightSoft, 45}, Pass{10, 100}}) {
 		const POINT pts[4] = {{p.S(centre - pass.width / 2), p.S(bottom)}, {p.S(centre + pass.width / 2), p.S(bottom)},
 			{p.S(centre + pass.width / 2 + slant), p.S(top)}, {p.S(centre - pass.width / 2 + slant), p.S(top)}};
 		HRGN band = CreatePolygonRgn(pts, 4, WINDING);

@@ -103,7 +103,10 @@ struct Build {
 	std::shared_ptr<const WorldWater> water;
 	WaterGrid grid;
 	std::unique_ptr<Paint> paint;
+	// None while its match is loaded again (WorldTerrainLetGo).
 	void *game = nullptr, *map = nullptr, *terrain = nullptr;
+	// What the grids of the land drawn add up to.
+	uint64_t mark = 0;
 	int bounds[4] = {};
 	int maxSide = 0, texelBytes = 0;
 	size_t budget = 0;
@@ -490,6 +493,21 @@ bool ReadGrid(const void *terrain, ptrdiff_t at, ptrdiff_t rowAt, int &cols, int
 	for (int y = 0; read && y < rows; y++) read = CopyBytes(&out[static_cast<size_t>(y) * cols], grid + static_cast<ptrdiff_t>(row) * 4 * y, cols);
 	if (!read) LogW("game", "zoom: a grid of the land (+0x%x) cannot be read: %d x %d, %d dwords a row", static_cast<unsigned>(at), cols, rows, row);
 	return read;
+}
+
+// 0 when they cannot be read.
+uint64_t LandMark(const void *terrain)
+{
+	uint64_t mark = 0xcbf29ce484222325;
+	const ptrdiff_t grids[][2] = {{kTerrainTypes, kTerrainTypesRow}, {kTerrainHeights, kTerrainHeightsRow}, {kTerrainLights, kTerrainLightsRow}};
+	std::vector<uint8_t> grid;
+	for (const auto &g : grids) {
+		int cols = 0, rows = 0;
+		if (!ReadGrid(terrain, g[0], g[1], cols, rows, grid)) return 0;
+		mark = (mark ^ static_cast<uint64_t>(cols)) * 0x100000001b3;
+		for (uint8_t v : grid) mark = (mark ^ v) * 0x100000001b3;
+	}
+	return mark ? mark : 1;
 }
 
 // One of the terrain's masks, whose rows say with their first byte when they are all one thing (0x80 nothing, 0xc0 everything), else hold
@@ -1020,6 +1038,29 @@ size_t Queued()
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_queued;
 }
+
+// The land drawn before the match was loaded again serves the one there is now, whose map is the same.
+bool TakeBack(void *game, void *map, void *terrain)
+{
+	Build &b = g_build;
+	const int64_t t0 = Now();
+	b.game = game;
+	b.map = map;
+	b.terrain = terrain;
+	const char *why = nullptr;
+	try {
+		// The pictures of the types of land are others: the strips near the camera are still drawn with them.
+		if (LandMark(terrain) == b.mark && (!b.water || ReadWater(terrain, why))) {
+			LogI("game", "zoom: the far view's land stays, the map is the same (%.1f ms)", Ms(Now() - t0));
+			return true;
+		}
+	}
+	catch (const std::bad_alloc &) {
+	}
+	LogI("game", "zoom: the far view's land is drawn again (%s)", why ? why : "the map is another");
+	WorldTerrainForget();
+	return false;
+}
 }
 
 namespace {
@@ -1085,7 +1126,7 @@ bool WorldTerrainNear(const float view[4], const float shown[4], uint64_t serial
 	out.clear();
 	count = WorldNearCount();
 	Build &b = g_build;
-	if (!b.id || b.off || b.cols <= 0 || b.rows <= 0) return false;
+	if (!b.id || b.off || !b.terrain || b.cols <= 0 || b.rows <= 0) return false;
 	if (g_nearMade.exchange(false) || g_near.build != b.id) {
 		g_near = Near();
 		g_near.build = b.id;
@@ -1245,6 +1286,10 @@ void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs)
 	void *terrain = TerrainOf(map);
 	if (!game || !map || !terrain) return;
 	Build &b = g_build;
+	if (b.id && !b.terrain && std::equal(bounds, bounds + 4, b.bounds) && b.maxSide == maxSide && b.texelBytes == texelBytes && b.budget == room &&
+		TakeBack(game, map, terrain)) {
+		return;
+	}
 	if (!b.id || b.game != game || b.map != map || b.terrain != terrain || !std::equal(bounds, bounds + 4, b.bounds) || b.maxSide != maxSide ||
 		b.texelBytes != texelBytes || b.budget != room) {
 		Start(bounds, game, map, terrain, maxSide, texelBytes, room);
@@ -1343,6 +1388,7 @@ void WorldTerrainStep(const int bounds[4], float cx, float cy, double budgetMs)
 	}
 	if (g_bitmap) DeleteBitmap(g_bitmap);
 	g_bitmap = nullptr;
+	if (b.left == 0) b.mark = LandMark(terrain);
 	if (!b.off) Report(b.left == 0);
 }
 
@@ -1350,7 +1396,7 @@ WorldWaterNow WorldTerrainWaterNow()
 {
 	WorldWaterNow now;
 	const Build &b = g_build;
-	if (!b.water) return now;
+	if (!b.water || !b.terrain) return now;
 	const uint8_t *types = nullptr;
 	int shallow = 0, deep = 0;
 	unsigned moves = 0;
@@ -1367,7 +1413,7 @@ WorldWaterNow WorldTerrainWaterNow()
 
 bool WorldTerrainWhole()
 {
-	return g_build.id && !g_build.off && g_build.left == 0 && Queued() == 0;
+	return g_build.id && !g_build.off && g_build.terrain && g_build.left == 0 && Queued() == 0;
 }
 
 void WorldTerrainForget()
@@ -1380,6 +1426,16 @@ void WorldTerrainForget()
 	g_near = Near();
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_nearQueue.clear();
+}
+
+void WorldTerrainLetGo()
+{
+	Build &b = g_build;
+	if (b.id && !b.off && b.mark && b.left == 0 && Queued() == 0) {
+		b.game = b.map = b.terrain = nullptr;
+		b.paint.reset();
+	}
+	else WorldTerrainForget();
 }
 
 WorldTerrainLayout WorldTerrainTake(std::vector<WorldTerrainTile> &out, size_t most)

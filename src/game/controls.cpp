@@ -7,6 +7,7 @@
 #include "game/controls.h"
 #include "game/diplomacy.h"
 #include "game/gamehook.h"
+#include "game/playerpov.h"
 #include "game/worldzoom.h"
 #include "core/config.h"
 #include "core/legacy.h"
@@ -27,6 +28,7 @@
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
+#include "core/heldkey.h"
 #include "core/keypixel.h"
 #include "core/winpath.h"
 #include "game/herokeys.h"
@@ -77,13 +79,13 @@ const Action kActions[] = {
 	{"center", kPageCamera, "Center on selection", "", VK_HOME, 0, kGeneral, kRuleAny},
 	{"last_alert", kPageCamera, "Go to last alert", "", 'Q', 0, kNotif, kRuleAny},
 
-	{"cancel", kPageSelection, "Cancel", "the command or the selection; if there is none, opens the menu", VK_ESCAPE, 0, kGeneral, kRuleAny},
-	{"next_hero", kPageSelection, "Next hero", "with Shift, the previous one; also Shift and the wheel", VK_OEM_COMMA, 0, kGeneral, kRulePlain, VK_SPACE, VK_OEM_COMMA},
+	{"cancel", kPageSelection, "Cancel", "The command or the selection; if there is none, opens the menu", VK_ESCAPE, 0, kGeneral, kRuleAny},
+	{"next_hero", kPageSelection, "Next hero", "With Shift, the previous one; also Shift and the wheel", VK_OEM_COMMA, 0, kGeneral, kRulePlain, VK_SPACE, VK_OEM_COMMA},
 	{"hero_group", kPageSelection, "Select the hero's group", "", VK_F7, 0, kGeneral, kRuleAny},
-	{"keep_healthiest", kPageSelection, "Keep the healthiest", "half; with Ctrl, those above 2/3 health", VK_PRIOR, 0, kGeneral, kRulePlain},
-	{"keep_wounded", kPageSelection, "Keep the most wounded", "half", VK_NEXT, 0, kGeneral, kRulePlain},
-	{"keep_highest_level", kPageSelection, "Keep the highest level", "half; with Ctrl, only max-level ones", VK_INSERT, 0, kGeneral, kRulePlain},
-	{"keep_lowest_level", kPageSelection, "Keep the lowest level", "half", VK_DELETE, 0, kGeneral, kRulePlain},
+	{"keep_healthiest", kPageSelection, "Keep the healthiest", "Half; with Ctrl, those above 2/3 health", VK_PRIOR, 0, kGeneral, kRulePlain},
+	{"keep_wounded", kPageSelection, "Keep the most wounded", "Half", VK_NEXT, 0, kGeneral, kRulePlain},
+	{"keep_highest_level", kPageSelection, "Keep the highest level", "Half; with Ctrl, only max-level ones", VK_INSERT, 0, kGeneral, kRulePlain},
+	{"keep_lowest_level", kPageSelection, "Keep the lowest level", "Half", VK_DELETE, 0, kGeneral, kRulePlain},
 
 	{"group_1", kPageGroups, "Group 1", kGroupHint, '1', 0, kGeneral, kRulePlain},
 	{"group_2", kPageGroups, "Group 2", kGroupHint, '2', 0, kGeneral, kRulePlain},
@@ -105,16 +107,16 @@ const Action kActions[] = {
 	{"diplomacy", kPageGame, "Diplomacy", "", VK_F5, 0, kGeneral, kRuleAny},
 	{"notes", kPageGame, "Notes", "", VK_F8, 0, kGeneral, kRuleAny},
 	{"chat", kPageGame, "Type in chat", "", VK_RETURN, 0, kGeneral, kRuleAny},
-	{"screenshot", kPageGame, "Screenshot", "saved in the game folder", VK_SNAPSHOT, 0, kGeneral, kRuleAny},
+	{"screenshot", kPageGame, "Screenshot", "Saved in the game folder", VK_SNAPSHOT, 0, kGeneral, kRuleAny},
 
 	{"scoreboard", kPageInterface, "Change scoreboard", "", VK_F4, 0, kGeneral, kRuleAny},
-	{"next_scoreboard", kPageInterface, "Next scoreboard", "with Shift, the previous one", VK_OEM_2, 0, kGeneral, kRulePlain},
+	{"next_scoreboard", kPageInterface, "Next scoreboard", "With Shift, the previous one", VK_OEM_2, 0, kGeneral, kRulePlain},
 	{"compact_scoreboard", kPageInterface, "Compact scoreboard", "", VK_OEM_PERIOD, 0, kGeneral, kRuleAny},
-	{"health_bars", kPageInterface, "Health bars", "with Ctrl, changes which ones are shown", VK_OEM_3, 0, kGeneral, kRulePlain},
-	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
+	{"health_bars", kPageInterface, "Health bars", "With Ctrl, changes which ones are shown", VK_OEM_3, 0, kGeneral, kRulePlain},
+	{"see_through", kPageInterface, "See through buildings and trees", "While held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
 	{"info_panel", kPageInterface, "Switch the info panel tab", "", 'I', 0, kInfobar, kRuleAny},
 
-	{"minimap", kPageInterface, "Whole map", "again, back to the zoom you had", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
+	{"minimap", kPageInterface, "Whole map", "Again, back to the zoom you had", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
 
 	{"zoom_in", kPageMod, "Zoom in", "", VK_ADD, 0, kMapKey, kRuleAny, 0, kVkWheelUp},
 	{"zoom_out", kPageMod, "Zoom out", "", VK_SUBTRACT, 0, kMapKey, kRuleAny, 0, kVkWheelDown},
@@ -123,32 +125,32 @@ const Action kActions[] = {
 	{"improve_skill_3", kPageMod, "Improve skill 3", "", 'E', kAlt, kMapKey, kRuleAny},
 	{"improve_skill_4", kPageMod, "Improve skill 4", "", 'R', kAlt, kMapKey, kRuleAny},
 	{"improve_skill_5", kPageMod, "Improve skill 5", "", 'T', kAlt, kMapKey, kRuleAny},
-	{"use_item_1", kPageMod, "Use item 1", "only those that can be used count", '1', kAlt, kMapKey, kRuleAny},
-	{"use_item_2", kPageMod, "Use item 2", "only those that can be used count", '2', kAlt, kMapKey, kRuleAny},
-	{"use_item_3", kPageMod, "Use item 3", "only those that can be used count", '3', kAlt, kMapKey, kRuleAny},
-	{"use_item_4", kPageMod, "Use item 4", "only those that can be used count", '4', kAlt, kMapKey, kRuleAny},
-	{"use_item_5", kPageMod, "Use item 5", "only those that can be used count", '5', kAlt, kMapKey, kRuleAny},
-	{"use_item_6", kPageMod, "Use item 6", "only those that can be used count", '6', kAlt, kMapKey, kRuleAny},
+	{"use_item_1", kPageMod, "Use item 1", "Only those that can be used count", '1', kAlt, kMapKey, kRuleAny},
+	{"use_item_2", kPageMod, "Use item 2", "Only those that can be used count", '2', kAlt, kMapKey, kRuleAny},
+	{"use_item_3", kPageMod, "Use item 3", "Only those that can be used count", '3', kAlt, kMapKey, kRuleAny},
+	{"use_item_4", kPageMod, "Use item 4", "Only those that can be used count", '4', kAlt, kMapKey, kRuleAny},
+	{"use_item_5", kPageMod, "Use item 5", "Only those that can be used count", '5', kAlt, kMapKey, kRuleAny},
+	{"use_item_6", kPageMod, "Use item 6", "Only those that can be used count", '6', kAlt, kMapKey, kRuleAny},
 
-	{"performance_panel", kPageMod, "Performance panel", "off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
-	{"replay_pause", kPageMod, "Replay: pause", "pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
+	{"performance_panel", kPageMod, "Performance panel", "Off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
+	{"replay_pause", kPageMod, "Replay: pause", "Pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
 	{"replay_faster", kPageMod, "Replay: faster", "x1, x2, x4 and x8", VK_UP, kCtrl, kMod, kRuleShortcut},
 	{"replay_slower", kPageMod, "Replay: slower", "", VK_DOWN, kCtrl, kMod, kRuleShortcut},
 	{"replay_back", kPageMod, "Replay: back 10 seconds", "", VK_LEFT, kCtrl, kMod, kRuleShortcut},
 	{"replay_forward", kPageMod, "Replay: forward 10 seconds", "", VK_RIGHT, kCtrl, kMod, kRuleShortcut},
 	{"replay_live", kPageMod, "Broadcast: jump to live", "", VK_END, kCtrl, kMod, kRuleShortcut},
-	{"replay_hide_ui", kPageMod, "Replay: hide the game interface", "to watch the game without bars", 'H', kCtrl, kMod, kRuleShortcut},
+	{"replay_hide_ui", kPageMod, "Replay: hide the game interface", "To watch the game without bars", 'H', kCtrl, kMod, kRuleShortcut},
 	{"replay_collapse_bar", kPageMod, "Replay: collapse the control bar", "", 'B', kCtrl, kMod, kRuleShortcut},
-	{"cheats_panel", kPageMod, "Cheats: open or close the panel", "only if the game allows cheats", 'T', kCtrl, kMod, kRuleShortcut},
-	{"ping_location", kPageMod, "Ping location", "marks the point under the cursor for your allies", 0, 0, kMod, kRuleShortcut},
-	{"ping_attack", kPageMod, "Ping: attack here", "the point under the cursor, with the swords", 0, 0, kMod, kRuleShortcut},
-	{"ping_danger", kPageMod, "Ping: danger", "the point under the cursor, with the red flag", 0, 0, kMod, kRuleShortcut},
-	{"ping_regroup", kPageMod, "Ping: regroup", "the point under the cursor, with the horn", 0, 0, kMod, kRuleShortcut},
-	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
-	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
-	{"replay_follow", kPageMod, "Broadcast: follow the next player", "their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
-	{"minimap_size", kPageMod, "Minimap size", "normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
-	{"voice_talk", kPageMod, "Voice chat", "hold it down to talk; with the microphone always on, it turns it off and on", VK_TAB, 0, kMod, kRuleHeld, 0, VK_XBUTTON1},
+	{"cheats_panel", kPageMod, "Cheats: open or close the panel", "Only if the game allows cheats", 'T', kCtrl, kMod, kRuleShortcut},
+	{"ping_location", kPageMod, "Ping location", "Marks the point under the cursor for your allies", 0, 0, kMod, kRuleShortcut},
+	{"ping_attack", kPageMod, "Ping: attack here", "The point under the cursor, with the swords", 0, 0, kMod, kRuleShortcut},
+	{"ping_danger", kPageMod, "Ping: danger", "The point under the cursor, with the red flag", 0, 0, kMod, kRuleShortcut},
+	{"ping_regroup", kPageMod, "Ping: regroup", "The point under the cursor, with the horn", 0, 0, kMod, kRuleShortcut},
+	{"ally_colors", kPageMod, "Ally and enemy colors", "Each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
+	{"performance_capture", kPageMod, "Record frame times", "For a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
+	{"replay_follow", kPageMod, "Broadcast: follow the next player", "Their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
+	{"minimap_size", kPageMod, "Minimap size", "Normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
+	{"voice_talk", kPageMod, "Voice chat", "Hold it down to talk; with the microphone always on, it turns it off and on", VK_TAB, 0, kMod, kRuleHeld, 0, VK_XBUTTON1},
 };
 // What the mouse does with no key to change, each after the row it goes with, and in which way of playing.
 enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic, kClassicLiveMap };
@@ -157,13 +159,13 @@ struct Gesture {
 	Way way;
 };
 const Gesture kGestures[] = {
-	{"minimap", "go_near", "Go to a place on the map", "with the camera far away, on the land or a building", "Double click", kOnlyModern},
-	{"minimap", "map_go", "Go to a place on the map", "on a building or troops, the first click selects them", "Left click", kOnlyClassic},
-	{"minimap", "map_box", "Select troops on the strategic map", "with Shift too, they are added", "Hold Ctrl and drag", kOnlyClassic},
+	{"minimap", "go_near", "Go to a place on the map", "With the camera far away, on the land or a building", "Double click", kOnlyModern},
+	{"minimap", "map_go", "Go to a place on the map", "On a building or troops, the first click selects them", "Left click", kOnlyClassic},
+	{"minimap", "map_box", "Select troops on the strategic map", "With Shift too, they are added", "Hold Ctrl and drag", kOnlyClassic},
 	{"minimap", "map_zoom", "Zoom in and out", "", "Ctrl + wheel", kClassicLiveMap},
 	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag", kOnlyModern},
-	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag", kBothWays},
-	{"minimap_size", "minimap_move", "Move the minimap to another place", "left near an edge, it goes to it", "Hold Ctrl and drag", kOnlyModern},
+	{"zoom_out", "drag_facing", "Choose where the troops face", "With troops selected", "Hold right click and drag", kBothWays},
+	{"minimap_size", "minimap_move", "Move the minimap to another place", "Left near an edge, it goes to it", "Hold Ctrl and drag", kOnlyModern},
 };
 
 // The way of playing (ControlsModern). The classic one has the game's own keys, and no minimap.
@@ -189,8 +191,8 @@ const char *NameOf(const Action &a) { return !g_modern && strcmp(a.id, "minimap"
 
 const char *HintOf(const Action &a)
 {
-	if (!g_modern && strcmp(a.id, "next_hero") == 0) return "with Shift, the previous one; also the wheel";
-	if (!g_modern && strcmp(a.id, "minimap") == 0) return "a tap opens or closes it; held down, only while you press it";
+	if (!g_modern && strcmp(a.id, "next_hero") == 0) return "With Shift, the previous one; also the wheel";
+	if (!g_modern && strcmp(a.id, "minimap") == 0) return "A tap opens or closes it; held down, only while you press it";
 	return a.hint;
 }
 
@@ -748,6 +750,8 @@ Decision Decide(unsigned short vk, unsigned char mods)
 bool g_blockOrders = false, g_blockInfobar = false, g_blockNotif = false;
 Decision g_down[256];
 bool g_downSeen[256];
+HeldKey g_held[256];
+bool g_strayed = false;
 bool g_eatChar = false;
 
 bool InEditor()
@@ -771,10 +775,14 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 	const unsigned short vk = static_cast<unsigned short>(key);
 	Decision d;
 	bool repeated = false;
+	g_strayed = false;
 	if (msg == 0x201) {
+		uint16_t selected[kPovMaxSelection];
+		const unsigned count = vk < 256 ? PlayerPovSelection(selected) : 0;
 		if (vk < 256 && g_downSeen[vk]) {
 			d = g_down[vk];
 			repeated = true;
+			g_strayed = g_held[vk].Strayed(selected, count);
 		}
 		else {
 			ControlsNoteLayout();
@@ -783,6 +791,7 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 			if (vk < 256) {
 				g_down[vk] = d;
 				g_downSeen[vk] = true;
+				g_held[vk].Down(selected, count);
 			}
 		}
 	}
@@ -957,7 +966,7 @@ HotkeyChar_t g_origHotkeyChar = nullptr;
 
 void __fastcall HookHotkeyChar(void *self, void *edx, unsigned ch)
 {
-	if (g_blockOrders) return;
+	if (g_blockOrders || g_strayed) return;
 	if (!g_gridMode) {
 		g_origHotkeyChar(self, edx, ch);
 		return;
@@ -2229,9 +2238,11 @@ bool ControlsMapHasFocus()
 	return *reinterpret_cast<void **>(addr::kGame) && !InEditor() && MapViewFocused();
 }
 
-bool ControlsEatChar(unsigned msg, unsigned wp)
+bool ControlsEatChar(unsigned msg, unsigned wp, bool held)
 {
 	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+		// Its release went to another window.
+		if (!held && wp < 256) g_downSeen[wp] = false;
 		g_eatChar = false;
 		if (wp >= 256 || wp == VK_RETURN || InEditor() || !*reinterpret_cast<void **>(addr::kGame) || !MapViewFocused()) return false;
 		if (!MapVirtualKeyA(wp, MAPVK_VK_TO_CHAR)) return false;

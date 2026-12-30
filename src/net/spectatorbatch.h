@@ -126,6 +126,13 @@ struct SpectatorCopy {
 		return at < packed.size() ? out + packed.substr(at, size) : out;
 	}
 
+	static bool Starts(const std::string &part)
+	{
+		size_t pos = 3 * sizeof(uint32_t);
+		uint32_t at = 0;
+		return ReadSpectatorWord(part, pos, at) && !at;
+	}
+
 	bool Add(const std::string &part)
 	{
 		size_t pos = 0;

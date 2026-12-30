@@ -52,7 +52,8 @@ MouseUse ControlsMouseUse(unsigned short vk);
 void ControlsMouseCamera(unsigned short vk, int &dx, int &dy);
 // A button of the mouse pressed or let go that has an action: true when it is to reach the game as the key `vk`.
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down);
-bool ControlsEatChar(unsigned msg, unsigned wp);
+// `held`: the message is a repetition of a key that was already down.
+bool ControlsEatChar(unsigned msg, unsigned wp, bool held = false);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
 bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom);

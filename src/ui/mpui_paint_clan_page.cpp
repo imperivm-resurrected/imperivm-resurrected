@@ -26,6 +26,7 @@
 #include "ui/emojipanel.h"
 #include "ui/emptystate.h"
 #include "ui/fullscreen.h"
+#include "ui/gameline.h"
 #include "ui/gestures.h"
 #include "ui/hovertip.h"
 #include "ui/leaguemodsprep.h"
@@ -164,7 +165,7 @@ void PaintMemberCell(Painter &p, const State &st, const TableCell &c, const Clan
 	switch (c.column) {
 	case kColMember: {
 		const std::string name = m.name.empty() ? Tr("Player") : m.name;
-		PaintPlayerAvatar(p, c.x, ry + 9, 37, IdOf(m.steamId), name);
+		PaintPlayerAvatar(p, c.x, ry + (rowH - 37) / 2, 37, IdOf(m.steamId), name);
 		Body(p, 18, m.counts);
 		const int nameW = width(name);
 		TableSaw(kTableMembers, c.column, 53 + nameW);
@@ -226,7 +227,9 @@ void PaintMembers(Painter &p, const State &st, const ClanPage &page, bool mine, 
 	const ClansView &v = *st.clans.view;
 	const int mx = st.mouseX, my = st.mouseY;
 	const int count = static_cast<int>(page.members.size());
-	const int headH = 44, top = y + headH, listH = h - headH, rowH = 56;
+	const int headH = 44, top = y + headH, listH = h - headH;
+	const TablePages pages = TablePaged(count, listH, kPagerUnderRows, 56);
+	const int shown = pages.Clamp(st.pages[kPagesMembers]);
 	const bool runs = mine && v.mine.Runs();
 	const int right = x + w - 24 - (runs ? 48 : 0);
 	const bool gone = !count && (v.pageGone || (v.pageFailed && !v.pageLoading) || (!v.pageId && v.mineFailed));
@@ -240,28 +243,17 @@ void PaintMembers(Painter &p, const State &st, const ClanPage &page, bool mine, 
 	if (!count) {
 		std::vector<std::pair<int, int>> bars;
 		for (const TableCell &c : cells) bars.push_back({c.x, c.w});
-		PaintSkeletonRows(p, x + 1, top, w - 2, rowH, std::min(8, listH / rowH), bars);
+		PaintSkeletonRows(p, x + 1, top, w - 2, pages.rowH, std::min(8, listH / pages.rowH), bars);
 		return;
 	}
 	std::vector<uint64_t> ids;
 	for (const ClanMember &m : page.members) ids.push_back(IdOf(m.steamId));
 	PatronsWatch(ids);
-	PaneSpec spec;
-	spec.id = kPaneClanMembers;
-	spec.x = x + 1;
-	spec.y = top;
-	spec.w = w - 2;
-	spec.h = listH;
-	spec.contentH = count * rowH;
-	spec.drag = &st.dropBar;
-	spec.mx = mx;
-	spec.my = my;
-	ScrollPane pane(p, spec, st.scrolls.Of(kPaneClanMembers));
 	const std::string own = std::to_string(SteamOwnId());
-	int ry = pane.Top() - rowH;
-	for (int i : MemberRows(page)) {
-		ry += rowH;
-		if (!pane.Shows(ry, rowH)) continue;
+	const std::vector<int> rows = MemberRows(page);
+	int ry = top;
+	for (int r = pages.First(shown); r < pages.End(shown); ry += pages.Tall(r++)) {
+		const int i = rows[static_cast<size_t>(r)], rowH = pages.Tall(r);
 		const ClanMember &m = page.members[static_cast<size_t>(i)];
 		const bool you = m.steamId == own, hot = p.Hover(x + 1, ry, w - 2, rowH, mx, my);
 		if (you || hot) p.Fill(x + 1, ry, w - 2, rowH - 1, you ? pal::selected : pal::raised);
@@ -277,6 +269,7 @@ void PaintMembers(Painter &p, const State &st, const ClanPage &page, bool mine, 
 		}
 		p.Fill(x + 1, ry + rowH - 1, w - 2, 1, pal::hairline);
 	}
+	PaintPages(p, st, kPagesMembers, pages, x, y, w, h);
 	TablePainted(kTableMembers);
 }
 
@@ -359,7 +352,7 @@ void PaintTemplates(Painter &p, const State &st, int x, int y, int w, int h)
 	const int side = std::max(20, std::min(44, w / 18)), iw = std::min(780, w - 2 * side - 8), gap = 14, top = y + kClanTextPad + 64;
 	const int columns = iw >= 640 ? 4 : 2, rows = kClanTemplates / columns, cw = (iw - gap * (columns - 1)) / columns, ch = std::min(190, (y + h - 20 - top - 30 - gap * (rows - 1)) / rows);
 	if (ch < 80) return;
-	Caps(p, x + side, top - 6, iw, 22, "Start from one", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 1);
+	Caps(p, x + side, top - 6, iw, 22, "Templates", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 1);
 	for (int i = 0; i < kClanTemplates; i++) {
 		const int cx = x + side + i % columns * (cw + gap), cy = top + 28 + i / columns * (ch + gap);
 		const bool hot = p.Hover(cx, cy, cw, ch, st.mouseX, st.mouseY);
@@ -511,7 +504,7 @@ void PaintErrand(Painter &p, const State &st, const ClanPage &page, const ClanEr
 	const COLORREF lit = e.done ? pal::ok : pal::red;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, e.done ? RGB(0x4c, 0x6a, 0x42) : pal::hairline);
-	DrawGameArt(p, x + 18, y + 16, 76, ClanErrandArt(e.kind));
+	DrawGameArt(p, x + 18, y + 16, 76, ErrandArt(e));
 	// What it gives, each with its own picture: the experience and a standard for the war.
 	const struct {
 		std::string text;
@@ -536,10 +529,10 @@ void PaintErrand(Painter &p, const State &st, const ClanPage &page, const ClanEr
 		else edge -= 12;
 	}
 	p.raw = false;
-	HoverTip(p, from - 4, y + 12, right - from + 8, stacked ? 70 : 36, st.mouseX, st.mouseY, Tr("What it gives"), TrFmt("%s of experience for the clan and one standard for the war.", {std::to_string(xp)}));
+	HoverTip(p, from - 4, y + 12, right - from + 8, stacked ? 70 : 36, st.mouseX, st.mouseY, Tr("Rewards"), TrFmt("%s of experience for the clan and one standard for the war.", {std::to_string(xp)}));
 	Display(p, 27);
 	p.raw = true;
-	p.TextWrapped(x + 18, y + 102, w - 36, 64, TrFmt(ClanErrandText(e.kind, e.target), {std::to_string(e.target)}), pal::text);
+	p.TextWrapped(x + 18, y + 102, w - 36, 64, ErrandAsked(e), pal::text);
 	p.raw = false;
 	// Who did it, each their part of the bar.
 	const int bx = x + 18, bw = w - 36, by = y + h - 68;
@@ -714,6 +707,46 @@ void PaintHistory(Painter &p, const State &st, const ClanPage &page, int x, int 
 	PaintHistoryList(p, st, v.history, x, pane.Top(), w);
 }
 
+// As many as the league keeps.
+const int kBattleLines = 5;
+const char *const kNoBattles = "No battles yet", *const kWhatBattle = "Two or more of a clan together against another clan: that game is a battle.";
+const char *const kWhyNotCounted = "Only the first three battles a day against the same clan count.";
+
+// The last battles of a clan, each with its page behind it.
+void PaintBattles(Painter &p, const State &st, const ClanPage &page, int x, int y, int w, int h)
+{
+	const ClansView &v = *st.clans.view;
+	const int pad = 16, gap = 10;
+	if (!page.Present() && !v.pageGone && !(v.pageFailed && !v.pageLoading) && (v.pageId || !v.mineFailed)) {
+		PaintGameLineBones(p, x + pad, y + pad, w - 2 * pad, h - 2 * pad, kBattleLines);
+		return;
+	}
+	if (PaintWaiting(p, st, page, x, y, w, h)) return;
+	const int count = static_cast<int>(page.battles.size());
+	if (!count) {
+		PaintEmptyState(p, x, y, w, h, Tr(kNoBattles), -1, -1, {}, EmptyArt::Swords);
+		HoverTip(p, x + 1, y, w - 2, h, st.mouseX, st.mouseY, std::string(), Tr(kWhatBattle));
+		return;
+	}
+	const int lineH = std::clamp((h - 2 * pad + gap) / count - gap, kGameLineMinH, kGameLineH);
+	int ly = y + pad;
+	for (const ClanBattle &b : page.battles) {
+		if (ly + lineH > y + h) break;
+		GameLine g;
+		g.result = b.won ? GameLine::Won : GameLine::Lost;
+		g.clans = true;
+		g.rival = b.rival;
+		g.kind = Tr(SizeText(b.size));
+		g.mapType = b.map;
+		if (!b.map.empty()) g.map = LeagueMapText(b.map);
+		g.durationMs = b.durationMs;
+		g.when = Ago(b.at);
+		PaintGameLine(p, x + pad, ly, w - 2 * pad, lineH, g, kClanAct, ClanArg(kClBattle, static_cast<int>(b.id)), st.mouseX, st.mouseY);
+		if (!b.counted) HoverTip(p, x + pad, ly, w - 2 * pad, lineH, st.mouseX, st.mouseY, Tr("Not counted"), Tr(kWhyNotCounted));
+		ly += lineH + gap;
+	}
+}
+
 struct MeetingFace {
 	uint64_t id = 0;
 	std::string name;
@@ -768,7 +801,7 @@ int PaintMeeting(Painter &p, const State &st, const ClanPage &page, int index, i
 	BigName(p, ix, y, iw, 36, c.War() && !open ? mpui_tourney_impl::WhenText(c.playAt) : c.rival.name, 32, kMiddle);
 	y += 36;
 	p.Font(3);
-	PaintPiecesMiddle(p, ix, y, iw, 22, {c.War() && !open ? c.rival.name : std::string(), TrFmt("best of %s", {std::to_string(c.bestOf)}), open ? TrFmt("%s left", {ClanTimeText(std::max<int64_t>(0, c.endsAt - now))}) : std::string()});
+	PaintPiecesMiddle(p, ix, y, iw, 22, {c.War() && !open ? c.rival.name : std::string(), TrFmt("Best of %s", {std::to_string(c.bestOf)}), open ? TrFmt("%s left", {ClanTimeText(std::max<int64_t>(0, c.endsAt - now))}) : std::string()});
 	// The mods it is played with: without them nobody can be ready.
 	const LeagueModsRule &mods = v.mine.mods;
 	const LeagueModsCheck fit = LeagueModsFitNow(mods);
@@ -817,7 +850,7 @@ int PaintMeeting(Painter &p, const State &st, const ClanPage &page, int index, i
 			PaintPlayerAvatar(p, fx, y, size, IdOf(o.steamId), name);
 			if (o.going == 0) PaintVeil(p, fx, y, size, size, pal::panel, 170);
 			p.Frame(fx - 2, y - 2, size + 4, size + 4, o.going == 1 ? pal::ok : pal::lineStrong);
-			HoverTip(p, fx, y, size, size, st.mouseX, st.mouseY, name, Tr(o.going == 1 ? "Is coming" : "Can't come"));
+			HoverTip(p, fx, y, size, size, st.mouseX, st.mouseY, name, Tr(o.going == 1 ? "Will attend" : "Won't attend"));
 		}
 		p.raw = false;
 		y += size + 14;
@@ -837,9 +870,9 @@ int PaintMeeting(Painter &p, const State &st, const ClanPage &page, int index, i
 	}
 	else {
 		const int says = me ? me->going : -1;
-		if (says == 1) Quiet(p, st, ix, y, half, 40, Tr("Coming"), kClClose, false);
-		else Click(p, st, ix, y, half, 40, "I'm in", ClanArg(kClGoing, index), !v.busy, true);
-		Quiet(p, st, ix + iw - half, y, half, 40, Tr("Can't"), ClanArg(kClNotGoing, index), !v.busy && says != 0);
+		if (says == 1) Quiet(p, st, ix, y, half, 40, Tr("Confirmed"), kClClose, false);
+		else Click(p, st, ix, y, half, 40, "I will attend", ClanArg(kClGoing, index), !v.busy, true);
+		Quiet(p, st, ix + iw - half, y, half, 40, Tr("I can't attend"), ClanArg(kClNotGoing, index), !v.busy && says != 0);
 		if (!fits && !prep.busy) {
 			Link(p, st, ix, y + 48, iw, 28, Tr("Prepare mods (restarts the game)"), ClanArg(kClWarMods));
 			y += 36;
@@ -865,8 +898,8 @@ int PaintHours(Painter &p, const State &st, const ClanChallenge &c, int index, i
 	return y + 38 - top;
 }
 
-// On the right of a clan's page: who asks to join, the challenges and the last battles.
-int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, int x, int y, int w, int viewH)
+// On the right of a clan's page: who asks to join, the challenges and, while the middle does not show them, the last battles.
+int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, bool battles, int x, int y, int w, int viewH)
 {
 	const ClansView &v = *st.clans.view;
 	const int top = y, ix = x + 24, iw = w - 48;
@@ -925,7 +958,7 @@ int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, 
 			}
 			p.Font(3);
 			const int64_t left = c.endsAt - LeagueServerNowMs();
-			std::vector<std::string> under = {Tr(SizeText(c.size)), TrFmt("best of %s", {std::to_string(c.bestOf)}), left > 0 ? ClanTimeText(left) : std::string()};
+			std::vector<std::string> under = {Tr(SizeText(c.size)), TrFmt("Best of %s", {std::to_string(c.bestOf)}), left > 0 ? ClanTimeText(left) : std::string()};
 			if (c.War()) under.insert(under.begin(), Tr(WarProvinces()[c.province].name));
 			if (c.done) under = {c.War() ? Tr(WarProvinces()[c.province].name) : std::string(), c.outcome.empty() && c.War() ? Tr("Nobody came") : Tr(c.wins > c.losses ? "Victory" : c.wins < c.losses ? "Defeat" : "Draw")};
 			if (!PaintPiecesLine(p, tx, y + 38, tw - scoreW, 20, under, pal::caption) && !c.done && left > 0) {
@@ -953,19 +986,23 @@ int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, 
 			p.Fill(x + 1, y - 1, w - 2, 1, pal::hairline);
 		}
 	}
-	title("Last battles");
-	if (page.battles.empty()) {
+	if (battles) title("Last battles");
+	if (battles && page.battles.empty()) {
 		if (!page.members.empty()) {
 			// All the room the column has left, when nothing goes under it.
 			const int eh = std::max(300, page.seasons.empty() ? viewH - (y - top) : 0);
-			PaintEmptyState(p, x, y, w, eh, Tr("No battles yet"));
-			HoverTip(p, x + 1, y, w - 2, eh, st.mouseX, st.mouseY, std::string(), Tr("Two or more of a clan together against another clan: that game is a battle."));
+			PaintEmptyState(p, x, y, w, eh, Tr(kNoBattles));
+			HoverTip(p, x + 1, y, w - 2, eh, st.mouseX, st.mouseY, std::string(), Tr(kWhatBattle));
 			y += eh;
 		}
 	}
-	for (const ClanBattle &b : page.battles) {
+	for (size_t i = 0; battles && i < page.battles.size(); i++) {
+		const ClanBattle &b = page.battles[i];
 		const int eh = 42, ew = ClanEmblemWidth(eh), tx = ix + ew + 14, wonW = 84, tw = iw - ew - 14 - wonW - 8;
-		if (p.Hover(x + 1, y, w - 2, 63, st.mouseX, st.mouseY)) p.Fill(x + 1, y, w - 2, 63, pal::raised);
+		// The row opens the battle, and the emblem its clan.
+		const bool onClan = b.rival.id && p.Hover(ix - 8, y, ew + 16, 63, st.mouseX, st.mouseY);
+		if (onClan) p.Fill(ix - 8, y, ew + 16, 63, pal::raised);
+		else if (p.Hover(x + 1, y, w - 2, 63, st.mouseX, st.mouseY)) p.Fill(x + 1, y, w - 2, 63, pal::raised);
 		p.Fill(x + 1, y, 3, 63, b.won ? pal::ok : pal::redText);
 		DrawClanEmblem(p, ix, y + 11, eh, b.rival.emblem);
 		Body(p, 18, true);
@@ -975,8 +1012,9 @@ int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, 
 		Caps(p, ix + iw - wonW, y + 8, wonW, 26, b.won ? "Victory" : "Defeat", b.won ? pal::ok : pal::redText, kRight, 1);
 		p.Font(3);
 		RawText(p, ix + iw - wonW, y + 34, wonW, 20, Ago(b.at), pal::caption, kRight);
-		if (!b.counted) HoverTip(p, x + 1, y, w - 2, 63, st.mouseX, st.mouseY, Tr("Not counted"), Tr("Only the first three battles a day against the same clan count."));
-		if (b.rival.id) p.AddHit(x + 1, y, w - 2, 63, kClanAct, ClanArg(kClOpen, b.rival.id));
+		if (!b.counted) HoverTip(p, x + 1, y, w - 2, 63, st.mouseX, st.mouseY, Tr("Not counted"), Tr(kWhyNotCounted));
+		p.AddHit(x + 1, y, w - 2, 63, kClanAct, ClanArg(kClBattle, static_cast<int>(b.id)));
+		if (b.rival.id) p.AddHit(ix - 8, y, ew + 16, 63, kClanAct, ClanArg(kClOpen, b.rival.id));
 		y += 64;
 		p.Fill(x + 1, y - 1, w - 2, 1, pal::hairline);
 	}
@@ -994,7 +1032,7 @@ int PaintNewsList(Painter &p, const State &st, const ClanPage &page, bool mine, 
 	return y - top;
 }
 
-void PaintNews(Painter &p, const State &st, const ClanPage &page, bool mine, int x, int y, int w, int h)
+void PaintNews(Painter &p, const State &st, const ClanPage &page, bool mine, bool battles, int x, int y, int w, int h)
 {
 	PaintGlassCard(p, x, y, w, h);
 	PaneSpec spec;
@@ -1003,12 +1041,12 @@ void PaintNews(Painter &p, const State &st, const ClanPage &page, bool mine, int
 	spec.y = y;
 	spec.w = w - 2;
 	spec.h = h - 1;
-	spec.contentH = MeasuredHeight(p, [&] { return PaintNewsList(p, st, page, mine, x, 0, w, spec.h); });
+	spec.contentH = MeasuredHeight(p, [&] { return PaintNewsList(p, st, page, mine, battles, x, 0, w, spec.h); });
 	spec.drag = &st.dropBar;
 	spec.mx = st.mouseX;
 	spec.my = st.mouseY;
 	ScrollPane pane(p, spec, st.scrolls.Of(kPaneClanNews));
-	PaintNewsList(p, st, page, mine, x, pane.Top(), w, spec.h);
+	PaintNewsList(p, st, page, mine, battles, x, pane.Top(), w, spec.h);
 }
 
 // The middle of the page: its tabs, or the page being written.
@@ -1023,7 +1061,7 @@ void PaintMiddle(Painter &p, const State &st, const ClanPage &page, bool mine, i
 		int tab;
 		const char *label;
 		std::string count;
-	} tabs[] = {{kTabFront, "Front page", ""}, {kTabMembers, "Members", page.Present() ? std::to_string(page.row.members) : ""}, {kTabErrands, "Errands", ""}, {kTabLevels, "Levels", ""}, {kTabHistory, "History", ""}};
+	} tabs[] = {{kTabFront, "Front page", ""}, {kTabMembers, "Members", page.Present() ? std::to_string(page.row.members) : ""}, {kTabBattles, "Battles", ""}, {kTabErrands, "Errands", ""}, {kTabLevels, "Levels", ""}, {kTabHistory, "History", ""}};
 	int spacing = 2, pad = 32;
 	const auto width = [&](const std::string &label) {
 		p.Font(4);
@@ -1052,6 +1090,7 @@ void PaintMiddle(Painter &p, const State &st, const ClanPage &page, bool mine, i
 	p.raw = false;
 	if (shown == kTabFront) PaintFront(p, st, page, mine, x, top, w, bodyH);
 	else if (shown == kTabMembers) PaintMembers(p, st, page, mine, x, top, w, bodyH);
+	else if (shown == kTabBattles) PaintBattles(p, st, page, x, top, w, bodyH);
 	else if (shown == kTabHistory) PaintHistory(p, st, page, x, top, w, bodyH);
 	else if (PaintWaiting(p, st, page, x, top, w, bodyH)) return;
 	else if (shown == kTabLevels) PaintLevels(p, st, page, x, top, w, bodyH);
@@ -1072,9 +1111,12 @@ void PaintClanPage(Painter &p, const State &st, int x, int y, int w, int h)
 	const int cardW = std::min(400, std::max(290, w * 400 / 1792)), newsW = std::min(460, std::max(310, w * 460 / 1792));
 	PaintGlassCard(p, x, y, cardW, h);
 	if (shown.Present()) PaintClanCard(p, st, shown, x, y, cardW, h);
-	const int mx = x + cardW + kGap, midW = w - cardW - newsW - 2 * kGap;
+	// The last battles are in their tab or beside the others, never twice; with nothing beside it, the tab has the whole width.
+	const bool battles = ClansTabShown(st.clans) != kTabBattles;
+	const bool news = battles || !shown.seasons.empty() || (mine && (!v.mine.challenges.empty() || (v.mine.Runs() && !v.mine.requests.empty())));
+	const int mx = x + cardW + kGap, midW = w - cardW - kGap - (news ? newsW + kGap : 0);
 	PaintMiddle(p, st, shown, mine, mx, y, midW, h);
-	PaintNews(p, st, shown, mine, mx + midW + kGap, y, newsW, h);
+	if (news) PaintNews(p, st, shown, mine, battles, mx + midW + kGap, y, newsW, h);
 }
 
 void PaintClanWriting(Painter &p, const State &st, int x, int y, int w, int h)

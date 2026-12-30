@@ -153,7 +153,7 @@ const char *TipOf(const Row &r)
 	case kShowNet: return "Adds to the panel the delay with the other players of an online game.";
 	case kPanelCompact: return "Leaves only the main numbers of the panel, without graphs.";
 	case kPanelCorner: return "The corner of the screen the panel sits in. You can also drag it with the mouse.";
-	case kPanelScale: return "How big the panel and its letters are.";
+	case kPanelScale: return "The size of the panel and its text.";
 	case kPanelOpacity: return "With less, the map shows through the panel.";
 	case kPerfWindow: return "How many of the last seconds the panel's graphs cover.";
 	case kMasterVolume: return "Turns all the sound of the game up or down at once.";
@@ -173,8 +173,8 @@ const char *TipOf(const Row &r)
 	case kOutputDevice: return "The speakers or headphones the game sounds through.";
 	case kMuteBackground: return "The game goes silent while you are in another program.";
 	case kMatchFoundSound: return "A horn sounds when a ranked match is found or your cup match is ready, even if you are in another program.";
-	case kGameSpeed: return "How fast the game goes. 100 % is the normal pace.";
-	case kScrollSpeed: return "How fast the map moves with the arrow keys or with the cursor at the edge of the screen.";
+	case kGameSpeed: return "The speed of the game. 100 % is the normal one.";
+	case kScrollSpeed: return "The speed the map moves at with the arrow keys or with the cursor at the edge of the screen.";
 	case kZoomSpeed: return ControlsModern() ? "How far each step of the mouse wheel takes the view in or out. 100 % is the normal one." :
 		"Hold Ctrl and turn the mouse wheel to zoom between 50 % and 200 %. This is how far each step takes the view in or out.";
 	case kPauseInBackground: return "Playing alone, the game pauses when you go to another program. Online games never stop.";
@@ -185,7 +185,7 @@ const char *TipOf(const Row &r)
 	case kAllyPalette: return "The three colors of the sides. There is a set for colour blindness, and you can choose your own.";
 	case kAllySelf: return "The color of each side. With the custom palette, click one to change it.";
 	case kResetChatPlace: return "The chat can be dragged to any place. This puts it back in its own.";
-	case kAutosave: return "The game saves itself every so often, in case something happens. Online, only the host saves.";
+	case kAutosave: return "The game saves itself every so often so that no progress is lost. Online, only the host saves.";
 	case kAutosaveEvery: return "The time between one autosave and the next.";
 	case kAutosaveCopies: return "How many autosaves are kept. When there are no more places, the newest replaces the oldest.";
 	case kSaveOnExit: return "Saves the game when you leave it, so you can go on later from there. Autosave has to be on.";
@@ -200,8 +200,8 @@ const char *TipOf(const Row &r)
 	case kModVersion: return "The version of Imperivm Resurrected you have installed.";
 	case kUpdates: return "What the mod does when a new version comes out.";
 	case kCheckUpdates: return "Looks right now for a newer version of the mod.";
-	case kLogLevel: return "How much the mod writes down of what happens. The detailed one helps to find a problem; the normal one is enough to play.";
-	case kOpenLogs: return "Opens the folder with the files where the mod writes down what happens.";
+	case kLogLevel: return "How detailed the mod's log is. The detailed one helps to find a problem; the normal one is enough to play.";
+	case kOpenLogs: return "Opens the folder with the mod's logs.";
 	case kCreateReport: return "Puts everything needed to look into a problem in one file, for you to send to us.";
 	default: return "";
 	}

@@ -111,7 +111,7 @@ std::mutex g_mx;
 Match g_match;
 Outbox g_out;
 // Read from the game's hooks without the lock.
-std::atomic<bool> g_rankedNow{false}, g_teamNow{false}, g_dropNow{false};
+std::atomic<bool> g_rankedNow{false}, g_teamNow{false}, g_dropNow{false}, g_statsNow{false};
 
 // A name without the "(AI)" the game puts after a player the AI plays for, so the 2v2's seats keep their names.
 std::string WithoutAiSuffix(const std::string &name)
@@ -602,7 +602,8 @@ bool BuildReport(const Match &m, LeagueReport &r, std::string &why)
 	{
 		std::lock_guard<std::mutex> lock(g_syncMx);
 		r.hashes = g_checkpoints.Hashes();
-		if (r.kind != LeagueMatchKind::Normal && !g_tickStats.Empty()) {
+		// Of a game in a room, only when it may be a battle between clans.
+		if ((r.kind != LeagueMatchKind::Normal || (r.ai == 0 && r.players.size() >= 4)) && !g_tickStats.Empty()) {
 			std::vector<LeagueStatsSeat> statSeats;
 			for (const LeagueSeat &s : seats) {
 				LeagueStatsSeat x;
@@ -699,6 +700,8 @@ void LeagueMatchPlaying(const LeagueMatchInfo &info)
 		g_rankedNow = ranked;
 		g_teamNow = team;
 		g_dropNow = dropRules;
+		// Of the rest only a battle between clans is told of, and it has four players at least.
+		g_statsNow = dropRules || info.members.size() >= 4;
 		LogI("league", "recording the online game%s (%s)", team ? (ranked ? ", a ranked 2v2" : clan ? ", a battle between clans" : ", a cup game of teams") : "", LeagueLinked() ? "it will be reported" : "the account is not linked, so it won't be reported");
 		NoteTaggedGame(g_match, kind);
 		DropCutReport(g_match, kind, matchId);
@@ -816,6 +819,7 @@ void LeagueMatchEnded(bool left)
 		g_rankedNow = false;
 		g_teamNow = false;
 		g_dropNow = false;
+		g_statsNow = false;
 		if (!g_match.active) {
 			why = "it was not recorded";
 		}
@@ -969,8 +973,8 @@ void LeagueSyncAfterAdvance(void *transport)
 	if (!tick) return;
 	std::lock_guard<std::mutex> lock(g_syncMx);
 	g_checkpoints.Add(tick - 1, *reinterpret_cast<const uint32_t *>(t + kTransportPrevHash));
-	// The stats of a ranked or tournament game, at the same ticks on every computer: the league compares the two reports' numbers.
-	if (!g_dropNow || !g_tickStats.Due(tick)) return;
+	// The stats of the game, at the same ticks on every computer: the league compares the two reports' numbers.
+	if (!g_statsNow || !g_tickStats.Due(tick)) return;
 	StatSample samples[kStatMaxPlayers];
 	bool active[kStatMaxPlayers];
 	if (!GameStatsReadAll(samples, active)) return;

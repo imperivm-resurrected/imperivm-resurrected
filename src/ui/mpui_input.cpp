@@ -55,6 +55,14 @@ void DropKeyMove(WPARAM vk)
 	else if (to >= g_s.dropScroll + kDropRows) g_s.dropScroll = to - kDropRows + 1;
 }
 
+// Page Up and Page Down over a table with pages.
+bool TurnsTable(WPARAM key)
+{
+	const PagerTurn turn = PagerKey(g_s.paneAreas, g_s.hits, {g_s.mouseX, g_s.mouseY}, key);
+	if (turn.action >= 0) DoAction(turn.action, turn.arg);
+	return turn.action >= 0;
+}
+
 void DropFocusCombo()
 {
 	g_s.tabAction = kGDropOpen;
@@ -188,6 +196,11 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 			return true;
 		}
 		if (g_s.view == kViewCreate && !g_s.dropOpen && ListWheel(g_s.createModsList, g_s.createModsGeom, POINT{g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp))) return true;
+		if (!g_s.dropOpen) {
+			const PagerTurn turn = PagerWheel(g_s.paneAreas, g_s.hits, {g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp), g_s.pageWheel);
+			if (turn.action >= 0) DoAction(turn.action, turn.arg);
+			if (turn.over) return true;
+		}
 		if (g_s.view == kViewClans && ClansWheel({g_s.mouseX, g_s.mouseY}, GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0, g_s.hits)) return true;
 		if (g_s.view == kViewTournaments && !g_s.dropOpen && !g_s.room.id && TourneyWheel(GET_WHEEL_DELTA_WPARAM(wp), (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0, (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0)) return true;
 	}
@@ -292,6 +305,8 @@ bool MpUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		}
 		else if (g_s.dropOpen && (wp == VK_UP || wp == VK_DOWN || wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
 			DropKeyMove(wp);
+		}
+		else if (!g_s.dropOpen && (wp == VK_PRIOR || wp == VK_NEXT) && TurnsTable(wp)) {
 		}
 		else if (g_s.focus != kNoField) {
 			FieldKey(msg, wp);

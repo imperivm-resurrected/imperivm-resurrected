@@ -121,7 +121,7 @@ RankedBoardFrame RankedBoardFrameFor(int viewW, int viewH)
 	const int queue = 2 * std::max(chip(RankedQueueLabel(kLeagueQueueDuel), 96), chip(RankedQueueLabel(kLeagueQueueTeam), 96)) - 1;
 	p.raw = false;
 	const int seg = std::max(chip("All", 96), chip("Friends", 96));
-	const int need = 56 + 16 + queue + 16 + 170 + 16 + 2 * seg + 16 + chip("My place", 130) + 12 + 2 * 48 + 8;
+	const int need = 56 + 16 + queue + 16 + 170 + 16 + 2 * seg + 16 + chip("My place", 130);
 	DeleteDC(dc);
 	if (need > f.tableW) f.secondRow = 52;
 	return f;
@@ -185,7 +185,7 @@ std::string RecordText(const LeaguePlayerCard &c)
 std::string StandingText(const LeaguePlayerCard &c)
 {
 	std::string text = TrFmt("%s Glory", {std::to_string(c.glory)});
-	if (c.place > 0) text += "  \xC2\xB7  " + TrFmt("place %s", {std::to_string(c.place)});
+	if (c.place > 0) text += "  \xC2\xB7  " + TrFmt("Place %s", {std::to_string(c.place)});
 	return text;
 }
 

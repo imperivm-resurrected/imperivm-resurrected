@@ -105,6 +105,9 @@ void WorldZoomMatchOver();
 // Game thread: the game makes its view of the same match again. The camera stops until it is there and then goes on where it was; nothing
 // of the match is dropped.
 void WorldZoomViewAgain();
+// Game thread: with `on`, the match is about to be loaded again at another moment (a jump in a replay): its land, where the camera is and its
+// zoom stay for it. Without, the next match is another one.
+void WorldZoomKeepOver(bool on);
 // Game thread: the game is about to destroy a map. What was kept of it goes.
 void WorldZoomMapGone(const void *map);
 // Game thread: the camera is on.

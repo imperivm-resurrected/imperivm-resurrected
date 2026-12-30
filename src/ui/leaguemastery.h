@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/league.h"
+#include "ui/coverart.h"
 #include "ui/uikit.h"
 
 // The mastery of the civilizations on the league's screens: the coin of its hero, its bar and its tooltip. The league counts the wins and
@@ -21,8 +22,10 @@ COLORREF LeagueMasteryInk(int level);
 // The coin of a civilization's hero in the metal of the level, in a square of `size`; from Master 2 on with its number at the foot of a
 // large one. `locked`: of a level still to come.
 void DrawMasteryBadge(ui::Painter &p, int x, int y, int size, const std::string &civ, const LeagueMastery &m, bool locked = false);
+// The painted portrait of a civilization's hero, by the name DrawGameArt knows it; an eagle for one of a mod.
+const char *CivPortrait(const std::string &civ);
 // The landscape that goes with a civilization, over (x, y, w, h); nothing for one of a mod.
-void DrawCivLandscape(ui::Painter &p, int x, int y, int w, int h, const std::string &civ);
+void DrawCivLandscape(ui::Painter &p, int x, int y, int w, int h, const std::string &civ, LandscapeLook look = LandscapeLook::Hall);
 // The civilizations to show a player: those they have rated games with, as the league orders them, and then the rest of the game's.
 std::vector<LeagueCivMastery> LeagueMasteryShown(const LeagueMe &me);
 // The bar from the level to the next one, full without one; the last `seasonWins` of the way, those of this season, in the lighter

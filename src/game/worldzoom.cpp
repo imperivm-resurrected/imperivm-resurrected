@@ -400,6 +400,8 @@ struct Resume {
 	float backX = 0, backY = 0, backZ = 1;
 };
 Resume g_resume;
+// The next match is this one, loaded again (WorldZoomKeepOver).
+bool g_keepOver = false;
 std::atomic<uint64_t> g_matchSerial{0};
 // The graphics card lost what it was given (WorldZoomCardLost).
 std::atomic<bool> g_cardLost{false};
@@ -591,13 +593,31 @@ void Stop(const char *why)
 	g_lastScene.reset();
 }
 
+// The camera of the view to come starts where this one is.
+void KeepCamera()
+{
+	if (!g_cam.on) return;
+	const WorldCamSample s = WorldCamAt(WorldCamNow());
+	g_resume.camera = true;
+	g_resume.cx = s.cx;
+	g_resume.cy = s.cy;
+	// The whole map may have another z in the view to come.
+	g_resume.z = g_cam.classic && Whole(WorldCamTarget()) ? 0 : WorldCamTarget();
+	g_resume.backX = g_cam.backX;
+	g_resume.backY = g_cam.backY;
+	g_resume.backZ = g_cam.backZ;
+}
+
 // What is known of the match is dropped when it ends or another one loads.
 void ForgetMatch(const char *why)
 {
 	Stop(why);
-	g_resume = Resume();
 	g_seenMap = nullptr;
-	WorldTerrainForget();
+	if (g_keepOver) WorldTerrainLetGo();
+	else {
+		g_resume = Resume();
+		WorldTerrainForget();
+	}
 	WorldFogForget();
 	g_routes.clear();
 	SupplyRoutesForget();
@@ -1346,21 +1366,19 @@ void WorldZoomMatchLoaded()
 	StepBackground(g_resume.viewAgain ? kLandStepMs : kLandLoadingMs);
 }
 
+void WorldZoomKeepOver(bool on)
+{
+	g_keepOver = on;
+	if (!on) return;
+	g_resume.viewAgain = false;
+	KeepCamera();
+}
+
 void WorldZoomViewAgain()
 {
 	Ours ours;
 	g_resume.viewAgain = true;
-	if (g_cam.on) {
-		const WorldCamSample s = WorldCamAt(WorldCamNow());
-		g_resume.camera = true;
-		g_resume.cx = s.cx;
-		g_resume.cy = s.cy;
-		// The whole map may have another z in the view to come.
-		g_resume.z = g_cam.classic && Whole(WorldCamTarget()) ? 0 : WorldCamTarget();
-		g_resume.backX = g_cam.backX;
-		g_resume.backY = g_cam.backY;
-		g_resume.backZ = g_cam.backZ;
-	}
+	KeepCamera();
 	WorldSilenceDrop();
 	Stop("the game makes its view again");
 }

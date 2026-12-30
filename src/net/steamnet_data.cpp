@@ -252,6 +252,14 @@ OnlineLobby ReadLobby(uint64 id)
 			s.name = line.substr(bar + 1);
 			l.slots.push_back(s);
 		}
+		const std::string out = l.playing ? Data(id, "out") : std::string();
+		for (size_t p = 0; p < out.size();) {
+			size_t q = out.find(',', p);
+			if (q == std::string::npos) q = out.size();
+			const int line = atoi(out.substr(p, q - p).c_str());
+			if (line >= 0 && line < static_cast<int>(l.slots.size())) l.slots[line].out = true;
+			p = q + 1;
+		}
 	}
 	if (l.spectate) l.spectators = (std::max)(0, l.players - 1);
 	l.watching = (std::max)(0, atoi(Data(id, "watching").c_str()));

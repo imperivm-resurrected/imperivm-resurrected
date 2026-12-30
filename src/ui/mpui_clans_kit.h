@@ -76,6 +76,9 @@ int PaintClanLevel(Painter &p, const State &st, const ClanPage &page, int x, int
 const int kLevelStripH = 104;
 int PaintLevelStrip(Painter &p, const State &st, const ClanPage &page, int x, int y, int w);
 void PaintLevels(Painter &p, const State &st, const ClanPage &page, int x, int y, int w, int h);
+// What an errand asks, "Win 10 league or cup games with Carthage", and its picture.
+std::string ErrandAsked(const ClanErrand &e);
+const char *ErrandArt(const ClanErrand &e);
 // The heading of a part of a card, 50 tall with its line; what is at its right.
 void Heading(Painter &p, int x, int y, int w, const std::string &text, const std::string &right = std::string());
 // An icon of a bar of tools, 38 tall, with its name and its keys under the mouse.

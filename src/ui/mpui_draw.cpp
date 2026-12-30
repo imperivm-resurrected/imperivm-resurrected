@@ -348,7 +348,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	// another view would catch them where it used to be.
 	g_detail.geomOut = ListGeom();
 	g_chat.geomOut = ListGeom();
-	g_lobbyScrollOut = -1;
+	g_roomsPageOut = -1;
 	// A player's badge opens their row on the ranked screens, and their profile on the others and in a room.
 	if (!st.game.active || RoomAway(st)) {
 		if (st.view == kViewRanked && !st.room.id) LeagueBadgeClicksBegin(kRankedAct, kRkBadge, kRkBadgeEnd - kRkBadge);
@@ -375,8 +375,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	if (EmojiPanelShown(st)) {
 		g_s.paneAreas.erase(std::remove_if(g_s.paneAreas.begin(), g_s.paneAreas.end(), [](const PaneArea &a) { return a.id != kPaneEmojis; }), g_s.paneAreas.end());
 	}
-	if (g_s.lobbyReveal && g_lobbyScrollOut >= 0) {
-		g_s.scrolls.pos[kPaneLobbyRooms] = g_lobbyScrollOut;
+	if (g_s.lobbyReveal && g_roomsPageOut >= 0) {
+		g_s.pages[kPagesRooms] = g_roomsPageOut;
 		g_s.lobbyReveal = false;
 	}
 	g_s.syncGeom = g_syncGeomOut;

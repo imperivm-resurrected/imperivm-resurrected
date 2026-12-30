@@ -27,6 +27,8 @@ struct OnlineSlot {
 	std::string name;
 	// 1 to 4; 0 without a team, or when the host's version does not tell it.
 	int team = 0;
+	// Defeated in the match under way.
+	bool out = false;
 };
 
 // The ids the room list gives the rooms of the local network: no Steam lobby has them.
@@ -174,6 +176,7 @@ struct OnlineAvatar {
 	bool large = false;
 	std::vector<uint32_t> bgra;
 };
+// The one of an animated avatar changes as it moves: asked for again at every paint, never kept.
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id);
 
 void SteamRefreshLobbies();
@@ -289,6 +292,8 @@ void SteamSendPlayerPov(uint64_t host, uint64_t match, const std::string &wire);
 void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
 void SteamPublishSlots(const std::string &text);
+// The host, during the match: the lines of the slots whose player is defeated, from 0 and with commas.
+void SteamPublishDefeated(const std::string &lines);
 void SteamPublishSaveColors(const std::string &text);
 void SteamPublishTeamColors(bool on);
 // A guest asks the host for its own colour in a slot (0 goes back to the game's); the host publishes them all.

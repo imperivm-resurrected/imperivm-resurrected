@@ -126,7 +126,7 @@ struct Config {
 	std::string leagueUrl;
 	std::string leagueToken, leagueSteamId, leagueName;
 	// [Tables]: how the player left the columns of each (core/tablelayout.h); empty while they are as they come.
-	std::string tableRooms, tableClans, tableCups, tableLeague, tableMembers;
+	std::string tableRooms, tableClans, tableCups, tableLeague, tableMembers, tableBoard;
 	// [League] OfferLink: Ranked and Tournaments offer to link the account until the player says "Not now".
 	bool leagueOfferLink = true;
 	// [League] ChatBadges: the league badge after each name in the chat; MatchFoundSound: the horn when a ranked match is found or a cup

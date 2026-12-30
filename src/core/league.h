@@ -118,12 +118,19 @@ struct ClanMark {
 ClanMark ClanMarkFromJson(const Json *v);
 
 // One player of GET /v1/players/lookup.
+// The Glory of the season in the queue of one and in the one of two; -1 without a rank in it.
+struct LeagueQueuesGlory {
+	int solo = -1, duo = -1;
+	bool Any() const { return solo >= 0 || duo >= 0; }
+};
+
 struct LeagueLookupEntry {
 	std::string patronTier;
 	int patronPlace = 0;
 	LeagueBadge badge;
 	LeagueFrame frame;
 	ClanMark clan;
+	LeagueQueuesGlory glory;
 	// The player has linked the game to the league: a friend can invite them to a duo.
 	bool linked = false;
 };
@@ -147,11 +154,6 @@ struct LeagueGloryPoint {
 	int64_t at = 0;
 	int glory = 0;
 };
-// The value axis of a chart of Glory: round steps, about four of them, from under the lowest point to over the highest.
-struct LeagueGloryAxis {
-	int low = 0, high = 100, step = 25;
-};
-LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points);
 
 struct LeagueRanked {
 	bool present = false;

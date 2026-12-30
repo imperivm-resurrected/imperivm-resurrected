@@ -17,6 +17,9 @@ struct PovPoint {
 
 constexpr unsigned kPovMaxSelection = 512;
 constexpr unsigned kPovClickMs = 600;
+// Game thread: what is selected on this computer, into room for kPovMaxSelection handles. CSelectionManager's effective selection is also
+// updated by control groups, the command bar and keyboard shortcuts.
+unsigned PlayerPovSelection(uint16_t *handles);
 
 struct PlayerPovFrame {
 	uint32_t clock = 0;

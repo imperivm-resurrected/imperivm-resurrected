@@ -124,6 +124,16 @@ bool LeagueParseProfile(const Json &j, LeagueProfile &out)
 			LeagueProfileGame r;
 			r.at = g.GetInt64("at");
 			r.matchId = g.GetInt64("matchId");
+			const Json *delta = g.Get("gloryDelta"), *kills = g.Get("kills");
+			r.hasDelta = delta && delta->type == Json::Number;
+			r.gloryDelta = r.hasDelta ? static_cast<int>(delta->num) : 0;
+			r.counted = kills && kills->type == Json::Number;
+			if (const Json *seats = g.Get("players"); seats && seats->type == Json::Array) {
+				r.gameId = g.GetInt64("gameId");
+				for (const Json &s : seats->arr) {
+					if (s.type == Json::Object) r.players.push_back({s.GetIdText("steamId"), s.GetString("name"), s.GetString("civ"), s.GetInt("team")});
+				}
+			}
 			r.cup = Lower(g.GetString("kind")) == "cup";
 			r.won = g.GetBool("won");
 			r.queue = Lower(g.GetString("queue"));

@@ -33,9 +33,11 @@
 #include "mods/mods.h"
 #include "net/leagueclient.h"
 #include "net/leagueclient_clans.h"
+#include "net/leagueclient_seasons.h"
 #include "net/rejoin.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/gamepage.h"
 #include "ui/leaguemapthumb.h"
 #include "ui/leaguemastery.h"
 #include "ui/leaguemodsprep.h"
@@ -809,7 +811,7 @@ void RankedFieldEnter()
 {
 	RankedScreen &r = g_s.ranked;
 	if (r.inviteOpen) {
-		r.invitePage = 0;
+		g_s.pages[kPagesFriends] = 0;
 		g_s.focus = kNoField;
 		return;
 	}
@@ -898,6 +900,22 @@ void RankedProfileAction(int arg)
 
 }
 
+void RankedHistoryTurn(int page)
+{
+	RankedScreen &r = g_s.ranked;
+	const int at = static_cast<int>(r.historyBack.size());
+	if (r.view.historyLoading || page < 0 || page == at) return;
+	if (page > at) {
+		if (!r.view.historyLoaded || !r.view.history.more) return;
+		r.historyBack.push_back(r.view.historyBefore);
+		LeagueHistoryRequest(LeagueHistoryNextBefore(r.view.history));
+		return;
+	}
+	const int64_t before = r.historyBack[static_cast<size_t>(page)];
+	r.historyBack.resize(static_cast<size_t>(page));
+	LeagueHistoryRequest(before);
+}
+
 void RankedAction(int arg)
 {
 	RankedScreen &r = g_s.ranked;
@@ -905,17 +923,16 @@ void RankedAction(int arg)
 		RankedProfileAction(arg);
 		return;
 	}
-	if (arg >= kRkDetailOpen && arg < kRkDetailArgEnd) {
-		if (arg == kRkDetailClose) r.detailMatch = 0;
-		else if (arg >= kRkDetailMetric) r.detailMetric = arg - kRkDetailMetric;
-		else {
-			const size_t i = static_cast<size_t>(arg - kRkDetailOpen);
-			if (i < r.view.history.games.size()) {
-				r.detailMatch = r.view.history.games[i].id;
-				r.detailMetric = 0;
-				LeagueMatchDetailRequest(r.detailMatch);
-			}
+	if (arg >= kRkGameHistory && arg < kRkGameArgEnd) {
+		const auto open = [](const std::vector<LeagueHistoryGame> &games, int i) {
+			if (i < static_cast<int>(games.size()) && games[static_cast<size_t>(i)].id) GamePageOpenMatch(games[static_cast<size_t>(i)].id);
+		};
+		if (arg >= kRkGameCard) {
+			const std::string pick = r.boardPick.empty() ? std::to_string(SteamOwnId()) : r.boardPick;
+			open(LeaguePlayerState(pick, r.boardSeason, r.view.queue).card.recent, arg - kRkGameCard);
 		}
+		else if (arg >= kRkGameRecent) open(r.view.recent, arg - kRkGameRecent);
+		else open(r.view.history.games, arg - kRkGameHistory);
 		return;
 	}
 	if (arg >= kRkBadgeEnd && arg < kRkTeamArgEnd) {
@@ -945,26 +962,8 @@ void RankedAction(int arg)
 	switch (arg) {
 	case kRkHistory:
 		r.sub = kRankedHistory;
-		r.detailMatch = 0;
 		r.historyBack.clear();
 		LeagueHistoryRequest(0);
-		break;
-	case kRkHistoryNewest:
-		r.historyBack.clear();
-		LeagueHistoryRequest(0);
-		break;
-	case kRkHistoryNext:
-		if (r.view.historyLoaded && r.view.history.more) {
-			r.historyBack.push_back(r.view.historyBefore);
-			LeagueHistoryRequest(LeagueHistoryNextBefore(r.view.history));
-		}
-		break;
-	case kRkHistoryPrev:
-		if (!r.historyBack.empty()) {
-			const int64_t before = r.historyBack.back();
-			r.historyBack.pop_back();
-			LeagueHistoryRequest(before);
-		}
 		break;
 	case kRkDisputeResult: OpenDispute(r.view.result.game.matchId); break;
 	case kRkDisputeSend: RankedFieldEnter(); break;
@@ -1003,14 +1002,6 @@ void RankedAction(int arg)
 	case kRkGuideRules: r.guideTab = 1; break;
 	case kRkHubRecent: r.hubMastery = false; break;
 	case kRkHubMastery: r.hubMastery = true; break;
-	case kRkBoardPrev:
-	case kRkBoardNext: {
-		const int total = r.view.page.total;
-		const int rows = RankedBoardRows();
-		const int offset = r.view.page.offset + (arg == kRkBoardNext ? rows : -rows);
-		RankedBoardAsk(std::max(0, std::min(offset, std::max(0, total - 1) / rows * rows)), false);
-		break;
-	}
 	case kRkBoardMe: {
 		const int me = r.view.around.me;
 		if (me > 0) {

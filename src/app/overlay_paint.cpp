@@ -202,11 +202,11 @@ std::wstring StateText(const View &v)
 {
 	if (v.recordingLeft >= 0) return TrW(L"REC") + L" " + std::to_wstring(v.recordingLeft) + L" s";
 	switch (v.screen) {
-	case Screen::kMatch: return TrW(L"in a match");
-	case Screen::kStalled: return TrW(L"no image");
-	case Screen::kPaused: return TrW(L"paused");
-	case Screen::kLoading: return TrW(L"loading");
-	default: return v.drawing ? TrW(L"menu") : TrW(L"menu · idle");
+	case Screen::kMatch: return TrW(L"In a match");
+	case Screen::kStalled: return TrW(L"No image");
+	case Screen::kPaused: return TrW(L"Paused");
+	case Screen::kLoading: return TrW(L"Loading");
+	default: return v.drawing ? TrW(L"Menu") : TrW(L"Menu · idle");
 	}
 }
 
@@ -478,7 +478,7 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 		if (!v.drawing && v.frames.frames == 0) {
 			// Nothing to measure: the game is on a still screen.
 			p.Text(pad, y + m.S(1), m.S(32), Caps(TrW(L"idle")), f.big, pal::caption);
-			p.Text(pad, y + m.S(32), m.S(12), TrW(L"the game only draws when something changes"), f.caption, pal::caption);
+			p.Text(pad, y + m.S(32), m.S(12), TrW(L"The game only draws when something changes"), f.caption, pal::caption);
 		}
 		else {
 			// The big numbers: this second's FPS and frame time, the window's lows.
@@ -593,11 +593,11 @@ void PaintPanel(ui::Canvas &cv, const View &v, std::vector<Hit> &hits)
 				p.Fill(pad, y + (rowH - swatch) / 2, swatch, swatch, peer.color);
 				p.TextFit(cols[0], y, rowH, peer.name, f.text, pal::text, cols[1] - cols[0] - m.S(6));
 				if (!peer.connected) {
-					p.Text(cols[1], y, rowH, TrW(L"connecting…"), f.text, pal::warn);
+					p.Text(cols[1], y, rowH, TrW(L"Connecting…"), f.text, pal::warn);
 				}
 				else {
 					p.Text(cols[1], y, rowH, Ms(peer.ping), f.value, PingColor(peer.ping));
-					p.Text(cols[2], y, rowH, peer.relay ? L"relay" : TrW(L"direct"), f.text, pal::textDim);
+					p.Text(cols[2], y, rowH, peer.relay ? L"relay" : TrW(L"Direct"), f.text, pal::textDim);
 					if (peer.lossPct >= 0) {
 						p.Text(cols[3], y, rowH, Dec(peer.lossPct, peer.lossPct < 10 ? 1 : 0) + L" %", f.text,
 							peer.lossPct < 2 ? pal::textDim : peer.lossPct < 8 ? pal::warn : pal::bad);

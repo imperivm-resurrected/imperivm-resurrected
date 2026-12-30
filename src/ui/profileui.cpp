@@ -16,6 +16,7 @@
 
 #include "core/leagueprofile.h"
 #include "core/log.h"
+#include "game/civs.h"
 #include "game/gamestats.h"
 #include "game/playerini.h"
 #include "game/profiles.h"
@@ -26,11 +27,13 @@
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/fullscreen.h"
+#include "ui/gamepage.h"
 #include "ui/leaguemastery.h"
 #include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
+#include "ui/pager.h"
 #include "ui/patronui.h"
 #include "ui/profileui_view.h"
 #include "ui/widgets.h"
@@ -64,12 +67,9 @@ struct State {
 	DWORD lastClick = 0;
 	int lastClickRow = -1;
 	int wheelRest = 0;
-	// A press on the row of chips when it scrolls: a drag moves the row, a click without one chooses the chip on release.
-	bool chipPress = false, chipDragged = false;
-	int chipStartX = 0, chipStartPos = 0, chipAction = kActNone, chipArg = 0;
 };
 
-// Another player's profile, over the multiplayer screen: whose, the matches found when it opened (one found closes it, so the call to
+// Another player's profile, over the multiplayer screen or the player's own: whose, the matches found when it opened (one found closes it, so the call to
 // accept it shows), and the answer of the league it was built from.
 struct Public {
 	bool open = false;
@@ -147,6 +147,13 @@ LeagueBadge ChosenBadge(const LeagueMe &me, const LeagueBadge &known)
 	return known;
 }
 
+// The league's id of a civilization of the game: a base one's own name, or that of the mod's.
+std::string CivIdOf(int race)
+{
+	const Civ *civ = race >= 10 ? CivByIndex(race) : nullptr;
+	return civ ? civ->id : GameCivName(race);
+}
+
 Card BuildCard(const ProfileSlot &slot, const std::vector<RankStep> &ranks)
 {
 	Card c;
@@ -161,10 +168,20 @@ Card BuildCard(const ProfileSlot &slot, const std::vector<RankStep> &ranks)
 	if (c.summary.rank >= 0) c.rankName = ranks[c.summary.rank].name;
 	if (c.summary.nextRank >= 0) c.nextRankName = ranks[c.summary.nextRank].name;
 	c.favoriteCiv = ProfileCivName(c.summary.favoriteRace);
+	if (!c.favoriteCiv.empty()) c.favoriteCivId = CivIdOf(c.summary.favoriteRace);
 	if (!ini.favoriteUnit.empty()) c.favoriteUnit = ProfileUnitName(ini.favoriteUnit);
 	if (!c.summary.bestUnit.empty()) c.bestUnit = ProfileUnitName(c.summary.bestUnit);
 	const std::vector<MatchTag> tags = LeagueGameTags();
 	const std::vector<MatchNote> notes = GameStatsNotes();
+	// Those with all their numbers here, as notes to be told by the time they ran.
+	const std::vector<std::shared_ptr<const KeptGame>> kept = GameStatsKept();
+	std::vector<MatchNote> keptAt;
+	for (const auto &k : kept) {
+		MatchNote n;
+		n.startSec = k->startSec;
+		n.endSec = k->endSec;
+		keptAt.push_back(n);
+	}
 	for (const PlayedGame &g : RecentGames(ini, ini.played.size())) {
 		GameRow r;
 		r.day = g.day;
@@ -174,27 +191,28 @@ Card BuildCard(const ProfileSlot &slot, const std::vector<RankStep> &ranks)
 		r.minute = g.minute;
 		r.won = !g.lost;
 		r.multi = g.multi;
-		if (!tags.empty() || !notes.empty()) {
-			// The game records its local time; the notes are in seconds since 1970.
-			tm local = {};
-			local.tm_year = g.year - 1900;
-			local.tm_mon = g.month - 1;
-			local.tm_mday = g.day;
-			local.tm_hour = g.hour;
-			local.tm_min = g.minute;
-			local.tm_isdst = -1;
-			const time_t at = mktime(&local);
-			if (at != static_cast<time_t>(-1)) {
-				if (g.multi) r.league = MatchLeagueOf(tags, static_cast<int64_t>(at), g.durationMs);
-				if (const MatchNote *n = MatchNoteOf(notes, static_cast<int64_t>(at))) {
-					r.goldSpent = n->goldSpent;
-					r.scriptKills = n->scriptKills;
-					r.scriptDeaths = n->scriptDeaths;
-				}
+		// The game records its local time; the notes are in seconds since 1970.
+		tm local = {};
+		local.tm_year = g.year - 1900;
+		local.tm_mon = g.month - 1;
+		local.tm_mday = g.day;
+		local.tm_hour = g.hour;
+		local.tm_min = g.minute;
+		local.tm_isdst = -1;
+		const time_t at = mktime(&local);
+		if (at != static_cast<time_t>(-1)) {
+			r.at = static_cast<int64_t>(at);
+			if (g.multi) r.league = MatchLeagueOf(tags, r.at, g.durationMs);
+			if (const MatchNote *n = MatchNoteOf(notes, r.at)) {
+				r.goldSpent = n->goldSpent;
+				r.scriptKills = n->scriptKills;
+				r.scriptDeaths = n->scriptDeaths;
 			}
+			if (const MatchNote *n = MatchNoteOf(keptAt, r.at)) r.kept = kept[static_cast<size_t>(n - keptAt.data())];
 		}
 		r.civ = ProfileCivName(g.race);
 		r.race = MatchCivKey(g.race, !r.civ.empty());
+		if (!r.civ.empty()) r.civId = CivIdOf(g.race);
 		if (!g.levelMaxUnit.empty()) r.bestUnit = ProfileUnitName(g.levelMaxUnit);
 		r.bestLevel = g.levelMax;
 		r.durationMs = g.durationMs;
@@ -209,6 +227,143 @@ Card BuildCard(const ProfileSlot &slot, const std::vector<RankStep> &ranks)
 		c.games.push_back(r);
 	}
 	return c;
+}
+
+// Who plays in the lists: their SteamID and the name they go by.
+struct Owner {
+	uint64_t id = 0;
+	std::string name;
+};
+
+uint64_t IdOf(const std::string &steamId) { return _strtoui64(steamId.c_str(), nullptr, 10); }
+
+void LeagueLine(const LeagueProfileGame &g, const Owner &owner, GameLine &l)
+{
+	l.result = g.won ? GameLine::Won : GameLine::Lost;
+	const std::string own = std::to_string(owner.id);
+	const auto me = std::find_if(g.players.begin(), g.players.end(), [&](const LeagueProfileGame::Seat &s) { return s.steamId == own; });
+	l.mine = {{owner.id, owner.name, me != g.players.end() && !me->civ.empty() ? me->civ : g.civ}};
+	l.theirs.clear();
+	if (me == g.players.end()) {
+		for (const auto &o : g.opponents) l.theirs.push_back({IdOf(o.first), o.second, ""});
+	}
+	else {
+		for (const LeagueProfileGame::Seat &s : g.players) {
+			if (s.steamId != own) (s.team == me->team ? l.mine : l.theirs).push_back({IdOf(s.steamId), s.name, s.civ});
+		}
+	}
+	for (GameLine::Person &q : l.theirs) {
+		if (q.name.empty()) q.name = Tr("Player");
+	}
+	l.kind = g.cup ? (g.cupName.empty() ? Tr("Tournament") : g.cupName) : GameQueueText(g.queue);
+	l.mapType = g.map;
+	l.map = g.map.empty() ? std::string() : LeagueMapText(g.map);
+	l.durationMs = g.durationMs;
+	l.hasDelta = g.hasDelta;
+	l.delta = g.gloryDelta;
+	if (g.counted) {
+		l.kills = g.kills;
+		l.losses = g.deaths;
+	}
+}
+
+// The last games of the card: with what the league tells of those it has, with this computer's numbers of the others.
+std::vector<RecentGame> RecentOf(const Card &c, const LeagueProfile *league, const Owner &owner, const SYSTEMTIME &today)
+{
+	std::vector<RecentGame> out;
+	std::vector<bool> used(league ? league->recent.size() : 0);
+	for (size_t i = 0; i < c.games.size() && out.size() < kGamesKept; i++) {
+		const GameRow &g = c.games[i];
+		RecentGame r;
+		r.row = static_cast<int>(i);
+		GameLine &l = r.line;
+		l.result = MatchResultOf(FactsOf(g)) == kMatchAbandoned ? GameLine::Void : g.won ? GameLine::Won : GameLine::Lost;
+		l.mine = {{owner.id, owner.name, g.civId}};
+		l.kind = GameModeText(g);
+		l.durationMs = g.durationMs;
+		l.kills = g.kills;
+		l.losses = g.losses;
+		if (g.kept) {
+			const GameSheet sheet = GameSheetOf(*g.kept, l.kind);
+			l.mine.clear();
+			for (int side = 0; side < 2; side++) {
+				for (const GameSheet::Person &q : sheet.sides[side]) (side ? l.theirs : l.mine).push_back({0, q.name, q.civ});
+			}
+			if (!l.mine.empty()) l.mine.front().id = owner.id;
+		}
+		for (size_t k = 0; league && k < league->recent.size(); k++) {
+			const LeagueProfileGame &q = league->recent[k];
+			// The same length, and around the same time: the league's is of its start, or of when its report came.
+			const int64_t apart = std::llabs((q.at - LeagueServerClockOffsetMs()) / 1000 - g.at), length = g.durationMs / 1000;
+			if (used[k] || (!g.remote && (!g.multi || !g.at || apart > length + 600 || std::llabs(static_cast<int64_t>(q.durationMs / 1000) - length) > 120))) continue;
+			used[k] = true;
+			r.gameId = q.gameId;
+			r.matchId = q.cup ? 0 : q.matchId;
+			LeagueLine(q, owner, l);
+			break;
+		}
+		l.when = MatchAgeText(MatchAgeOf(g.year, g.month, g.day, today.wYear, today.wMonth, today.wDay));
+		out.push_back(std::move(r));
+	}
+	return out;
+}
+
+// Who the player has met the most, whoever is looking first.
+void RivalsOf(const LeagueProfile &pr, View &v)
+{
+	v.rivalsKnown = pr.rivalsKnown;
+	v.rivals = pr.rivals;
+	const std::string own = std::to_string(SteamOwnId());
+	const auto mine = std::find_if(v.rivals.begin(), v.rivals.end(), [&](const LeagueProfileRival &r) { return r.steamId == own; });
+	v.rivalMe = mine != v.rivals.end();
+	if (v.rivalMe) std::rotate(v.rivals.begin(), mine, mine + 1);
+}
+
+// The page of a game: the league's, with everyone's numbers, or this computer's own of it; of an older one, what is known of it.
+void OpenGame(const View &v, int row)
+{
+	const Card *c = SelectedCard(v);
+	if (!c || row < 0 || row >= static_cast<int>(c->games.size())) return;
+	const GameRow &g = c->games[static_cast<size_t>(row)];
+	const auto it = std::find_if(v.recent.begin(), v.recent.end(), [&](const RecentGame &r) { return r.row == row; });
+	if (it != v.recent.end() && it->gameId) {
+		GamePageOpenGame(it->gameId);
+		return;
+	}
+	const uint64_t me = v.pub.on ? v.pub.id : SteamOwnId();
+	if (g.kept) {
+		GameSheet sheet = GameSheetOf(*g.kept, GameModeText(g));
+		if (!sheet.sides[0].empty()) sheet.sides[0].front().id = me;
+		GamePageShow(sheet);
+		return;
+	}
+	if (it != v.recent.end() && it->matchId) {
+		GamePageOpenMatch(it->matchId);
+		return;
+	}
+	GameSheet sheet;
+	sheet.kind = it != v.recent.end() ? it->line.kind : GameModeText(g);
+	GameSheet::Person own;
+	own.id = me;
+	own.name = c->name;
+	own.civ = g.civId;
+	sheet.sides[0] = {own};
+	if (it != v.recent.end()) {
+		for (const GameLine::Person &q : it->line.theirs) {
+			GameSheet::Person rival;
+			rival.id = q.id;
+			rival.name = q.name;
+			rival.civ = q.civ;
+			sheet.sides[1].push_back(rival);
+		}
+	}
+	sheet.winner = MatchResultOf(FactsOf(g)) == kMatchAbandoned ? -1 : g.won ? 0 : 1;
+	sheet.durationMs = g.durationMs;
+	sheet.at = g.at * 1000;
+	sheet.mapType = g.map;
+	if (!g.map.empty()) sheet.map = LeagueMapText(g.map);
+	sheet.facts = GameFacts(g);
+	GamePageShow(sheet);
 }
 
 void KeepVisible(View &v)
@@ -273,6 +428,10 @@ void Refresh()
 	const bool linked = me && LeagueLinked();
 	if (linked) LeagueMeRefresh();
 	const LeagueMeView league = linked ? LeagueMeState() : LeagueMeView();
+	if (linked) LeagueProfileRequest(std::to_string(me));
+	const std::shared_ptr<const LeagueProfile> profile = linked ? LeagueProfileOf(std::to_string(me)).profile : nullptr;
+	SYSTEMTIME now;
+	GetLocalTime(&now);
 	const LeagueNameMarks marks = league.loaded ? NameMarks(league.me.hidden, patron, clan) : LeagueNameMarks();
 
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -286,9 +445,9 @@ void Refresh()
 	View &v = g_s.view;
 	const bool moved = v.selected != native.selected || v.cards.size() != cards.size();
 	if (v.selected != native.selected) {
-		v.expanded = -1;
-		v.historyScroll = 0;
 		v.civ = kCivAll;
+		std::fill(std::begin(v.pages), std::end(v.pages), 0);
+		v.evolution = v.glory = ChartView();
 	}
 	v.cards = std::move(cards);
 	v.selected = native.selected;
@@ -302,18 +461,18 @@ void Refresh()
 	v.me = league.me;
 	v.marks = marks;
 	v.rankCount = static_cast<int>(g_s.ranks.size());
-	SYSTEMTIME now;
-	GetLocalTime(&now);
 	v.todayYear = now.wYear;
 	v.todayMonth = now.wMonth;
 	v.todayDay = now.wDay;
-	if (v.expanded >= 0 && (!SelectedCard(v) || v.expanded >= static_cast<int>(SelectedCard(v)->games.size()))) v.expanded = -1;
-	if (v.civ != kCivAll) {
-		const Card *c = SelectedCard(v);
-		const bool played = c && std::any_of(c->games.begin(), c->games.end(), [&](const GameRow &g) { return g.race == v.civ; });
-		if (!played) v.civ = kCivAll;
+	if (v.civ != kCivAll && !CivKnown(v, v.civ)) v.civ = kCivAll;
+	const Card *shown = SelectedCard(v);
+	const bool mine = shown && shown->active;
+	v.recent = shown ? RecentOf(*shown, mine ? profile.get() : nullptr, {mine ? me : 0, shown->name}, now) : std::vector<RecentGame>();
+	if (profile) RivalsOf(*profile, v);
+	else {
+		v.rivalsKnown = v.rivalMe = false;
+		v.rivals.clear();
 	}
-	v.historyScroll = std::max(0, std::min(v.historyScroll, HistoryMaxScroll(v)));
 	if (moved) KeepVisible(v);
 	g_s.dirs = std::move(dirs);
 	g_s.cache = std::move(kept);
@@ -339,6 +498,7 @@ PublicBuilt BuildPublic(const LeagueProfile &pr, const std::string &fallbackName
 		PublicCiv pc;
 		pc.race = civ.civ.empty() ? kCivUnknown : static_cast<int>(i);
 		pc.name = LeagueCivName(civ.civ);
+		pc.id = civ.civ;
 		pc.record = LeagueProfileRecord(civ.sums, pc.race);
 		if (!civ.civ.empty()) keys[civ.civ] = pc.race;
 		armySum += civ.sums.army;
@@ -350,12 +510,6 @@ PublicBuilt BuildPublic(const LeagueProfile &pr, const std::string &fallbackName
 	b.pub.all.army = armyGames > 0 ? static_cast<double>(armySum) / armyGames : 0;
 	b.pub.frame = pr.frame;
 	b.pub.title = pr.title;
-	b.pub.rivalsKnown = pr.rivalsKnown;
-	b.pub.rivals = pr.rivals;
-	const std::string own = std::to_string(SteamOwnId());
-	const auto mine = std::find_if(b.pub.rivals.begin(), b.pub.rivals.end(), [&](const LeagueProfileRival &r) { return r.steamId == own; });
-	b.pub.me = mine != b.pub.rivals.end();
-	if (b.pub.me) std::rotate(b.pub.rivals.begin(), mine, mine + 1);
 
 	Card &c = b.card;
 	c.name = pr.name.empty() ? fallbackName : pr.name;
@@ -365,6 +519,7 @@ PublicBuilt BuildPublic(const LeagueProfile &pr, const std::string &fallbackName
 	c.summary.multiWins = pr.totals.wins;
 	c.summary.playedMs = static_cast<uint64_t>(pr.totals.minutes * 60000);
 	c.summary.kills = pr.totals.kills;
+	if (!pr.civs.empty()) c.favoriteCivId = pr.civs.front().civ;
 	for (const LeagueProfileGame &g : pr.recent) {
 		GameRow r;
 		const time_t t = static_cast<time_t>(g.at / 1000);
@@ -380,7 +535,9 @@ PublicBuilt BuildPublic(const LeagueProfile &pr, const std::string &fallbackName
 		r.multi = true;
 		r.league = g.cup ? kMatchCup : kMatchLeague;
 		r.remote = true;
+		r.at = g.at / 1000;
 		r.civ = LeagueCivName(g.civ);
+		r.civId = g.civ;
 		if (g.civ.empty()) r.race = kCivUnknown;
 		else {
 			auto it = keys.find(g.civ);
@@ -425,8 +582,6 @@ void ClampPublic(View &v)
 	if (std::find(modes.begin(), modes.end(), v.chartMode) == modes.end()) v.chartMode = kModeAll;
 	if (std::find(metrics.begin(), metrics.end(), v.metric) == metrics.end()) v.metric = kMetricKills;
 	if (v.civ != kCivAll && !CivKnown(v, v.civ)) v.civ = kCivAll;
-	if (v.expanded >= 0 && (!SelectedCard(v) || v.expanded >= static_cast<int>(SelectedCard(v)->games.size()))) v.expanded = -1;
-	v.historyScroll = std::max(0, std::min(v.historyScroll, HistoryMaxScroll(v)));
 }
 
 // On the game thread: asks the league for the profile, and closes it when the multiplayer screen goes or a match is found.
@@ -453,7 +608,7 @@ void PublicTick()
 	}
 	if (!check) return;
 	const unsigned found = LeagueRankedState().foundSerial;
-	if (!MpUiIsOpen() || (serialKnown && found != serial)) {
+	if ((!MpUiIsOpen() && !ProfileDialogOpen()) || (serialKnown && found != serial)) {
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_pub = Public();
 		LogI("profile", "the public profile closed with the multiplayer screen or a match found");
@@ -469,6 +624,8 @@ void PublicTick()
 	if (rebuild && pv.profile) b = BuildPublic(*pv.profile, name);
 	const LeagueBadge badge = pv.profile && pv.profile->badge.Shown() ? pv.profile->badge : PlayerBadgeOf(id);
 	const ClanMark clan = PlayerClanOf(id);
+	SYSTEMTIME now;
+	GetLocalTime(&now);
 
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!g_pub.open || g_pub.steamId != steamId) return;
@@ -488,6 +645,8 @@ void PublicTick()
 			v.pub = b.pub;
 			v.pub.on = on;
 			v.pub.id = pid;
+			v.recent = RecentOf(b.card, pv.profile.get(), {id, b.card.name}, now);
+			RivalsOf(*pv.profile, v);
 		}
 	}
 	v.pub.state = pv.state == LeagueProfileState::None ? LeagueProfileState::Loading : pv.state;
@@ -497,8 +656,6 @@ void PublicTick()
 	v.patron = patron;
 	v.badge = badge;
 	v.clan = clan;
-	SYSTEMTIME now;
-	GetLocalTime(&now);
 	v.todayYear = now.wYear;
 	v.todayMonth = now.wMonth;
 	v.todayDay = now.wDay;
@@ -509,29 +666,6 @@ struct Command {
 	int action = kActNone;
 	int arg = 0;
 };
-
-const PaneArea *ChipRow(const State &st)
-{
-	for (const PaneArea &pane : st.panes) {
-		if (pane.id == kPaneCivChips && pane.max > 0) return &pane;
-	}
-	return nullptr;
-}
-
-// Design units of the row per pixel of the screen.
-int ChipRowPos(const PaneArea &row, int startPos, int dx)
-{
-	const int px = std::max(1, static_cast<int>(row.r.right - row.r.left));
-	return startPos - static_cast<int>(static_cast<long long>(dx) * row.page / px);
-}
-
-bool OverHistory(const State &st, POINT at)
-{
-	for (const Hit &h : st.hits) {
-		if (h.action == kActHistory && PtInRect(&h.r, at)) return true;
-	}
-	return false;
-}
 
 // Changes of the screen alone happen here, under the lock; whatever touches the game is left in `cmd` for Execute.
 void Act(View &v, int action, int arg, Command &cmd)
@@ -549,7 +683,7 @@ void Act(View &v, int action, int arg, Command &cmd)
 		case kActChartMode:
 		case kActChartRange:
 		case kActOutcome:
-		case kActBar:
+		case kActPage:
 		case kActRival:
 		case kActGame: break;
 		default: return;
@@ -572,13 +706,14 @@ void Act(View &v, int action, int arg, Command &cmd)
 		break;
 	case kActBack:
 	case kActPatron:
-	case kActRival:
 	case kActLeagueLink:
 	case kActLeagueOpen:
 	case kActLeagueCancel:
 	case kActLeagueUnlink:
 		cmd.action = action;
 		break;
+	case kActRival:
+	case kActGame:
 	case kActLeagueBadge:
 	case kActLeagueFrame:
 	case kActLeagueTitle:
@@ -593,35 +728,61 @@ void Act(View &v, int action, int arg, Command &cmd)
 		break;
 	case kActLeagueClose: v.leagueOpen = false; break;
 	case kActTab:
-		v.tab = arg == kTabLeague || arg == kTabCivs ? arg : kTabGeneral;
+		v.tab = arg;
 		v.panes.Reset();
-		v.historyScroll = 0;
-		v.revealCiv = true;
+		v.evolution = v.glory = ChartView();
 		break;
 	case kActCiv:
-		v.civ = arg == v.civ ? kCivAll : arg;
-		v.historyScroll = 0;
-		v.revealCiv = true;
+		v.civ = arg;
+		v.evolution.zoom = ChartSpan();
 		break;
+	case kActPage: {
+		const int list = arg / kPagesOf;
+		if (list >= 0 && list < kLists) v.pages[list] = arg % kPagesOf;
+		break;
+	}
 	case kActGloryQueue:
 		// One line always stays.
 		if ((v.gloryHidden ^ (arg ? 2 : 1)) != 3) v.gloryHidden ^= arg ? 2 : 1;
+		v.glory.zoom = ChartSpan();
 		break;
-	case kActGloryRange: v.gloryRange = std::max(0, std::min(arg, 2)); break;
+	case kActGloryRange:
+		v.gloryRange = std::max(0, std::min(arg, 2));
+		v.glory.zoom = ChartSpan();
+		break;
 	case kActMetric: v.metric = std::max(0, std::min(arg, kMetricCount - 1)); break;
-	case kActChartMode: v.chartMode = arg; break;
-	case kActChartRange: v.chartRange = arg; break;
+	case kActChartMode:
+	case kActChartRange:
+		(action == kActChartMode ? v.chartMode : v.chartRange) = arg;
+		v.evolution.zoom = ChartSpan();
+		break;
 	case kActOutcome:
 		v.outcome = arg;
-		v.historyScroll = 0;
-		break;
-	case kActBar: HistoryReveal(v, arg); break;
-	case kActGame:
-		v.expanded = v.expanded == arg ? -1 : arg;
-		v.historyScroll = std::max(0, std::min(v.historyScroll, HistoryMaxScroll(v)));
+		v.pages[kListHistory] = 0;
 		break;
 	default: break;
 	}
+}
+
+void OpenGameOf(const State &st, int row)
+{
+	View v;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		v = st.view;
+	}
+	OpenGame(v, row);
+}
+
+void OpenRivalOf(const State &st, int index)
+{
+	LeagueProfileRival rival;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		const std::vector<LeagueProfileRival> &list = st.view.rivals;
+		if (index >= 0 && index < static_cast<int>(list.size())) rival = list[static_cast<size_t>(index)];
+	}
+	ProfileUiOpenPublic(IdOf(rival.steamId), rival.name);
 }
 
 void Execute(const Command &cmd)
@@ -651,6 +812,8 @@ void Execute(const Command &cmd)
 		break;
 	}
 	case kActPatron: OpenPatronPage(); break;
+	case kActGame: OpenGameOf(g_s, cmd.arg); return;
+	case kActRival: OpenRivalOf(g_s, cmd.arg); return;
 	case kActLeague: LeagueMeRefresh(true); break;
 	case kActLeagueLink: LeagueLinkStart(); break;
 	case kActLeagueOpen: LeagueOpenLinkPage(); break;
@@ -676,16 +839,8 @@ void ExecutePublic(const Command &cmd)
 		break;
 	}
 	case kActPatron: OpenPatronPage(); break;
-	case kActRival: {
-		LeagueProfileRival rival;
-		{
-			std::lock_guard<std::mutex> lock(g_lock);
-			const std::vector<LeagueProfileRival> &list = g_pub.screen.view.pub.rivals;
-			if (cmd.arg >= 0 && cmd.arg < static_cast<int>(list.size())) rival = list[static_cast<size_t>(cmd.arg)];
-		}
-		ProfileUiOpenPublic(_strtoui64(rival.steamId.c_str(), nullptr, 10), rival.name);
-		break;
-	}
+	case kActGame: OpenGameOf(g_pub.screen, cmd.arg); break;
+	case kActRival: OpenRivalOf(g_pub.screen, cmd.arg); break;
 	default: break;
 	}
 }
@@ -698,19 +853,11 @@ bool Handle(State &st, UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 	ScrollTo to;
 	const bool onBar = ScrollbarMouse(v.bar, st.hits, msg, wp, at, to);
 	if (to.id == kBarList) v.scroll = to.pos;
-	else if (to.id == kBarHistory) v.historyScroll = to.pos;
 	else v.panes.Apply(st.panes, to);
 	switch (msg) {
 	case WM_MOUSEMOVE:
 		v.mouseX = at.x;
 		v.mouseY = at.y;
-		if (st.chipPress && !(wp & MK_LBUTTON)) st.chipPress = false;
-		if (st.chipPress) {
-			const int dx = at.x - st.chipStartX;
-			if (!st.chipDragged && std::abs(dx) >= GetSystemMetrics(SM_CXDRAG)) st.chipDragged = true;
-			const PaneArea *row = ChipRow(st);
-			if (st.chipDragged && row) v.panes.Set(kPaneCivChips, ChipRowPos(*row, st.chipStartPos, dx), row->max);
-		}
 		return false;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK: {
@@ -718,20 +865,9 @@ bool Handle(State &st, UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 		st.mouseDown = true;
 		int arg = 0;
 		const int action = HitActionAt(st.hits, at, arg, kActNone);
-		if (action == kActCivScroll) {
-			if (const PaneArea *row = ChipRow(st)) v.panes.Set(kPaneCivChips, v.panes.Of(kPaneCivChips) + arg * row->page * 2 / 3, row->max);
+		if (action == kActPlot) {
+			if (const Hit *plot = TopHitAt(st.hits, at)) ChartPress(arg ? v.glory : v.evolution, plot->r, at.x);
 			return true;
-		}
-		if (const PaneArea *row = v.leagueOpen ? nullptr : ChipRow(st)) {
-			if (PtInRect(&row->r, at)) {
-				st.chipPress = true;
-				st.chipDragged = false;
-				st.chipStartX = at.x;
-				st.chipStartPos = v.panes.Of(kPaneCivChips);
-				st.chipAction = action;
-				st.chipArg = arg;
-				return true;
-			}
 		}
 		const DWORD now = GetTickCount();
 		const bool twice = action == kActPick && arg == st.lastClickRow && now - st.lastClick <= GetDoubleClickTime();
@@ -745,21 +881,24 @@ bool Handle(State &st, UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 		// Over the multiplayer screen, the release of a press made there is its own.
 		const bool ours = st.mouseDown;
 		st.mouseDown = false;
-		if (st.chipPress && !st.chipDragged) Act(v, st.chipAction, st.chipArg, cmd);
-		st.chipPress = false;
+		if (v.evolution.Dragging()) ChartRelease(v.evolution, at.x, EvolutionLimits(v), 2);
+		if (v.glory.Dragging()) {
+			const ChartSpan limits = GloryLimits(v);
+			ChartRelease(v.glory, at.x, limits, limits.to > kGloryMinSpan ? kGloryMinSpan : 2);
+		}
 		return ours || !v.pub.on;
 	}
+	case WM_RBUTTONDOWN:
+		v.evolution.zoom = v.glory.zoom = ChartSpan();
+		return true;
 	case WM_MOUSEWHEEL: {
 		// The wheel's position comes in screen coordinates; the last move tells where the mouse is over the screen.
 		if (v.panes.Wheel(st.panes, {v.mouseX, v.mouseY}, GET_WHEEL_DELTA_WPARAM(wp)) || v.leagueOpen) return true;
-		const int steps = WheelSteps(st.wheelRest, GET_WHEEL_DELTA_WPARAM(wp));
-		if (OverHistory(st, {v.mouseX, v.mouseY})) {
-			v.historyScroll = std::max(0, std::min(v.historyScroll - steps * 3, HistoryMaxScroll(v)));
-		}
-		else {
-			v.scroll -= steps;
-			v.scroll = std::max(0, std::min(v.scroll, std::max(0, static_cast<int>(v.cards.size()) - ListRows(v))));
-		}
+		const PagerTurn turn = PagerWheel(st.panes, st.hits, {v.mouseX, v.mouseY}, GET_WHEEL_DELTA_WPARAM(wp), st.wheelRest);
+		if (turn.action >= 0) Act(v, turn.action, turn.arg, cmd);
+		if (turn.over) return true;
+		v.scroll -= WheelSteps(st.wheelRest, GET_WHEEL_DELTA_WPARAM(wp));
+		v.scroll = std::max(0, std::min(v.scroll, std::max(0, static_cast<int>(v.cards.size()) - ListRows(v))));
 		return true;
 	}
 	case WM_KEYDOWN:
@@ -772,6 +911,12 @@ bool Handle(State &st, UINT msg, WPARAM wp, LPARAM lp, Command &cmd)
 		switch (wp) {
 		case VK_ESCAPE: Act(v, kActBack, 0, cmd); break;
 		case VK_RETURN: Act(v, kActUse, 0, cmd); break;
+		case VK_PRIOR:
+		case VK_NEXT: {
+			const PagerTurn turn = PagerKey(st.panes, st.hits, {v.mouseX, v.mouseY}, wp);
+			if (turn.action >= 0) Act(v, turn.action, turn.arg, cmd);
+			break;
+		}
 		case VK_UP:
 		case VK_DOWN: {
 			const int count = static_cast<int>(v.cards.size());
@@ -804,17 +949,13 @@ template <class Still> void DrawScreen(State &st, Still still, uint32_t *buf, in
 	if (!BeginFullScreen(r, screen)) return;
 	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
 	PaintProfileScreen(r.p, view);
-	int chipLeft = 0, chipW = 0;
-	const bool reveal = view.revealCiv && CivChipSpan(r.p, view, chipLeft, chipW);
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!still()) return;
-	if (reveal && st.view.civ == view.civ) {
-		st.view.panes.Reveal(r.panes, kPaneCivChips, chipLeft - 24, chipW + 48);
-		st.view.revealCiv = false;
-	}
 	// Kept where it was painted, so the arrows, the wheel and a drag start from what shows after a resize or a change of player.
-	for (const PaneArea &pane : r.panes) st.view.panes.Set(pane.id, st.view.panes.Of(pane.id), pane.max);
+	for (const PaneArea &pane : r.panes) {
+		if (pane.id >= 0) st.view.panes.Set(pane.id, st.view.panes.Of(pane.id), pane.max);
+	}
 	st.hits = std::move(r.hits);
 	st.panes = std::move(r.panes);
 	View &v = st.view;
@@ -822,7 +963,6 @@ template <class Still> void DrawScreen(State &st, Still still, uint32_t *buf, in
 		v.screenW = screen.w;
 		v.screenH = screen.h;
 		KeepVisible(v);
-		v.historyScroll = std::max(0, std::min(v.historyScroll, HistoryMaxScroll(v)));
 	}
 }
 
@@ -875,7 +1015,7 @@ void ProfileUiGameTick()
 bool ProfileUiNeedsDraw()
 {
 	// It steps aside with the multiplayer screen while a dialog of the game is over it.
-	if (PublicOpen()) return MpUiNeedsDraw();
+	if (PublicOpen()) return MpUiNeedsDraw() || ProfileDialogOpen();
 	void *dlg = ProfileDialogOpen();
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (!dlg) return false;
@@ -909,6 +1049,10 @@ void ProfileUiDraw(uint32_t *buf, int w, int h)
 		mouseDown = st.mouseDown;
 		wake = !pub && !st.closedAt && GetTickCount() - st.lastRead >= kReadEveryMs;
 	}
+	// What was read a while ago would leave an animated avatar still.
+	if (view.avatar) {
+		if (auto shown = SteamAvatar(pub ? _strtoui64(sid.c_str(), nullptr, 10) : SteamOwnId())) view.avatar = std::move(shown);
+	}
 	// Read again without waiting for a frame of the game.
 	if (wake) MpUiWakeGameThread();
 	if (pub) DrawScreen(g_pub.screen, [sid] { return g_pub.open && g_pub.steamId == sid; }, buf, w, h, std::move(view), std::move(previous), mouseDown);
@@ -927,7 +1071,7 @@ bool ProfileUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) swallowRelease = false;
 	if (ModUiIsOpen()) return false;
 	if (PublicOpen()) {
-		if (!MpUiNeedsDraw()) return false;
+		if (!MpUiNeedsDraw() && !ProfileDialogOpen()) return false;
 		Command cmd;
 		bool consumed = false, pub = false;
 		{

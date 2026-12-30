@@ -398,31 +398,6 @@ LeaguePeak LeaguePeakFromJson(const Json *v)
 	return p;
 }
 
-LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points)
-{
-	LeagueGloryAxis a;
-	if (points.empty()) return a;
-	int lo = points[0].glory, hi = points[0].glory;
-	for (const LeagueGloryPoint &p : points) {
-		lo = std::min(lo, p.glory);
-		hi = std::max(hi, p.glory);
-	}
-	// A little room around the line, so that a flat season does not lie on the axis.
-	lo = std::max(0, lo - 10);
-	hi += 10;
-	static const int steps[] = {10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000};
-	a.step = steps[sizeof(steps) / sizeof(steps[0]) - 1];
-	for (int s : steps) {
-		if (((hi / s + 1) * s - lo / s * s) / s <= 5) {
-			a.step = s;
-			break;
-		}
-	}
-	a.low = lo / a.step * a.step;
-	a.high = (hi / a.step + 1) * a.step;
-	return a;
-}
-
 ClanRole ClanRoleFrom(const std::string &s)
 {
 	return s == "leader" ? ClanRole::Leader : s == "officer" ? ClanRole::Officer : s == "member" ? ClanRole::Member : ClanRole::None;
@@ -458,6 +433,7 @@ bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntr
 		e.frame = LeagueFrameFromJson(kv.second.Get("frame"));
 		e.linked = kv.second.GetBool("linked");
 		e.clan = ClanMarkFromJson(kv.second.Get("clan"));
+		if (const Json *g = kv.second.Get("glory"); g && g->type == Json::Object) e.glory = {g->GetInt("1v1", -1), g->GetInt("2v2", -1)};
 		out[id] = e;
 	}
 	return true;

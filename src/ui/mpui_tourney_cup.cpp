@@ -449,7 +449,7 @@ int FormatRight(Form &c, int x, int y, int w)
 		TourneyFormat format;
 		const char *title, *text;
 	};
-	static const Def kDefs[] = {{TourneyFormat::Single, "Single elimination", "Whoever loses is out. The shortest and the easiest to follow."},
+	static const Def kDefs[] = {{TourneyFormat::Single, "Single elimination", "Whoever loses is eliminated. The shortest format and the easiest to follow."},
 		{TourneyFormat::Double, "Double elimination", "You are out after losing twice."},
 		{TourneyFormat::Swiss, "Swiss", "Nobody is out: rivals with your points."},
 		{TourneyFormat::RoundRobin, "Round robin", "Everyone plays everyone once, up to 8."},
@@ -997,7 +997,6 @@ void PaintSummary(Painter &p, const State &st, const Ui &u, const std::vector<To
 	const TourneyCupForm &f = u.cup;
 	const bool editing = u.cupEditId != 0;
 	PaintGlassCard(p, x, y, w, h);
-	p.Fill(x, y, w, 3, pal::red);
 	int at = y + 20;
 	PaintCaps(p, x + pad, at, iw, 20, Tr("Summary"), pal::caption);
 	at += 30;
@@ -1036,8 +1035,8 @@ void PaintSummary(Painter &p, const State &st, const Ui &u, const std::vector<To
 	const int dw = std::min(iw - aw, p.TextWidth(duration) + 6);
 	p.Text(x + pad + aw, at, dw, 50, duration, pal::text, DT_LEFT | DT_BOTTOM | DT_SINGLELINE);
 	p.Font(0);
-	const std::string span = byRounds ? TrFmt("until %s at the latest", {DayText(f.startsAt + est.days * kDayMs)})
-									  : TrFmt("from %s to %s", {HourText(f.startsAt), HourText(f.startsAt + est.minutes * kMinuteMs)});
+	const std::string span = byRounds ? TrFmt("Until %s at the latest", {DayText(f.startsAt + est.days * kDayMs)})
+									  : TrFmt("%s to %s", {HourText(f.startsAt), HourText(f.startsAt + est.minutes * kMinuteMs)});
 	p.Text(x + pad + aw + dw + 12, at, iw - aw - dw - 12, 44, span, pal::textDim, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
 	at += 56;
 	const std::string players = std::to_string(f.maxEntries);
@@ -1127,7 +1126,7 @@ void PaintSummary(Painter &p, const State &st, const Ui &u, const std::vector<To
 	};
 	std::vector<Row> rows;
 	const std::string starts = LongDayText(f.startsAt) + ", " + HourText(f.startsAt);
-	rows.push_back({Tr("Starts"), starts + (f.startsAt > now ? " \xC2\xB7 " + TrFmt("in %s", {DurationText(f.startsAt - now)}) : std::string()),
+	rows.push_back({Tr("Starts"), starts + (f.startsAt > now ? " \xC2\xB7 " + TrFmt("%s from now", {DurationText(f.startsAt - now)}) : std::string()),
 		DayText(f.startsAt) + ", " + HourText(f.startsAt), 2});
 	const std::string format = FormatLine(f) + "\n" + PaceLine(f);
 	rows.push_back({Tr("Format"), format, format, 2});
@@ -1150,7 +1149,7 @@ void PaintSummary(Painter &p, const State &st, const Ui &u, const std::vector<To
 		const std::string needs = f.Clans() && !f.requirements.Any() ? std::string(Tr("Players of a clan")) : RequirementsText(f.requirements);
 		rows.push_back({Tr("Requirements"), needs, needs, 2});
 		const std::string access = Tr(f.isPrivate ? "Private: only with its code" : "Open: it shows in the list") + " \xC2\xB7 " +
-			Tr(teams ? "your team signs up from its page" : f.play ? "you play too" : "you only organise it");
+			Tr(teams ? "Your team signs up from its page" : f.play ? "You play too" : "You only organise it");
 		rows.push_back({Tr("Access"), access, access, 2});
 	}
 	int need = 0;
@@ -1552,8 +1551,8 @@ std::string RequirementsText(const TourneyRequirements &r)
 	if (!r.Any()) return Tr("Anyone can sign up");
 	std::string out;
 	if (r.minGames > 0) out = GamesText(r.minGames);
-	if (TourneyMaxTierValid(r.maxTier)) out += (out.empty() ? "" : " \xC2\xB7 ") + TrFmt("up to %s", {Tr(LeagueTierName(r.maxTier))});
-	if (r.maxPlace > 0) out += (out.empty() ? "" : " \xC2\xB7 ") + TrFmt("top %s of the ranked ladder", {std::to_string(r.maxPlace)});
+	if (TourneyMaxTierValid(r.maxTier)) out += (out.empty() ? "" : " \xC2\xB7 ") + TrFmt("Up to %s", {Tr(LeagueTierName(r.maxTier))});
+	if (r.maxPlace > 0) out += (out.empty() ? "" : " \xC2\xB7 ") + TrFmt("Top %s of the ranked ladder", {std::to_string(r.maxPlace)});
 	return out;
 }
 
@@ -1584,11 +1583,11 @@ std::string RulesText(const TourneySettings &s)
 	const TourneyRoomRules r = TourneyRulesOf(s);
 	const char *preset = r.preset == TourneyPreset::Classic ? "Classic game" : r.preset == TourneyPreset::Various ? "Varied game" : "Competitive game";
 	const int delay = TourneySpecDelay(s);
-	return (IsElimination(r.gameType) ? std::string() : GameTypeShown(r.gameType) + " \xC2\xB7 ") + Tr(preset) + " \xC2\xB7 " + Tr(r.hideCivs ? "civilizations hidden" : "civilizations visible") + " \xC2\xB7 " + Tr(r.fog ? "fog" : "no fog") + " \xC2\xB7 " +
-		Tr(r.explored ? "map explored" : "map unexplored") + " \xC2\xB7 " + Tr(r.lockedDiplomacy ? "diplomacy locked" : "free diplomacy") + " \xC2\xB7 " +
-		Tr(r.timers ? "respawn timers" : "no respawn timers") + " \xC2\xB7 " +
-		(r.speed > 0 ? TrFmt("game speed %s", {std::to_string(r.speed) + " %"}) + " \xC2\xB7 " : std::string()) +
-		(delay ? TrFmt("spectators %s s behind", {std::to_string(delay)}) : Tr("no spectators"));
+	return (IsElimination(r.gameType) ? std::string() : GameTypeShown(r.gameType) + " \xC2\xB7 ") + Tr(preset) + " \xC2\xB7 " + Tr(r.hideCivs ? "Civilizations hidden" : "Civilizations visible") + " \xC2\xB7 " + Tr(r.fog ? "Fog" : "No fog") + " \xC2\xB7 " +
+		Tr(r.explored ? "Map explored" : "Map unexplored") + " \xC2\xB7 " + Tr(r.lockedDiplomacy ? "Diplomacy locked" : "Free diplomacy") + " \xC2\xB7 " +
+		Tr(r.timers ? "Respawn timers" : "No respawn timers") + " \xC2\xB7 " +
+		(r.speed > 0 ? TrFmt("Game speed %s", {std::to_string(r.speed) + " %"}) + " \xC2\xB7 " : std::string()) +
+		(delay ? TrFmt("Spectators %s s behind", {std::to_string(delay)}) : Tr("No spectators"));
 }
 
 bool PaintCreateHeader(Painter &p, const State &st, const HeaderUi &u)

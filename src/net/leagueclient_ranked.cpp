@@ -138,6 +138,10 @@ struct Result {
 	int fails = 0;
 };
 
+// The page of a finished game, apart from the rest: any screen may ask for it.
+std::mutex g_detailMx;
+LeagueGameDetailView g_detail;
+
 // The player's ranked games as the server lists them: the hub's latest and a page of the full history.
 struct History {
 	bool recentLoading = false, recentLoaded = false, recentFailed = false;
@@ -150,11 +154,6 @@ struct History {
 	int64_t pageBefore = 0;
 	LeagueHistoryPage page;
 	std::string pageError;
-	unsigned detailGen = 0;
-	bool detailLoading = false, detailLoaded = false;
-	int64_t detailId = 0;
-	LeagueMatchDetail detail;
-	std::string detailError;
 };
 
 struct Stats {
@@ -517,21 +516,20 @@ void FetchHistory(unsigned gen, int64_t before, std::string queue)
 	else g_history.pageError = FailureText(a.r);
 }
 
-void FetchDetail(unsigned gen, int64_t id)
+void FetchDetail(unsigned serial, LeagueGameKind kind, int64_t id)
 {
-	const Answer a = Call("GET", "/v1/league/matches/" + std::to_string(id) + "/detail", "", false);
-	LeagueMatchDetail d;
-	const bool ok = a.r.Ok() && a.parsed && LeagueParseMatchDetail(a.j, d);
-	if (!ok) LogW("league", "could not read the page of ranked game %lld (%s)", static_cast<long long>(id), a.r.Describe().c_str());
-	std::lock_guard<std::mutex> lock(g_mx);
-	if (gen != g_history.detailGen) return;
-	g_history.detailLoading = false;
-	g_history.detailLoaded = ok;
-	if (ok) {
-		g_history.detail = d;
-		g_history.detailError.clear();
-	}
-	else g_history.detailError = FailureText(a.r);
+	const char *const path = kind == LeagueGameKind::Match ? "/v1/league/matches/" : kind == LeagueGameKind::Battle ? "/v1/clans/battles/" : "/v1/league/games/";
+	const Answer a = Call("GET", path + std::to_string(id) + "/detail", "", false);
+	const std::shared_ptr<LeagueMatchDetail> d = std::make_shared<LeagueMatchDetail>();
+	const bool ok = a.r.Ok() && a.parsed && LeagueParseMatchDetail(a.j, *d);
+	if (!ok) LogW("league", "could not read the page of a game, %s%lld (%s)", path, static_cast<long long>(id), a.r.Describe().c_str());
+	std::lock_guard<std::mutex> lock(g_detailMx);
+	if (serial != g_detail.serial) return;
+	g_detail.serial++;
+	g_detail.loading = false;
+	g_detail.loaded = ok;
+	if (ok) g_detail.detail = d;
+	else g_detail.error = FailureText(a.r);
 }
 
 void FetchStats()
@@ -1219,6 +1217,7 @@ void RankedGameReported(const LeagueReport &report, const std::string &ownSteamI
 	g.bestLevel = facts.bestLevel;
 	g.bestUnit = facts.bestUnit;
 	g.produced = facts.produced;
+	g.damage = facts.damage;
 	int ownTeam = 0;
 	for (const LeagueReportPlayer &p : report.players) {
 		if (p.steamId == ownSteamId) ownTeam = p.team;
@@ -1397,11 +1396,6 @@ LeagueRankedView RankedView()
 	v.historyBefore = g_history.pageBefore;
 	v.history = g_history.page;
 	v.historyError = g_history.pageError;
-	v.detailLoading = g_history.detailLoading;
-	v.detailLoaded = g_history.detailLoaded;
-	v.detailId = g_history.detailId;
-	v.detail = g_history.detail;
-	v.detailError = g_history.detailError;
 	v.statsLoaded = g_stats.loaded;
 	v.stats = g_stats.stats;
 	v.disputeBusy = g_dispute.busy;
@@ -1538,18 +1532,27 @@ LeagueHeadToHeadView LeagueHeadToHeadState()
 	return v;
 }
 
-void LeagueMatchDetailRequest(int64_t matchId)
+void LeagueGameDetailRequest(LeagueGameKind kind, int64_t id)
 {
-	unsigned gen = 0;
+	unsigned serial = 0;
 	{
-		std::lock_guard<std::mutex> lock(g_mx);
-		gen = ++g_history.detailGen;
-		g_history.detailLoading = true;
-		g_history.detailLoaded = false;
-		g_history.detailId = matchId;
-		g_history.detailError.clear();
+		std::lock_guard<std::mutex> lock(g_detailMx);
+		// A finished game doesn't change: the one read last is not read again.
+		if (g_detail.kind == kind && g_detail.id == id && (g_detail.loaded || g_detail.loading)) return;
+		serial = g_detail.serial + 1;
+		g_detail = LeagueGameDetailView();
+		g_detail.loading = true;
+		g_detail.kind = kind;
+		g_detail.id = id;
+		g_detail.serial = serial;
 	}
-	SafeThread(FetchDetail, gen, matchId).detach();
+	SafeThread(FetchDetail, serial, kind, id).detach();
+}
+
+LeagueGameDetailView LeagueGameDetailState()
+{
+	std::lock_guard<std::mutex> lock(g_detailMx);
+	return g_detail;
 }
 
 void LeagueStatsRefresh()

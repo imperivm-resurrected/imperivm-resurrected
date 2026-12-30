@@ -90,6 +90,7 @@
 #include "game/respawnsites.h"
 #include "game/pathsearch.h"
 #include "game/gateblocks.h"
+#include "game/pathholes.h"
 #include "game/unitpreload.h"
 #include "game/groupselect.h"
 #include "game/orderstats.h"
@@ -309,6 +310,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSupplyRoutes(knownExe);
 		InstallPathSearch(knownExe);
 		InstallGateBlocks(knownExe);
+		InstallPathHoles(knownExe);
 		InstallUnitPreload(knownExe);
 		InstallViewGrid(knownExe);
 		InstallWorldHooks(knownExe);

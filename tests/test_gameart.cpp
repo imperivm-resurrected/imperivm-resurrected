@@ -44,7 +44,7 @@ void Names()
 	CHECK_EQ(static_cast<int>(names.size()), n);
 	CHECK(!GameArtName(-1) && !GameArtFile(n));
 	// A picture for each errand and each thing that happens to a clan.
-	for (const char *kind : {"play", "days", "win", "together", "battle", "battle_win"}) CHECK(names.count(ClanErrandArt(kind)) == 1);
+	for (const char *kind : {"play", "days", "win", "together", "battle", "battle_win", "duo_play", "weekend", "civs", "win_civs", "duo_win", "captures", "rivals", "big_win", "battle_captures"}) CHECK(names.count(ClanErrandArt(kind)) == 1);
 }
 
 void Looks()

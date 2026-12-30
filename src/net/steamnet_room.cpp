@@ -658,7 +658,7 @@ void MirrorSpectators()
 	if (g_spectate.wanted && !g_spectate.lobby && !g_spectate.creating && g_lobby) OpenSpectators(g_spectate.delay, g_spectate.visibility);
 	if (!g_spectate.lobby) return;
 	if (!OwnLobby()) return;
-	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "scen", "pw", "irver", "irlvl", "irbuild", "mods", "slots", "plist", "pids", "opts", "rules", "save", "t0", "t0ms", "playing", "modsv", "nopt", "drop"};
+	static const char *const kCopy[] = {"name", "host", "hostid", "map", "mode", "key", "scen", "pw", "irver", "irlvl", "irbuild", "mods", "slots", "out", "plist", "pids", "opts", "rules", "save", "t0", "t0ms", "playing", "modsv", "nopt", "drop"};
 	SpecSet("irs", Data(g_lobby, "irm"));
 	for (const char *k : kCopy) SpecSet(k, Data(g_lobby, k));
 	// The broadcast of an unlisted room (a ranked match's) has its own audience.

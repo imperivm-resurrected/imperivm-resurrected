@@ -13,6 +13,7 @@
 #include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/hovertip.h"
+#include "ui/leaguemastery.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_clans.h"
 #include "ui/mpui_ranked_kit.h"
@@ -250,6 +251,17 @@ const std::vector<Stroke> &TurnBackStrokes(bool forward)
 		return s;
 	}();
 	return forward ? on : back;
+}
+
+std::string ErrandAsked(const ClanErrand &e)
+{
+	return TrFmt(ClanErrandText(e.kind, e.target), {std::to_string(e.target), LeagueCivName(e.civ)});
+}
+
+const char *ErrandArt(const ClanErrand &e)
+{
+	const char *art = ClanErrandArt(e.kind);
+	return *art ? art : CivPortrait(e.civ);
 }
 
 void Choices(Painter &p, const State &st, int x, int y, int w, const std::vector<std::pair<std::string, int>> &options, int on)

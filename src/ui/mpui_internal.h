@@ -8,8 +8,10 @@
 #include "ui/emojipanel.h"
 #include "ui/mpui_clans.h"
 #include "ui/fullscreen.h"
+#include "ui/pager.h"
 #include "ui/scrollpane.h"
 #include "ui/widgets.h"
+#include "core/tablelayout.h"
 #include "core/teamcolors.h"
 #include "core/transferrate.h"
 #include "mods/downloads.h"
@@ -81,7 +83,13 @@ enum Action {
 	kMenuPick, kMenuClose, kMenuDo,
 	// The search and the notices beside "Back" (mpui_quick.h), and its field.
 	kQuickAct, kFieldQuick,
+	// The pages of a table (ui/pager.h): the table and the page are the argument (PageArg).
+	kTurnPage,
 };
+
+// The tables with pages; the page each is on is State::pages. The league's board and history ask the server for theirs.
+enum PagedTable { kPagesRooms, kPagesClans, kPagesMembers, kPagesCups, kPagesEntrants, kPagesStandings, kPagesRound, kPagesLog, kPagesFriends, kPagesBoard, kPagesHistory, kPagedTables };
+inline int PageArg(int table, int page) { return table << 16 | page; }
 
 typedef int(__cdecl *HostGame_t)(int, unsigned, int);
 
@@ -169,9 +177,9 @@ inline int DropArg(int kind, int index)
 // The ranked tab: what the player asked of its screens, as the argument of kRankedAct (rows of the leaderboard from kRkRow, and "Report a
 // problem" of the history's games from kRkDisputeHistory).
 enum RankedArg {
-	kRkSearch = 1, kRkCancel, kRkAccept, kRkDecline, kRkBoard, kRkHub, kRkBoardPrev, kRkBoardNext, kRkBoardMe, kRkRoom,
-	kRkResultClose, kRkAgain, kRkResultBoard, kRkSkip, kRkSteam, kRkAbandon, kRkHistory, kRkHistoryPrev, kRkHistoryNext,
-	kRkHistoryNewest, kRkDisputeResult, kRkDisputeSend, kRkDisputeCancel, kRkGuide, kRkGuideRanks, kRkGuideRules, kRkHubRecent, kRkHubMastery,
+	kRkSearch = 1, kRkCancel, kRkAccept, kRkDecline, kRkBoard, kRkHub, kRkBoardMe, kRkRoom,
+	kRkResultClose, kRkAgain, kRkResultBoard, kRkSkip, kRkSteam, kRkAbandon, kRkHistory,
+	kRkDisputeResult, kRkDisputeSend, kRkDisputeCancel, kRkGuide, kRkGuideRanks, kRkGuideRules, kRkHubRecent, kRkHubMastery,
 	kRkPrepareMods, kRkContentSwitch, kRkContentClose,
 	// The panel of the match being played: ready or not in the room under it, and that room's own screen shown instead.
 	kRkReady, kRkShowRoom,
@@ -198,15 +206,15 @@ enum RankedSeasonArg {
 // The 2v2 (mpui_ranked_team.cpp), after the badges: the queue picked, the duo, the invitations got (kRkDuoAccept and kRkDuoDecline plus
 // the invitation's place) and the friends to invite (kRkDuoFriend plus the row of the page).
 enum RankedTeamArg {
-	kRkQueueDuel = kRkBadgeEnd, kRkQueueTeam, kRkDuoInviteOpen, kRkDuoInviteClose, kRkDuoLeave, kRkDuoFriendsPrev, kRkDuoFriendsNext,
+	kRkQueueDuel = kRkBadgeEnd, kRkQueueTeam, kRkDuoInviteOpen, kRkDuoInviteClose, kRkDuoLeave,
 	kRkDuoAccept = kRkBadgeEnd + 0x40, kRkDuoDecline = kRkBadgeEnd + 0x80, kRkDuoFriend = kRkBadgeEnd + 0x100, kRkTeamArgEnd = kRkBadgeEnd + 0x200,
 };
-// The page of one game of the history: a row opens it (kRkDetailOpen plus the row), back to the history, the number the chart shows.
-enum RankedDetailArg { kRkDetailOpen = kRkTeamArgEnd, kRkDetailClose = kRkDetailOpen + 0x40, kRkDetailMetric, kRkDetailArgEnd = kRkDetailMetric + 0x10 };
+// The games that open their page (ui/gamepage.h), by their place: of the history, of the summary's last ones and of the player's card.
+enum RankedGameArg { kRkGameHistory = kRkTeamArgEnd, kRkGameRecent = kRkGameHistory + 0x40, kRkGameCard = kRkGameRecent + 0x40, kRkGameArgEnd = kRkGameCard + 0x40 };
 // A player's public profile: of the player whose card is open, of the player's own row of the summary's leaderboard, of a row of its
 // first ten (kRkProfileTop plus the row), and of a badge clicked where badges open the profile (kRkBadgeProfile, LeagueBadgeClicksBegin).
 enum RankedProfileArg {
-	kRkProfile = kRkDetailArgEnd, kRkProfileMe, kRkProfileTop = kRkDetailArgEnd + 0x10, kRkBadgeProfile = kRkProfileTop + 0x20,
+	kRkProfile = kRkGameArgEnd, kRkProfileMe, kRkProfileTop = kRkGameArgEnd + 0x10, kRkBadgeProfile = kRkProfileTop + 0x20,
 	kRkProfileArgEnd = kRkBadgeProfile + 0x100,
 };
 enum RankedSub { kRankedHub, kRankedBoard, kRankedHistory, kRankedGuide };
@@ -229,9 +237,6 @@ struct RankedScreen {
 	int resultCues = 0;
 	// The history's pages already passed, newest first: the `before` of each, to go back.
 	std::vector<int64_t> historyBack;
-	// The page of one game of the history (0: the list), and the number its chart shows (kDetailMetrics).
-	int64_t detailMatch = 0;
-	int detailMetric = 0;
 	// "Report a problem": the match it is about (0: the dialog is closed), what the player wrote, and the last answer already shown.
 	int64_t disputeMatch = 0;
 	std::string disputeText;
@@ -254,10 +259,9 @@ struct RankedScreen {
 	int ceremonySeason = -1, ceremonyBack = 0;
 	std::string ceremonyQueue = "1v1";
 	std::vector<std::string> ceremonyShown;
-	// The 2v2's dialog to invite a Steam friend to the duo: open, its page, and the name looked for (typed in the ranked field while it is
+	// The 2v2's dialog to invite a Steam friend to the duo: open, and the name looked for (typed in the ranked field while it is
 	// open).
 	bool inviteOpen = false;
-	int invitePage = 0;
 	std::string inviteSearch;
 	// The match whose panel the player put away (its room's own screen, or the room left by hand): the panel shows again with Go to the room.
 	int64_t panelOff = 0;
@@ -475,6 +479,8 @@ struct State {
 	DWORD camTick = 0;
 	int camX = 0, camY = 0, camZoom = 0;
 	DWORD leagueTick = 0;
+	// The line of each of the game's slots in what the host publishes of them; -1 for a slot it leaves out.
+	std::array<int, 8> slotLines = {-1, -1, -1, -1, -1, -1, -1, -1};
 	bool closedByUser = false;
 	bool startingCover = false;
 	RecoverInfo recover;
@@ -534,7 +540,10 @@ struct State {
 	// The parts that scroll when they are taller than their space (ui::ScrollPane), and where they were in the last frame.
 	ui::PaneScrolls scrolls;
 	std::vector<PaneArea> paneAreas;
-	// The arrows moved the selected room: the list scrolls to show it on the next frame.
+	int pages[kPagedTables] = {};
+	// What a small turn of the wheel leaves for the next one, over a table with pages.
+	int pageWheel = 0;
+	// The selected room moved without the mouse: its page shows on the next frame.
 	bool lobbyReveal = false;
 	// What the right button opened (mpui_menus.h).
 	ui::ContextMenu menu;
@@ -602,6 +611,7 @@ struct DetailPaneState {
 extern DetailPaneState g_detail;
 extern void *g_mainMenu;
 extern Canvas g_canvas;
+std::string SpectatorCount(int count);
 std::string SpectatorText(bool enabled, int delay);
 bool RoomHasNoSeat(const State &st);
 // Whether the list shows a room with `filter` (State::filter: 0 all, 1 friends', 6 with open slots, 7 being played) and the search
@@ -624,7 +634,13 @@ std::string MapTypeLabel(const std::string &item);
 std::map<std::string, std::string> ParsePublishedOptions(const std::string &optionsText, std::vector<std::string> *order = nullptr);
 std::string LobbyMapLabel(const OnlineLobby &g);
 uint64_t LobbyPlayerId(const OnlineLobby &g, const std::string &name);
+// The content of a room, and that as lines under a heading each kind.
+std::vector<ModRow> OnlineLobbyRows(const State &st, const OnlineLobby &g, bool withStatus);
 std::vector<ListLine> OnlineLobbyLines(const State &st, const OnlineLobby &g, bool withStatus);
+// How long the game of a room has been going.
+std::string PlayingTimeLabel(const OnlineLobby &g);
+// The card of the room selected among `vis`, the rows of the list (mpui_paint_lobby.cpp).
+void PaintLobbyDetail(ui::Painter &p, const State &st, const std::vector<int> &vis, int dx, int dy, int dw, int dh);
 std::vector<OnlineMod> MissingMods(const State &st, const OnlineLobby &g);
 extern std::string g_syncResult;
 void SyncTick();
@@ -657,15 +673,16 @@ void ChatBarMove(POINT pt);
 extern RECT g_optRect;
 extern ListGeom g_optGeomOut;
 const int kDropRows = 12;
-// Every pane of the multiplayer screens, one id each: their scrolls share State::scrolls. Clear of the tournament bars (kBarList and up).
-constexpr int kPaneLobbyRooms = ui::kPaneIdBase + 0x20, kPaneRoomTable = ui::kPaneIdBase + 0x21, kPaneLeagueCard = ui::kPaneIdBase + 0x22,
+// Every pane of the multiplayer screens, one id each: their scrolls share State::scrolls. Clear of the tournament bars (kBarBracketY and up).
+constexpr int kPaneRoomTable = ui::kPaneIdBase + 0x21, kPaneLeagueCard = ui::kPaneIdBase + 0x22,
 			  kPaneMastery = ui::kPaneIdBase + 0x23, kPaneTourneyAccount = ui::kPaneIdBase + 0x30;
-constexpr int kPaneClanMembers = ui::kPaneIdBase + 0x61, kPaneClanNews = ui::kPaneIdBase + 0x62,
-			  kPaneClanFriends = ui::kPaneIdBase + 0x63, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65, kPaneClanText = ui::kPaneIdBase + 0x66,
+constexpr int kPaneClanNews = ui::kPaneIdBase + 0x62, kPaneClanPieces = ui::kPaneIdBase + 0x64, kPaneClanSide = ui::kPaneIdBase + 0x65, kPaneClanText = ui::kPaneIdBase + 0x66,
 			  kPaneClanErrands = ui::kPaneIdBase + 0x67, kPaneClanHistory = ui::kPaneIdBase + 0x68, kPaneClanWar = ui::kPaneIdBase + 0x69,
 			  kPaneClanWarNews = ui::kPaneIdBase + 0x6a, kPaneClanLevels = ui::kPaneIdBase + 0x6b;
-// Where the lobby's list of rooms was scrolled to in the frame just painted: the arrows' selection moves it.
-extern int g_lobbyScrollOut;
+// The page of the rooms in the frame just painted: the arrows' selection moves it.
+extern int g_roomsPageOut;
+// The pages of a table at the foot of its card, which is the one given.
+void PaintPages(Painter &p, const State &st, PagedTable table, const TablePages &rows, int x, int y, int w, int h);
 
 const COLORREF kSpecial = pal::text;
 
@@ -951,6 +968,8 @@ void PaintRankLadder(Painter &p, const State &st, int x, int y, int w, int h, co
 // kRkArgEnd, the page with the filters, the season's menu, and the ceremony, which opens once over Multiplayer after a season closes.
 void RankedSeasonAction(int arg);
 void RankedBoardAsk(int offset, bool aroundMe);
+// The page of the history before the one shown, or the next.
+void RankedHistoryTurn(int page);
 int RankedBoardRowsFor(const State &st);
 int RankedBoardRows();
 std::vector<std::string> RankedSeasonItems(const State &st, int &sel);

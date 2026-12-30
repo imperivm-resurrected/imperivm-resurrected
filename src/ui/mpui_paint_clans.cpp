@@ -33,8 +33,8 @@ using namespace mpui_impl::clans_kit;
 namespace mpui_impl {
 namespace {
 
-// The parts of the tab. Returns where they end.
-int Halves(Painter &p, const State &st, int x, int y)
+// The parts of the tab.
+void Halves(Painter &p, const State &st, int x, int y)
 {
 	const ClansScreen &c = st.clans;
 	int bx = x;
@@ -56,7 +56,6 @@ int Halves(Painter &p, const State &st, int x, int y)
 		if (!on) p.AddHit(bx, y, w, kBarH, kClanAct, half.click);
 		bx += w + 1;
 	}
-	return bx;
 }
 
 enum { kColPlace, kColClan, kColLevel, kColPlayers, kColRecord, kColGlory, kColProvinces, kColJoin, kColActive };
@@ -201,8 +200,8 @@ void PaintLadder(Painter &p, const State &st, int x, int y, int w, int h)
 	const bool rivals = std::any_of(rows.begin(), rows.end(), [&](const ClanRow *r) { return ChallengeOffered(v, *r); });
 	if (rivals) buttonW = LabelWidth(p, Tr("Challenge"), 110, 28);
 	const int right = x + w - 22 - (buttonW ? buttonW + 20 : 0), headH = kLadderHeadH, top = y + headH, listH = h - headH - 1;
-	// The rows take what is left under the last one.
-	const int shown = ClanLadderRowsFor(st), rowH = std::max(kLadderRowH, listH / shown);
+	const TablePages pages = ClanLadderPagesFor(st);
+	const int page = pages.Clamp(st.pages[kPagesClans]);
 	const std::vector<TableCell> cells = TableLayout(kTableClans, x + 20, right - x - 20, kTableGap);
 	PaintTableHead(p, kTableClans, x, y, w, headH, listH, kTable, mx, my);
 	if (rows.empty()) {
@@ -211,16 +210,18 @@ void PaintLadder(Painter &p, const State &st, int x, int y, int w, int h)
 		else if (!v.boardLoaded) {
 			std::vector<std::pair<int, int>> bars;
 			for (const TableCell &c : cells) bars.push_back({c.x, c.w});
-			PaintSkeletonRows(p, x + 1, top, w - 2, rowH, std::min(8, listH / rowH), bars);
+			PaintSkeletonRows(p, x + 1, top, w - 2, pages.rowH, std::min(8, listH / pages.rowH), bars);
 		}
 		else Empty(p, x, top, w, listH, v.query.empty() ? "There are no clans yet" : "No clan has that name.");
 		return;
 	}
 	// Of those the page has, some may still be on their way.
-	const int first = st.clans.ladderPage * shown, count = std::clamp(v.board.total - first, 0, shown), have = std::clamp(static_cast<int>(rows.size()) - first, 0, count);
+	const int first = pages.First(page), count = pages.End(page) - first, have = std::clamp(static_cast<int>(rows.size()) - first, 0, count);
+	PaintPages(p, st, kPagesClans, pages, x, y, w, h);
 	int ry = top;
 	for (int i = 0; i < have; i++) {
 		const ClanRow &r = *rows[first + i];
+		const int rowH = pages.Tall(first + i);
 		const bool mine = v.mine.clan.Present() && r.id == v.mine.clan.row.id, hot = p.Hover(x + 1, ry, w - 2, rowH, mx, my);
 		if (mine || hot) p.Fill(x + 1, ry, w - 2, rowH - 1, mine ? pal::selected : pal::raised);
 		PaintPodiumRow(p, r.place, x + 1, ry, w - 2, rowH - 1);
@@ -249,45 +250,21 @@ void PaintLadder(Painter &p, const State &st, int x, int y, int w, int h)
 	}
 	std::vector<std::pair<int, int>> bars;
 	for (const TableCell &c : cells) bars.push_back({c.x, c.w});
-	PaintSkeletonRows(p, x + 1, ry, w - 2, rowH, count - have, bars);
-}
-
-// The pages of the ladder, up to `right`: where they are and, with room for it, which one is on show.
-void PaintLadderPages(Painter &p, const State &st, int x, int y, int right)
-{
-	const int pages = ClanLadderPagesFor(st), page = st.clans.ladderPage, bw = 48;
-	if (pages < 2) return;
-	const std::string text = TrFmt("Page %s of %s", {std::to_string(page + 1), std::to_string(pages)});
-	p.Font(3);
-	p.raw = true;
-	const int textW = p.TextWidth(text) + 4;
-	p.raw = false;
-	const bool told = right - x >= 2 * bw + 8 + 12 + textW;
-	const int bx = right - 2 * bw - 8;
-	Quiet(p, st, bx, y, bw, kBarH, "\xE2\x80\xB9", kClPrev, page > 0);
-	Quiet(p, st, bx + bw + 8, y, bw, kBarH, "\xE2\x80\xBA", kClNext, page + 1 < pages);
-	p.Font(3);
-	if (told) RawText(p, bx - 12 - textW, y, textW, kBarH, text, pal::caption, kRight);
+	PaintSkeletonRows(p, x + 1, ry, w - 2, pages.rowH, count - have, bars);
 }
 }
 
-int ClanLadderRowsFor(const State &st)
+TablePages ClanLadderPagesFor(const State &st)
 {
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
-	return std::max(3, (l.h - l.margin - l.top - kBarH - 16 - kLadderHeadH - 1) / kLadderRowH);
-}
-
-int ClanLadderPagesFor(const State &st)
-{
-	const int rows = ClanLadderRowsFor(st), total = st.clans.view ? st.clans.view->board.total : 0;
-	return std::max(1, (total + rows - 1) / rows);
+	return TablePaged(st.clans.view ? st.clans.view->board.total : 0, l.h - l.margin - l.top - kBarH - 16 - kLadderHeadH - 1, kPagerUnderRows - 1, kLadderRowH);
 }
 
 namespace {
 void PaintInviteDialog(Painter &p, const State &st)
 {
 	const ClansScreen &c = st.clans;
-	const int mx = st.mouseX, my = st.mouseY, rowH = 54;
+	const int mx = st.mouseX, my = st.mouseY;
 	const Dialog d = DialogBegin(p, st.viewW, st.viewH, std::min(700, st.viewW - 80), std::min(660, st.viewH - 80), "Invite to the clan", pal::redText);
 	const int ix = d.BodyX(), iw = d.BodyW(), listY = d.y + 124, listH = d.FooterTop() - 16 - listY;
 	PaintField(p, st, ix, d.y + 68, iw, 40, c.friendSearch, "Look for a friend by name...", st.focus == kClanFriendField, kFieldClanFriend);
@@ -301,48 +278,38 @@ void PaintInviteDialog(Painter &p, const State &st)
 		if (want.empty() || lower(f.name).find(want) != std::string::npos) friends.push_back(f);
 	}
 	if (friends.empty()) {
-		p.Font(0);
-		p.TextWrapped(ix, listY + 12, iw, 60,
+		Empty(p, ix, listY, iw, listH,
 			!SteamOnlineReady() ? "Steam is not available. Open Steam and try again."
 			: want.empty()		? "Reading your Steam friends..."
-								: "None of your Steam friends has that name.",
-			pal::caption);
+								: "None of your Steam friends has that name.");
 	}
 	else {
-		PaneSpec spec;
-		spec.id = kPaneClanFriends;
-		spec.x = ix;
-		spec.y = listY;
-		spec.w = iw;
-		spec.h = listH;
-		spec.contentH = static_cast<int>(friends.size()) * rowH;
-		spec.drag = &st.dropBar;
-		spec.mx = mx;
-		spec.my = my;
-		ScrollPane pane(p, spec, st.scrolls.Of(kPaneClanFriends));
-		const int w = iw - (pane.Scrolls() ? 14 : 0), bw = std::max({LabelWidth(p, Tr("Invite"), 110), LabelWidth(p, Tr("Invited"), 110), LabelWidth(p, Tr("In the clan"), 110)});
+		const TablePages pages = TablePaged(static_cast<int>(friends.size()), listH, kPagerUnderRows, 54);
+		const int page = pages.Clamp(st.pages[kPagesFriends]), w = iw;
+		const int bw = std::max({LabelWidth(p, Tr("Invite"), 110), LabelWidth(p, Tr("Invited"), 110), LabelWidth(p, Tr("In the clan"), 110)});
 		std::vector<uint64_t> shown;
-		for (size_t i = 0; i < friends.size(); i++) {
-			const SteamFriendInfo &f = friends[i];
-			const int ry = pane.Top() + static_cast<int>(i) * rowH;
-			if (!pane.Shows(ry, rowH)) continue;
+		int ry = listY;
+		for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) {
+			const SteamFriendInfo &f = friends[static_cast<size_t>(i)];
+			const int rowH = pages.Tall(i), mid = ry + rowH / 2 - 27;
 			shown.push_back(f.id);
 			if (p.Hover(ix, ry, w, rowH, mx, my)) p.Fill(ix, ry, w, rowH - 1, pal::raised);
-			Avatar(p, ix + 8, ry + 8, 36, f.id, f.name);
+			Avatar(p, ix + 8, mid + 8, 36, f.id, f.name);
 			const PresenceLook look = PresenceLookOf(f.presence);
 			p.Font(0);
-			PaintPlayerName(p, st, ix + 56, ry + 4, w - 56 - bw - 20, 24, f.id, f.name);
-			p.Ellipse(ix + 57, ry + 34, 8, 8, look.dot);
+			PaintPlayerName(p, st, ix + 56, mid + 4, w - 56 - bw - 20, 24, f.id, f.name);
+			p.Ellipse(ix + 57, mid + 34, 8, 8, look.dot);
 			p.Font(3);
-			RawText(p, ix + 71, ry + 28, w - 71 - bw - 20, 20, look.label, look.ink);
+			RawText(p, ix + 71, mid + 28, w - 71 - bw - 20, 20, look.label, look.ink);
 			const std::string id = std::to_string(f.id);
 			const ClanMine &m = c.view->mine;
 			const bool in = std::any_of(m.clan.members.begin(), m.clan.members.end(), [&](const ClanMember &o) { return o.steamId == id; });
 			const bool asked = std::any_of(m.invited.begin(), m.invited.end(), [&](const ClanAsker &o) { return o.steamId == id; });
 			if (in || asked) Caps(p, ix + w - bw, ry, bw - 8, rowH, in ? "In the clan" : "Invited", pal::caption, kMiddle, 1);
-			else Click(p, st, ix + w - bw - 8, ry + 9, bw, 36, "Invite", ClanArg(kClInvite, static_cast<int>(f.id & 0xffffff)), !c.view->busy);
+			else Click(p, st, ix + w - bw - 8, mid + 9, bw, 36, "Invite", ClanArg(kClInvite, static_cast<int>(f.id & 0xffffff)), !c.view->busy);
 			p.Fill(ix, ry + rowH - 1, w, 1, pal::hairline);
 		}
+		PaintPages(p, st, kPagesFriends, pages, ix, listY, iw, listH);
 		PatronsWatch(shown);
 	}
 	DialogButtons(p, d, {{"Close", kClanAct, kClClose}}, mx, my);
@@ -400,9 +367,9 @@ void PaintReportDialog(Painter &p, const State &st)
 {
 	const ClansScreen &c = st.clans;
 	const Dialog d = DialogBegin(p, st.viewW, st.viewH, 540, 220, "Report the clan", pal::redText);
-	Caps(p, d.BodyX(), d.y + 66, d.BodyW(), 20, "What is wrong?", pal::caption, kLeft, 1);
+	Caps(p, d.BodyX(), d.y + 66, d.BodyW(), 20, "Reason for the report", pal::caption, kLeft, 1);
 	const int on = c.ask.reason == "name" ? 0 : c.ask.reason == "emblem" ? 1 : 2;
-	Choices(p, st, d.BodyX(), d.y + 94, d.BodyW(), {{Tr("The name"), ClanArg(kClReason, 0)}, {Tr("The emblem"), ClanArg(kClReason, 1)}, {Tr("Something else"), ClanArg(kClReason, 2)}}, on);
+	Choices(p, st, d.BodyX(), d.y + 94, d.BodyW(), {{Tr("The name"), ClanArg(kClReason, 0)}, {Tr("The emblem"), ClanArg(kClReason, 1)}, {Tr("Another reason"), ClanArg(kClReason, 2)}}, on);
 	DialogButtons(p, d, {{"Send", kClanAct, kClDo, true, !c.view->busy}, {"Cancel", kClanAct, kClClose}}, st.mouseX, st.mouseY);
 }
 
@@ -430,7 +397,7 @@ void PaintChallengeDialog(Painter &p, const State &st)
 	std::vector<std::pair<std::string, int>> sizes = {{Tr("2 vs 2"), ClanArg(kClSize, 2)}, {Tr("3 vs 3"), ClanArg(kClSize, 3)}, {Tr("4 vs 4"), ClanArg(kClSize, 4)}};
 	sizes.resize(std::max(2, ChallengeSize(*c.view, rival)) - 1);
 	Choices(p, st, d.BodyX(), y + 28, left, sizes, c.ask.size - 2);
-	Choices(p, st, rx, y + 28, half, {{TrFmt("best of %s", {"3"}), ClanArg(kClBest, 3)}, {TrFmt("best of %s", {"5"}), ClanArg(kClBest, 5)}}, c.ask.bestOf == 5 ? 1 : 0);
+	Choices(p, st, rx, y + 28, half, {{TrFmt("Best of %s", {"3"}), ClanArg(kClBest, 3)}, {TrFmt("Best of %s", {"5"}), ClanArg(kClBest, 5)}}, c.ask.bestOf == 5 ? 1 : 0);
 	p.Font(3);
 	p.TextWrapped(d.BodyX(), y + 84, d.BodyW(), 44, "They have 7 days to answer and then 14 to play it. The league makes the room as soon as both clans have their players ready.", pal::caption);
 	DialogButtons(p, d, {{"Challenge", kClanAct, kClDo, true, !c.view->busy}, {"Cancel", kClanAct, kClClose}}, st.mouseX, st.mouseY);
@@ -532,9 +499,8 @@ void PaintClans(Painter &p, const State &st)
 		PaintClanGuide(p, st, m, y, inner, h);
 		return;
 	}
-	int barX = m;
 	if (c.page && c.page != v.mine.clan.row.id) BackButton(p, st, m, top, Tr(c.war ? "The war" : c.ladder || !in ? "Ladder" : "My clan"), c.war ? kClWar : c.ladder || !in ? kClLadder : kClMine);
-	else if (in || !v.warMissing) barX = Halves(p, st, m, top) + 16;
+	else if (in || !v.warMissing) Halves(p, st, m, top);
 	const bool war = !c.page && c.war, page = war || c.page || (in && !c.ladder);
 	const int guideW = LabelWidth(p, Tr("How it works"), 160, 40), guideRight = page ? m + inner : m + inner - kGap - std::min(420, std::max(340, inner * 420 / 1792));
 	if (!ClanWarRulesShown(c)) Quiet(p, st, guideRight - guideW, top, guideW, kBarH, "How it works", kClGuide);
@@ -553,7 +519,6 @@ void PaintClans(Painter &p, const State &st)
 			PaintStrokes(p, fx + fieldW - 40, top, kBarH, {{15, 17, 25, 27}, {25, 17, 15, 27}}, 2, hot ? pal::text : pal::textDim);
 			p.AddHit(fx + fieldW - 40, top, 40, kBarH, kClanAct, kClSearchClear);
 		}
-		PaintLadderPages(p, st, barX, top, guideRight - guideW - 16);
 		PaintLadder(p, st, m, y, tableW, h);
 		PaintClanSide(p, st, fx, y, sideW, h);
 	}

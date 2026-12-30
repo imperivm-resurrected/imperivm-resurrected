@@ -161,7 +161,7 @@ void Badges()
 void Lookup()
 {
 	const Json j = Parse("{\"76561198000000001\": {\"patron\": {\"tier\": \"gold\", \"place\": 1}, \"badge\": {\"kind\": \"rank\", \"id\": \"1v1\", "
-						 "\"tier\": \"legado\", \"division\": 3}, \"linked\": true}, \"76561198000000002\": {\"patron\": null, \"badge\": null}, \"x\": {}}");
+						 "\"tier\": \"legado\", \"division\": 3}, \"linked\": true, \"glory\": {\"2v2\": 1540}}, \"76561198000000002\": {\"patron\": null, \"badge\": null}, \"x\": {}}");
 	std::map<uint64_t, LeagueLookupEntry> out;
 	CHECK(LeagueParsePlayersLookup(j, out));
 	CHECK_EQ(static_cast<unsigned>(out.size()), 2u);
@@ -171,10 +171,13 @@ void Lookup()
 	CHECK(a.badge.tier == LeagueTier::Legate);
 	CHECK_EQ(a.badge.division, 3);
 	CHECK(a.linked);
+	CHECK_EQ(a.glory.solo, -1);
+	CHECK_EQ(a.glory.duo, 1540);
 	const LeagueLookupEntry &b = out[76561198000000002ULL];
 	CHECK(b.patronTier.empty());
 	CHECK(!b.badge.Shown());
 	CHECK(!b.linked);
+	CHECK(!b.glory.Any());
 	std::map<uint64_t, LeagueLookupEntry> none;
 	CHECK(!LeagueParsePlayersLookup(Parse("[]"), none));
 }
@@ -269,29 +272,6 @@ void Me()
 	CHECK(LeagueParseMe(Parse("{\"steamId\": \"1\", \"ban\": {\"until\": 77, \"kind\": \"desync\"}}"), banned));
 	CHECK_EQ(static_cast<int>(banned.queueBanUntil), 77);
 	CHECK_EQ(banned.ban.kind, std::string("desync"));
-}
-
-void GloryChart()
-{
-	// Round steps, at most five of them, with room over and under the line.
-	LeagueGloryAxis a = LeagueGloryAxisOf({{1, 1000}, {2, 1180}, {3, 1090}});
-	CHECK_EQ(a.step, 50);
-	CHECK_EQ(a.low, 950);
-	CHECK_EQ(a.high, 1200);
-	a = LeagueGloryAxisOf({{1, 1050}});
-	CHECK_EQ(a.step, 10);
-	CHECK_EQ(a.low, 1040);
-	CHECK_EQ(a.high, 1070);
-	a = LeagueGloryAxisOf({{1, 0}, {2, 4}});
-	CHECK_EQ(a.low, 0);
-	CHECK_EQ(a.high, 20);
-	a = LeagueGloryAxisOf({{1, 200}, {2, 2600}});
-	CHECK_EQ(a.step, 1000);
-	CHECK_EQ(a.low, 0);
-	CHECK_EQ(a.high, 3000);
-	a = LeagueGloryAxisOf({});
-	CHECK(a.high > a.low);
-
 }
 
 void Link()
@@ -803,7 +783,6 @@ int main()
 	Badges();
 	Lookup();
 	Me();
-	GloryChart();
 	Link();
 	SteamLink();
 	LinkOffer();

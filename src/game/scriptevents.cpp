@@ -8,6 +8,7 @@
 #include "mods/modvars.h"
 #include "game/scriptevents.h"
 #include "game/gamelayout.h"
+#include "game/gamestats.h"
 #include "game/i1engine.h"
 #include "game/gamehook.h"
 
@@ -190,6 +191,7 @@ void __fastcall HookSettlementSetPlayer(void *self, void *edx, int newPlayer)
 	const unsigned short building = *reinterpret_cast<unsigned short *>(s + 0x8c);
 	g_origSettlementSetPlayer(self, edx, newPlayer);
 	if (oldPlayer == newPlayer || building == 0xffff || !GameRunning()) return;
+	GameStatsNoteCapture(oldPlayer, newPlayer);
 	const unsigned w[4] = {building, 0u, static_cast<unsigned>(oldPlayer >= 0 && oldPlayer < 16 ? oldPlayer + 1 : 0),
 		static_cast<unsigned>(newPlayer >= 0 && newPlayer < 16 ? newPlayer + 1 : 0)};
 	FireWords(g_onCapture, w, 4);

@@ -79,6 +79,8 @@ int DrawClanTag(ui::Painter &p, int x, int y, int w, int h, const ClanMark &clan
 void ClanTagClicks(int action, int click = 0);
 // The tooltip of a badge drawn anywhere else in a square of `size`, when the mouse is over it.
 void HoverLeagueBadge(ui::Painter &p, int x, int y, int size, const LeagueBadge &badge, int mx, int my);
+// The same tooltip under a player's name in the box given, when the mouse is over it: their rank and their Glory in each queue.
+void HoverPlayerRank(ui::Painter &p, int x, int y, int w, int h, uint64_t id, const std::string &name, int mx, int my);
 // The tooltip of the badge under the mouse, drawn after everything else.
 void PaintLeagueBadgeTip(ui::Painter &p, int screenW, int screenH);
 // The clicks on the badges of a frame: between Begin and End, every badge drawn with a SteamID takes a click with `action` and an

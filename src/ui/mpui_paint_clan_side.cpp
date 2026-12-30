@@ -138,14 +138,14 @@ int PaintErrands(Painter &p, const State &st, int x, int y, int w)
 	y += kHeadH + 4;
 	for (const ClanErrand &e : all.list) {
 		const int tx = x + 22 + 54, right = x + w - 22, bw = right - tx;
-		DrawGameArt(p, x + 22, y + 7, 46, ClanErrandArt(e.kind));
+		DrawGameArt(p, x + 22, y + 7, 46, ErrandArt(e));
 		Body(p, 16, true);
 		p.raw = true;
 		const std::string count = std::to_string(e.progress) + " / " + std::to_string(e.target);
 		const int cw = e.done ? 24 : p.TextWidth(count) + 4;
 		if (!e.done) p.Text(right - cw, y + 7, cw, 26, count, pal::textDim, kRight);
 		else PaintStrokes(p, right - 22, y + 8, 22, {{4, 13, 10, 19}, {10, 19, 21, 7}}, 3, pal::ok);
-		const std::string asked = TrFmt(ClanErrandText(e.kind, e.target), {std::to_string(e.target)});
+		const std::string asked = ErrandAsked(e);
 		p.Text(tx, y + 7, bw - cw - 8, 26, asked, pal::text, kLeft);
 		if (p.TextWidth(asked) > bw - cw - 8) HoverTip(p, x + 22, y, right - x - 22, kErrandH, st.mouseX, st.mouseY, std::string(), asked);
 		p.raw = false;
@@ -185,7 +185,7 @@ void PaintStanding(Painter &p, const State &st, int x, int y, int w)
 		p.Text(right - nw, y, nw, kStripH, n, v.mine.war.standards ? pal::text : pal::disabled, kRight);
 		p.raw = false;
 		DrawGameArt(p, right - nw - 32, y + (kStripH - 32) / 2, 32, "standard", v.mine.war.standards ? GameArtLook::Cut : GameArtLook::CutFaded);
-		HoverTip(p, right - nw - 36, y + 6, nw + 38, kStripH - 12, st.mouseX, st.mouseY, Tr("Standards"), Tr("What a clan moves with: one for each province it takes or attacks. Each errand of the week gives one."));
+		HoverTip(p, right - nw - 36, y + 6, nw + 38, kStripH - 12, st.mouseX, st.mouseY, Tr("Standards"), Tr("They are spent to take or attack provinces, one for each. Each errand of the week gives one."));
 		edge = right - nw - 48;
 	}
 	if (war.clans.empty()) {
@@ -334,7 +334,7 @@ int PaintSeeking(Painter &p, const State &st, int x, int y, int w, size_t most)
 	if (rows.empty() || !v.mineLoaded) return 0;
 	const int top = y;
 	p.Fill(x + 1, y, w - 2, 1, pal::hairline);
-	Heading(p, x, y, w, Tr("Clans looking for people"));
+	Heading(p, x, y, w, Tr("Clans looking for members"));
 	y += kHeadH;
 	int bw = 0;
 	for (const ClanRow *r : rows) bw = std::max(bw, LabelWidth(p, OfferOf(v, *r).label, 90, 28));

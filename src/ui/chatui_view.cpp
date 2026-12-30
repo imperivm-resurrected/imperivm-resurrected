@@ -84,7 +84,7 @@ Ornament PingOrnament(int type)
 std::string PingText(const Line &l)
 {
 	const int type = PingOf(l);
-	if (type == kPingHere && l.text.empty()) return Tr("marked a point on the map");
+	if (type == kPingHere && l.text.empty()) return Tr("Marked a point on the map");
 	return Tr(ChatPingPhrase(type));
 }
 

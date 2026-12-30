@@ -17,6 +17,7 @@
 #include "i18n/tr.h"
 
 #include "net/nettune.h"
+#include "net/animavatar.h"
 #include "net/patrons.h"
 #include "net/steamnet_internal.h"
 #include "net/typing.h"
@@ -92,6 +93,7 @@ void LoadAvatar(uint64 id)
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id)
 {
 	if (!id || !SteamOnlineReady()) return nullptr;
+	if (auto moving = AnimatedAvatar(id)) return moving;
 	std::shared_ptr<const OnlineAvatar> have;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -544,6 +546,12 @@ void SteamPublishSlots(const std::string &text)
 	pending = text;
 	pendingTick = GetTickCount();
 	Post([text] { PublishOwned("slots", text); });
+}
+
+void SteamPublishDefeated(const std::string &lines)
+{
+	if (!SteamOnlineReady()) return;
+	Post([lines] { PublishOwned("out", lines); });
 }
 
 void SteamPublishSaveColors(const std::string &text)

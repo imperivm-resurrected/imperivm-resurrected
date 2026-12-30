@@ -32,6 +32,7 @@ struct PanelRender {
 	int w, h;
 	float s = 1.0f;
 	int ox = 0, oy = 0, pw = 0, ph = 0;
+	int designW = 0, designH = 0;
 	std::vector<Hit> hits;
 	std::vector<PaneArea> panes;
 	Painter p{};
@@ -48,6 +49,8 @@ struct PanelRender {
 		ph = static_cast<int>(designH * s + 0.5f);
 		ox = (w - pw) / 2;
 		oy = (h - ph) / 2;
+		this->designW = designW;
+		this->designH = designH;
 		if (!canvas.Ensure(pw, ph)) return false;
 		EnsureFonts(s);
 		FieldsBeginFrame();

@@ -112,11 +112,14 @@ static void Life()
 	ClanMine m;
 	CHECK(ParseClanMine(Read(std::string("{\"clan\":{\"id\":7,\"tag\":\"LOB\",\"name\":\"Lobos\",\"emblem\":\"x\",\"level\":4,\"xp\":950,\"levelFrom\":900,\"levelTo\":1500,\"frame\":\"bronze\",\"champion\":true,\"defence\":{\"hour\":21,\"at\":1800000000000},\"about\":\"# Hi\",\"createdAt\":5,"
 		"\"members\":[{\"steamId\":\"1\",\"name\":\"A\",\"role\":\"leader\"}]},\"role\":\"leader\",\"errands\":{\"endsAt\":9,\"xp\":200,\"list\":[{\"kind\":\"play\",\"target\":5,\"progress\":7,\"done\":true,\"shares\":[{\"steamId\":\"1\",\"n\":2},{\"steamId\":\"2\",\"n\":5}]},"
+		"{\"kind\":\"civ_win\",\"civ\":\"Egypt\",\"target\":4,\"progress\":1},{\"kind\":\"civ\",\"target\":4,\"progress\":1},"
 		"{\"kind\":\"dance\",\"target\":5,\"progress\":1}]},\"war\":{\"standards\":2,\"points\":8,\"claimAt\":0},\"challenges\":[{\"id\":5,\"status\":\"on\",\"sent\":false,\"size\":2,\"bestOf\":3,\"endsAt\":9,\"rival\":") + kToro +
 		",\"province\":26,\"times\":[],\"playAt\":77,\"counted\":false,\"outcome\":null,\"people\":[{\"steamId\":\"1\",\"going\":true,\"here\":false},{\"steamId\":\"2\",\"going\":null,\"here\":true}],\"rivals\":[{\"steamId\":\"8\",\"name\":\"H\"}]},"
 		"{\"id\":6,\"status\":\"sent\",\"sent\":true,\"size\":2,\"bestOf\":3,\"endsAt\":9,\"rival\":" + kToro + "}]}"), m));
 	CHECK(m.clan.row.frame == ClanFrame::Bronze && m.clan.champion && m.clan.about == "# Hi" && m.clan.levelTo == 1500);
-	CHECK(m.errands.list.size() == 1 && m.errands.list[0].progress == 5 && m.errands.list[0].shares[0].steamId == "2");
+	// One this version does not know, or without the civilization it asks for, is left out.
+	CHECK(m.errands.list.size() == 2 && m.errands.list[0].civ.empty() && m.errands.list[1].civ == "Egypt");
+	CHECK(m.errands.list[0].progress == 5 && m.errands.list[0].shares[0].steamId == "2");
 	CHECK(m.war.on && m.war.standards == 2);
 	CHECK(m.defence == 21 && m.DefenceFrom(21) == 1800000000000 && m.DefenceFrom(23) == 1800007200000 && m.DefenceFrom(0) == 1800010800000);
 	CHECK(m.challenges[0].rivals.size() == 1 && m.challenges[0].rivals[0].name == "H" && m.challenges[1].rivals.empty());

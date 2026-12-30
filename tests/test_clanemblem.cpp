@@ -371,6 +371,9 @@ static void Coins()
 	const std::vector<uint32_t> whole = LandscapePixels(face, LandscapeLook::Whole, 30, 20), card = LandscapePixels(face, LandscapeLook::Card, 30, 20);
 	CHECK(whole.size() == 600 && whole.back() >> 24 == 255 && card[0] >> 24 == 255 && card.back() >> 24 < 20);
 	CHECK(LandscapePixels(face, LandscapeLook::Hall, 30, 20)[0] >> 24 < 20 && light(LandscapePixels(face, LandscapeLook::Locked, 30, 20)) < light(whole));
+	// Under a room's players it is dark from its first row, darker at the sides, and gone at its foot.
+	const std::vector<uint32_t> faces = LandscapePixels(face, LandscapeLook::Faces, 30, 20);
+	CHECK(faces[15] >> 24 > 60 && faces[15] >> 24 < 120 && faces[0] >> 24 < faces[15] >> 24 && faces[19 * 30 + 15] >> 24 < 10);
 	CHECK(LandscapePixels(BattleImage(), LandscapeLook::Whole, 30, 20).empty());
 }
 

@@ -88,6 +88,9 @@ struct PaneArea {
 	RECT r = {};
 	int id = -1;
 	int max = 0, page = 0;
+	// A table with pages (ui/pager.h) goes here too, and does not scroll: the action that turns them, and its argument for the page before
+	// and the next, -1 where there is none.
+	int turn = -1, back = -1, on = -1;
 };
 
 inline std::wstring W(const std::string &s)

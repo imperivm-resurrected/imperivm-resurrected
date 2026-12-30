@@ -25,7 +25,7 @@ const std::string kRow = R"("place":2,"id":7,"tag":"LEG","name":"Legio X","emble
 const std::string kPage = "{" + kRow + R"(,"members":[{"steamId":"76561198000000001","name":"Marco","role":"leader","glory":2100,"counts":true,"active":true,"seenDay":20815,"joinedAt":5},
 	{"steamId":"76561198000000002","name":null,"role":"duke","glory":null,"counts":false,"active":false,"seenDay":null,"joinedAt":6},{"name":"nobody"}],
 	"seasons":[{"season":0,"place":1,"points":900}],
-	"battles":[{"id":3,"at":77,"won":true,"size":2,"map":"Delta","counted":false,"challenge":null,"rival":{"id":9,"tag":"ORD","name":"Orda","emblem":""}},{"id":4,"rival":null}],"renameAt":99})";
+	"battles":[{"id":3,"at":77,"won":true,"size":2,"durationMs":1500000,"map":"Delta","counted":false,"challenge":null,"rival":{"id":9,"tag":"ORD","name":"Orda","emblem":""}},{"id":4,"rival":null},{"id":5,"at":70,"won":false,"size":3,"durationMs":null,"map":"Delta","rival":{"id":9,"tag":"ORD","name":"Orda","emblem":""}}],"renameAt":99})";
 
 void Lookup()
 {
@@ -58,7 +58,8 @@ void Reading()
 	CHECK(page.members[0].seenDay == 20815 && page.members[1].seenDay == 0);
 	CHECK(page.members[1].role == ClanRole::Member && page.members[1].glory == -1 && page.members[1].name.empty());
 	CHECK_EQ(page.seasons.size(), 1u);
-	CHECK_EQ(page.battles.size(), 1u);
+	CHECK_EQ(page.battles.size(), 2u);
+	CHECK(page.battles[0].durationMs == 1500000 && page.battles[1].durationMs == 0);
 	CHECK(page.battles[0].won && !page.battles[0].counted && !page.battles[0].challenge && page.battles[0].rival.tag == "ORD");
 	CHECK(!ParseClanPage(Parse(R"({"clan":null})"), page));
 	CHECK(!page.Present());

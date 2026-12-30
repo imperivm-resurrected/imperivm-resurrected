@@ -76,6 +76,9 @@ std::vector<TableColumn> SpecOf(TableId id)
 			Column("when", "When", 190, 130)};
 	case kTableMembers:
 		return {Column("member", "Player", 240, 150, 1), Column("role", "Role", 116, 96), Column("since", "Since", 104, 86), Column("active", "Last played", 140, 116), Number("glory", "Glory", 104, 86)};
+	case kTableBoard:
+		return {Fixed(Column("player", "Player", 210, 150, 1)), Number("kills", "Kills / Losses", 150, 112), Number("ratio", "Ratio", 78, 62), Number("damage", "Damage caused", 84, 70),
+			Number("captures", "Captures", 102, 84), Number("level", "Level", 78, 62), Number("gold", "Gold", 74, 60), Number("food", "Food", 86, 68)};
 	default:
 		// The league's places are its order: nothing else sorts them.
 		return {Fixed(Unsorted(Column("place", "#", 64, 52))), Unsorted(Number("week", "\xC2\xB1" "7 days", 84, 74)), Unsorted(Column("player", "Player", 260, 170, 1)), Unsorted(Column("rank", "Rank", 196, 120)),
@@ -87,7 +90,7 @@ std::vector<TableColumn> SpecOf(TableId id)
 std::string &Kept(TableId id)
 {
 	Config &c = MutableConfig();
-	return id == kTableRooms ? c.tableRooms : id == kTableClans ? c.tableClans : id == kTableCups ? c.tableCups : id == kTableMembers ? c.tableMembers : c.tableLeague;
+	return id == kTableRooms ? c.tableRooms : id == kTableClans ? c.tableClans : id == kTableCups ? c.tableCups : id == kTableMembers ? c.tableMembers : id == kTableBoard ? c.tableBoard : c.tableLeague;
 }
 
 TableView &View(TableId id)
@@ -96,7 +99,7 @@ TableView &View(TableId id)
 	TableView &v = views[id];
 	if (v.spec.empty()) {
 		v.spec = SpecOf(id);
-		// The rooms with places first, the ladder by its places; the cups come in the server's order.
+		// The rooms with places first, the ladder by its places; the cups come in the server's order, and the board with the winners on top.
 		v.start = TableDefaults(v.spec, id == kTableRooms ? 2 : id == kTableClans ? 0 : -1, id == kTableRooms);
 		v.prefs = TableFrom(v.spec, Kept(id), v.start);
 	}
@@ -128,6 +131,7 @@ struct Held {
 	std::vector<TableCell> cells;
 };
 Held g_held;
+unsigned g_serial = 0;
 int g_fitTable = -1, g_fitColumn = -1, g_fitWidth = 0;
 
 // Where a column let go at `x` goes: before the one it is over the first half of, or at the end.
@@ -147,11 +151,19 @@ TableView TableOf(TableId id)
 	return View(id);
 }
 
-std::vector<TableCell> TableLayout(TableId id, int x, int w, int gap)
+std::vector<TableCell> TableLayout(TableId id, int x, int w, int gap, int without)
 {
 	const Lock lock(g_mx);
 	TableView &v = View(id);
-	return v.cells = TablePlace(v.spec, v.prefs, x, w, gap);
+	TablePrefs shown = v.prefs;
+	for (TablePrefs::Column &c : shown.columns) c.hidden = c.hidden || c.column == without;
+	return v.cells = TablePlace(v.spec, shown, x, w, gap);
+}
+
+unsigned TableSerial()
+{
+	const Lock lock(g_mx);
+	return g_serial;
 }
 
 void PaintTableHead(Painter &p, TableId id, int x, int y, int w, int h, int rowsH, int action, int mx, int my)
@@ -199,6 +211,17 @@ void PaintTableHead(Painter &p, TableId id, int x, int y, int w, int h, int rows
 	p.TextCaps(gx, y + 4, gw, h - 8, v.spec[moving].title, pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 }
 
+void PaintTableTitles(Painter &p, const std::vector<TableTitle> &titles, int x, int y, int w, int h)
+{
+	p.Fill(x + 1, y + h - 1, w - 2, 1, pal::lineStrong);
+	for (size_t i = 0; i < titles.size(); i++) {
+		const TableTitle &t = titles[i];
+		p.Font(4);
+		p.TextCaps(t.x, y, t.w, h, t.title, pal::caption, (t.centred ? DT_CENTER : t.right ? DT_RIGHT : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
+		if (i + 1 < titles.size()) p.Fill((t.x + t.w + titles[i + 1].x) / 2, y + 14, 1, h - 28, pal::hairline);
+	}
+}
+
 bool TableFitting(TableId id, int column)
 {
 	const Lock lock(g_mx);
@@ -219,6 +242,7 @@ void TablePainted(TableId id)
 	const TableCell *c = CellOf(id, g_fitColumn);
 	if (c && g_fitWidth > 0) {
 		TableResize(v.spec, v.prefs, v.cells, g_fitColumn, g_fitWidth - c->w);
+		g_serial++;
 		Keep(id);
 	}
 	g_fitTable = g_fitColumn = -1;
@@ -261,6 +285,7 @@ void TableMoved(int x)
 	if (PartOf(g_held.arg) != kDivider) return;
 	v.prefs = g_held.before;
 	TableResize(v.spec, v.prefs, g_held.cells, column, x - g_held.from);
+	g_serial++;
 }
 
 int TableUp()
@@ -273,6 +298,7 @@ int TableUp()
 	if (!h.moved) return TablePress(h.arg);
 	TableView &v = View(id);
 	if (PartOf(h.arg) == kTitle) TableMove(v.spec, v.prefs, ColumnOf(h.arg), BeforeAt(v.cells, h.at));
+	g_serial++;
 	Keep(id);
 	return -1;
 }
@@ -284,10 +310,13 @@ int TablePress(int arg)
 	TableView &v = View(id);
 	const int column = ColumnOf(arg);
 	if (column < 0 || column >= static_cast<int>(v.spec.size())) return -1;
+	g_serial++;
 	switch (PartOf(arg)) {
 	case kTitle:
 		if (!v.spec[column].sorts) return -1;
-		TableSort(v.spec, v.prefs, column);
+		// The board has no menu to go back to its own order: the third click on a title does.
+		if (id == kTableBoard && v.prefs.sort == column && v.prefs.desc != v.spec[column].descFirst) v.prefs.sort = -1;
+		else TableSort(v.spec, v.prefs, column);
 		Keep(id);
 		return id;
 	case kTick:
@@ -322,7 +351,7 @@ std::vector<MenuLine> TableMenu(TableId id, int action)
 	}
 	out.push_back(MenuLine::Rule());
 	l = MenuLine();
-	l.text = Tr("As it was");
+	l.text = Tr("Reset");
 	l.action = action;
 	l.arg = ArgOf(id, kReset, 0);
 	l.enabled = TableText(v.spec, v.prefs) != TableText(v.spec, v.start);

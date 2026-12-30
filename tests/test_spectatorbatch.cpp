@@ -47,6 +47,8 @@ int main()
 	CHECK(!copy.Add(SpectatorCopy::Part(600, 7, packed, 0, 4) + "too much more"));
 	CHECK(copy.Add(SpectatorCopy::Part(0, 0, "", 0, 4)) && copy.Whole() && !copy.bytes);
 	CHECK(!copy.Add("short"));
+	CHECK(SpectatorCopy::Starts(SpectatorCopy::Part(600, 7, packed, 0, 4)) && SpectatorCopy::Starts(SpectatorCopy::Part(0, 0, "", 0, 4)));
+	CHECK(!SpectatorCopy::Starts(SpectatorCopy::Part(600, 7, packed, 4, 4)) && !SpectatorCopy::Starts("short"));
 
 	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
 	// The delay falls inside a record. Advancing to 18000 would miss its first orders.

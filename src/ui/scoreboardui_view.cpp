@@ -4,9 +4,11 @@
 #include "ui/scoreboardui_view.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
+#include "core/keypixel.h"
 #include "core/teamcolors.h"
 #include "ui/leagueui.h"
 #include "ui/patronui.h"
@@ -76,7 +78,20 @@ public:
 		if (pair_) PaintPair(p, layer);
 		else PaintList(p, layer);
 	}
-	// Those out of the match are faded: where their rows are.
+	std::vector<ScoreShine> Shines(Painter &p) const
+	{
+		std::vector<ScoreShine> out;
+		Rows([&](const ScorePlayer &who, int x, int y, int w, int side) {
+			const ScoreLook &look = Look(who);
+			if (who.out || !PatronShines(look.patron)) return;
+			const NamePlace at = PlaceOf(p, who, pair_ ? side ? x + w - s_.names[side] : x : x + kDot + kGap, s_.names[side], pair_ && side);
+			const RECT laurel = p.R(at.x + at.clan, y, at.laurel, kRow), name = p.R(at.x + at.clan + at.laurel, y, at.nameW, kRow);
+			out.push_back({static_cast<int>(laurel.left), static_cast<int>(name.left), static_cast<int>(name.right), static_cast<int>(name.top),
+				static_cast<int>(name.bottom), look.patron});
+		});
+		return out;
+	}
+	// Those out of the match are darker, and struck through: where their rows are.
 	std::vector<RECT> Faded(const Painter &p) const
 	{
 		std::vector<RECT> out;
@@ -137,17 +152,30 @@ private:
 		}
 	}
 
-	// In the order of the rooms: the clan, the laurel, the name in the colour of the patron and the badge of the league. `right`: against the
-	// right of its room.
+	// `right`: against the right of its room.
+	struct NamePlace {
+		int x = 0, clan = 0, laurel = 0, nameW = 0, badge = 0;
+	};
+	static NamePlace PlaceOf(Painter &p, const ScorePlayer &who, const ScoreLook &look, int x, int w, bool right)
+	{
+		NamePlace at;
+		at.laurel = LaurelRoom(look);
+		at.badge = BadgeRoom(look);
+		Name(p);
+		at.nameW = p.TextWidth(who.name) + 1;
+		at.clan = ClanTagRoom(p, w, kRow, look.clan, at.laurel + at.nameW + at.badge);
+		at.nameW = std::min(at.nameW, w - at.clan - at.laurel - at.badge);
+		at.x = right ? x + w - at.clan - at.laurel - at.nameW - at.badge : x;
+		return at;
+	}
+	NamePlace PlaceOf(Painter &p, const ScorePlayer &who, int x, int w, bool right) const { return PlaceOf(p, who, Look(who), x, w, right); }
+	// In the order of the rooms: the clan, the laurel, the name in the colour of the patron and the badge of the league.
 	void PaintName(Painter &p, const ScorePlayer &who, int x, int y, int w, bool right, Layer layer) const
 	{
 		const ScoreLook &look = Look(who);
-		const int laurel = LaurelRoom(look), badge = BadgeRoom(look);
-		Name(p);
-		int nameW = p.TextWidth(who.name) + 1;
-		const int clan = ClanTagRoom(p, w, kRow, look.clan, laurel + nameW + badge);
-		nameW = std::min(nameW, w - clan - laurel - badge);
-		if (right) x += w - clan - laurel - nameW - badge;
+		const NamePlace at = PlaceOf(p, who, x, w, right);
+		const int clan = at.clan, laurel = at.laurel, nameW = at.nameW, badge = at.badge;
+		x = at.x;
 		if (layer == Layer::Plain) {
 			if (!look.badge.Shown()) return;
 			const int bx = x + clan + laurel + nameW + kBadgeGap, by = y + (kRow - kBadge) / 2;
@@ -166,6 +194,7 @@ private:
 		}
 		Name(p);
 		p.Text(x + laurel, y, nameW, kRow, who.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		if (who.out) p.Fill(x + laurel - 1, y + kRow / 2 + 1, nameW + 1, 1, ink);
 	}
 	void PaintValue(Painter &p, const ScorePlayer &who, int x, int y, int w, UINT align) const
 	{
@@ -253,14 +282,7 @@ bool Take(const Board &board, Layer layer, float s, std::vector<uint32_t> &out)
 			continue;
 		}
 		for (size_t i = 0; i < count; i++) {
-			const uint32_t b = out[i], w = g_canvas.bits[i];
-			int through = 0, most = 0;
-			for (int shift = 0; shift < 24; shift += 8) {
-				through += std::max(0, static_cast<int>(w >> shift & 255) - static_cast<int>(b >> shift & 255));
-				most = std::max(most, static_cast<int>(b >> shift & 255));
-			}
-			const int a = std::max(most, 255 - through / 3);
-			out[i] = static_cast<uint32_t>(a) << 24 | (b & 0xffffff);
+			out[i] = SeeThroughArgb(out[i], g_canvas.bits[i]);
 		}
 	}
 	return true;
@@ -283,20 +305,20 @@ void Rim(std::vector<uint32_t> &px, int w, int h, int reach)
 }
 }
 
-std::shared_ptr<const ScoreboardPicture> PaintScoreboard(const ScoreboardView &view, int screenW, int screenH)
+PaintedScoreboard PaintScoreboard(const ScoreboardView &view, int screenW, int screenH)
 {
-	if (view.teams.empty()) return nullptr;
+	if (view.teams.empty()) return {};
 	const float s = std::max(1.0f, ScreenViewFor(screenW, screenH).s);
 	Board board(view);
 	{
 		PanelRender r(g_canvas, nullptr, 0, 0);
-		if (!r.Begin(8, 8, 0, false, s)) return nullptr;
+		if (!r.Begin(8, 8, 0, false, s)) return {};
 		r.p.raw = true;
 		board.Measure(r.p);
 	}
 	std::vector<uint32_t> art;
 	auto out = std::make_shared<ScoreboardPicture>();
-	if (!Take(board, Layer::Rimmed, s, out->px) || !Take(board, Layer::Plain, s, art)) return nullptr;
+	if (!Take(board, Layer::Rimmed, s, out->px) || !Take(board, Layer::Plain, s, art)) return {};
 	out->w = g_canvas.w;
 	out->h = g_canvas.h;
 	out->figure = view.figure;
@@ -307,11 +329,44 @@ std::shared_ptr<const ScoreboardPicture> PaintScoreboard(const ScoreboardView &v
 		for (int y = r.top; y < std::min<int>(r.bottom, out->h); y++) {
 			for (int x = std::max<int>(0, r.left - kRim); x < std::min<int>(r.right + kRim, out->w); x++) {
 				uint32_t &px = out->px[static_cast<size_t>(y) * out->w + x];
-				uint32_t faded = 0;
-				for (int shift = 0; shift < 32; shift += 8) faded |= (px >> shift & 255) * 3 / 5 << shift;
+				// As solid as the rest: see-through, a name looks like a shadow over the map.
+				uint32_t faded = px & 0xff000000;
+				for (int shift = 0; shift < 24; shift += 8) faded |= (px >> shift & 255) * 13 / 20 << shift;
 				px = faded;
 			}
 		}
 	}
-	return out;
+	return {out, board.Shines(p), s};
+}
+
+std::shared_ptr<const ScoreboardPicture> ShineScoreboard(const PaintedScoreboard &painted, uint32_t now)
+{
+	std::shared_ptr<ScoreboardPicture> lit;
+	const float s = painted.scale;
+	for (const ScoreShine &at : painted.shines) {
+		const int h = at.bottom - at.top, slant = static_cast<int>(h / s) / 2;
+		int centre = 0;
+		if (!PatronLight(static_cast<int>(at.left / s), static_cast<int>(at.right / s), slant, now, centre)) continue;
+		if (!lit) lit = std::make_shared<ScoreboardPicture>(*painted.picture);
+		const PatronColors colors = PatronColorsOf(at.tier);
+		for (int y = std::max(0, at.top); y < std::min(at.bottom, lit->h); y++) {
+			const float middle = (centre + slant * static_cast<float>(at.bottom - y) / h) * s, reach = kPatronLightSoft / 2 * s;
+			for (int x = std::max({0, at.left, static_cast<int>(middle - reach)}); x < std::min({at.right, lit->w, static_cast<int>(middle + reach) + 1}); x++) {
+				const float close = 1 - std::abs(x - middle) / reach;
+				if (close <= 0) continue;
+				// What there is of the ink in the pixel, over its black rim: the light takes it to its own colour.
+				const COLORREF ink = x < at.name ? colors.laurel : colors.name;
+				uint32_t &px = lit->px[static_cast<size_t>(y) * lit->w + x];
+				const int most = std::max({px >> 16 & 255, px >> 8 & 255, px & 255}), full = std::max({GetRValue(ink), GetGValue(ink), GetBValue(ink)});
+				const float part = std::min(1.0f, static_cast<float>(most) / full) * std::min(1.0f, close * 1.5f);
+				auto toward = [&](int shift, int from, int to) {
+					const int value = static_cast<int>(px >> shift & 255) + static_cast<int>((to - from) * part);
+					return static_cast<uint32_t>(std::clamp(value, 0, static_cast<int>(px >> 24))) << shift;
+				};
+				px = (px & 0xff000000) | toward(16, GetRValue(ink), GetRValue(colors.light)) | toward(8, GetGValue(ink), GetGValue(colors.light)) |
+					toward(0, GetBValue(ink), GetBValue(colors.light));
+			}
+		}
+	}
+	return lit ? lit : painted.picture;
 }

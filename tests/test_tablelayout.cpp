@@ -105,6 +105,38 @@ void Change()
 	CHECK_EQ(p.sort, 2);
 }
 
+void Pages()
+{
+	// What fits is one page, at its height.
+	TablePages one = TablePaged(8, 400, 52, 50);
+	CHECK(one.Pages() == 1 && one.rowH == 50 && one.First(0) == 0 && one.End(0) == 8);
+	CHECK(TablePaged(0, 400, 52, 50).Pages() == 1);
+	// One more and the numbers take their part, with the rows over it.
+	const TablePages two = TablePaged(9, 400, 52, 50);
+	CHECK(two.Pages() == 2 && two.rowH == 58 && two.First(1) == 6 && two.End(1) == 9);
+	CHECK(two.Of(5) == 0 && two.Of(6) == 1 && two.Of(8) == 1);
+	CHECK(two.Clamp(7) == 1 && two.Clamp(-1) == 0 && two.First(7) == 6);
+	// The rows of a page end on the last pixel over the numbers, and those of the last page are as tall as the ones of the first.
+	const TablePages ten = TablePaged(16, 731, 52, 67);
+	int whole = 0;
+	for (int r = ten.First(0); r < ten.End(0); r++) whole += ten.Tall(r);
+	CHECK(ten.Pages() == 2 && ten.End(0) == 10 && whole == 679);
+	CHECK(ten.Tall(0) == 68 && ten.Tall(9) == 67 && ten.Tall(10) == 68);
+	CHECK_EQ(one.Tall(3), 50);
+	// A card with no room for a row still shows one.
+	CHECK_EQ(TablePaged(3, 40, 52, 50).Pages(), 3);
+	// Groups: a page that goes on with one says it again at its top.
+	const auto heads = [](int r) { return r == 0 || r == 2; };
+	const TablePages groups = TablePaged(7, 260, 50, 40, 30, heads);
+	CHECK(groups.Pages() == 2 && groups.rowH == 40 && groups.First(1) == 3 && groups.End(1) == 7);
+	// Their rows share what the headings leave.
+	CHECK(groups.Tall(0) == 50 && groups.Tall(2) == 50 && groups.Tall(3) == 45 && groups.Tall(6) == 45);
+	CHECK_EQ(TablePaged(3, 40, 52, 50).Tall(1), 50);
+	CHECK_EQ(TablePaged(4, 220, 50, 40, 30, heads).Pages(), 1);
+	// A page never ends with a heading and no row under it.
+	CHECK_EQ(TablePaged(7, 170, 0, 40, 30, heads).First(1), 2);
+}
+
 }
 
 int main()
@@ -112,5 +144,6 @@ int main()
 	Text();
 	Place();
 	Change();
+	Pages();
 	return test::Summary("tablelayout");
 }

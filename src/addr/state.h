@@ -26,11 +26,16 @@ inline constexpr uintptr_t kSaveName = 0x00830254;
 // CPathGoalSampler: the tiles with goals (left, top, right, bottom, inclusive), the corner of its table and the table (132 a column, 32
 // bytes each: the goal's point, below zero without one).
 inline constexpr uintptr_t kPathGoals = 0x008379f0;
+// The nearest point to the goals.
+inline constexpr uintptr_t kPathGoalNearest = 0x008bfc10;
 // Pointers to the goals in that table, and how many.
 inline constexpr uintptr_t kPathGoalList = 0x008c41b4;
 inline constexpr uintptr_t kPathGoalListCount = 0x008c5154;
 // How many goals there are.
 inline constexpr uintptr_t kPathGoalCount = 0x008c5174;
+// The goals a unit can stand on, two numbers each (first and end).
+inline constexpr uintptr_t kPathGoalPoints = 0x008c517c;
+inline constexpr uintptr_t kPathGoalPointsEnd = 0x008c5180;
 inline constexpr uintptr_t kPathfinder = 0x008c528c;
 // How the last search of a path ended (0 at a goal, 1 without goals, 2 neither), the pathfinder searching (its table at 8, the table's side
 // in tiles at 12), the goal's point and the point of the goal found.

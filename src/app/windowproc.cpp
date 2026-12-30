@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#define NOMINMAX
 #include <windows.h>
 
 #include "app/overlay.h"
@@ -32,6 +33,7 @@
 #include "ui/diplomacyui.h"
 #include "ui/mpui.h"
 #include "ui/gamemenuui.h"
+#include "ui/gamepage.h"
 #include "ui/leaguedropui.h"
 #include "ui/leaguesearchui.h"
 #include "ui/mainmenuui.h"
@@ -57,6 +59,7 @@ void RunGameQueue()
 		MpUiGameThreadTick();
 		GameMenuUiSyncStatisticsControls();
 		ProfileUiGameTick();
+		GamePageGameTick();
 		MainMenuUiGameTick();
 		RejoinMenuTick();
 		SpectatorGameThreadTick();
@@ -72,7 +75,7 @@ bool InterfaceTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	bool uiHandled = false;
 	Guard("interface message", [&] {
 		uiHandled = LeagueSearchUiHandleMessage(msg, wp, lp) || ChatUiHandleMessage(msg, wp, lp) || UpdateUiHandleMessage(msg, wp, lp) || ControlsUiHandleMessage(msg, wp, lp) || SupportHandleMessage(msg, wp, lp) || HelpUiHandleMessage(msg, wp, lp) || ObjectivesUiHandleMessage(msg, wp, lp) ||
-			GameMenuUiHandleMessage(msg, wp, lp) || LeagueDropUiHandleMessage(msg, wp, lp) || DiplomacyUiHandleMessage(msg, wp, lp) || OptionsUiHandleMessage(msg, wp, lp) || ConquestUiHandleMessage(msg, wp, lp) || ProfileUiHandleMessage(msg, wp, lp) || BattlesUiHandleMessage(msg, wp, lp) || CreditsUiHandleMessage(msg, wp, lp) || ModUiHandleCornerMessage(msg, wp, lp) || MainMenuUiHandleMessage(msg, wp, lp) || SavesUiHandleMessage(msg, wp, lp) || ModUiHandleMessage(msg, wp, lp) || MpUiHandleMessage(msg, wp, lp);
+			GameMenuUiHandleMessage(msg, wp, lp) || LeagueDropUiHandleMessage(msg, wp, lp) || DiplomacyUiHandleMessage(msg, wp, lp) || OptionsUiHandleMessage(msg, wp, lp) || ConquestUiHandleMessage(msg, wp, lp) || GamePageHandleMessage(msg, wp, lp) || ProfileUiHandleMessage(msg, wp, lp) || BattlesUiHandleMessage(msg, wp, lp) || CreditsUiHandleMessage(msg, wp, lp) || ModUiHandleCornerMessage(msg, wp, lp) || MainMenuUiHandleMessage(msg, wp, lp) || SavesUiHandleMessage(msg, wp, lp) || ModUiHandleMessage(msg, wp, lp) || MpUiHandleMessage(msg, wp, lp);
 	});
 	// A press taken by a screen keeps the mouse until it is let go, so a scroll bar's thumb follows it out of the window too.
 	if (msg == WM_LBUTTONUP && g_uiCapture) {
@@ -109,7 +112,7 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 		result = msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_XBUTTONDBLCLK ? TRUE : 0;
 		return true;
 	}
-	return ControlsEatChar(msg, static_cast<unsigned>(wp));
+	return ControlsEatChar(msg, static_cast<unsigned>(wp), (lp & (1 << 30)) != 0);
 }
 
 bool DisplayMessageTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -175,8 +178,8 @@ LRESULT GameWindowHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	MpUiSetGameWindow(hwnd);
 	WorldZoomNoteAlt(msg, wp, lp);
-	// A screen that waits for the player is not a loading one.
-	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp()) LoadCurtainLift("the player acts");
+	// A screen that waits for the player is not a loading one. The jumps of the spectator's bar take presses while they load.
+	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp() && !SpectatorJumping()) LoadCurtainLift("the player acts");
 	if ((msg == WM_ACTIVATEAPP && !wp) || msg == WM_KILLFOCUS || msg == WM_MOUSELEAVE || msg == WM_CANCELMODE ||
 		(msg == WM_CAPTURECHANGED && lp && reinterpret_cast<HWND>(lp) != hwnd)) {
 		PlayerPovHide();

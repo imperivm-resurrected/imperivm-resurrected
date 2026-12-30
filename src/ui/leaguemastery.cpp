@@ -81,12 +81,20 @@ void DrawMasteryBadge(Painter &p, int x, int y, int size, const std::string &civ
 	SelectObject(p.dc, old);
 }
 
-void DrawCivLandscape(Painter &p, int x, int y, int w, int h, const std::string &civ)
+const char *CivPortrait(const std::string &civ)
+{
+	// In the order of the game's civilizations.
+	static const char *const kHeroes[] = {"gaul", "caesar", "hannibal", "viriathus", "augustus", "highlander", "horus", "arminius"};
+	const int race = GameCivByName(civ);
+	return race >= 0 && race < 8 ? kHeroes[race] : "eagle";
+}
+
+void DrawCivLandscape(Painter &p, int x, int y, int w, int h, const std::string &civ, LandscapeLook look)
 {
 	// In the order of the game's civilizations.
 	const Landscape lands[] = {Landscape::Alesia, Landscape::Legion, Landscape::Carthage, Landscape::Hispania, Landscape::Rome, Landscape::Britannia, Landscape::Egypt, Landscape::Germania};
 	const int race = GameCivByName(civ);
-	if (race >= 0 && race < 8) DrawLandscape(p, x, y, w, h, lands[race], LandscapeLook::Hall);
+	if (race >= 0 && race < 8) DrawLandscape(p, x, y, w, h, lands[race], look);
 }
 
 std::vector<LeagueCivMastery> LeagueMasteryShown(const LeagueMe &me)

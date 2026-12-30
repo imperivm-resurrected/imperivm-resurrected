@@ -23,6 +23,7 @@
 #include "ui/clanemblemart.h"
 #include "ui/colorwheel.h"
 #include "ui/emojipanel.h"
+#include "ui/gamepage.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/modui.h"
 #include "ui/mpui_clan_page.h"
@@ -359,7 +360,7 @@ void ClansFrame()
 	}
 	if (c.searchAt && GetTickCount() - c.searchAt >= kSearchRestMs) {
 		c.searchAt = 0;
-		c.ladderPage = 0;
+		g_s.pages[kPagesClans] = 0;
 		ClansSearch(c.search);
 	}
 	const bool in = Mine().clan.Present();
@@ -397,10 +398,12 @@ void ClansFrame()
 	c.view = ClansState();
 	ClanTextFrame();
 	if (!ladder || !c.view->boardLoaded) return;
-	c.ladderPage = std::clamp(c.ladderPage, 0, ClanLadderPagesFor(g_s) - 1);
+	const TablePages pages = ClanLadderPagesFor(g_s);
+	int &rowsPage = g_s.pages[kPagesClans];
+	rowsPage = pages.Clamp(rowsPage);
 	// The page on show may be past what was read; and in any order but the ladder's own, what comes first may be too.
 	const ui::TableView table = ui::TableOf(ui::kTableClans);
-	const bool past = (c.ladderPage + 1) * ClanLadderRowsFor(g_s) > static_cast<int>(c.view->board.rows.size());
+	const bool past = pages.End(rowsPage) > static_cast<int>(c.view->board.rows.size());
 	if (!c.view->boardLoading && !c.view->boardFailed && (past || table.prefs.sort != table.start.sort || table.prefs.desc)) ClansMore();
 }
 
@@ -421,6 +424,7 @@ bool ClansBack()
 	else if (c.page) {
 		c.page = 0;
 		c.tab = -1;
+		g_s.pages[kPagesMembers] = 0;
 	}
 	else if (c.war && c.past) c.past = 0;
 	else return false;
@@ -437,6 +441,7 @@ void ClansOpen(int id)
 	c.guide = false;
 	c.page = id;
 	c.tab = -1;
+	g_s.pages[kPagesMembers] = 0;
 	if (!id) c.war = false;
 }
 
@@ -465,6 +470,7 @@ void ClansAction(int arg)
 		c.page = 0;
 		c.ladder = c.war = false;
 		c.tab = -1;
+		g_s.pages[kPagesMembers] = 0;
 		break;
 	case kClErrands:
 		c.page = 0;
@@ -587,8 +593,6 @@ void ClansAction(int arg)
 		g_s.setupDialog = kSetupOpenClan;
 		g_s.dropOpen = false;
 		break;
-	case kClPrev: c.ladderPage = std::max(0, c.ladderPage - 1); break;
-	case kClNext: c.ladderPage = std::min(ClanLadderPagesFor(g_s) - 1, c.ladderPage + 1); break;
 	case kClRetry: ClansRetry(); break;
 	case kClSearchClear:
 		c.search.clear();
@@ -604,7 +608,7 @@ void ClansAction(int arg)
 	case kClInviteOpen:
 		c.dialog = kClanInviteDialog;
 		c.friendSearch.clear();
-		g_s.scrolls.pos[kPaneClanFriends] = 0;
+		g_s.pages[kPagesFriends] = 0;
 		FocusField(kClanFriendField);
 		break;
 	case kClInvite: {
@@ -620,6 +624,7 @@ void ClansAction(int arg)
 	}
 	case kClAskYes: Ask(OfPlayer(ClanOp::AcceptRequest, asker().steamId, asker().name)); break;
 	case kClAskNo: Ask(OfPlayer(ClanOp::DeclineRequest, asker().steamId, asker().name)); break;
+	case kClBattle: GamePageOpenBattle(value); break;
 	case kClPlayer: {
 		const ClanPage &page = ClansPageShown(c);
 		if (at < page.members.size()) ProfileUiOpenPublic(_strtoui64(page.members[at].steamId.c_str(), nullptr, 10), page.members[at].name);
@@ -829,7 +834,7 @@ void ClansFieldEdited(int field)
 	}
 	if (field == kClanHexField && text.size() == 6) ApplyHex();
 	if (field == kClanSearchField) c.searchAt = std::max<DWORD>(1, GetTickCount());
-	if (field == kClanFriendField) g_s.scrolls.pos[kPaneClanFriends] = 0;
+	if (field == kClanFriendField) g_s.pages[kPagesFriends] = 0;
 }
 
 void ClansFieldEnter(int field)

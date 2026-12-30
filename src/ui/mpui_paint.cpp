@@ -92,7 +92,6 @@ uint64_t MemberIdByName(const State &st, const std::string &name, bool skipMe)
 namespace mpui_impl {
 namespace {
 const int kCardGap = 32, kToolH = 44;
-
 // Where the parts of the lobby go, in the units of ScreenView: the header of the full screens, a row of tools under it, then the
 // table of rooms with the card of the selected one at its right.
 struct LobbyLayout : ScreenLayout {
@@ -112,11 +111,12 @@ LobbyLayout LobbyLayoutFor(int w, int h)
 	return l;
 }
 
+}
+
 std::string PlayingTimeLabel(const OnlineLobby &g)
 {
 	const long long elapsed = NetLobbyElapsedMs(g);
 	return elapsed < 0 ? Tr("In game") : Tr("In game") + " - " + TourneyClock(elapsed / 1000 * 1000);
-}
 }
 
 namespace {
@@ -204,339 +204,6 @@ int PaintLaurelName(Painter &p, const State &st, int x, int y, int w, int h, con
 	DrawBadgeAfterName(p, nameX, y, nameW, h, name, badge, st.mouseX, st.mouseY, id);
 	return nameX;
 }
-
-void PaintLobbyDetail(Painter &p, const State &st, const std::vector<int> &vis, const LobbyLayout &l)
-{
-	const int mx = st.mouseX, my = st.mouseY;
-	const int dw = l.detailW, dx = l.w - l.margin - dw, dy = l.bodyY, dh = l.bodyH;
-	PaintGlassCard(p, dx, dy, dw, dh);
-	{
-		std::lock_guard<std::mutex> lock(g_chat.mx);
-		g_detail.rect = p.R(dx, dy, dw, dh);
-		OffsetRect(&g_detail.rect, p.ox, p.oy);
-		g_detail.rectValid = true;
-	}
-	if (st.selected < 0 || st.selected >= static_cast<int>(vis.size())) {
-		g_detail.geomOut = ListGeom();
-		return;
-	}
-	const OnlineLobby &g = st.lobbies[vis[st.selected]];
-	const bool full = g.players >= g.maxPlayers;
-	const bool same = SteamRoomContent(g, st.ownKey) != RoomContent::kOtherGameplay;
-	const std::vector<OnlineMod> missing = MissingMods(st, g);
-	uint64_t bytes = 0;
-	for (const OnlineMod &m : missing) bytes += m.bytes;
-
-	const bool away = RoomAway(st);
-	const bool canReturn = !away && CanReturnToGame(st, g);
-	const int returnRoom = canReturn && g.specLobby ? 60 : 0;
-	const int viewTop = dy + 1, viewH = dh - 80 - returnRoom;
-	const int x = dx + 24, w = dw - 52;
-	const int startY = viewTop + 16;
-	// The last frame's end of the content: a room whose content shrank does not stay scrolled past it.
-	const int scrolled = st.detailGeom.visible > 0 ? std::min(st.detail.scroll, st.detailGeom.maxScroll) : st.detail.scroll;
-	int y = startY - scrolled;
-	ClipArea view(p, dx + 1, viewTop, dw - 2, viewH);
-
-	auto section = [&](const std::string &title) {
-		y += 8;
-		p.Font(1);
-		p.Text(x, y, w, 28, title, pal::text);
-		y += 30;
-		p.Fill(x, y, w, 1, pal::hairline);
-		y += 10;
-		p.Font(3);
-	};
-	auto note = [&](COLORREF bar, COLORREF back, const std::string &text) {
-		p.Font(3);
-		const int th = p.Measure(w - 28, text);
-		p.Fill(x, y, w, th + 18, back);
-		p.Fill(x, y, 3, th + 18, bar);
-		p.TextWrapped(x + 14, y + 9, w - 28, th + 2, text, pal::text);
-		y += th + 28;
-	};
-
-	p.Font(2);
-	const int nameH = std::max(40, p.Measure(w, g.name));
-	p.TextWrapped(x, y, w, nameH, g.name, pal::redText);
-	y += nameH;
-	// Who hosts it and how full it is, under its name.
-	p.Font(3);
-	p.raw = true;
-	const std::string host = TrFmt("Hosted by %s", {g.host});
-	const std::string details = g.playing ? PlayingTimeLabel(g) + "  \xC2\xB7  " + host :
-		host + "  \xC2\xB7  " + TrFmt("%s of %s players", {std::to_string(g.players), std::to_string(g.maxPlayers)});
-	p.Text(x, y, w, 22, details, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	p.raw = false;
-	y += 26;
-
-	section("Game content");
-	y = PaintLinesInline(p, OnlineLobbyLines(st, g, true), x, y, w, 26) + 8;
-	if (!away && !same) {
-		y += 2;
-		note(pal::bad, pal::selected,
-			missing.empty() ? "Your content doesn't match the room's. The game will restart with the room's."
-							: std::string(missing.size() == 1 ? Tr("You don't have the content this room needs. The game will download ")
-															  : Tr("You don't have the content this room needs. The game will download these: ")) +
-								std::to_string(missing.size()) + (missing.size() == 1 ? Tr(" content pack") : Tr(" content packs")) + " (" + HumanBytes(bytes) + Tr(") and restart."));
-	}
-
-	if (!g.saveName.empty()) note(pal::redText, pal::raised, Tr("Continues the saved game \"") + g.saveName + "\"");
-
-	section("Players");
-	// The players there, then how many places are left: a list of empty rows says less.
-	int freePlaces = 0;
-	if (!g.slots.empty()) {
-		int n = 0;
-		bool hostShown = false;
-		// The host publishes 0 open, 1 AI, 2 closed, 3 a player, 4 no position on the map, 5 a player in a slot the map no longer has.
-		const auto taken = [](const OnlineSlot &s) { return s.type == 1 || s.type == 3 || s.type == 5; };
-		const auto row = [&](const OnlineSlot &s) {
-			n++;
-			const bool human = s.type != 1;
-			p.Text(x, y, 28, 26, std::to_string(n), pal::textDim);
-			const uint64_t pid = human ? LobbyPlayerId(g, s.name) : 0;
-			const PatronInfo patron = human ? PatronOf(pid) : PatronInfo();
-			const LeagueBadge badge = pid ? PlayerBadgeOf(pid) : LeagueBadge();
-			const std::string shown = human || !s.name.empty() ? s.name : "AI";
-			const int nameX = PaintLaurelName(p, st, x + 30, y, w - 30 - 90, 26, shown, pid, patron, badge, human ? pal::text : pal::textDim,
-				DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			if (pid) ProfileHotspot(p, st, nameX, y, w - (nameX - x) - 90, 26, s.name, kProfileLobbySlot + static_cast<int>(&s - g.slots.data()));
-			if (human && !hostShown && PlayerNameMatches(s.name, g.host)) {
-				hostShown = true;
-				p.Text(x + w - 100, y, 100, 26, "host", pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			}
-			y += 28;
-		};
-		std::set<int> teams;
-		for (const OnlineSlot &s : g.slots) {
-			if (s.type == 0) freePlaces++;
-			if (taken(s)) teams.insert(s.team > 0 && s.team <= kRoomTeams ? s.team : kRoomTeams + 1);
-		}
-		// Team by team, and last who has none; a room without teams is a plain list.
-		const bool grouped = !teams.empty() && *teams.begin() <= kRoomTeams;
-		for (const int team : teams) {
-			if (grouped) {
-				p.Font(4);
-				p.raw = true;
-				p.Text(x, y, w, 20, team <= kRoomTeams ? TrFmt("Team %d", {std::to_string(team)}) : Tr("No team"), team <= kRoomTeams ? TeamColor(team) : pal::caption,
-					DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-				p.raw = false;
-				p.Font(3);
-				y += 24;
-			}
-			for (const OnlineSlot &s : g.slots) {
-				if (taken(s) && (s.team > 0 && s.team <= kRoomTeams ? s.team : kRoomTeams + 1) == team) row(s);
-			}
-			if (grouped) y += 6;
-		}
-	}
-	else if (g.playerNames.empty()) {
-		p.Text(x, y, w, 26, std::to_string(g.players) + Tr(" of ") + std::to_string(g.maxPlayers) + Tr(" slots taken"), pal::textDim);
-		y += 30;
-	}
-	else {
-		freePlaces = std::max(0, g.maxPlayers - static_cast<int>(g.playerNames.size()));
-		for (int i = 0; i < static_cast<int>(g.playerNames.size()); i++) {
-			p.Text(x, y, 28, 26, std::to_string(i + 1), pal::textDim);
-			const uint64_t pid = LobbyPlayerId(g, g.playerNames[i]);
-			const PatronInfo patron = PatronOf(pid);
-			const LeagueBadge badge = pid ? PlayerBadgeOf(pid) : LeagueBadge();
-			const int nameW = w - 30 - (patron.tier != PatronTier::None || i == 0 ? 90 : 0);
-			const int nameX = PaintLaurelName(p, st, x + 30, y, nameW, 26, g.playerNames[i], pid, patron, badge, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			if (pid) ProfileHotspot(p, st, nameX, y, w - (nameX - x) - 90, 26, g.playerNames[i], kProfileLobbyName + i);
-			if (i == 0) p.Text(x + w - 100, y, 100, 26, "host", pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			y += 28;
-		}
-	}
-
-	if (freePlaces > 0) {
-		p.Font(3);
-		p.raw = true;
-		p.Text(x, y, w, 24, freePlaces == 1 ? Tr("1 free place") : TrFmt("%s free places", {std::to_string(freePlaces)}), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		p.raw = false;
-		y += 30;
-	}
-
-	section("Options");
-	{
-		// Same rows, labels and order as the room's "Game options" panel (mpui_paint_room.cpp), read from the text the host publishes.
-		std::vector<std::string> published;
-		std::map<std::string, std::string> pub = ParsePublishedOptions(g.optionsText, &published);
-		const bool load = !g.saveName.empty();
-		std::set<std::string> used = {"Shared support", "Scenario"};
-		auto take = [&](const std::string &key, std::string &out) {
-			used.insert(key);
-			const auto it = pub.find(key);
-			if (it == pub.end()) return false;
-			out = it->second;
-			return true;
-		};
-		auto heading = [&](const char *title) {
-			y += 6;
-			p.Font(4);
-			p.Text(x, y, w, 20, title, pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			p.Font(3);
-			y += 24;
-		};
-		auto valueRow = [&](const std::string &label, const std::string &value, COLORREF color) {
-			HoverTip(p, x, y, w, 26, st.mouseX, st.mouseY, label, RoomOptionHelp(label.c_str()));
-			p.Text(x, y, w / 2, 26, label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.Text(x + w / 2, y, w - w / 2, 26, value, color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			y += 28;
-		};
-		auto toggleRow = [&](const std::string &label, bool on) {
-			HoverTip(p, x, y, w, 26, st.mouseX, st.mouseY, label, RoomOptionHelp(label.c_str()));
-			p.Text(x, y, w - kBigToggleW - 12, 26, label, on ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			PaintBigToggle(p, x + w - kBigToggleW, y + (26 - kBigToggleH) / 2, on, true, false);
-			y += 28;
-		};
-		auto comboRow = [&](const char *label, const char *key) {
-			std::string v;
-			if (take(key, v)) valueRow(label, v.empty() ? "—" : v, pal::text);
-		};
-		auto checkRow = [&](const char *label, const char *key, bool inverted) {
-			std::string v;
-			if (take(key, v)) toggleRow(label, (v == "yes") != inverted);
-		};
-		auto yes = [&](const char *key) {
-			const auto it = pub.find(key);
-			return it != pub.end() && it->second == "yes";
-		};
-		static const struct {
-			unsigned bit;
-			const char *key, *name;
-		} kSites[] = {{kSiteRuins, "No ruins", "Ruins"}, {kSiteCaves, "No caves", "Caves"}, {kSiteItems, "No item sites", "Items"},
-			{kSiteStrongholds, "No neutral strongholds", "Strongholds"}};
-		bool randomMap = false;
-		unsigned sites = 0;
-		for (const auto &site : kSites) {
-			randomMap = randomMap || pub.count(site.key) != 0;
-			if (yes(site.key)) sites |= site.bit;
-		}
-		const unsigned rules = (yes("Hidden civilizations") ? kRuleBlindPick : 0) | (yes("Free unit attachment") ? kRuleFreeAttach : 0) |
-			(yes("Diplomacy locked") ? kRuleLockDiplomacy : 0) | (yes("Cheats") ? kRuleCheats : 0) | (pub.count("Respawn timers") && !yes("Respawn timers") ? kRuleNoTimers : 0) |
-			(yes("Fixed speed") ? kRuleFixedSpeed : 0);
-		const std::vector<ModOption> &mods = ModOptions();
-
-		if (!load && pub.count("Starting gold")) {
-			const int preset = MatchPreset(sites, rules, [&](int, const char *key) {
-				const auto it = pub.find(key);
-				return it == pub.end() ? std::string("—") : it->second;
-			});
-			valueRow("Preset", preset >= 0 ? kPresets[preset].name : "Custom setup", preset != 0 ? kSpecial : pal::text);
-		}
-		if (!pub.empty()) {
-			heading("MAP");
-			{
-				std::string v, scenario;
-				if (take("Map type", v)) valueRow("Map type", take("Scenario", scenario) && !scenario.empty() ? Tr("Scenario: ") + scenario : MapTypeLabel(v), pal::text);
-			}
-			comboRow("Size", "Map size");
-			for (const auto &site : kSites) used.insert(site.key);
-			if (!load) {
-				std::string removed;
-				for (const auto &site : kSites) {
-					if (sites & site.bit) removed += (removed.empty() ? "" : ", ") + Tr(site.name);
-				}
-				valueRow("Remove from map", !randomMap ? Tr("Only on random maps") : removed.empty() ? Tr("None") : removed,
-					!randomMap ? pal::textDim : removed.empty() ? pal::text : kSpecial);
-			}
-			for (const ModOption &mo : mods) {
-				if (mo.id != kSeasonOptionId) continue;
-				std::string v;
-				const bool has = take(mo.name, v);
-				if (load) continue;
-				const int chosen = ModOptionGet(mo, g.rules);
-				if (!randomMap) valueRow(mo.name, Tr("Only on random maps"), pal::textDim);
-				else if (has && chosen >= 0 && chosen < static_cast<int>(mo.values.size())) valueRow(mo.name, mo.values[chosen], chosen != 0 ? kSpecial : pal::text);
-			}
-		}
-		heading("GAME");
-		comboRow("Mode", "Game type");
-		comboRow("Limit", "Limit");
-		comboRow("Population", "Population");
-		comboRow("Starting gold", "Starting gold");
-		{
-			const bool watchable = g.specLobby != 0;
-			std::string spec = SpectatorText(watchable, g.specDelay);
-			if (watchable && g.playing && g.spectators > 0) spec += "  ·  " + std::to_string(g.spectators) + Tr(" watching");
-			valueRow("Spectators", spec, watchable ? pal::text : pal::textDim);
-		}
-		if (!pub.empty()) {
-			heading("RULES");
-			checkRow("No fog of war", "No fog", false);
-			checkRow("Explored map", "Map pre-explored", false);
-			checkRow("Shared control", "Shared control", false);
-			checkRow("Bonuses", "Disable bonuses", true);
-			if (!load) checkRow("Hide civilizations", "Hidden civilizations", false);
-			else used.insert("Hidden civilizations");
-			checkRow("Free unit attachment", "Free unit attachment", false);
-			checkRow("Lock diplomacy", "Diplomacy locked", false);
-			checkRow("Allow cheats", "Cheats", false);
-			checkRow("Fixed game speed", "Fixed speed", false);
-			for (const ModOption &mo : mods) {
-				if (mo.id == kSeasonOptionId) continue;
-				std::string v;
-				if (!take(mo.name, v)) continue;
-				const int chosen = ModOptionGet(mo, g.rules);
-				if (mo.values.empty()) toggleRow(mo.name, v == "yes");
-				else valueRow(mo.name, chosen >= 0 && chosen < static_cast<int>(mo.values.size()) ? mo.values[chosen] : v, chosen != 0 ? kSpecial : pal::text);
-			}
-			// Options of mods this PC doesn't have, as the host wrote them.
-			for (const std::string &key : published) {
-				if (used.count(key)) continue;
-				const std::string &v = pub[key];
-				if (v == "yes" || v == "no") toggleRow(key, v == "yes");
-				else valueRow(key, v, pal::text);
-			}
-		}
-	}
-	view.End();
-
-	const int total = (y + scrolled) - startY + 12;
-	{
-		ListState view = st.detail;
-		view.scroll = std::min(st.detail.scroll, std::max(0, total - viewH + 12));
-		ListGeom geom;
-		ScrollbarPaint(p, dx + dw - 14, viewTop, viewH, total + 12, viewH, view, geom, mx, my);
-		g_detail.geomOut = geom;
-	}
-
-	p.Fill(dx + 1, dy + dh - 76 - returnRoom, dw - 2, 1, pal::hairline);
-	const int bx = dx + 24, bw = dw - 48, bh = 52, by = dy + dh - 64;
-	if (away) {
-		if (g.id == st.room.id) p.Button(bx, by, bw, bh, "Your room", kBackToRoom, 0, mx, my, true, true);
-		else p.Button(bx, by, bw, bh, "Leave your room to join", kJoin, 0, mx, my, false, false);
-		return;
-	}
-	if (canReturn) p.Button(bx, by - returnRoom, bw, bh, "Return to the game", kReturnGame, 0, mx, my, st.ready && !RejoinBusy(), true);
-	// A room of the local network has no content to download: its host's content profile is checked when joining.
-	const std::string label = g.kickedMe ? "You were kicked from the room" : g.playing ? "Game in progress" : full ? "Room full" : same || g.lan ? "Join" : missing.empty() ? "Restart and join" : "Download and join";
-	if (TourneyLobbyWatchOnly(g)) {
-		// Only its two players enter the room of a tournament match; anyone else watches it once it starts.
-		if (g.playing && g.specLobby) p.Button(bx, by, bw, bh, "Watch the game", kSpectate, 0, mx, my, st.ready, true);
-		else p.Button(bx, by, bw, bh, "Tournament match: watch it once it starts", kJoin, 0, mx, my, false, false);
-	}
-	else if (g.specOnly) {
-		if (g.playing) p.Button(bx, by, bw, bh, "Watch the game", kSpectate, 0, mx, my, st.ready, true);
-		else p.Button(bx, by, bw, bh, "Room full", kJoin, 0, mx, my, false, false);
-	}
-	else if (g.playing && g.specLobby) {
-		p.Button(bx, by, bw, bh, "Watch the game", kSpectate, 0, mx, my, st.ready, !canReturn);
-	}
-	else if (!canReturn) {
-		const bool enabled = !g.playing && !full && !g.kickedMe && (st.ready || g.lan);
-		p.Button(bx, by, bw, bh, label, kJoin, 0, mx, my, enabled, true);
-		if (g.password) {
-			const int lx = bx + (bw - p.CapsWidth(label, 1)) / 2 - 22, ly = by + (bh - 16) / 2;
-			const COLORREF c = enabled ? pal::onRed : pal::disabled;
-			p.Frame(lx + 2, ly, 8, 9, c);
-			p.Fill(lx, ly + 7, 12, 9, c);
-			p.Fill(lx + 5, ly + 10, 2, 4, enabled ? pal::red : pal::field);
-		}
-	}
-}
 }
 }
 
@@ -578,17 +245,17 @@ std::string RoomSubline(const OnlineLobby &g, const std::vector<uint64_t> &frien
 	std::vector<std::string> parts;
 	if (g.playing) {
 		parts.push_back(PlayingTimeLabel(g));
-		if (g.spectators > 0) parts.push_back(TrFmt("%s watching", {std::to_string(g.spectators)}));
+		if (g.spectators > 0) parts.push_back(SpectatorCount(g.spectators));
 	}
 	else if (!g.saveName.empty()) parts.push_back(TrFmt("Continues the saved game \"%s\"", {g.saveName}));
 	for (size_t i = 0; i < g.playerIds.size() && i < g.playerNames.size(); i++) {
 		if (g.playerIds[i] == g.owner || !std::binary_search(friends.begin(), friends.end(), g.playerIds[i])) continue;
-		parts.push_back(TrFmt("with your friend %s", {g.playerNames[i]}));
+		parts.push_back(TrFmt("With your friend %s", {g.playerNames[i]}));
 		break;
 	}
 	if (g.password) parts.push_back(Tr("Password protected"));
-	if (g.spectate && !g.playing) parts.push_back(g.specDelay > 0 ? TrFmt("spectators with a %s s delay", {std::to_string(g.specDelay)}) : Tr("spectators allowed"));
-	if (parts.empty()) parts.push_back(g.players < g.maxPlayers ? TrFmt("%s free places", {std::to_string(g.maxPlayers - g.players)}) : Tr("Full"));
+	if (g.spectate && !g.playing) parts.push_back(g.specDelay > 0 ? TrFmt("Spectators with a %s s delay", {std::to_string(g.specDelay)}) : Tr("Spectators allowed"));
+	if (parts.empty()) parts.push_back(g.players >= g.maxPlayers ? Tr("Full") : g.maxPlayers - g.players == 1 ? Tr("1 free place") : TrFmt("%s free places", {std::to_string(g.maxPlayers - g.players)}));
 	std::string out;
 	for (const std::string &part : parts) out += (out.empty() ? "" : "  \xC2\xB7  ") + part;
 	return out;
@@ -618,11 +285,11 @@ std::string RoomContentText(const State &st, const OnlineLobby &g, COLORREF &dot
 		uint64_t bytes = 0;
 		for (const OnlineMod &mod : missing) bytes += mod.bytes;
 		dot = pal::bad;
-		content += "  \xC2\xB7  " + TrFmt("download %s", {HumanBytes(bytes)});
+		content += "  \xC2\xB7  " + TrFmt("Download %s", {HumanBytes(bytes)});
 	}
 	else if (SteamRoomContent(g, st.ownKey) == RoomContent::kOtherGameplay) {
 		dot = pal::warn;
-		content += "  \xC2\xB7  " + Tr("restart");
+		content += "  \xC2\xB7  " + Tr("Needs a restart");
 	}
 	return content;
 }
@@ -678,7 +345,7 @@ void PaintRoomCell(Painter &p, const State &st, const OnlineLobby &g, const std:
 	case kColHost: {
 		const PatronInfo patron = PatronOf(g.owner);
 		const LeagueBadge badge = PlayerBadgeOf(g.owner);
-		const std::string text = g.friendHost ? g.host + Tr("  (friend)") : !g.friendIn.empty() ? g.host + "  \xC2\xB7  " + TrFmt("with %s", {g.friendIn}) : g.host;
+		const std::string text = g.friendHost ? g.host + Tr("  (friend)") : !g.friendIn.empty() ? g.host + "  \xC2\xB7  " + TrFmt("With %s", {g.friendIn}) : g.host;
 		if (TableFitting(kTableRooms, c.column)) TableSaw(kTableRooms, c.column, p.TextWidth(text) + LeagueBadgeRoom(badge) + 40);
 		p.raw = true;
 		PaintLaurelName(p, st, c.x, y, c.w, rowH, text, g.owner, patron, badge, g.friendHost || !g.friendIn.empty() ? pal::redText : pal::textDim, left);
@@ -704,6 +371,14 @@ void PaintRoomCell(Painter &p, const State &st, const OnlineLobby &g, const std:
 	}
 }
 
+}
+
+void PaintPages(Painter &p, const State &st, PagedTable table, const TablePages &rows, int x, int y, int w, int h)
+{
+	Pager pager;
+	pager.pages = rows.Pages();
+	pager.page = rows.Clamp(st.pages[table]);
+	PaintPager(p, x, y + h - kPagerH, w, pager, kTurnPage, [table](int page) { return PageArg(table, page); }, st.mouseX, st.mouseY, h - kPagerH);
 }
 
 void PaintList(Painter &p, const State &st)
@@ -809,78 +484,53 @@ void PaintList(Painter &p, const State &st)
 		p.Font(0);
 		p.TextWrapped(tx + 24, rowsTop + 24, tw - 48, 120, st.status, pal::textDim);
 	}
-	// The rooms in their groups, each under its heading with its count. The list scrolls when it is longer than the table, and the arrows
-	// scroll it to the room they select.
+	// The rooms in their groups, each under its heading with its count, which a page that goes on with one repeats. The arrows of the
+	// keyboard turn to the page of the room they select.
 	const int count = static_cast<int>(vis.size()), groupH = 30, bodyH = th - headH - 1;
 	auto groupOf = [&](int r) { return RoomGroup(st.lobbies[vis[r]]); };
 	auto startsGroup = [&](int r) { return r == 0 || groupOf(r) != groupOf(r - 1); };
 	int groupCount[3] = {};
 	for (int r = 0; r < count; r++) groupCount[groupOf(r)]++;
-	std::vector<int> rowTop(count);
-	int contentH = 0;
-	for (int r = 0; r < count; r++) {
-		if (startsGroup(r)) contentH += groupH;
-		rowTop[r] = contentH;
-		contentH += rowH;
-	}
-	int scroll = st.scrolls.Of(kPaneLobbyRooms);
-	if (st.lobbyReveal && count > 0) {
-		const int r = std::max(0, std::min(st.selected, count - 1)), top = rowTop[r] - (startsGroup(r) ? groupH : 0);
-		if (top < scroll) scroll = top;
-		else if (rowTop[r] + rowH > scroll + bodyH) scroll = rowTop[r] + rowH - bodyH;
-	}
-	scroll = ScrollClamp(scroll, PaneMax(contentH, bodyH));
-	g_lobbyScrollOut = scroll;
+	const TablePages pages = TablePaged(count, bodyH, kPagerUnderRows - 1, rowH, groupH, startsGroup);
+	const int page = pages.Clamp(st.lobbyReveal ? pages.Of(st.selected) : st.pages[kPagesRooms]);
+	g_roomsPageOut = page;
 	// Whose rooms have a Steam friend in them.
 	std::vector<uint64_t> friends = SteamFriendIds();
 	std::sort(friends.begin(), friends.end());
-	int cursor = rowsTop;
-	{
-		PaneSpec spec;
-		spec.id = kPaneLobbyRooms;
-		spec.x = tx + 1;
-		spec.y = rowsTop;
-		spec.w = tw - 2;
-		spec.h = bodyH;
-		spec.contentH = contentH;
-		spec.barX = tx + tw - 10;
-		spec.drag = &st.dropBar;
-		spec.mx = mx;
-		spec.my = my;
-		ScrollPane pane(p, spec, scroll);
-		for (int r = 0; r < count; r++) {
-			const OnlineLobby &g = st.lobbies[vis[r]];
-			const int y = pane.Top() + rowTop[r];
-			cursor = y + rowH;
-			if (startsGroup(r) && pane.Shows(y - groupH, groupH)) {
-				static const char *const kGroups[] = {"Open rooms", "Live", "Not available"};
-				const int group = groupOf(r), gy = y - groupH;
-				p.Font(4);
-				const int labelW = p.CapsWidth(kGroups[group], 2) + 4;
-				p.TextCaps(tx + 20, gy, labelW, groupH, kGroups[group], group == 1 ? pal::redText : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
-				p.Font(3);
-				p.raw = true;
-				p.Text(tx + 20 + labelW + 8, gy, 60, groupH, std::to_string(groupCount[group]), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-				p.raw = false;
-				p.Fill(tx + 1, gy + groupH - 1, tw - 2, 1, pal::hairline);
-			}
-			if (!pane.Shows(y, rowH)) continue;
-			if (r == st.selected) {
-				p.Fill(tx + 1, y, tw - 2, rowH, pal::selected);
-				p.Fill(tx + 1, y, 3, rowH, pal::red);
-			}
-			else if (p.Hover(tx, y, tw, rowH, mx, my)) p.Fill(tx + 1, y, tw - 2, rowH, pal::raised);
-			p.Fill(tx + 1, y + rowH - 1, tw - 2, 1, pal::hairline);
-			p.AddHit(tx, y, tw, rowH, kSelect, r);
-			for (const TableCell &cell : cells) PaintRoomCell(p, st, g, friends, cell, y, rowH);
+	int y = rowsTop;
+	for (int r = pages.First(page); r < pages.End(page); r++) {
+		const OnlineLobby &g = st.lobbies[vis[r]];
+		const int tall = pages.Tall(r);
+		if (r == pages.First(page) || startsGroup(r)) {
+			static const char *const kGroups[] = {"Open rooms", "Live", "Not available"};
+			const int group = groupOf(r);
+			p.Font(4);
+			const int labelW = p.CapsWidth(kGroups[group], 2) + 4;
+			p.TextCaps(tx + 20, y, labelW, groupH, kGroups[group], group == 1 ? pal::redText : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
+			p.Font(3);
+			p.raw = true;
+			p.Text(tx + 20 + labelW + 8, y, 60, groupH, std::to_string(groupCount[group]), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+			p.raw = false;
+			p.Fill(tx + 1, y + groupH - 1, tw - 2, 1, pal::hairline);
+			y += groupH;
 		}
+		if (r == st.selected) {
+			p.Fill(tx + 1, y, tw - 2, tall, pal::selected);
+			p.Fill(tx + 1, y, 3, tall, pal::red);
+		}
+		else if (p.Hover(tx, y, tw, tall, mx, my)) p.Fill(tx + 1, y, tw - 2, tall, pal::raised);
+		p.Fill(tx + 1, y + tall - 1, tw - 2, 1, pal::hairline);
+		p.AddHit(tx, y, tw, tall, kSelect, r);
+		for (const TableCell &cell : cells) PaintRoomCell(p, st, g, friends, cell, y, tall);
+		y += tall;
 	}
+	PaintPages(p, st, kPagesRooms, pages, tx, ty, tw, th);
 	TablePainted(kTableRooms);
 	// No rooms, or the filter hides them (Create a room is in the bar above).
 	if (vis.empty() && st.ready && !skeleton) {
 		PaintEmptyState(p, tx, rowsTop, tw, ty + th - rowsTop, Tr(st.lobbies.empty() ? "No rooms here yet" : "There are no rooms with this filter."));
 	}
-	PaintLobbyDetail(p, st, vis, l);
+	PaintLobbyDetail(p, st, vis, l.w - l.margin - l.detailW, l.bodyY, l.detailW, l.bodyH);
 }
 
 void PaintRanked(Painter &p, const State &st)
@@ -1004,7 +654,7 @@ void PaintCreate(Painter &p, const State &st)
 }
 
 ListGeom g_syncGeomOut;
-int g_lobbyScrollOut = -1;
+int g_roomsPageOut = -1;
 
 void PaintSyncConfirm(Painter &p, const State &st)
 {

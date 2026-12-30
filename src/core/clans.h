@@ -55,6 +55,8 @@ struct ClanBattle {
 	int64_t id = 0, at = 0;
 	bool won = false, counted = true, challenge = false;
 	int size = 0;
+	// 0 when it is not known.
+	uint32_t durationMs = 0;
 	std::string map;
 	ClanMark rival;
 };

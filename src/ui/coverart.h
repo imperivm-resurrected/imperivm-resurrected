@@ -19,7 +19,8 @@ enum class LandscapeLook {
 	Locked,  // dark and almost without colour: not won yet
 	Card,  // gone at its foot, for what is written under it
 	Beside,  // the same, and dark on its right
-	Hall  // the same, and dark on its left
+	Hall,  // the same, and dark on its left
+	Faces  // dark all over, for the names and the pictures on it, and gone at its foot
 };
 void DrawLandscape(ui::Painter &p, int x, int y, int w, int h, Landscape which, LandscapeLook look);
 

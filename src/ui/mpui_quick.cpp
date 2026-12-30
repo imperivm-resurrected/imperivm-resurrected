@@ -211,7 +211,7 @@ std::vector<QuickRow> News(const State &st)
 	const auto mineView = LeagueTourneyMine();
 	const TourneyMine &mine = mineView->mine;
 	if (mine.next.present && mine.next.hasOpponent) {
-		add(TrFmt("Your match of %s", {mine.next.name}), mine.next.opponent.name.empty() ? std::string() : TrFmt("against %s", {mine.next.opponent.name}), "battle", std::string(), cups);
+		add(TrFmt("Your match of %s", {mine.next.name}), mine.next.opponent.name.empty() ? std::string() : TrFmt("Against %s", {mine.next.opponent.name}), "battle", std::string(), cups);
 	}
 	if (mine.checkin.present && !mine.checkin.checkedIn && mine.checkin.closesAt > now) {
 		add(TrFmt("Confirm that you play %s", {mine.checkin.name}), TrFmt("%s left", {ClanTimeText(mine.checkin.closesAt - now)}), "gladiator", std::string(),
@@ -242,8 +242,8 @@ std::vector<QuickRow> News(const State &st)
 		const std::string place = c.War() ? Tr(WarProvinces()[c.province].name) : std::string();
 		if (c.War() && c.on) {
 			const ClanChallenge::Person *person = c.Of(me);
-			if (c.counted) add(TrFmt("Battle for %s", {place}), Tr("Fight it now"), nullptr, c.rival.emblem, myClan);
-			else if (now >= c.playAt - kWarMeet && !(person && person->here)) add(TrFmt("Battle for %s", {place}), Tr("Say that you are here"), nullptr, c.rival.emblem, myClan);
+			if (c.counted) add(TrFmt("Battle for %s", {place}), Tr("Go to the battle"), nullptr, c.rival.emblem, myClan);
+			else if (now >= c.playAt - kWarMeet && !(person && person->here)) add(TrFmt("Battle for %s", {place}), Tr("Confirm that you are here"), nullptr, c.rival.emblem, myClan);
 			else if (!person || person->going < 0) add(TrFmt("Battle for %s", {place}), mpui_tourney_impl::WhenText(c.playAt), nullptr, c.rival.emblem, myClan);
 		}
 		else if (!c.on && !c.sent && clan.Runs()) {

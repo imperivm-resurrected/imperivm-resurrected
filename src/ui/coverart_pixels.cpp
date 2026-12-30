@@ -205,7 +205,7 @@ std::vector<uint32_t> LandscapePixels(const BattleImage &art, LandscapeLook look
 				to = {to.r + c.r * part, to.g + c.g * part, to.b + c.b * part};
 			}
 		});
-		const double down = (y + 0.5) / h, from = look == LandscapeLook::Hall ? 0.6 : 0.45;
+		const double down = (y + 0.5) / h, from = look == LandscapeLook::Hall ? 0.6 : look == LandscapeLook::Faces ? 0.35 : 0.45;
 		const double foot = look != LandscapeLook::Whole && look != LandscapeLook::Locked ? 1 - Within((down - from) / (0.99 - from)) : 1;
 		for (int x = 0; x < w; x++) {
 			Ink c = line[static_cast<size_t>(x)];
@@ -220,6 +220,10 @@ std::vector<uint32_t> LandscapePixels(const BattleImage &art, LandscapeLook look
 			else if (look == LandscapeLook::Hall) {
 				const double across01 = (x + 0.5) / w;
 				alpha *= across01 < 0.1 ? 0.04 : across01 < 0.6 ? 0.04 + (across01 - 0.1) / 0.5 * 0.46 : 0.5 + (across01 - 0.6) / 0.4 * 0.31;
+			}
+			else if (look == LandscapeLook::Faces) {
+				const double aside = (x + 0.5) / w * 2 - 1;
+				alpha *= 0.4 - 0.16 * aside * aside;
 			}
 			out[static_cast<size_t>(y) * w + x] = Pack(c, alpha);
 		}

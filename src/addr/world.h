@@ -6,14 +6,22 @@
 
 namespace addr {
 
+// CPathGoalSampler::Recast (__fastcall sampler): the list of the goals a unit can stand on, made once for each sample.
+inline constexpr uintptr_t kPathGoalsRecast = 0x0040a310;
 inline constexpr uintptr_t kTileLineVisit = 0x0040b1b0;
 inline constexpr uintptr_t kTraceTileLine = 0x0040b2b0;
 inline constexpr uintptr_t kSPathInit = 0x0040bcf0;
 inline constexpr uintptr_t kSmoothPath = 0x0040c6b0;
+// TryStepPoint (__cdecl point, dx, dy): moves it when that tile of the map is open.
+inline constexpr uintptr_t kTryStepPoint = 0x0040dc90;
+// CSmartPathData::GetRegionAt (__thiscall graph: x, y; ret 8): the area of a point of the map.
+inline constexpr uintptr_t kPathRegionAt = 0x0040e340;
 // std::vector<int>::insert (__thiscall list: where, count, pointer to the value), with the game's memory.
 inline constexpr uintptr_t kIntVectorInsert = 0x0040ea30;
 // CVXSmartPathfinder::ComputeBlockedPortals (__thiscall finder: gate, what it cuts; ret 8).
 inline constexpr uintptr_t kComputeBlockedPortals = 0x00412540;
+// CVXSmartPathfinder::FindPath (__thiscall finder: start, then five more): a way from one area of the map to the next.
+inline constexpr uintptr_t kPathFindSmart = 0x004138d0;
 // PathCoopQuery::ChooseEvasionPoint (__fastcall query): where a unit goes when another stands on its step.
 inline constexpr uintptr_t kPathCoopEvade = 0x00416a00;
 // CVXPathCoop::Advance (__thiscall path, where, time; ret 8): the next step, or a wait when another unit is on it.
@@ -383,6 +391,8 @@ inline constexpr uintptr_t kCreateEntityImage = 0x0060cb20;
 // CVXZoomMap::OnKey: its key opens the big map, and closes it when pressed again or let go after being held; closing it centres the view where it was.
 inline constexpr uintptr_t kZoomMapOnKey = 0x0060e3b0;
 inline constexpr uintptr_t kZoomMapHide = 0x0060e5a0;
+// CVXZoomMapOutlineIcon::UpdateVisibility: every 200 ms, shows or hides the outline by whether the local player explored its settlement.
+inline constexpr uintptr_t kZoomOutlineIconUpdateVisibility = 0x0060e950;
 // ZoomMapGetObjColor (object in ESI): its RGB555 colour on the big map, white or blue while selected.
 inline constexpr uintptr_t kZoomMapGetObjColor = 0x0060fb90;
 // ZoomMapPlotUnitDot (object in EAX): its 2x2 dot on the big map's picture (the zoom dialog's working picture), where the game shows it.
@@ -491,6 +501,8 @@ inline constexpr uintptr_t kMultiHumans = 0x006cc1c0;
 inline constexpr uintptr_t kEmptyMenuOnShow = 0x006cc2d0;
 inline constexpr uintptr_t kCreateEmptySelectionMenu = 0x006cc5b0;
 inline constexpr uintptr_t kBuildQuickSavePath = 0x006cc700;
+// QuickLoadGame (__cdecl): F9 and the bottom bar's button.
+inline constexpr uintptr_t kQuickLoadGame = 0x006ccc60;
 inline constexpr uintptr_t kRequestQuitToMenu = 0x006cebf0;
 inline constexpr uintptr_t kCreateGameFromSettings = 0x007482c0;
 inline constexpr uintptr_t kRunMainMenuLoop = 0x00748600;

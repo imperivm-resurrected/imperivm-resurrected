@@ -263,6 +263,7 @@ void LoadConfig()
 	g_config.tableCups = ini.Text("Tables", "Tournaments", "", kDeviceText);
 	g_config.tableLeague = ini.Text("Tables", "League", "", kDeviceText);
 	g_config.tableMembers = ini.Text("Tables", "Members", "", kDeviceText);
+	g_config.tableBoard = ini.Text("Tables", "Board", "", kDeviceText);
 	g_config.leagueUrl = ini.Text("League", "Url", "", kLongText);
 	const std::string storedToken = ini.Text("League", "Token", "", kLongText);
 	g_config.leagueToken = RevealSecret(storedToken);
@@ -422,6 +423,7 @@ void SaveConfig()
 	writeTable("Members", g_config.tableMembers);
 	writeTable("Tournaments", g_config.tableCups);
 	writeTable("League", g_config.tableLeague);
+	writeTable("Board", g_config.tableBoard);
 	ini.WriteFlag("League", "ChatBadges", g_config.chatBadges);
 	ini.WriteFlag("League", "MatchFoundSound", g_config.matchFoundSound);
 	ini.WriteFlag("League", "AlertFront", g_config.alertFront);

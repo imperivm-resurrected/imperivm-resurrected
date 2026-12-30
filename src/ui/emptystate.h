@@ -10,7 +10,7 @@ struct Painter;
 
 // What a list or a card shows with nothing in it, centred in the room it has: the brand's mark lit from behind, a line in the big type
 // (already translated; its final stop is left out) and, when there is something to do about it that is not on screen, one button. The
-// mark and the type follow the height, down to the line alone in a low card. The cards beside a screen's main list take a drawing of their
+// mark and the type follow the height, down to the line alone in a low card; a line too long for the big type goes in the plain one, on as many as it takes. The cards beside a screen's main list take a drawing of their
 // own for the mark not to repeat.
 enum class EmptyArt { Mark, Swords, Crown, Podium };
 struct EmptyButton {
@@ -20,3 +20,6 @@ struct EmptyButton {
 };
 void PaintEmptyState(ui::Painter &p, int x, int y, int w, int h, std::string line, int mx = -1, int my = -1, const EmptyButton &button = EmptyButton(),
 	EmptyArt art = EmptyArt::Mark);
+// The same with one of the game's painted pictures (ui/gameart.h) in place of the mark.
+void PaintEmptyThing(ui::Painter &p, int x, int y, int w, int h, std::string line, const char *picture, int mx = -1, int my = -1,
+	const EmptyButton &button = EmptyButton());

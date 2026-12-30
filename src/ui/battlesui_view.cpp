@@ -274,7 +274,7 @@ void PaintSegment(Painter &p, int x, int y, int w, const BattlesSnapshot &s, boo
 
 void PaintDifficulty(Painter &p, int x, int y, int w, const View &v)
 {
-	HoverTip(p, x, y, w, 22 + kSegmentH, v.mouseX, v.mouseY, "Difficulty", "How hard the enemy plays. The medal marks the ones you have already won.");
+	HoverTip(p, x, y, w, 22 + kSegmentH, v.mouseX, v.mouseY, "Difficulty", "The difficulty of the enemy. The medal marks the ones you have already won.");
 	p.Font(4);
 	SetTextCharacterExtra(p.dc, p.S(1));
 	p.Text(x, y, w, 18, Upper("Difficulty"), pal::caption);
@@ -487,12 +487,11 @@ void PaintDetail(Painter &p, int x, int y, int w, int h, const View &v, PaintOut
 		for (const Line &l : BuildLines(s)) empty = empty && l.header;
 		if (!s.open || !empty) return;
 		if (!v.packs[s.tab].installed) {
-			p.Font(0);
 			const bool offer = Offers(v, s.tab);
-			p.Text(x, y + h / 2 - (offer ? 44 : 20), w, 40, EmptyText(s.tab), pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			PaintEmptyThing(p, x, y, w, offer ? h - kButtonH - 48 : h, Tr(EmptyText(s.tab)), "campaign");
 			if (offer) {
 				const int bw = std::min(w - 2 * kPad, 360);
-				PaintOffer(p, x + (w - bw) / 2, y + h / 2 + 4, bw, kButtonH, s.tab, v, !s.starting && !v.loading, out);
+				PaintOffer(p, x + (w - bw) / 2, y + h - kButtonH - 40, bw, kButtonH, s.tab, v, !s.starting && !v.loading, out);
 			}
 			return;
 		}

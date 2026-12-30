@@ -82,8 +82,28 @@ void BlendedOn()
 }
 }
 
+// A colour laid over black and over white tells its opacity, and comes out multiplied by it.
+static void OpacityOfTwoPaints()
+{
+	for (int alpha = 0; alpha <= 255; alpha += 5) {
+		uint32_t black = 0, white = 0;
+		for (int shift = 0; shift < 24; shift += 8) {
+			const uint32_t colour = 40u + static_cast<uint32_t>(shift) * 8;
+			black |= colour * alpha / 255 << shift;
+			white |= (colour * alpha + 255u * (255 - alpha)) / 255 << shift;
+		}
+		const uint32_t argb = SeeThroughArgb(black, white);
+		CHECK_EQ(argb & 0xffffffu, black);
+		CHECK(std::abs(static_cast<int>(argb >> 24) - alpha) <= 1);
+		if (alpha > 0) CHECK(IsSeeThrough(argb, 0));
+	}
+	CHECK_EQ(SeeThroughArgb(0x123456u, 0x123456u), 0xff123456u);
+	CHECK_EQ(SeeThroughArgb(0u, 0xffffffu), 0u);
+}
+
 int main()
 {
+	OpacityOfTwoPaints();
 	BlendedOn();
 	Plain();
 	Blended();

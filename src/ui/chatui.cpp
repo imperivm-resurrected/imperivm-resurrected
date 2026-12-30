@@ -190,31 +190,31 @@ void ShowHelp()
 	}
 	HelpEntry(kLocalHeading, Tr("Chat commands"));
 	HelpEntry(kLocalSection, Tr("Recipients"));
-	HelpEntry(kLocalRow, Tr("everyone"), Tr("/all \xc2\xb7 /al"));
-	HelpEntry(kLocalRow, Tr("your allies"), Tr("/allies \xc2\xb7 /a"));
-	HelpEntry(kLocalRow, Tr("one player"), "/w \xc2\xb7 /p", {}, Tr("\xe2\x80\xb9name\xe2\x80\xba"));
-	HelpEntry(kLocalRow, Tr("a line that starts with /"), "//");
+	HelpEntry(kLocalRow, Tr("Everyone"), Tr("/all \xc2\xb7 /al"));
+	HelpEntry(kLocalRow, Tr("Your allies"), Tr("/allies \xc2\xb7 /a"));
+	HelpEntry(kLocalRow, Tr("One player"), "/w \xc2\xb7 /p", {}, Tr("\xe2\x80\xb9name\xe2\x80\xba"));
+	HelpEntry(kLocalRow, Tr("A line that starts with /"), "//");
 	HelpEntry(kLocalSection, Tr("Mute"));
-	HelpEntry(kLocalRow, Tr("a player's messages"), Tr("/mute"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
-	HelpEntry(kLocalRow, Tr("a player's marks on the map"), Tr("/mutepings"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
-	HelpEntry(kLocalRow, Tr("the same again shows them; only on your screen, for this match"));
+	HelpEntry(kLocalRow, Tr("A player's messages"), Tr("/mute"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
+	HelpEntry(kLocalRow, Tr("A player's marks on the map"), Tr("/mutepings"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
+	HelpEntry(kLocalRow, Tr("The same again shows them; only on your screen, for this match"));
 	HelpEntry(kLocalSection, Tr("Keys"));
-	HelpEntry(kLocalRow, Tr("who reads it"), "", {{VK_TAB, 0}});
-	HelpEntry(kLocalRow, Tr("what you sent"), "", {{VK_UP, 0}, {VK_DOWN, 0}});
-	HelpEntry(kLocalRow, Tr("send with your camera's place"), "", {{VK_RETURN, kKeyCtrl}});
-	HelpEntry(kLocalRow, Tr("close"), "", {{VK_ESCAPE, 0}});
+	HelpEntry(kLocalRow, Tr("Who reads it"), "", {{VK_TAB, 0}});
+	HelpEntry(kLocalRow, Tr("What you sent"), "", {{VK_UP, 0}, {VK_DOWN, 0}});
+	HelpEntry(kLocalRow, Tr("Send with your camera's place"), "", {{VK_RETURN, kKeyCtrl}});
+	HelpEntry(kLocalRow, Tr("Close"), "", {{VK_ESCAPE, 0}});
 	HelpEntry(kLocalSection, Tr("Marks"));
 	const unsigned clickVk = ControlsPingClickVk();
-	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
+	if (clickVk) HelpEntry(kLocalRow, Tr("Hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
 	const struct {
 		int id;
 		const char *what;
-	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}, {kModKeyPingRegroup, "regroup"}};
+	} keys[] = {{kModKeyPing, "On my way"}, {kModKeyPingAttack, "Attack here"}, {kModKeyPingDanger, "Danger"}, {kModKeyPingRegroup, "Regroup"}};
 	for (const auto &k : keys) {
 		const ControlKey key = ControlsModKey(k.id);
 		if (key.vk) HelpEntry(kLocalRow, Tr(k.what), "", {key});
 	}
-	HelpEntry(kLocalRow, Tr("they go to whoever the chip shows"));
+	HelpEntry(kLocalRow, Tr("They go to whoever the chip shows"));
 }
 
 // What a /w names, among the other players. Writes the local error and returns false when it does not settle on one.
@@ -255,7 +255,7 @@ void Mute(const ChatSlash &sl, const ChatMatch &m)
 	}();
 	if (lower == "all" || lower == "todos" || lower == "tutti") {
 		for (const ChatPlayer &p : m.others) who.push_back(p.index);
-		label = Tr("everyone");
+		label = Tr("Everyone");
 	}
 	else {
 		std::vector<std::string> names;

@@ -23,15 +23,18 @@ std::array<uint64_t, 8> MatchSeatIds()
 	std::array<uint64_t, 8> ids = {};
 	std::vector<StatsLivePlayer> players;
 	uint32_t clock = 0;
-	if (!GameIsMultiplayer() || !GameStatsLive(players, clock)) return ids;
+	if (!GameStatsLive(players, clock)) return ids;
 	const uint64_t own = SteamOwnId();
+	const bool alone = !GameIsMultiplayer();
 	std::vector<SeatMember> others;
-	for (const OnlineMember &m : SteamCurrentRoom().members) {
-		if (m.id && m.id != own) others.push_back({m.id, m.name, m.number});
+	if (!alone) {
+		for (const OnlineMember &m : SteamCurrentRoom().members) {
+			if (m.id && m.id != own) others.push_back({m.id, m.name, m.number});
+		}
 	}
 	// Whoever watches is not one of the players: the local one is who they follow.
 	const bool watching = SpectatorWatching() || SpectatorViewing();
-	const char *settings = watching ? nullptr : *reinterpret_cast<const char *const *>(addr::kGameSettings);
+	const char *settings = watching || alone ? nullptr : *reinterpret_cast<const char *const *>(addr::kGameSettings);
 	std::vector<uint64_t> taken;
 	for (const bool byNumber : {true, false}) {
 		for (const StatsLivePlayer &p : players) {
@@ -41,6 +44,7 @@ std::array<uint64_t, 8> MatchSeatIds()
 				ids[i] = own;
 				continue;
 			}
+			if (alone) continue;
 			const int number = byNumber && settings ? RoomNumberOfAddress(*reinterpret_cast<const uint32_t *>(settings + kSettingsAddresses + 4 * i)) : 0;
 			if (byNumber && !number) continue;
 			ids[i] = PickSeatSteamId(number, byNumber ? std::string() : p.info.name, others, own, taken, {});
@@ -48,4 +52,31 @@ std::array<uint64_t, 8> MatchSeatIds()
 		}
 	}
 	return ids;
+}
+
+std::array<uint64_t, 8> MatchSeatIdsSeen()
+{
+	static std::array<uint64_t, 8> seen = {};
+	static std::array<std::string, 8> names;
+	std::vector<StatsLivePlayer> players;
+	uint32_t clock = 0;
+	if (!GameStatsLive(players, clock)) {
+		seen = {};
+		return seen;
+	}
+	const std::array<uint64_t, 8> now = MatchSeatIds();
+	std::array<bool, 8> there = {};
+	for (const StatsLivePlayer &p : players) {
+		const int i = p.info.index;
+		if (i < 0 || i >= static_cast<int>(seen.size())) continue;
+		there[i] = p.info.human;
+		// Another game has other players in those seats.
+		if (names[i] != p.info.name) seen[i] = 0;
+		names[i] = p.info.name;
+		if (now[i]) seen[i] = now[i];
+	}
+	for (size_t i = 0; i < seen.size(); i++) {
+		if (!there[i]) seen[i] = 0;
+	}
+	return seen;
 }

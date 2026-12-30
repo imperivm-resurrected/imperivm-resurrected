@@ -20,6 +20,7 @@
 #include "core/keypixel.h"
 #include "core/log.h"
 #include "ui/fullscreen.h"
+#include "ui/emptystate.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/patronui.h"
@@ -237,7 +238,6 @@ void PodiumCard(Painter &p, int x, int y, int w, int h, const PatronRollEntry &e
 {
 	const PatronColors c = PatronColorsOf(e.tier);
 	p.Fill(x, y, w, h, PatronBlend(pal::panel, c.laurel, hover ? 24 : 12));
-	p.Fill(x, y, w, 3, c.laurel);
 	const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	int cy = y + (big ? 14 : 8);
 	p.Font(big ? 2 : 1);
@@ -400,8 +400,7 @@ void SupportDrawPanel(uint32_t *buf, int w, int h)
 			for (int k = 0; k < 4 && listY + (k + 1) * kRollRowH <= H - 76; k++) PaintSkeleton(p, x, listY + k * kRollRowH + (kRollRowH - 12) / 2, w2 * (60 - k * 8) / 100, 12);
 		}
 		else if (roll.empty()) {
-			p.Font(3);
-			p.TextWrapped(x, y + 10, w2, 60, "No patrons yet. Be the first!", pal::textDim);
+			PaintEmptyState(p, x, y, w2, H - 76 - y, Tr("No patrons yet. Be the first!"));
 		}
 		else {
 			// The podium as on the website: first in the middle and highest, second on the left, third on the right.

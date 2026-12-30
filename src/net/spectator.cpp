@@ -21,15 +21,18 @@
 #include "hooks/gamestate.h"
 #include "hooks/audio.h"
 #include "game/civs.h"
+#include "game/gamehook.h"
 #include "game/controls.h"
 #include "game/tickparts.h"
 #include "net/spectator.h"
 #include "net/spectatorbatch.h"
+#include "net/spectatoroutbox.h"
 #include "net/spectatorpov.h"
 #include "core/leagueseats.h"
 #include "core/buildid.h"
 #include "core/log.h"
 #include "core/perfstats.h"
+#include "core/seekplan.h"
 #include "core/simrounding.h"
 #include "mods/savelib.h"
 #include "mods/modoptions.h"
@@ -268,8 +271,7 @@ const DWORD kCoverStallMs = 30000;
 const DWORD kCoverMaxMs = 10 * 60 * 1000;
 const size_t kChunk = 48 * 1024;
 const char kRestFile[] = "rest.tmp";
-// Further than this from the copy before it, a moment is worth asking the host for theirs.
-const uint32_t kFarFromCopyMs = 150000;
+// With no part of the copy asked for in this long, the jump goes on without it.
 const DWORD kAskCopyMs = 8000;
 const size_t kCaptureChunk = 128;
 const uint32_t kRecordMs = 500;
@@ -292,6 +294,9 @@ struct IncomingPov {
 std::deque<IncomingPov> g_povQueue;
 
 void Send(uint64_t peer, uint8_t type, const std::string &data = std::string()) { SteamSpectatorSend(peer, type, data); }
+
+SpectatorOutbox g_outbox;
+void HostSend(uint64_t peer, uint8_t type, const std::string &data = std::string()) { g_outbox.Add(peer, type, data, SteamSpectatorSend); }
 
 // A player's camera at a time of the match, for the spectators who follow that player.
 struct CamSample {
@@ -342,7 +347,8 @@ struct Host {
 } g_h;
 // Copies of the match being played, for whoever starts watching, and of the one being watched, to go back. Never destroyed: at the exit of the
 // game the thread that compresses is gone and waiting for it would not end.
-MatchShelf &g_hostShelf = *new MatchShelf, &g_watchShelf = *new MatchShelf;
+// Whoever plays pays for each one with a stop of a few ms; whoever watches does not notice, and jumps from them.
+MatchShelf &g_hostShelf = *new MatchShelf(60000, 180000, 45), &g_watchShelf = *new MatchShelf(30000, 60000, 90);
 // With no delay, a spectator gets a copy no older than this.
 const uint32_t kFreshCopyMs = 20000;
 const DWORD kCopyWaitMs = 3000;
@@ -385,14 +391,14 @@ void HostSendSnapshot(Client &c, uint8_t *game, uint32_t V, uint32_t clock)
 	}
 	if (!copy && !BuildFile(game, 0, nb, true, file)) {
 		LogW("spectator", "could not prepare the header for %llu", c.id);
-		Send(c.id, kSpNo, "This game cannot be broadcast.");
+		HostSend(c.id, kSpNo, "This game cannot be broadcast.");
 		c.state = -1;
 		return;
 	}
-	Send(c.id, kSpSnapBegin, SpectatorSnapshotBegin(static_cast<uint32_t>(file.size()), static_cast<uint32_t>(nb),
+	HostSend(c.id, kSpSnapBegin, SpectatorSnapshotBegin(static_cast<uint32_t>(file.size()), static_cast<uint32_t>(nb),
 		start, clock, (ModRulesActive() & kRuleFreeAttach) != 0, copy));
-	for (size_t p = 0; p < file.size(); p += kChunk) Send(c.id, kSpSnapData, file.substr(p, kChunk));
-	Send(c.id, kSpSnapEnd);
+	for (size_t p = 0; p < file.size(); p += kChunk) HostSend(c.id, kSpSnapData, file.substr(p, kChunk));
+	HostSend(c.id, kSpSnapEnd);
 	c.next = batch.end;
 	c.nextBucket = static_cast<uint32_t>(nb);
 	c.state = 2;
@@ -432,7 +438,7 @@ void HostSendCams(Client &c, uint32_t visible, bool flush, bool last)
 		if (!count) return;
 		std::memcpy(data.data(), &count, sizeof(count));
 		// The zooms go after all of them, where an older viewer does not look.
-		Send(c.id, kSpCams, data + zooms);
+		HostSend(c.id, kSpCams, data + zooms);
 	} while (flush);
 }
 
@@ -442,7 +448,7 @@ void HostSendPov(Client &c, uint32_t visible, bool flush)
 		do {
 			const auto data = spectatorpov::Batch(g_h.pov[i], i, c.povNext[i], visible);
 			if (data.empty()) break;
-			Send(c.id, kSpPov, data);
+			HostSend(c.id, kSpPov, data);
 		} while (flush);
 	}
 }
@@ -467,7 +473,7 @@ void HostSendTicks(Client &c, uint32_t V, bool force, bool all)
 	const uint32_t povClock = spectatorpov::VisibleClock(batch.clock, all, g_h.decided, g_h.visible);
 	HostSendCams(c, povClock, all, all && last == g_h.recs.size());
 	HostSendPov(c, povClock, all);
-	Send(c.id, kSpTicks, data);
+	HostSend(c.id, kSpTicks, data);
 	if (last > c.next) c.nextBucket = g_h.recs[last - 1].first + g_h.recs[last - 1].count;
 	c.next = last;
 	c.lastSend = now;
@@ -482,9 +488,10 @@ void HostFinish()
 			std::string end;
 			Put32(end, g_h.lastClock);
 			Put32(end, c.nextBucket);
-			Send(c.id, kSpEnd, end);
+			HostSend(c.id, kSpEnd, end);
 		}
 	}
+	g_outbox.Flush(SteamSpectatorSend);
 	LogI("spectator", "the game ended; %u buckets, %u spectators", static_cast<unsigned>(g_h.captured), static_cast<unsigned>(g_h.clients.size()));
 	{
 		std::lock_guard<std::mutex> lock(g_camMx);
@@ -546,13 +553,13 @@ bool HostWaitsForReload(uint8_t *game)
 void HostHello(uint64_t peer, const std::string &hello, bool open, int delaySec)
 {
 	if (!open) {
-		Send(peer, kSpNo, "The host no longer allows spectators.");
+		HostSend(peer, kSpNo, "The host no longer allows spectators.");
 		return;
 	}
 	const size_t tab = hello.find('\t');
 	const std::string mismatch = SteamVersionMismatch(hello.substr(0, tab));
 	if (!mismatch.empty()) {
-		Send(peer, kSpNo, mismatch);
+		HostSend(peer, kSpNo, mismatch);
 		return;
 	}
 	// The rest is the gameplay key and, after another tab, the SHA-256 of the viewer's mod DLL.
@@ -560,23 +567,25 @@ void HostHello(uint64_t peer, const std::string &hello, bool open, int delaySec)
 	const size_t tab2 = rest.find('\t'), tab3 = tab2 == std::string::npos ? tab2 : rest.find('\t', tab2 + 1);
 	const std::string key = rest.substr(0, tab2), build = tab2 == std::string::npos ? "" : rest.substr(tab2 + 1, tab3 == std::string::npos ? tab3 : tab3 - tab2 - 1), own = SteamOwnGameplayKey();
 	if (!BuildSha256().empty() && CompareBuilds(BuildSha256(), build) != BuildMatch::kSame) {
-		Send(peer, kSpNo, TrFmt("That room uses another build of Imperivm Resurrected %s. Both must install the same build.", {ModVersionText()}));
+		HostSend(peer, kSpNo, TrFmt("That room uses another build of Imperivm Resurrected %s. Both must install the same build.", {ModVersionText()}));
 		LogW("spectator", "%llu runs %s and this game %s; not accepted", peer, build.empty() ? "no announced build" : ("the build " + BuildShortId(build)).c_str(),
 			BuildShortId(BuildSha256()).c_str());
 		return;
 	}
 	if (key.empty() || key != own) {
-		Send(peer, kSpNo, "This game uses different content. Join it from the game list to download it.");
+		HostSend(peer, kSpNo, "This game uses different content. Join it from the game list to download it.");
 		LogI("spectator", "%llu has different content (%s, the game's %s); not accepted", peer, key.empty() ? "unknown" : key.c_str(), own.c_str());
 		return;
 	}
 	if (g_h.clients.size() >= 16 && !g_h.clients.count(peer)) {
-		Send(peer, kSpNo, "There are too many spectators.");
+		HostSend(peer, kSpNo, "There are too many spectators.");
 		return;
 	}
 	const bool known = g_h.clients.count(peer) != 0;
 	Client &c = g_h.clients[peer];
 	c.id = peer;
+	// They start again from what this message says they have.
+	g_outbox.Drop(peer);
 	c.since = GetTickCount();
 	// One whose connection was cut has the match open, and only lacks what was played since.
 	if (tab3 != std::string::npos && g_h.armed) {
@@ -598,7 +607,7 @@ void HostHello(uint64_t peer, const std::string &hello, bool open, int delaySec)
 	c.state = g_h.armed ? 1 : 0;
 	c.copyAsked = 0;
 	std::string ok = std::to_string(delaySec * 1000) + "\t" + (g_h.armed ? "1" : "0");
-	Send(peer, kSpOk, ok);
+	HostSend(peer, kSpOk, ok);
 	LogI("spectator", "%llu watches the game (delay %d s, %s)", peer, delaySec, g_h.armed ? "already started" : "not started yet");
 }
 
@@ -631,6 +640,7 @@ void HostTick(std::deque<Msg> &msgs)
 		if (m.type == kSpHello) HostHello(m.peer, m.data, open, delaySec);
 		else if (m.type == kSpBye) {
 			g_h.clients.erase(m.peer);
+			g_outbox.Drop(m.peer);
 			LogI("spectator", "%llu stops watching", m.peer);
 		}
 		else if (m.type == kSpResend) HostResend(m.peer, m.data);
@@ -643,7 +653,10 @@ void HostTick(std::deque<Msg> &msgs)
 			Client &listed = it->second;
 			const bool present = std::find(ids.begin(), ids.end(), it->first) != ids.end();
 			if (present) listed.seen = true;
-			if (!present && (listed.seen || listNow - listed.since > 20000)) it = g_h.clients.erase(it);
+			if (!present && (listed.seen || listNow - listed.since > 20000)) {
+				g_outbox.Drop(it->first);
+				it = g_h.clients.erase(it);
+			}
 			else ++it;
 		}
 	}
@@ -716,7 +729,7 @@ void HostShelve(uint8_t *game)
 	int delaySec = 0;
 	if (!g_h.armed || game != g_h.game || !SteamSpectatorsOpen(delaySec) || GamePaused(game)) return;
 	const uint32_t tick = At<uint32_t>(game, kGameTick);
-	if (tick) g_hostShelf.Tick(tick, std::exchange(g_h.copyWanted, false));
+	if (tick) g_hostShelf.Tick(tick, std::exchange(g_h.copyWanted, false) ? MatchShelf::kNow : MatchShelf::kSeen);
 }
 
 // With nobody watching yet, the orders before the copy the next spectator starts from are of no use, nor are the ones kept for those who left.
@@ -737,16 +750,18 @@ void HostSkipOrders(uint32_t visible)
 void HostSendCopy(uint64_t peer, const std::string &data)
 {
 	size_t pos = 0;
-	uint32_t tick = 0, at = 0, played = 0;
+	uint32_t tick = 0, has = 0, at = 0, played = 0;
 	bool ready = false;
 	const auto it = g_h.clients.find(peer);
 	const DWORD now = GetTickCount();
-	if (it == g_h.clients.end() || it->second.state != 2 || !ReadSpectatorWord(data, pos, tick) || now - it->second.copySent < kCopyAgainMs) return;
+	if (it == g_h.clients.end() || it->second.state != 2 || !ReadSpectatorWord(data, pos, tick) || !ReadSpectatorWord(data, pos, has) ||
+		now - it->second.copySent < kCopyAgainMs) return;
 	it->second.copySent = now;
 	std::string packed;
-	if (g_hostShelf.Newest((std::min)(tick, g_h.visible), at, played, ready) && ready) packed = g_hostShelf.Packed(at);
+	if (g_hostShelf.Newest((std::min)(tick, g_h.visible), at, played, ready) && ready && at > has) packed = g_hostShelf.Packed(at);
+	g_outbox.DropLast(peer);
 	size_t p = 0;
-	do Send(peer, kSpCopy, SpectatorCopy::Part(at, played, packed, p, kChunk));
+	do g_outbox.AddLast(peer, kSpCopy, SpectatorCopy::Part(at, played, packed, p, kChunk));
 	while ((p += kChunk) < packed.size());
 	LogI("spectator", "copy of the match at tick %u sent to %llu, who goes back to %u (%u bytes)", at, peer, tick, static_cast<unsigned>(packed.size()));
 }
@@ -771,6 +786,7 @@ bool HostWaitsForCopy(Client &c, uint8_t *game, uint32_t visible, uint32_t due, 
 void HostDrive(std::deque<Msg> &msgs)
 {
 	HostTick(msgs);
+	g_outbox.Pump(perf::QpcMs(), SteamSpectatorSend);
 	int delaySec = 0;
 	const bool open = SteamSpectatorsOpen(delaySec);
 	uint8_t *game = Game();
@@ -822,7 +838,7 @@ void HostDrive(std::deque<Msg> &msgs)
 			if (clock == 0) continue;
 			if (!At<uint32_t>(game, kReplayData + 0x18)) {
 				if (GetTickCount() - g_h.armedAt > 20000) {
-					Send(c.id, kSpNo, "This game cannot be broadcast.");
+					HostSend(c.id, kSpNo, "This game cannot be broadcast.");
 					c.state = -1;
 				}
 				continue;
@@ -835,7 +851,7 @@ void HostDrive(std::deque<Msg> &msgs)
 				if (waitNow - c.lastWait >= 1000) {
 					c.lastWait = waitNow;
 					const double left = (static_cast<double>(delayMs) + startV - clock) / pace / 1000.0;
-					Send(c.id, kSpWait, std::to_string((std::max)(1, static_cast<int>(left + 0.999))));
+					HostSend(c.id, kSpWait, std::to_string((std::max)(1, static_cast<int>(left + 0.999))));
 				}
 				continue;
 			}
@@ -937,19 +953,25 @@ struct Seeking {
 	unsigned ffTarget = 0;
 	bool reloading = false;
 	bool wasBroadcast = false;
-	bool ffPaused = false;
 	DWORD reloadAt = 0;
+	// Where the bar was left while the match loads.
+	bool moved = false;
 	unsigned reloadClock = 0, reloadTarget = 0, origEnd = 0;
 	unsigned loads = 0;
 	// The orders after the copy that is loaded, which it does not have.
 	size_t rest = 0;
 	// To go back to `reloadTarget` once the copy the host has of that moment comes.
 	bool wanted = false;
+	// Since when no part of it came, and whether it is still to be asked for: the host takes one question each kCopyAgainMs.
 	DWORD askedAt = 0;
+	bool toAsk = false;
 	SpectatorCopy received;
 	bool hasCam = false;
 	int camX = 0, camY = 0;
 } g_sk;
+seekplan::Costs g_costs;
+// When the host was last asked for a copy.
+DWORD g_askSentAt = 0;
 std::atomic<int64_t> g_seekReq{-1};
 std::atomic<unsigned> g_curMs{0}, g_totalMs{0};
 typedef void(__fastcall *CenterOn_t)(void *view, void *edx, int *pos, int x);
@@ -1351,13 +1373,18 @@ void ViewerHandle(const Msg &m)
 		break;
 	}
 	case kSpCopy:
-		if (!g_sk.askedAt) break;
+		// The rest of one asked for earlier.
+		if (!g_sk.askedAt || (!g_sk.received.bytes && !SpectatorCopy::Starts(m.data))) break;
 		if (!g_sk.received.Add(m.data)) {
 			LogW("spectator", "the copy of an earlier moment arrived incomplete");
 			g_sk.askedAt = 0;
 		}
-		else if (g_sk.received.Whole()) {
+		else if (!g_sk.received.Whole()) {
+			g_sk.askedAt = GetTickCount() | 1;
+		}
+		else {
 			SpectatorCopy &copy = g_sk.received;
+			if (copy.bytes) seekplan::Learn(g_costs.ask, GetTickCount() - g_askSentAt, 200, 15000);
 			if (copy.bytes && copy.buckets <= g_v.buckets) g_watchShelf.Add(copy.tick, copy.buckets, std::move(copy.data));
 			g_sk.askedAt = 0;
 		}
@@ -1667,97 +1694,140 @@ bool StartReload(uint8_t *game, unsigned target, bool broadcast)
 	g_sk.reloadTarget = target;
 	g_sk.loads = GameReplayLoads();
 	g_sk.hasCam = GetCamera(g_sk.camX, g_sk.camY);
-	g_curMs = 0;
 	g_sk.ffActive = false;
+	g_sk.moved = false;
+	WorldZoomKeepOver(true);
 	LogI("spectator", "going from tick %u to %u", g_sk.reloadClock, target);
 	RequestReplayLoad(vfs, rules);
 	return true;
 }
 
-// Goes to a moment with the ticks up to it, or with the copy before it when that is shorter.
-void GoTo(uint8_t *game, unsigned target, bool broadcast)
+void SetJumping(bool on)
+{
+	// The ticks of a jump are run all at once, with all their sounds.
+	if (g_busy.exchange(on) != on) AudioSetCoverMute(on || g_v.covering);
+}
+
+// The bar stays where it was left from now on, before the match gets there.
+void AskSeek(int64_t target)
+{
+	g_seekReq = target;
+	g_effMs = static_cast<unsigned>(std::clamp<int64_t>(target, 0, 0x7ffffffe));
+	SetJumping(true);
+}
+
+void PlayTo(unsigned target)
+{
+	g_sk.ffActive = true;
+	g_sk.ffTarget = target;
+}
+
+// Goes to a moment the quickest way: with the ticks up to it, or from the copy before it, of this computer or of the host (`host`).
+void GoTo(uint8_t *game, unsigned target, bool broadcast, bool host)
 {
 	const unsigned cur = At<unsigned>(game, kGameTick);
 	uint32_t at = 0, has = 0;
 	bool ready = false;
-	const bool ahead = g_watchShelf.Newest(target, at, has, ready) && at > cur && at - cur >= kFarFromCopyMs;
-	g_sk.wanted = false;
+	const bool any = g_watchShelf.Newest(target, at, has, ready);
+	const seekplan::Way way = seekplan::Choose(g_costs, cur, target, any, at, host);
+	g_sk.wanted = g_sk.toAsk = g_sk.ffActive = false;
 	g_sk.askedAt = 0;
-	if (target >= cur && !(ahead && StartReload(game, target, broadcast))) {
-		g_sk.ffActive = true;
-		g_sk.ffTarget = target;
-		g_sk.ffPaused = g_ctl.paused;
+	LogD("spectator", "jump from tick %u to %u: %s (copy at %u; a load %.0f ms, a second %.1f ms, the host's copy %.0f ms)", cur, target,
+		way == seekplan::Way::Play ? "played" : way == seekplan::Way::Load ? "from a copy" : "from a copy of the host", at, g_costs.load, g_costs.second, g_costs.ask);
+	if (way == seekplan::Way::Ask) {
+		g_sk.reloadTarget = target;
+		g_sk.wanted = g_sk.toAsk = true;
+		g_sk.askedAt = GetTickCount() | 1;
+		return;
 	}
-	else if (target < cur) StartReload(game, target, broadcast);
+	if (way == seekplan::Way::Load && StartReload(game, target, broadcast)) return;
+	if (target >= cur) PlayTo(target);
 }
 
-// The copies of this computer are of what it has shown: none from before this spectator came in, nor of what a jump went over.
-bool AskForCopy(unsigned target, unsigned cur)
+void AskForCopy()
 {
-	if (target >= cur && target - cur < kFarFromCopyMs) return false;
-	uint32_t at = 0, has = 0;
-	bool ready = false;
-	if (g_v.ended || (g_watchShelf.Newest(target, at, has, ready) ? target - at : target) < kFarFromCopyMs) return false;
+	const DWORD now = GetTickCount();
+	if (now - g_askSentAt < kCopyAgainMs + 200) return;
 	std::string ask;
-	Put32(ask, target);
-	g_sk.askedAt = GetTickCount() | 1;
+	uint32_t at = 0, buckets = 0;
+	bool ready = false;
+	Put32(ask, g_sk.reloadTarget);
+	// The host sends nothing when it has none closer than this one.
+	Put32(ask, g_watchShelf.Newest(g_sk.reloadTarget, at, buckets, ready) ? at : 0);
+	g_sk.toAsk = false;
+	g_sk.askedAt = now | 1;
+	g_askSentAt = now;
 	g_sk.received = SpectatorCopy();
 	Send(g_v.host, kSpAskCopy, ask);
-	return true;
 }
 
 void SeekPoll(uint8_t *game, bool broadcast)
 {
 	unsigned &cur = At<unsigned>(game, kGameTick);
+	int64_t req = g_seekReq.exchange(-1);
 	if (g_sk.reloading) {
 		const bool fresh = *reinterpret_cast<int *>(addr::kReplayRequest) == 0 && GameReplayLoads() != g_sk.loads;
-		if (fresh) {
-			g_sk.reloading = false;
-			broadcast = g_sk.wasBroadcast;
-			AppendRest(game);
-			if (broadcast) {
-				ViewerReattach(game);
-				if (g_v.phase != kViewing) return;
-			}
-			else if (g_sk.origEnd) At<unsigned>(game, kReplayEnd) = g_sk.origEnd;
-			g_sk.ffActive = true;
-			g_sk.ffTarget = g_sk.reloadTarget;
-			g_sk.ffPaused = g_ctl.paused;
-			if (g_ctl.uiHidden) ApplyGameUi(true);
-			if (g_sk.hasCam) SetCamera(g_sk.camX, g_sk.camY);
-			LogI("spectator", "replay loaded again; advancing to tick %u", g_sk.ffTarget);
+		if (req >= 0) {
+			g_sk.reloadTarget = static_cast<unsigned>(std::min<int64_t>(req, 0x7ffffffe));
+			g_sk.moved = true;
 		}
-		else {
+		if (!fresh) {
 			if (GetTickCount() - g_sk.reloadAt > 30000) {
 				g_sk.reloading = false;
+				WorldZoomKeepOver(false);
 				LogW("spectator", "the replay did not load again");
 			}
-			const int64_t again = g_seekReq.exchange(-1);
-			if (again >= 0) g_sk.reloadTarget = static_cast<unsigned>(std::min<int64_t>(again, 0x7ffffffe));
 			g_effMs = g_sk.reloadTarget;
-			g_busy = true;
+			SetJumping(g_sk.reloading);
 			return;
 		}
+		g_sk.reloading = false;
+		WorldZoomKeepOver(false);
+		broadcast = g_sk.wasBroadcast;
+		AppendRest(game);
+		if (broadcast) {
+			ViewerReattach(game);
+			if (g_v.phase != kViewing) {
+				SetJumping(false);
+				return;
+			}
+		}
+		else if (g_sk.origEnd) At<unsigned>(game, kReplayEnd) = g_sk.origEnd;
+		// Its first picture is still to be drawn.
+		const DWORD kFirstPictureMs = 300;
+		seekplan::Learn(g_costs.load, GetTickCount() - g_sk.reloadAt + kFirstPictureMs, 300, 10000);
+		if (g_ctl.uiHidden) ApplyGameUi(true);
+		if (g_sk.hasCam) SetCamera(g_sk.camX, g_sk.camY);
+		PlayTo(g_sk.reloadTarget);
+		// The bar was moved meanwhile: this copy may be past the new moment, or far before it.
+		req = std::exchange(g_sk.moved, false) ? static_cast<int64_t>(g_sk.reloadTarget) : -1;
+		LogI("spectator", "replay loaded again at tick %u; advancing to tick %u", cur, g_sk.reloadTarget);
 	}
 	const unsigned limit = broadcast ? (g_v.ended ? g_v.endTick : g_v.limit) : At<unsigned>(game, kReplayEnd);
 	g_curMs = cur;
 	g_totalMs = broadcast && !g_v.ended ? LiveTotal(limit, cur) : std::max(limit, cur);
-	const int64_t req = g_seekReq.exchange(-1);
+	const bool host = broadcast && !g_v.ended && !g_v.silent;
 	if (req >= 0) {
 		unsigned t = static_cast<unsigned>(std::min<int64_t>(req, 0x7ffffffe));
 		if (limit && t > limit) t = limit;
-		if (broadcast) g_v.timeshift = !(t + Gentle() >= limit);
-		if (broadcast && AskForCopy(t, cur)) {
-			g_sk.reloadTarget = t;
-			g_sk.wanted = true;
-			g_sk.ffActive = false;
+		if (broadcast) {
+			g_v.timeshift = !(t + Gentle() >= limit);
+			if (g_v.timeshift) g_ctl.atLive = false;
 		}
-		else GoTo(game, t, broadcast);
+		GoTo(game, t, broadcast, host);
 	}
-	if (g_sk.wanted && (!g_sk.askedAt || static_cast<int>(GetTickCount() - g_sk.askedAt) > static_cast<int>(kAskCopyMs))) GoTo(game, g_sk.reloadTarget, broadcast);
-	g_busy = g_sk.reloading || g_sk.wanted || g_sk.ffActive;
+	if (g_sk.wanted) {
+		const bool late = static_cast<int>(GetTickCount() - g_sk.askedAt) > static_cast<int>(kAskCopyMs);
+		if (!g_sk.askedAt || late || !host) GoTo(game, g_sk.reloadTarget, broadcast, false);
+		else if (g_sk.toAsk) AskForCopy();
+	}
 	g_effMs = g_sk.reloading || g_sk.wanted ? g_sk.reloadTarget : g_sk.ffActive ? g_sk.ffTarget : cur;
+	SetJumping(g_sk.reloading || g_sk.wanted || g_sk.ffActive);
 }
+
+// How long the ticks of a jump may hold the game's thread. The bar and the camera are drawn by another one and stay smooth; what the player
+// presses waits for this one, so with something pressed it stops soon. Under the loading curtain nothing is seen: the match had better come out at the end of the jump.
+const double kJumpMs = 200, kJumpUnderCurtainMs = 1000, kJumpPressedMs = 40;
 
 bool SeekStep(void *timer, void *edx, unsigned target, uint8_t *game)
 {
@@ -1770,35 +1840,39 @@ bool SeekStep(void *timer, void *edx, unsigned target, uint8_t *game)
 		return true;
 	}
 	if (!g_sk.ffActive) return false;
-	if (g_ctl.paused != g_sk.ffPaused) {
-		g_sk.ffActive = false;
-		g_busy = false;
-		LogW("spectator", "jump cancelled at tick %u", At<unsigned>(game, kGameTick));
-		return false;
-	}
 	const bool broadcast = g_v.phase == kViewing && game == g_v.game;
 	unsigned &cur = At<unsigned>(game, kGameTick);
 	const unsigned limit = broadcast ? (g_v.ended ? g_v.endTick : g_v.limit) : At<unsigned>(game, kReplayEnd);
 	unsigned goal = g_sk.ffTarget;
 	if (goal > limit && limit) goal = limit;
+	const double most = LoadCurtainUp() ? kJumpUnderCurtainMs : kJumpMs;
+	const unsigned from = cur;
 	LARGE_INTEGER f, a, b;
 	QueryPerformanceFrequency(&f);
 	QueryPerformanceCounter(&a);
+	double ms = 0;
 	while (cur < goal) {
+		const unsigned before = cur;
+		g_watchShelf.Tick(cur, MatchShelf::kUnseen);
 		RunMatchTicks(g_origRunTicks, timer, std::min(goal, cur + kCatchUpStep));
 		QueryPerformanceCounter(&b);
-		if ((b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart > 80) break;
+		ms = (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart;
+		if (cur == before || ms > most || (ms > kJumpPressedMs && HIWORD(GetQueueStatus(QS_INPUT)))) break;
 	}
+	if (cur - from >= 1000) seekplan::Learn(g_costs.second, ms * 1000 / (cur - from), 1, 500);
 	const int back = static_cast<int>(cur - target);
 	At<int>(timer, kWindowFrom) += back;
 	At<int>(timer, kWindowTo) += back;
+	g_curMs = cur;
 	if (cur >= goal) {
 		g_sk.ffActive = false;
+		SetJumping(false);
 		if (broadcast) g_v.flow = kFlowWaiting;
 		if (g_sk.hasCam) {
 			SetCamera(g_sk.camX, g_sk.camY);
 			g_sk.hasCam = false;
 		}
+		LogD("spectator", "jump done at tick %u", cur);
 	}
 	return true;
 }
@@ -1920,15 +1994,7 @@ void __fastcall HookRunTicks(void *timer, void *edx, unsigned target)
 		g_ctl.paused = false;
 		g_ctl.speed = 1;
 		g_v.timeshift = false;
-		if (limit > cur + kFarFromCopyMs) {
-			g_seekReq = limit - Buf();
-		}
-		else if (limit > cur + Buf()) {
-			g_v.flow = kFlowCatching;
-			g_v.catchFrom = cur;
-			g_v.catchSince = GetTickCount();
-			LogI("spectator", "to live from tick %u to %u", cur, limit);
-		}
+		if (limit > cur + Buf()) AskSeek(limit - Buf());
 	}
 	if (g_v.timeshift && limit <= cur + Gentle()) g_v.timeshift = false;
 	if (g_ctl.broadcast && !g_v.timeshift && !g_v.ended && mult > 1 && limit <= cur + Gentle()) {
@@ -2243,7 +2309,7 @@ void SpectatorGameThreadTick()
 		if (!g_sk.reloading) {
 			g_sk.ffActive = false;
 			g_sk.wanted = false;
-			g_busy = false;
+			SetJumping(false);
 			g_seekReq = -1;
 		}
 	}
@@ -2315,7 +2381,7 @@ void SpectatorSeekFraction(double fraction)
 {
 	if (!g_ctl.active) return;
 	const unsigned total = g_totalMs;
-	g_seekReq = static_cast<int64_t>(std::max(0.0, std::min(1.0, fraction)) * total);
+	AskSeek(static_cast<int64_t>(std::max(0.0, std::min(1.0, fraction)) * total));
 }
 
 bool AtLiveEdge()
@@ -2354,7 +2420,7 @@ void SpectatorControl(int id)
 	else if (id == 2 || id == 3) {
 		int64_t base = g_seekReq.load();
 		if (base < 0) base = g_effMs;
-		g_seekReq = id == 2 ? std::max<int64_t>(0, base - 10000) : base + 10000;
+		AskSeek(id == 2 ? std::max<int64_t>(0, base - 10000) : std::min<int64_t>(base + 10000, std::max<unsigned>(g_totalMs, g_effMs)));
 	}
 	else if (id == 4 && g_ctl.broadcast) {
 		if (g_v.ended && g_curMs + 500 >= g_v.endTick) QuitToMenu();
@@ -2394,6 +2460,7 @@ bool SpectatorHandleKey(unsigned msg, unsigned wp, long)
 }
 
 bool SpectatorWatching() { return g_watching; }
+bool SpectatorJumping() { return g_busy; }
 int SpectatorProgress() { return g_progress; }
 int SpectatorLagMs()
 {
@@ -2517,9 +2584,22 @@ void __fastcall HookPlaybackTick(void *pump)
 	}
 }
 
+namespace {
+void(__cdecl *g_origQuickLoad)() = nullptr;
+
+// F9 and the button of the bottom bar. The game leaves it out with several humans, but what a spectator watches is a replay to it: their
+// last quick save, of another game and often of other mods, took the place of the match.
+void __cdecl HookQuickLoad()
+{
+	if (g_ctl.active && (g_ctl.broadcast || (g_sk.reloading && g_sk.wasBroadcast))) return;
+	g_origQuickLoad();
+}
+}
+
 void InstallSpectator(bool knownExe)
 {
 	if (!knownExe) return;
+	if (!HookFunction(addr::kQuickLoadGame, &HookQuickLoad, &g_origQuickLoad)) LogE("spectator", "the quick load could not be hooked");
 	LoadCurtainOnMatchEnd([] {
 		if (!g_sk.reloading) g_watchShelf.Clear();
 	});
