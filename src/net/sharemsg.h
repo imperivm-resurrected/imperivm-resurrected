@@ -19,13 +19,13 @@ inline constexpr MessageRange kRoomMessages{80, 99};
 
 enum : uint8_t {
 	kSpHello = 40, kSpOk = 41, kSpNo = 42, kSpSnapBegin = 43, kSpSnapData = 44, kSpSnapEnd = 45, kSpTicks = 46,
-	kSpEnd = 47, kSpBye = 48, kSpWait = 49, kSpResend = 50, kSpCams = 51, kSpPov = 52,
+	kSpEnd = 47, kSpBye = 48, kSpWait = 49, kSpResend = 50, kSpCams = 51, kSpPov = 52, kSpAskCopy = 53, kSpCopy = 54,
 };
-static_assert(kSpectatorMessages.Has(kSpHello) && kSpectatorMessages.Has(kSpPov), "spectator messages out of their range");
+static_assert(kSpectatorMessages.Has(kSpHello) && kSpectatorMessages.Has(kSpCopy), "spectator messages out of their range");
 
 inline bool SpectatorSenderAllowed(uint8_t type, bool fromViewer, bool fromHost)
 {
-	return (type == kSpHello || type == kSpBye || type == kSpResend) ? fromViewer : fromHost;
+	return (type == kSpHello || type == kSpBye || type == kSpResend || type == kSpAskCopy) ? fromViewer : fromHost;
 }
 
 static_assert(kContentMessages.Before(kRejoinMessages) && kRejoinMessages.Before(kSpectatorMessages) &&

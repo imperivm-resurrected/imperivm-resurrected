@@ -838,3 +838,56 @@ void SoundSamplePlay(int key, const std::vector<uint8_t> &wav, float volume, int
 	if (maxMs > 0) ma_sound_set_stop_time_with_fade_in_milliseconds(&s.snd, ma_engine_get_time_in_milliseconds(&g_engine) + maxMs, 300);
 	ma_sound_start(&s.snd);
 }
+
+namespace {
+struct Stream {
+	ma_data_source_base base;
+	ma_sound snd;
+	unsigned rate = 0;
+	void (*read)(void *, float *, unsigned) = nullptr;
+	void *ctx = nullptr;
+	bool ready = false;
+};
+Stream g_stream;
+
+ma_result StreamRead(ma_data_source *src, void *out, ma_uint64 frames, ma_uint64 *done)
+{
+	const Stream *s = reinterpret_cast<Stream *>(src);
+	if (out) s->read(s->ctx, static_cast<float *>(out), static_cast<unsigned>(frames));
+	if (done) *done = frames;
+	return MA_SUCCESS;
+}
+
+ma_result StreamFormat(ma_data_source *src, ma_format *format, ma_uint32 *channels, ma_uint32 *rate, ma_channel *map, size_t mapCap)
+{
+	if (format) *format = ma_format_f32;
+	if (channels) *channels = 1;
+	if (rate) *rate = reinterpret_cast<Stream *>(src)->rate;
+	if (map) ma_channel_map_init_standard(ma_standard_channel_map_default, map, mapCap, 1);
+	return MA_SUCCESS;
+}
+
+const ma_data_source_vtable kStreamCalls = {StreamRead, nullptr, StreamFormat, nullptr, nullptr, nullptr, 0};
+}
+
+bool SoundStreamStart(unsigned rate, void (*read)(void *ctx, float *out, unsigned frames), void *ctx)
+{
+	std::lock_guard<std::mutex> lock(g_uiMx);
+	if (!g_engineReady || g_stream.ready) return g_stream.ready;
+	g_stream.rate = rate;
+	g_stream.read = read;
+	g_stream.ctx = ctx;
+	ma_data_source_config dc = ma_data_source_config_init();
+	dc.vtable = &kStreamCalls;
+	if (ma_data_source_init(&dc, &g_stream.base) != MA_SUCCESS) return false;
+	if (ma_sound_init_from_data_source(&g_engine, &g_stream.base, MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, &g_stream.snd) != MA_SUCCESS) {
+		ma_data_source_uninit(&g_stream.base);
+		return false;
+	}
+	g_stream.ready = ma_sound_start(&g_stream.snd) == MA_SUCCESS;
+	if (!g_stream.ready) {
+		ma_sound_uninit(&g_stream.snd);
+		ma_data_source_uninit(&g_stream.base);
+	}
+	return g_stream.ready;
+}

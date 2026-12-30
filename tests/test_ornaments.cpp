@@ -36,15 +36,6 @@ static void SizeAndContent()
 	}
 }
 
-static void StaysLegibleWhenSmall()
-{
-	const int w = 40, h = 24;
-	const std::vector<uint8_t> mask = OrnamentMask(kOrnamentLaurel, w, h);
-	int covered = 0;
-	for (const uint8_t v : mask) covered += v > 0 ? 1 : 0;
-	CHECK(covered > w * h / 10);
-}
-
 static void IconsAreLegibleWhenSmall()
 {
 	const int size = 21;
@@ -120,6 +111,13 @@ static void BackArrowShape()
 	CHECK_EQ(at(24, 12), 0);  // between the head and the shaft
 	CHECK_EQ(at(36, 4), 0);
 	CHECK_EQ(at(1, 1), 0);
+	// The one that sends is the same, the other way round.
+	const std::vector<uint8_t> send = OrnamentMask(kOrnamentSend, size, size);
+	bool mirrored = true;
+	for (int y = 0; y < size; y++) {
+		for (int x = 0; x < size; x++) mirrored = mirrored && send[static_cast<size_t>(y) * size + size - 1 - x] == m[static_cast<size_t>(y) * size + x];
+	}
+	CHECK(mirrored);
 }
 
 static bool BelowShallowLine(double x, double y) { return y > 0.3 + 0.12 * x; }
@@ -194,7 +192,6 @@ int main()
 	ShapesBlendOntoTheCanvas();
 	EmptySizes();
 	SizeAndContent();
-	StaysLegibleWhenSmall();
 	IconsAreLegibleWhenSmall();
 	RuleFadesOutAtBothEnds();
 	PinAndChevronShapes();

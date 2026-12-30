@@ -15,6 +15,7 @@
 #include "game/campaignnames.h"
 #include "game/gamehook.h"
 #include "game/i1engine.h"
+#include "hooks/codepatch.h"
 #include "hooks/gamefiles.h"
 #include "mods/mods_campaign.h"
 
@@ -31,7 +32,11 @@ const int kByShip = 1;
 const int kObjHandle = 0x08, kObjPlayer = 0x70, kUnitHolder = 0x154, kHolderSettlement = 0x0c, kCatapultTarget = 0x228;
 const unsigned kReadMode = 1;
 const int kObjFlags = 0x2c;
-const unsigned kFlagUnit = 0x400000, kNoHandle = 0xffff;
+const unsigned kFlagUnit = 0x400000, kFlagDying = 0x2000000, kNoHandle = 0xffff;
+// CVXBuilding: the handle of its settlement. CVXSettlement: that of its CVXHolder, which counts its units.
+const int kBuildingSettlement = 0x148, kSettlementHolder = 0x5e, kHolderCount = 0x14;
+// CCmdDesc: the script that gives the order to a whole group and the method an object needs for it. CVXScriptObj: the slot that tells if it has it.
+const int kCmdGroupDispatch = 0x168, kCmdMethod = 0x1e4, kSlotCommandEnabled = 0xd8;
 
 template <typename T>
 T &At(const void *p, int offset)
@@ -133,6 +138,10 @@ static_assert(sizeof(kIdNativeHooks) / sizeof(kIdNativeHooks[0]) == sizeof(g_idN
 Method1_t g_origSetPlayer = nullptr, g_origTakeDamage = nullptr, g_origTransportType = nullptr, g_origOutpostTowers = nullptr, g_origCatapultTowers = nullptr;
 RunHelper_t g_origRunHelper = nullptr;
 DoSiege_t g_origDoSiege = nullptr;
+typedef int(__fastcall *GiveCommand_t)(char *unit, void *edx, void *command, unsigned replace);
+typedef void(__fastcall *OfObject_t)(char *obj);
+typedef int(__fastcall *CommandEnabled_t)(char *obj, void *edx, int method);
+GiveCommand_t g_origGiveCommand = nullptr;
 
 // Looks for who captures what an independent player owns, except in the towers of an outpost.
 int __fastcall HookSetPlayer(char *self, void *edx, void *player)
@@ -243,6 +252,60 @@ void __cdecl HookDoSiege(char *list, char *target, unsigned machines, unsigned s
 	for (unsigned i = 0; i < all.size(); i++) ListHandle(list, i) = all[i];
 }
 
+// The engines of Imperivm I and II take down a siege engine when its last soldier leaves it. Great Battles of Rome's does nothing and
+// leaves it to its catapult_idle.vs, whose lines for it are not in the older games' script.
+void __fastcall HookCatapultUnitLeft(char *catapult, void *, unsigned)
+{
+	if ((At<unsigned>(catapult, kObjFlags) & kFlagDying) || !CampaignGameOf(catapult)) return;
+	const char *settlement = FromHandle(At<unsigned short>(catapult, kBuildingSettlement));
+	const char *holder = settlement ? FromHandle(At<unsigned short>(settlement, kSettlementHolder)) : nullptr;
+	if (holder && At<int>(holder, kHolderCount) == 0) reinterpret_cast<OfObject_t>(addr::kCatapultBeginDeath)(catapult);
+}
+
+// Only Imperivm I's engine takes a soldier out of its hero's army when it gets an order of its own; II's scripts do it themselves.
+bool LeavesHeroOnOrder(const char *obj)
+{
+	return obj && (At<unsigned>(obj, kObjFlags) & kFlagUnit) && CampaignGameOf(obj) == 1;
+}
+
+int __fastcall HookGiveCommand(char *unit, void *edx, void *command, unsigned replace)
+{
+	if (ModsCampaignSession() == 1 && LeavesHeroOnOrder(unit)) reinterpret_cast<OfObject_t>(addr::kUnitDetachHero)(unit);
+	return g_origGiveCommand(unit, edx, command, replace);
+}
+
+// Imperivm I has one siege engine, and one ghost for it, whatever the race of who builds it: the Gauls' in Great Battles of Rome.
+const char *__cdecl PlacementGhost(const char *chosen)
+{
+	return ModsCampaignSession() == 1 ? "gcatapult_placing" : chosen;
+}
+
+void *g_ghostChosenCont = nullptr;
+
+__declspec(naked) void HookGhostChosen()
+{
+	__asm {
+		pushad
+		push ebx
+		call PlacementGhost
+		add esp, 4
+		mov [esp+0x10], eax
+		popad
+		jmp dword ptr [g_ghostChosenCont]
+	}
+}
+
+}
+
+void CampaignGroupOrder(const char *list, const void *command)
+{
+	if (ModsCampaignSession() != 1 || !list || !command || !At<int>(command, kCmdGroupDispatch)) return;
+	for (unsigned i = 0; i < At<unsigned>(list, 0x18); i++) {
+		char *unit = FromHandle(ListHandle(const_cast<char *>(list), i));
+		if (!LeavesHeroOnOrder(unit)) continue;
+		const auto enabled = At<CommandEnabled_t>(At<void *>(unit, 0), kSlotCommandEnabled);
+		if (enabled(unit, nullptr, At<int>(command, kCmdMethod))) reinterpret_cast<OfObject_t>(addr::kUnitDetachHero)(unit);
+	}
 }
 
 bool CampaignKindOfName(const void *cls, const char *original)
@@ -306,10 +369,14 @@ void InstallCampaignClasses(bool knownExe)
 		{addr::kWarehouseTransportType, reinterpret_cast<void *>(&HookTransportType), reinterpret_cast<void **>(&g_origTransportType), "settlements send Great Battles of Rome's wagons"},
 		{addr::kAIHelperRun, reinterpret_cast<void *>(&HookRunHelper), reinterpret_cast<void **>(&g_origRunHelper), "old saved games besiege with Great Battles of Rome's orders"},
 		{addr::kDoSiege, reinterpret_cast<void *>(&HookDoSiege), reinterpret_cast<void **>(&g_origDoSiege), "a siege given again empties its machines"},
+		{addr::kUnitGiveCommand, reinterpret_cast<void *>(&HookGiveCommand), reinterpret_cast<void **>(&g_origGiveCommand), "Imperivm I's soldiers stay tied to their hero when ordered away"},
+		{addr::kPlacementGhostChosen, reinterpret_cast<void *>(&HookGhostChosen), &g_ghostChosenCont, "Imperivm I's siege engine is placed with another race's picture"},
 	};
 	for (const auto &h : hooks) {
 		if (!HookFunction(h.at, h.hook, h.orig)) LogE("game", "could not hook the campaigns' classes: %s", h.lost);
 	}
+	const uintptr_t nothing = addr::kNothingRet4, unitLeft = reinterpret_cast<uintptr_t>(&HookCatapultUnitLeft);
+	if (!PatchCode(addr::kCatapultUnitLeft, &nothing, &unitLeft, sizeof(unitLeft))) LogE("game", "could not patch the campaigns' classes: empty siege engines stay");
 	for (size_t i = 0; i < sizeof(g_idNatives) / sizeof(g_idNatives[0]); i++) {
 		if (!HookFunction(g_idNatives[i].at, kIdNativeHooks[i], &g_idNatives[i].orig)) LogE("game", "could not hook %s for the campaigns' classes", g_idNatives[i].what);
 	}

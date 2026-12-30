@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "hooks/bitmapread.h"
 #include "hooks/codepatch.h"
 #include "hooks/hookcount.h"
 #include "core/config.h"
@@ -19,6 +20,7 @@
 #include "hooks/focuspause.h"
 #include "hooks/gamestate.h"
 #include "hooks/respick.h"
+#include "hooks/savepack.h"
 #include "core/log.h"
 #include "hooks/tweaks.h"
 #include "addr/engine.h"
@@ -606,8 +608,14 @@ bool GamePaused(char *game)
 	return reinterpret_cast<IsPaused_t>((*reinterpret_cast<void ***>(game))[22])(game) != 0;
 }
 
+std::atomic<bool (*)()> g_pauseWaiting{nullptr};
+std::atomic<bool (*)(bool)> g_pauseKeep{nullptr};
+std::atomic<bool> g_turnMayPause{false};
+
 void SetPausedNow(char *game, int paused, bool quiet = true)
 {
+	bool (*keep)(bool) = g_pauseKeep;
+	if (keep && keep(paused != 0)) return;
 	CallSetPaused(game, paused, quiet);
 	static DWORD logged = 0;
 	if (GetTickCount() - logged > 60000) {
@@ -696,7 +704,8 @@ void __cdecl HookShowPausedMenu()
 {
 	char *const *slot = reinterpret_cast<char *const *>(addr::kPausedMenu);
 	const bool created = *slot == nullptr;
-	if (created && g_quietPause) return;
+	bool (*waiting)() = g_pauseWaiting;
+	if (created && (g_quietPause || (waiting && waiting()))) return;
 	g_origShowPausedMenu();
 	char *menu = *slot;
 	if (!created || !menu) return;
@@ -790,6 +799,22 @@ void TweaksSetPauseGate(bool (*mayPause)())
 	g_pauseGate = mayPause;
 }
 
+void TweaksSetPauseWait(bool (*waiting)(), bool (*keep)(bool paused))
+{
+	g_pauseWaiting = waiting;
+	g_pauseKeep = keep;
+}
+
+void TweaksLetTurnPause(bool let)
+{
+	g_turnMayPause = let;
+}
+
+bool TweaksTurnMayPause()
+{
+	return g_turnMayPause;
+}
+
 void TweaksRequestUnpause(void *game)
 {
 	// Slot 0x50 is RequestUnpause (CVXGameMultiplayer 0x550400, hooked above), what the game's menu calls when it closes.
@@ -843,6 +868,8 @@ void InstallTweaks(bool knownExe)
 		return;
 	}
 	if (GetConfig().crashFix) InstallCrashFix();
+	InstallBitmapReadFix();
+	InstallSavePackFix();
 	HookAt(addr::kPeerLeaveRoomA, &HookPeerLeaveRoom, &g_origPeerLeaveRoom, "peerLeaveRoomA");
 	RepaintClosedMenusWhole();
 	HookAt(addr::kShowPausedMenu, &HookShowPausedMenu, &g_origShowPausedMenu, "ShowPausedMenu");

@@ -35,6 +35,12 @@ const char *LeagueTierName(LeagueTier t);
 bool LeagueTierHasDivisions(LeagueTier t);
 // The Glory a rank starts at: 300 a rank, 100 a division. -1 for the ranks that go by position.
 int LeagueTierGloryFrom(LeagueTier t);
+// The figures of a season's Glory, as the server has them (glicko.ts of the league): what a game against an equal moves, the most one
+// can, what the hidden level adds at most, and the Glory Consul asks for. The test season has its own.
+struct LeagueScale {
+	int even, most, pull, consulFrom;
+};
+LeagueScale LeagueScaleOf(bool testSeason);
 // 3, 2 or 1 (III is the lowest); 0 when there is none. Numbers or Roman numerals.
 int LeagueDivisionFromJson(const Json *v);
 // The same for a rank of `tier`: 0 when the tier has no divisions, whatever `v` says.
@@ -89,18 +95,42 @@ struct LeagueFrame {
 	LeagueTier tier = LeagueTier::None;
 	// Won in the test season with no rank given: the Founder's colours.
 	bool founder = false;
+	// The final place of a Consul or an Imperator; 0 for any other rank, or when the server does not tell it.
+	int place = 0;
 	std::string seasonName;
 	bool Shown() const { return season >= 0; }
 };
 // A season number, {season, tier?, seasonName?} or null.
 LeagueFrame LeagueFrameFromJson(const Json *v);
 
+enum class ClanRole { None, Member, Officer, Leader };
+ClanRole ClanRoleFrom(const std::string &s);
+// The clan a player is in, as it shows beside their name. `emblem` is a code of core/clanemblem.h.
+struct ClanMark {
+	int id = 0;
+	std::string tag, name, emblem;
+	ClanRole role = ClanRole::None;
+	// Whether the player has the tag after the emblem.
+	bool showTag = false;
+	bool Shown() const { return id > 0 && !tag.empty(); }
+};
+// {id, tag, name, emblem, role?, showTag?} or null.
+ClanMark ClanMarkFromJson(const Json *v);
+
 // One player of GET /v1/players/lookup.
+// The Glory of the season in the queue of one and in the one of two; -1 without a rank in it.
+struct LeagueQueuesGlory {
+	int solo = -1, duo = -1;
+	bool Any() const { return solo >= 0 || duo >= 0; }
+};
+
 struct LeagueLookupEntry {
 	std::string patronTier;
 	int patronPlace = 0;
 	LeagueBadge badge;
 	LeagueFrame frame;
+	ClanMark clan;
+	LeagueQueuesGlory glory;
 	// The player has linked the game to the league: a friend can invite them to a duo.
 	bool linked = false;
 };
@@ -124,11 +154,6 @@ struct LeagueGloryPoint {
 	int64_t at = 0;
 	int glory = 0;
 };
-// The value axis of a chart of Glory: round steps, about four of them, from under the lowest point to over the highest.
-struct LeagueGloryAxis {
-	int low = 0, high = 100, step = 25;
-};
-LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points);
 
 struct LeagueRanked {
 	bool present = false;
@@ -188,21 +213,27 @@ struct LeagueCup {
 };
 
 // The mastery of a civilization as the league counts it (its src/mastery.ts keeps the thresholds): the level, 0 (Novice) to 4
-// (Maestro), climbed with the rated wins won with it in any season and queue, and the wins the level and the next one ask for.
+// (Maestro), climbed with the rated wins won with it in any season and queue, and the wins the level and the next one ask for. After
+// Maestro come Maestro 2, Maestro 3..., without an end.
 constexpr int kLeagueMasteryTop = 4;
 struct LeagueMastery {
 	bool present = false;
 	int level = 0, wins = 0, levelWins = 0;
-	// -1 at Maestro.
+	// 0 before Maestro, 1 on reaching it and one more for each after it.
+	int master = 0;
+	// -1 when the server does not tell: one from before Maestro 2, at Maestro.
 	int nextWins = -1;
 	bool Top() const { return level >= kLeagueMasteryTop; }
 };
 LeagueMastery LeagueMasteryFromJson(const Json *v);
 // The level's name for Tr(): "Novice", "Apprentice", "Veteran", "Expert" and "Master".
 const char *LeagueMasteryName(int level);
-// How far the wins have gone from the level to the next one, 0 to 1; 1 at Maestro.
+// The wins that reach a level, for its ladder: those of the league's src/mastery.ts, and one Maestro more every so many.
+int LeagueMasteryWins(int level);
+constexpr int kLeagueMasterStep = 25;
+// How far the wins have gone from the level to the next one, 0 to 1; 1 without a next one.
 float LeagueMasteryProgress(const LeagueMastery &m);
-// The wins still missing for the next level; 0 at Maestro.
+// The wins still missing for the next level; 0 without one.
 int LeagueMasteryWinsLeft(const LeagueMastery &m);
 // One civilization in the summary: its games and mastery of every season, and the games and wins of the season being played.
 struct LeagueCivMastery {
@@ -215,9 +246,9 @@ struct LeagueCivMastery {
 struct LeagueMasteryChange {
 	bool present = false;
 	std::string civ;
-	int levelBefore = 0;
+	int levelBefore = 0, masterBefore = 0;
 	LeagueMastery mastery;
-	bool Up() const { return present && mastery.level > levelBefore; }
+	bool Up() const { return present && (mastery.level > levelBefore || mastery.master > masterBefore); }
 };
 LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v);
 
@@ -239,6 +270,15 @@ struct LeagueRecap {
 	int vexGames = 0, vexWins = 0, frameGames = 0, frameWins = 0;
 };
 
+// What the player keeps from showing beside their name, with the laurel (as the server names it) and the clan themselves: no lookup
+// tells them any more. `known` is false for a server that cannot hide them, and `tagKnown` for one that cannot choose the clan's tag.
+struct LeagueHidden {
+	bool known = false, patron = false, clan = false, tagKnown = false, tag = true;
+	std::string patronTier;
+	int patronPlace = 0;
+	ClanMark mark;
+};
+
 struct LeagueMe {
 	std::string steamId, name;
 	// The standing in the duel and in the 2v2 queue (`ranked2v2`, absent from a server without it), and the queues the season plays.
@@ -256,6 +296,7 @@ struct LeagueMe {
 	LeagueCeremony ceremony;
 	// The seasons whose frame and title the player wears; -1 for none.
 	int equippedFrame = -1, equippedTitle = -1;
+	LeagueHidden hidden;
 	// The last finished cups, newest first; `cupsKnown` is false for a server before the list.
 	bool cupsKnown = false;
 	std::vector<LeagueCup> cups;
@@ -300,10 +341,13 @@ std::string LeagueBrowserUrl(const std::string &url);
 // "<lobbyId>:<startedAt>", the same on every player's report of a game.
 std::string LeagueMatchKey(uint64_t lobby, int64_t startedAtMs);
 
-enum class LeagueMatchKind { Normal, Ranked, Tournament };
+// Clan: a battle of a challenge between two clans, for honour or for a province.
+enum class LeagueMatchKind { Normal, Ranked, Tournament, Clan };
 const char *LeagueMatchKindId(LeagueMatchKind k);
-// The tag a ranked or tournament room carries in its lobby data, "irm=<kind>:<id>". False for anything else.
+// The tag a ranked, tournament or clan battle room carries in its lobby data, "irm=<kind>:<id>". False for anything else.
 bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &matchId);
+// Whether the list of rooms shows one with that tag: any room, but that of a match of the league only while its game can be watched.
+bool LeagueRoomListed(const std::string &tag, bool playing, bool watchable);
 
 struct LeagueMapFacts {
 	std::string name, type, size;
@@ -333,6 +377,9 @@ struct LeagueReport {
 	int64_t dropAtMs = -1;
 	std::vector<LeagueReportPlayer> players;
 	std::vector<uint32_t> hashes;
+	// The players of the game that are not in `players`: the AI's, and people whose account could not be told. A battle between clans
+	// only counts without any; negative when it is not known, and then not sent.
+	int ai = -1;
 	// Ranked and tournament games: every player's values at ticks of the game (LeagueStatsJson); null otherwise, and then not sent.
 	Json stats;
 };
@@ -412,6 +459,9 @@ std::string LeagueQueueEncode(const std::vector<LeagueQueuedReport> &queue);
 std::vector<LeagueQueuedReport> LeagueQueueDecode(const std::string &text);
 // A report of the same game and account replaces the older one; past the limit the oldest go.
 void LeagueQueueAdd(std::vector<LeagueQueuedReport> &queue, const LeagueQueuedReport &item);
+// The player is back in a game they were cut off from: its report of that cut, still waiting, is not true any more. A ranked match is one
+// game, told by its number; the others by the room and when the game started (LeagueMatchKey).
+size_t LeagueQueueReturned(std::vector<LeagueQueuedReport> &queue, const std::string &steamId, LeagueMatchKind kind, int64_t matchId, const std::string &key);
 // Drops the reports older than a week.
 size_t LeagueQueuePrune(std::vector<LeagueQueuedReport> &queue, int64_t nowMs);
 // How long to wait after the n-th failure: 30 s, doubling up to 30 min.

@@ -48,6 +48,7 @@ struct Lists {
 	// Counts the player's changes: a read that started before one brings the lists as they were, and is read again.
 	unsigned changes = 0;
 	std::vector<TourneySummary> open, live, finished;
+	std::vector<TourneyUpcoming> next;
 };
 
 struct Page {
@@ -185,6 +186,7 @@ void FetchLists()
 	g_lists.failed = !ok;
 	if (!ok) return;
 	g_lists.loaded = true;
+	g_lists.next = TourneyParseUpcoming(j);
 	g_lists.open.clear();
 	g_lists.live.clear();
 	g_lists.finished.clear();
@@ -714,6 +716,7 @@ TourneyListsView LeagueTourneyLists()
 	v.open = g_lists.open;
 	v.live = g_lists.live;
 	v.finished = g_lists.finished;
+	v.next = g_lists.next;
 	return v;
 }
 

@@ -3,7 +3,9 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "core/syncdiag.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -109,17 +111,17 @@ bool SyncFirstDifference(const std::vector<SyncSnapshot> &mine, const std::vecto
 std::string SyncSnapshotLine(const SyncSnapshot &s)
 {
 	char line[200];
-	sprintf_s(line, "%d %08x %08x %08x %08x %08x %08x %08x %08x %u %u %02x %u %u", s.tick, s.counters[0], s.counters[1], s.counters[2], s.counters[3],
-		s.counters[4], s.counters[5], s.counters[6], s.counters[7], s.turn, s.delay, s.mask, s.speed, s.clock);
+	sprintf_s(line, "%d %08x %08x %08x %08x %08x %08x %08x %08x %u %u %02x %u %u %08x", s.tick, s.counters[0], s.counters[1], s.counters[2], s.counters[3],
+		s.counters[4], s.counters[5], s.counters[6], s.counters[7], s.turn, s.delay, s.mask, s.speed, s.clock, s.seed);
 	return line;
 }
 
 bool SyncSnapshotParse(const std::string &line, SyncSnapshot &out)
 {
 	SyncSnapshot s;
-	const int n = sscanf_s(line.c_str(), "%d %x %x %x %x %x %x %x %x %u %u %x %u %u", &s.tick, &s.counters[0], &s.counters[1], &s.counters[2], &s.counters[3],
-		&s.counters[4], &s.counters[5], &s.counters[6], &s.counters[7], &s.turn, &s.delay, &s.mask, &s.speed, &s.clock);
-	if (n != 14) return false;
+	const int n = sscanf_s(line.c_str(), "%d %x %x %x %x %x %x %x %x %u %u %x %u %u %x", &s.tick, &s.counters[0], &s.counters[1], &s.counters[2], &s.counters[3],
+		&s.counters[4], &s.counters[5], &s.counters[6], &s.counters[7], &s.turn, &s.delay, &s.mask, &s.speed, &s.clock, &s.seed);
+	if (n != 14 && n != 15) return false;
 	out = s;
 	return true;
 }
@@ -164,6 +166,209 @@ const SyncSnapshot *SyncFindHash(const std::vector<SyncSnapshot> &snapshots, uin
 		if (s.Hash() == hash) return &s;
 	}
 	return nullptr;
+}
+
+std::string SyncOpLine(const SyncOp &op)
+{
+	char line[120];
+	sprintf_s(line, "%d %c %u %08x %u %u %08x %08x", op.tick, op.kind, op.handle, op.vt, op.x, op.y, op.from, op.hash);
+	return line;
+}
+
+namespace {
+const char kPieceMagic[4] = {'S', 'Y', 'N', '2'};
+constexpr size_t kPieceHead = sizeof(kPieceMagic) + 8 + 4 + 2 + 2;
+constexpr size_t kOpBytes = 27, kSnapshotBytes = 15 * 4;
+constexpr size_t kMaxPieces = 256;
+constexpr size_t kMaxDossier = 12 + kSyncMaxSnapshots * kSnapshotBytes + kSyncMaxOps * kOpBytes;
+
+void Put(std::string &out, uint64_t v, unsigned size)
+{
+	for (unsigned i = 0; i < size; ++i) out += static_cast<char>(v >> (8 * i));
+}
+
+struct Bytes {
+	const std::string &data;
+	size_t at = 0;
+
+	bool Has(size_t n) const { return data.size() - at >= n; }
+	uint64_t Take(unsigned size)
+	{
+		uint64_t v = 0;
+		for (unsigned i = 0; i < size; ++i) v |= static_cast<uint64_t>(static_cast<unsigned char>(data[at++])) << (8 * i);
+		return v;
+	}
+	uint32_t Word() { return static_cast<uint32_t>(Take(4)); }
+};
+
+bool SamePlace(const SyncOp &a, const SyncOp &b)
+{
+	return a.tick == b.tick && a.kind == b.kind && a.handle == b.handle && a.vt == b.vt && a.x == b.x && a.y == b.y;
+}
+}
+
+std::vector<std::string> SyncDossierEncode(const SyncDossier &d, size_t size)
+{
+	std::string all;
+	const size_t snapshots = (std::min)(d.snapshots.size(), kSyncMaxSnapshots), ops = (std::min)(d.ops.size(), kSyncMaxOps);
+	Put(all, snapshots, 4);
+	for (size_t i = d.snapshots.size() - snapshots; i < d.snapshots.size(); ++i) {
+		const SyncSnapshot &s = d.snapshots[i];
+		Put(all, static_cast<uint32_t>(s.tick), 4);
+		for (const uint32_t c : s.counters) Put(all, c, 4);
+		for (const uint32_t v : {s.turn, s.delay, s.mask, s.speed, s.clock, s.seed}) Put(all, v, 4);
+	}
+	Put(all, d.opsTotal, 4);
+	Put(all, ops, 4);
+	for (size_t i = 0; i < ops; ++i) {
+		const SyncOp &op = d.ops[i];
+		Put(all, static_cast<uint32_t>(op.tick), 4);
+		Put(all, op.handle, 2);
+		Put(all, static_cast<unsigned char>(op.kind), 1);
+		for (const uint32_t v : {op.vt, op.x, op.y, op.from, op.hash}) Put(all, v, 4);
+	}
+	std::vector<std::string> out;
+	if (size <= kPieceHead) return out;
+	const size_t each = size - kPieceHead, count = (all.size() + each - 1) / each;
+	if (count > kMaxPieces) return out;
+	for (size_t i = 0; i < count; ++i) {
+		std::string piece(kPieceMagic, sizeof(kPieceMagic));
+		Put(piece, d.match, 8);
+		Put(piece, static_cast<uint32_t>(d.tick), 4);
+		Put(piece, i, 2);
+		Put(piece, count, 2);
+		out.push_back(piece + all.substr(i * each, each));
+	}
+	return out;
+}
+
+uint64_t SyncDossierReader::Match(const std::string &piece)
+{
+	if (piece.size() <= kPieceHead || memcmp(piece.data(), kPieceMagic, sizeof(kPieceMagic)) != 0) return 0;
+	Bytes in{piece, sizeof(kPieceMagic)};
+	return in.Take(8);
+}
+
+bool SyncDossierReader::Add(const std::string &piece, SyncDossier &out)
+{
+	const uint64_t match = Match(piece);
+	if (!match) return false;
+	Bytes head{piece, sizeof(kPieceMagic) + 8};
+	const int32_t tick = static_cast<int32_t>(head.Word());
+	const size_t index = static_cast<size_t>(head.Take(2)), count = static_cast<size_t>(head.Take(2));
+	if (tick < 0 || !count || count > kMaxPieces || index >= count) return false;
+	if (match != match_ || tick != tick_ || pieces_.size() != count) {
+		match_ = match;
+		tick_ = tick;
+		pieces_.assign(count, std::string());
+	}
+	pieces_[index] = piece.substr(kPieceHead);
+	size_t total = 0;
+	for (const std::string &p : pieces_) total += p.size();
+	if (total > kMaxDossier) {
+		pieces_.clear();
+		return false;
+	}
+	std::string all;
+	for (const std::string &p : pieces_) {
+		if (p.empty()) return false;
+		all += p;
+	}
+	pieces_.clear();
+	SyncDossier d;
+	d.match = match;
+	d.tick = tick;
+	Bytes in{all};
+	if (!in.Has(4)) return false;
+	const size_t snapshots = in.Word();
+	if (snapshots > kSyncMaxSnapshots || !in.Has(snapshots * kSnapshotBytes + 8)) return false;
+	for (size_t i = 0; i < snapshots; ++i) {
+		SyncSnapshot s;
+		s.tick = static_cast<int32_t>(in.Word());
+		for (uint32_t &c : s.counters) c = in.Word();
+		for (uint32_t *v : {&s.turn, &s.delay, &s.mask, &s.speed, &s.clock, &s.seed}) *v = in.Word();
+		d.snapshots.push_back(s);
+	}
+	d.opsTotal = in.Word();
+	const size_t ops = in.Word();
+	if (ops > kSyncMaxOps || ops > d.opsTotal || all.size() - in.at != ops * kOpBytes) return false;
+	for (size_t i = 0; i < ops; ++i) {
+		SyncOp op;
+		op.tick = static_cast<int32_t>(in.Word());
+		op.handle = static_cast<uint16_t>(in.Take(2));
+		op.kind = static_cast<char>(in.Take(1));
+		// It goes to a text file.
+		if (op.kind < 'A' || op.kind > 'Z') return false;
+		for (uint32_t *v : {&op.vt, &op.x, &op.y, &op.from, &op.hash}) *v = in.Word();
+		d.ops.push_back(op);
+	}
+	out = std::move(d);
+	return true;
+}
+
+bool SyncFirstOpDifference(const SyncDossier &a, const SyncDossier &b, size_t &mine, size_t &theirs)
+{
+	mine = theirs = kSyncNoOp;
+	// Two computers may have stopped on different turns: only the ones both sent count.
+	const int32_t from = (std::max)(a.tick, b.tick) - 1, to = (std::min)(a.tick, b.tick);
+	const auto next = [&](const SyncDossier &d, size_t i) {
+		while (i < d.ops.size() && (d.ops[i].tick < from || d.ops[i].tick > to)) ++i;
+		return i;
+	};
+	size_t i = next(a, 0), j = next(b, 0);
+	while (i < a.ops.size() && j < b.ops.size() && SamePlace(a.ops[i], b.ops[j])) {
+		i = next(a, i + 1);
+		j = next(b, j + 1);
+	}
+	const bool endA = i >= a.ops.size(), endB = j >= b.ops.size();
+	// Past what was sent, nothing is known.
+	if ((endA && endB) || (endA && a.opsTotal > a.ops.size()) || (endB && b.opsTotal > b.ops.size())) return false;
+	if (!endA) mine = i;
+	if (!endB) theirs = j;
+	return true;
+}
+
+std::string SyncCaseText(const std::string &head, const std::vector<SyncCasePlayer> &players)
+{
+	std::string out = head;
+	const auto op = [](const SyncDossier &d, size_t i) { return i == kSyncNoOp ? std::string("(nothing more)") : SyncOpLine(d.ops[i]); };
+	const auto told = [](const SyncCasePlayer &p) { return !p.data.snapshots.empty() || p.data.opsTotal; };
+	out += "\n[DIFFERENCES]\n";
+	for (size_t i = 1; i < players.size(); ++i) {
+		const SyncDossier &a = players[0].data, &b = players[i].data;
+		out += players[i].name + ":\n";
+		if (!told(players[0]) || !told(players[i])) {
+			out += "  not known: one of the two has not told its data\n";
+			continue;
+		}
+		int32_t tick = 0;
+		std::string what;
+		out += SyncFirstDifference(a.snapshots, b.snapshots, tick, what) ? "  first fingerprint that differs: tick " + std::to_string(tick) + ", " + what + "\n" :
+			"  the fingerprints are the same on every tick both have\n";
+		const SyncSnapshot *seed = nullptr;
+		for (const SyncSnapshot &s : b.snapshots) {
+			const SyncSnapshot *m = SyncFind(a.snapshots, s.tick);
+			if (m && m->seed != s.seed && (!seed || s.tick < seed->tick)) seed = &s;
+		}
+		out += seed ? "  first random seed that differs: tick " + std::to_string(seed->tick) + "\n" : "  the random seeds are the same on every tick both have\n";
+		size_t mine = 0, theirs = 0;
+		if (SyncFirstOpDifference(a, b, mine, theirs)) out += "  first operation that differs:\n    mine   " + op(a, mine) + "\n    theirs " + op(b, theirs) + "\n";
+		else out += "  no operation that differs in what both sent\n";
+	}
+	out += "\n# operations: tick kind handle class x y caller fingerprint-after; M moved, R removed (x y = position); S start, C reschedule, P stop, D delete, T time of a timer (x = its id, y = the time)\n";
+	for (const SyncCasePlayer &p : players) {
+		const SyncDossier &d = p.data;
+		out += "\n[PLAYER " + p.name + "] tick " + std::to_string(d.tick) + ", " + std::to_string(d.ops.size()) + " of " + std::to_string(d.opsTotal) + " operations\n";
+		if (!told(p)) {
+			out += "(nothing yet)\n";
+			continue;
+		}
+		out += "# tick slots threads pathfinder exploration scriptstate netcmds extra ai turn delay players speed clock seed\n";
+		for (const SyncSnapshot &s : d.snapshots) out += SyncSnapshotLine(s) + "\n";
+		out += "# operations\n";
+		for (const SyncOp &o : d.ops) out += SyncOpLine(o) + "\n";
+	}
+	return out;
 }
 
 std::string SimSignatureText(const SimInputs &in)

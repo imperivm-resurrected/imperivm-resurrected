@@ -310,15 +310,20 @@ static void SavedTeamsComeBackAndOldFilesCountAsInGame()
 	CHECK(StatsDecode(data, read, back));
 	CHECK_EQ(back[0].team, 3);
 	CHECK(!StatsStillInGame(read, 5));
-	// The same file as a version without the last metric wrote it.
+	// The same file as the versions without the captures, and without whether the player was still in the game, wrote it.
 	const size_t metricCountAt = 8;
-	data[metricCountAt] = static_cast<char>(kStatMetricCount - 1);
-	data.erase(data.size() - 4);
+	data[metricCountAt] = static_cast<char>(kStatCaptures);
+	data.erase(data.size() - 4 * (kStatMetricCount - kStatCaptures));
+	CHECK(StatsDecode(data, read, back));
+	CHECK(!StatsStillInGame(read, 5));
+	CHECK_EQ(read.Samples(5).back().values[kStatCaptures], 0);
+	data[metricCountAt] = static_cast<char>(kStatInGame);
+	data.erase(data.size() - 4 * (kStatCaptures - kStatInGame));
 	CHECK(StatsDecode(data, read, back));
 	CHECK(StatsStillInGame(read, 5));
 }
 
-static StatsWindow Window(uint32_t from, uint32_t to)
+static StatsWindow Window(int64_t from, int64_t to)
 {
 	StatsWindow w;
 	w.from = from;
@@ -330,38 +335,74 @@ static void ZoomsIntoTheSelection()
 {
 	const StatsWindow limits = Window(1000, 101000);
 	StatsWindow z = StatsZoom(limits, 0.25, 0.75, 1000, limits);
-	CHECK_EQ(z.from, 26000u);
-	CHECK_EQ(z.to, 76000u);
+	CHECK_EQ(z.from, 26000);
+	CHECK_EQ(z.to, 76000);
 	z = StatsZoom(limits, 0.75, 0.25, 1000, limits);
-	CHECK_EQ(z.from, 26000u);
-	CHECK_EQ(z.to, 76000u);
+	CHECK_EQ(z.from, 26000);
+	CHECK_EQ(z.to, 76000);
 	z = StatsZoom(Window(26000, 76000), 0.0, 0.5, 1000, limits);
-	CHECK_EQ(z.from, 26000u);
-	CHECK_EQ(z.to, 51000u);
+	CHECK_EQ(z.from, 26000);
+	CHECK_EQ(z.to, 51000);
 	z = StatsZoom(limits, -3.0, 9.0, 1000, limits);
-	CHECK_EQ(z.from, 1000u);
-	CHECK_EQ(z.to, 101000u);
+	CHECK_EQ(z.from, 1000);
+	CHECK_EQ(z.to, 101000);
 }
 
 static void ZoomKeepsAMinimumSpanInsideTheLimits()
 {
 	const StatsWindow limits = Window(1000, 101000);
 	StatsWindow z = StatsZoom(limits, 0.5, 0.5, 30000, limits);
-	CHECK_EQ(z.to - z.from, 30000u);
-	CHECK(z.from >= 1000u);
+	CHECK_EQ(z.to - z.from, 30000);
+	CHECK(z.from >= 1000);
 	z = StatsZoom(limits, 1.0, 1.0, 30000, limits);
-	CHECK_EQ(z.to, 101000u);
-	CHECK_EQ(z.from, 71000u);
+	CHECK_EQ(z.to, 101000);
+	CHECK_EQ(z.from, 71000);
 	z = StatsZoom(limits, 0.0, 0.0, 30000, limits);
-	CHECK_EQ(z.from, 1000u);
-	CHECK_EQ(z.to, 31000u);
+	CHECK_EQ(z.from, 1000);
+	CHECK_EQ(z.to, 31000);
 	z = StatsZoom(Window(1000, 3000), 0.0, 1.0, 30000, Window(1000, 3000));
-	CHECK_EQ(z.from, 1000u);
-	CHECK_EQ(z.to, 3000u);
+	CHECK_EQ(z.from, 1000);
+	CHECK_EQ(z.to, 3000);
+}
+
+static void AxisAroundValuesFarFromZero()
+{
+	// Round steps, at most five of them, with room over and under the line.
+	StatsAxis a = StatsAxisAround(1000, 1180);
+	CHECK_EQ(a.step, 50);
+	CHECK_EQ(a.low, 950);
+	CHECK_EQ(a.top, 1200);
+	a = StatsAxisAround(1050, 1050);
+	CHECK_EQ(a.step, 10);
+	CHECK_EQ(a.low, 1040);
+	CHECK_EQ(a.top, 1070);
+	a = StatsAxisAround(0, 4);
+	CHECK_EQ(a.low, 0);
+	CHECK_EQ(a.top, 20);
+	a = StatsAxisAround(200, 2600);
+	CHECK_EQ(a.step, 1000);
+	CHECK_EQ(a.low, 0);
+	CHECK_EQ(a.top, 3000);
+}
+
+// The natives of the map are the players 14 and 15 of the game.
+static void TheNativesHaveNoSeat()
+{
+	std::vector<StatsPlayerInfo> players;
+	for (int index : {0, 7, 8, 14, 15}) {
+		StatsPlayerInfo info;
+		info.index = index;
+		players.push_back(info);
+	}
+	const std::vector<StatsPlayerInfo> seated = StatsSeated(players);
+	CHECK_EQ(static_cast<int>(seated.size()), 2);
+	CHECK_EQ(seated.front().index, 0);
+	CHECK_EQ(seated.back().index, 7);
 }
 
 int main()
 {
+	AxisAroundValuesFarFromZero();
 	ZoomsIntoTheSelection();
 	ZoomKeepsAMinimumSpanInsideTheLimits();
 	GroupsAlliesOfAllies();
@@ -383,5 +424,6 @@ int main()
 	FindsTheSampleAtATime();
 	AxisIsRoundAndCoversTheMaximum();
 	FormatsTexts();
+	TheNativesHaveNoSeat();
 	return test::Summary("statshistory");
 }

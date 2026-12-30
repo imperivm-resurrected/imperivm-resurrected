@@ -134,6 +134,21 @@ void List()
 	CHECK(!TourneyParseList(Parse("{\"error\":\"x\"}"), list));
 }
 
+void Upcoming()
+{
+	// A server from before this, and an entry without its dates.
+	CHECK(TourneyParseUpcoming(Parse(kList)).empty());
+	const std::vector<TourneyUpcoming> next = TourneyParseUpcoming(Parse(R"({"tournaments":[],"next":[
+		{"name":"Copa del mes","mode":"1v1","teamDraw":false,"startsAt":1799440200000,"opensAt":1799008200000},{"name":"Rota","mode":"1v1"},
+		{"name":"Copa de parejas","mode":"2v2","teamDraw":true,"startsAt":1800045000000,"opensAt":1799613000000}]})"));
+	CHECK_EQ(static_cast<int>(next.size()), 2);
+	CHECK_EQ(next[0].name, std::string("Copa del mes"));
+	CHECK(!next[0].teams);
+	CHECK(Same(next[0].startsAt, 1799440200000LL));
+	CHECK(Same(next[0].opensAt, 1799008200000LL));
+	CHECK(next[1].teams && next[1].teamDraw);
+}
+
 void Detail()
 {
 	TourneyDetail d;
@@ -1455,6 +1470,35 @@ void FirstRound()
 	CHECK_EQ(TourneyCupJson(f).GetString("seeding"), std::string("rating"));
 }
 
+// A cup only for clans: each team shows its clan, and the form asks for it with teams the players make.
+void ClanCup()
+{
+	TourneyDetail d;
+	CHECK(TourneyParseDetail(Parse(R"({"id":5,"slug":"clanes","status":"running","mode":"2v2","teamDraw":false,"clanOnly":true,"rounds":1,
+		"entries":[{"entryId":1,"steamId":"76561198000000001","name":"Lobos","status":"playing","clan":{"id":7,"tag":"LDR","name":"Lobos de Roma","emblem":"1|x"}},
+		{"entryId":2,"steamId":"76561198000000002","name":"Nilo","status":"playing"}],
+		"matches":[{"id":1,"round":1,"position":0,"a":{"entryId":1,"name":"Lobos","clan":{"id":7,"tag":"LDR","name":"Lobos de Roma","emblem":"1|x"}},"b":{"entryId":2},"status":"ready"}]})"),
+		d));
+	CHECK(d.clanOnly);
+	CHECK_EQ(d.entrants.size(), static_cast<size_t>(2));
+	CHECK_EQ(d.entrants[0].clan.tag, std::string("LDR"));
+	CHECK(!d.entrants[1].clan.Shown());
+	CHECK_EQ(d.matches[0].a.clan.id, 7);
+	CHECK(!d.matches[0].b.clan.Shown());
+	TourneyCupForm f = TourneyCupFormOf(d);
+	CHECK(f.Clans());
+	CHECK(TourneyCupJson(f).GetBool("clanOnly"));
+	f.teamDraw = true;
+	CHECK(TourneyCupJson(f).Get("clanOnly") == nullptr);
+	CHECK(TourneyCupJson(f, true).Get("clanOnly") && !TourneyCupJson(f, true).GetBool("clanOnly", true));
+	f.teamDraw = false;
+	f.mode = TourneyMode::Solo;
+	CHECK(TourneyCupJson(f).Get("clanOnly") == nullptr);
+	TourneySummary drawn;
+	CHECK(TourneyParseSummary(Parse(R"({"id":6,"slug":"b","status":"signup","mode":"2v2","teamDraw":true,"clanOnly":true})"), drawn));
+	CHECK(!drawn.clanOnly);
+}
+
 void GroupsAndKnockout()
 {
 	// Two groups of two, their first round and their tables, and the knockout's final drawn after them.
@@ -1493,6 +1537,8 @@ int main()
 {
 	Statuses();
 	List();
+	Upcoming();
+	ClanCup();
 	GroupsAndKnockout();
 	Detail();
 	Champion();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#define NOMINMAX
 #include <windows.h>
 
 #include "app/overlay.h"
@@ -14,6 +15,7 @@
 #include "game/loadcurtain.h"
 #include "game/playerpov_capture.h"
 #include "game/worldzoom.h"
+#include "game/zoomview.h"
 #include "hooks/audio.h"
 #include "hooks/displaymode.h"
 #include "hooks/tweaks.h"
@@ -31,6 +33,7 @@
 #include "ui/diplomacyui.h"
 #include "ui/mpui.h"
 #include "ui/gamemenuui.h"
+#include "ui/gamepage.h"
 #include "ui/leaguedropui.h"
 #include "ui/leaguesearchui.h"
 #include "ui/mainmenuui.h"
@@ -55,7 +58,8 @@ void RunGameQueue()
 		TweaksResolutionTick();
 		MpUiGameThreadTick();
 		GameMenuUiSyncStatisticsControls();
-		ProfileUiPublicTick();
+		ProfileUiGameTick();
+		GamePageGameTick();
 		MainMenuUiGameTick();
 		RejoinMenuTick();
 		SpectatorGameThreadTick();
@@ -65,10 +69,13 @@ void RunGameQueue()
 
 bool InterfaceTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+	// WindowFromPoint asks the game's own window with this message, at once and inside whoever called it: a screen that looks up the cursor
+	// with its lock taken (the view sent to the spectators) would find that lock taken by itself. No screen answers it.
+	if (msg == WM_NCHITTEST) return false;
 	bool uiHandled = false;
 	Guard("interface message", [&] {
 		uiHandled = LeagueSearchUiHandleMessage(msg, wp, lp) || ChatUiHandleMessage(msg, wp, lp) || UpdateUiHandleMessage(msg, wp, lp) || ControlsUiHandleMessage(msg, wp, lp) || SupportHandleMessage(msg, wp, lp) || HelpUiHandleMessage(msg, wp, lp) || ObjectivesUiHandleMessage(msg, wp, lp) ||
-			GameMenuUiHandleMessage(msg, wp, lp) || LeagueDropUiHandleMessage(msg, wp, lp) || DiplomacyUiHandleMessage(msg, wp, lp) || OptionsUiHandleMessage(msg, wp, lp) || ConquestUiHandleMessage(msg, wp, lp) || ProfileUiHandleMessage(msg, wp, lp) || BattlesUiHandleMessage(msg, wp, lp) || CreditsUiHandleMessage(msg, wp, lp) || ModUiHandleCornerMessage(msg, wp, lp) || MainMenuUiHandleMessage(msg, wp, lp) || SavesUiHandleMessage(msg, wp, lp) || ModUiHandleMessage(msg, wp, lp) || MpUiHandleMessage(msg, wp, lp);
+			GameMenuUiHandleMessage(msg, wp, lp) || LeagueDropUiHandleMessage(msg, wp, lp) || DiplomacyUiHandleMessage(msg, wp, lp) || OptionsUiHandleMessage(msg, wp, lp) || ConquestUiHandleMessage(msg, wp, lp) || GamePageHandleMessage(msg, wp, lp) || ProfileUiHandleMessage(msg, wp, lp) || BattlesUiHandleMessage(msg, wp, lp) || CreditsUiHandleMessage(msg, wp, lp) || ModUiHandleCornerMessage(msg, wp, lp) || MainMenuUiHandleMessage(msg, wp, lp) || SavesUiHandleMessage(msg, wp, lp) || ModUiHandleMessage(msg, wp, lp) || MpUiHandleMessage(msg, wp, lp);
 	});
 	// A press taken by a screen keeps the mouse until it is let go, so a scroll bar's thumb follows it out of the window too.
 	if (msg == WM_LBUTTONUP && g_uiCapture) {
@@ -86,13 +93,16 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 {
 	result = 0;
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
-		bool worldHandled = false;
+		bool bigMapHandled = false, worldHandled = false;
+		Guard("big map", [&] { bigMapHandled = ZoomViewHandleMouse(hwnd, msg, wp, lp); });
+		if (bigMapHandled) return true;
 		Guard("continuous zoom", [&] { worldHandled = WorldZoomHandleMouse(hwnd, msg, wp, lp); });
 		if (worldHandled) return true;
 	}
 	if (SpectatorHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
 	if (CheatsHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
 	if (AllyColorsHandleKey(msg, static_cast<unsigned>(wp), static_cast<long>(lp))) return true;
+	if (WorldZoomHandleKey(msg, wp, lp)) return true;
 	if (OverlayHandleKey(msg, wp, lp)) return true;
 	unsigned vk;
 	bool down;
@@ -102,7 +112,7 @@ bool GameInputTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT &result)
 		result = msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_XBUTTONDBLCLK ? TRUE : 0;
 		return true;
 	}
-	return ControlsEatChar(msg, static_cast<unsigned>(wp));
+	return ControlsEatChar(msg, static_cast<unsigned>(wp), (lp & (1 << 30)) != 0);
 }
 
 bool DisplayMessageTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -119,6 +129,8 @@ bool DisplayMessageTakes(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		TweaksModeSwitched();
 		return true;
 	}
+	// Alt alone would open the window's own menu, and the game would wait for it.
+	if (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_KEYMENU && lp == 0) return true;
 	return msg == WM_SYSCHAR && wp == VK_RETURN;
 }
 
@@ -165,8 +177,9 @@ LRESULT GameWindowHandler(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	MpUiSetGameWindow(hwnd);
-	// A screen that waits for the player is not a loading one.
-	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp()) LoadCurtainLift("the player acts");
+	WorldZoomNoteAlt(msg, wp, lp);
+	// A screen that waits for the player is not a loading one. The jumps of the spectator's bar take presses while they load.
+	if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) && LoadCurtainUp() && !SpectatorJumping()) LoadCurtainLift("the player acts");
 	if ((msg == WM_ACTIVATEAPP && !wp) || msg == WM_KILLFOCUS || msg == WM_MOUSELEAVE || msg == WM_CANCELMODE ||
 		(msg == WM_CAPTURECHANGED && lp && reinterpret_cast<HWND>(lp) != hwnd)) {
 		PlayerPovHide();

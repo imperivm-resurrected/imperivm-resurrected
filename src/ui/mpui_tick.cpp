@@ -14,24 +14,65 @@
 #include "core/buildid.h"
 #include "core/version.h"
 #include "net/lanbeacon.h"
-#include "net/netdrop.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
 #include "game/gamelayout.h"
+#include "game/gamestats.h"
 #include "game/playerpov_capture.h"
 #include "net/spectator.h"
 #include "net/vnet.h"
+#include "net/voice.h"
 #include "game/roomhold.h"
 #include "game/worldcam.h"
 #include "addr/state.h"
 #include "addr/ui.h"
 
+#include "ui/chatui.h"
+#include "ui/controlsui.h"
+#include "ui/creditsui.h"
+#include "ui/helpui.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_tourney.h"
+#include "ui/savesui.h"
+#include "ui/support.h"
 
 using namespace mpui_impl;
 
 namespace {
+// The slots the host publishes, a line each: those of the map, and whoever sits in one it no longer has.
+bool SlotPublished(const GameRoomSlot &s) { return s.exists || (s.used && s.type == 3); }
+
+// Everybody keeps the lines, as whoever becomes the host during the match goes on publishing.
+void NoteSlotLines(const GameRoomSnapshot &snap)
+{
+	int line = 0;
+	std::array<int, 8> lines;
+	bool used = false;
+	for (size_t i = 0; i < lines.size(); i++) {
+		lines[i] = SlotPublished(snap.slots[i]) ? line++ : -1;
+		used = used || snap.slots[i].used;
+	}
+	if (used) g_s.slotLines = lines;
+}
+
+// A slot and its player in the match have the same index.
+void PublishDefeated()
+{
+	if (g_s.lan || RejoinReloading()) return;
+	std::vector<StatsLivePlayer> players;
+	uint32_t clock = 0;
+	if (!GameStatsLive(players, clock)) return;
+	std::string out;
+	bool known = false;
+	for (const StatsLivePlayer &p : players) {
+		if (p.info.index < 0 || p.info.index >= static_cast<int>(g_s.slotLines.size())) continue;
+		const int line = g_s.slotLines[p.info.index];
+		known = known || line >= 0;
+		if (line >= 0 && p.state == 2) out += (out.empty() ? "" : ",") + std::to_string(line);
+	}
+	if (known) SteamPublishDefeated(out);
+}
+
 void PublishPlayerPov(bool online)
 {
 	static const char *lastGame = nullptr;
@@ -52,6 +93,16 @@ void PublishPlayerPov(bool online)
 	PlayerPovCollect(::Field<uint32_t>(game, layout::kGameClock), width, height, frames);
 	for (const PlayerPovFrame &frame : frames) SpectatorPublishPov(slot, frame);
 }
+
+// The room's chat has the keyboard from the start: with nothing written in it, only a key that would write there is not the voice's.
+VoiceTyping Typing()
+{
+	if (ControlsUiNeedsDraw() || ChatUiWriting()) return {true, true};
+	if (ModUiIsOpen() || SavesUiIsOpen() || HelpUiNeedsDraw() || SupportPanelOpen() || CreditsUiNeedsDraw()) return {true, false, true};
+	if (*reinterpret_cast<void **>(addr::kGame)) return {};
+	std::lock_guard<std::mutex> lock(g_lock);
+	return {g_s.focus != kNoField, g_s.focus != kChatField || !g_s.chatInput.empty(), !TabTalks(g_s)};
+}
 }
 
 void MpUiGameThreadTick()
@@ -62,6 +113,7 @@ void MpUiGameThreadTick()
 	struct Leave {
 		~Leave() { inside = false; }
 	} leave;
+	VoiceGameTick(Typing());
 	if (g_mainMenu && g_menuRefresh.exchange(false)) RunMenuRefresh(g_mainMenu);
 	if (g_flow.nameSwapPending) {
 		g_flow.nameSwapPending = false;
@@ -131,6 +183,7 @@ void MpUiGameThreadTick()
 			g_s.connecting = false;
 			g_s.gameWasActive = true;
 			const GameRoomSnapshot snap = GameRoomGet();
+			NoteSlotLines(snap);
 			VnetSetLanTarget(0);
 			if (g_s.lan && snap.host && !g_s.lanRoomName.empty()) {
 				GameRoomRename(g_s.lanRoomName);
@@ -374,9 +427,10 @@ void MpUiGameThreadTick()
 					std::string slotsText;
 					for (int i = 0; i < 8; i++) {
 						const GameRoomSlot &rs = snap.slots[i];
-						if (!rs.exists && !(rs.used && rs.type == 3)) continue;
+						if (!SlotPublished(rs)) continue;
 						const int type = !rs.exists ? 5 : rs.type;
-						slotsText += std::to_string(type) + "|" + ((rs.used || rs.type == 1) ? SlotLabel(rs) : std::string()) + "\n";
+						const std::string team = rs.team > 0 && rs.team <= kRoomTeams ? "." + std::to_string(rs.team) : std::string();
+						slotsText += std::to_string(type) + team + "|" + ((rs.used || rs.type == 1) ? SlotLabel(rs) : std::string()) + "\n";
 					}
 					SteamPublishSlots(slotsText);
 					int seats = 0;
@@ -430,7 +484,6 @@ void MpUiGameThreadTick()
 						RecordOnlineGame(g_s.room);
 						LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
 						g_s.leagueTick = GetTickCount();
-						NetDropReset();
 					}
 					// The game is loaded while the player is somewhere else: called back to it.
 					AlertPlayer(PlayerAlert::GameStarts);
@@ -637,14 +690,18 @@ void MpUiGameThreadTick()
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) != nullptr && GetTickCount() - g_s.leagueTick > 2000) {
 			g_s.leagueTick = GetTickCount();
 			LeagueMatchPlaying(LeagueInfoOfRoom(SteamCurrentRoom()));
+			PublishDefeated();
 		}
 		if (g_s.inOnlineGame && *reinterpret_cast<void **>(addr::kGame) == nullptr && !RejoinReloading()) {
-			LeagueMatchEnded();
+			const bool left = g_userQuit.tick && GetTickCount() - g_userQuit.tick < 120000;
+			LeagueMatchEnded(left);
 			g_s.inOnlineGame = false;
+			g_s.slotLines.fill(-1);
 			g_s.classicPending = false;
 			// A game left on purpose or played to its end is no game to come back to: only one cut off (the connection, a crash) is offered later.
 			const bool over = LeagueLastGameOver();
-			if (over || (g_userQuit.tick && GetTickCount() - g_userQuit.tick < 120000)) ClearOnlineGame();
+			if (over || left) ClearOnlineGame();
+			else CheckRecover();
 			if (over) LogI("lobby", "the online game ended; it is not offered to come back to");
 			g_userQuit.id = 0;
 			g_userQuit.tick = 0;

@@ -7,7 +7,7 @@
 
 // The programs of the graphics card, one for each file of app/shaders/, compiled beforehand (tools/gen-shaders.js): the compiler is a
 // library that Windows 8.0 does not bring, and the mod would not load without it.
-enum class Shader { kScreen, kQuad, kStrip, kFoam, kSprite, kSeen, kFog, kZone, kArmy, kRoute, kDot };
+enum class Shader { kScreen, kQuad, kStrip, kFoam, kSprite, kSeen, kFog, kZone, kArmy, kClose, kRoute, kDot };
 
 struct ShaderCode {
 	const uint8_t *data;

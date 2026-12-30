@@ -539,10 +539,6 @@ void ReceiveShare()
 	const int n = S.SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_steam.msgs, kShareChannel, in, 32);
 	for (int i = 0; i < n; i++) {
 		const uint64 peer = in[i]->m_identityPeer.GetSteamID64();
-		if (VoteRemoved(g_lobby, peer)) {
-			in[i]->Release();
-			continue;
-		}
 		const uint8_t *data = static_cast<const uint8_t *>(in[i]->m_pData);
 		const size_t len = static_cast<size_t>(in[i]->m_cbSize);
 		if (len && data[0] == kShReq) {
@@ -618,7 +614,9 @@ void ReceiveShare()
 			RejoinOnSteamMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 		}
 		else if (len && kRoomMessages.Has(data[0])) {
-			if (g_lobby && peer != g_steam.me && S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == peer && len < 64) {
+			const bool chat = data[0] == kRmChatAllies || data[0] == kRmChatPrivate;
+			const bool allowed = g_lobby && (chat || data[0] == kRmTyping ? InLobby(g_lobby, peer) : S.SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_steam.mm, g_lobby) == peer);
+			if (allowed && peer != g_steam.me && len < (chat ? kRoomChatMax + 2 : 64)) {
 				RoomOnMessage(peer, data[0], std::string(reinterpret_cast<const char *>(data + 1), len - 1));
 			}
 		}

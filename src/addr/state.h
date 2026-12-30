@@ -20,16 +20,23 @@ inline constexpr uintptr_t kCmdContextText2 = 0x008210e4;
 inline constexpr uintptr_t kCmdContextText3 = 0x00821100;
 inline constexpr uintptr_t kExpFromArmyDivider = 0x00821298;
 inline constexpr uintptr_t kMinPopulation = 0x00824ae8;
+// What LoadReplayFile returns for a file it cannot read (a const char *): the game says so and goes back to where it was.
+inline constexpr uintptr_t kErrInvalidFormat = 0x00826bf8;
 inline constexpr uintptr_t kSaveName = 0x00830254;
 inline constexpr uintptr_t kUpdateCheckInfo = 0x008379e4;
 // CPathGoalSampler: the tiles with goals (left, top, right, bottom, inclusive), the corner of its table and the table (132 a column, 32
 // bytes each: the goal's point, below zero without one).
 inline constexpr uintptr_t kPathGoals = 0x008379f0;
+// The nearest point to the goals.
+inline constexpr uintptr_t kPathGoalNearest = 0x008bfc10;
 // Pointers to the goals in that table, and how many.
 inline constexpr uintptr_t kPathGoalList = 0x008c41b4;
 inline constexpr uintptr_t kPathGoalListCount = 0x008c5154;
 // How many goals there are.
 inline constexpr uintptr_t kPathGoalCount = 0x008c5174;
+// The goals a unit can stand on, two numbers each (first and end).
+inline constexpr uintptr_t kPathGoalPoints = 0x008c517c;
+inline constexpr uintptr_t kPathGoalPointsEnd = 0x008c5180;
 inline constexpr uintptr_t kPathfinder = 0x008c528c;
 // How the last search of a path ended (0 at a goal, 1 without goals, 2 neither), the pathfinder searching (its table at 8, the table's side
 // in tiles at 12), the goal's point and the point of the goal found.
@@ -69,6 +76,8 @@ inline constexpr uintptr_t kBaseFireRate = 0x009bf7b0;
 // GamePlay/LoyaltySettlementsInitial: a new settlement's loyalty is ten times it (CVXSettlement ctor 005c3e60).
 inline constexpr uintptr_t kLoyaltySettlementsInitial = 0x009bf7bc;
 inline constexpr uintptr_t kProductionFoodBase = 0x009bf7c0;
+// The CVXTeamStatus: the two scoreboards of a match.
+inline constexpr uintptr_t kTeamStatus = 0x009bf87c;
 inline constexpr uintptr_t kExpThresholds = 0x009bf880;
 inline constexpr uintptr_t kHealthInHolderFactor = 0x009c08fc;
 // g_pUnitBonuses, the bonuses scripts give units (Unit::AddBonus), by handle: CVXUnitBonuses::Find in addr/world.h.
@@ -83,6 +92,8 @@ inline constexpr uintptr_t kFormDirFeedback = 0x009c092c;
 inline constexpr uintptr_t kSelectionManager = 0x009c0938;
 // Where the drag began, on the map (x, y).
 inline constexpr uintptr_t kFormDirDragStart = 0x009c093c;
+// The head node of the std::list of every formation (CVXFormObj *).
+inline constexpr uintptr_t kFormations = 0x009c0980;
 // g_pFormationDB, the formations of data/formations.xml: its default's name (std::string) at +8; FindClass in addr/world.h.
 inline constexpr uintptr_t kFormationDB = 0x009c0988;
 // The game's CDirTable, which kVectorToDir works on: a table for each count of directions, built on first use.
@@ -90,9 +101,12 @@ inline constexpr uintptr_t kDirTable = 0x009c09b0;
 // maybe_g_terrainOverlayCallbacks: null, or a list whose head node is its second dword, of functions the console and the editor hook into
 // the drawing of the land (CVXTerrain::RenderStrips calls each one). Empty in a match.
 inline constexpr uintptr_t kTerrainOverlayCallbacks = 0x009c0d14;
+// The big map (CVXZoomMap *), null until the windows of a match are made.
 inline constexpr uintptr_t kPaletteShaderCache = 0x009dcce4;
 // g_pSelectionImages, the CSelectionImages with the rings of UI/selections.
 inline constexpr uintptr_t kSelectionImages = 0x009dcce8;
+// g_lightGbLut: ushort[32][1024], the green and the blue of a pixel of the land under each level of light.
+inline constexpr uintptr_t kLightGbLut = 0x009dd508;
 // g_lightRedLut: ushort[32][32], the red of a pixel of the land (already in its place) under each level of light.
 inline constexpr uintptr_t kLightRedLut = 0x009ed508;
 inline constexpr uintptr_t kVisibleMgr = 0x009edd18;

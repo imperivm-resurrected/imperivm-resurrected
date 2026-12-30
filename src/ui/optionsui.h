@@ -18,3 +18,7 @@ bool OptionsUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
 std::vector<std::string> OptionsUiPageTitles();
 void OptionsUiShowPage(int page);
 void OptionsUiBack();
+// Their Apply and their OK, and whether they have changes that wait for them.
+void OptionsUiApply();
+void OptionsUiAccept();
+bool OptionsUiChanged();

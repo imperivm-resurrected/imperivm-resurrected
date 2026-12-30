@@ -82,6 +82,7 @@ struct State {
 	PaneScrolls emojiScroll;
 	// The league badges of the room's players by name, for the lines they write.
 	std::vector<std::pair<std::string, LeagueBadge>> badges;
+	std::vector<std::pair<std::string, ClanMark>> clans;
 	// And the patrons among them, with their tier, for the laurel.
 	std::vector<std::pair<std::string, PatronTier>> patrons;
 };
@@ -189,31 +190,31 @@ void ShowHelp()
 	}
 	HelpEntry(kLocalHeading, Tr("Chat commands"));
 	HelpEntry(kLocalSection, Tr("Recipients"));
-	HelpEntry(kLocalRow, Tr("everyone"), Tr("/all \xc2\xb7 /al"));
-	HelpEntry(kLocalRow, Tr("your allies"), Tr("/allies \xc2\xb7 /a"));
-	HelpEntry(kLocalRow, Tr("one player"), "/w \xc2\xb7 /p", {}, Tr("\xe2\x80\xb9name\xe2\x80\xba"));
-	HelpEntry(kLocalRow, Tr("a line that starts with /"), "//");
+	HelpEntry(kLocalRow, Tr("Everyone"), Tr("/all \xc2\xb7 /al"));
+	HelpEntry(kLocalRow, Tr("Your allies"), Tr("/allies \xc2\xb7 /a"));
+	HelpEntry(kLocalRow, Tr("One player"), "/w \xc2\xb7 /p", {}, Tr("\xe2\x80\xb9name\xe2\x80\xba"));
+	HelpEntry(kLocalRow, Tr("A line that starts with /"), "//");
 	HelpEntry(kLocalSection, Tr("Mute"));
-	HelpEntry(kLocalRow, Tr("a player's messages"), Tr("/mute"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
-	HelpEntry(kLocalRow, Tr("a player's marks on the map"), Tr("/mutepings"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
-	HelpEntry(kLocalRow, Tr("the same again shows them; only on your screen, for this match"));
+	HelpEntry(kLocalRow, Tr("A player's messages"), Tr("/mute"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
+	HelpEntry(kLocalRow, Tr("A player's marks on the map"), Tr("/mutepings"), {}, Tr("\xe2\x80\xb9name\xe2\x80\xba \xc2\xb7 all"));
+	HelpEntry(kLocalRow, Tr("The same again shows them; only on your screen, for this match"));
 	HelpEntry(kLocalSection, Tr("Keys"));
-	HelpEntry(kLocalRow, Tr("who reads it"), "", {{VK_TAB, 0}});
-	HelpEntry(kLocalRow, Tr("what you sent"), "", {{VK_UP, 0}, {VK_DOWN, 0}});
-	HelpEntry(kLocalRow, Tr("send with your camera's place"), "", {{VK_RETURN, kKeyCtrl}});
-	HelpEntry(kLocalRow, Tr("close"), "", {{VK_ESCAPE, 0}});
+	HelpEntry(kLocalRow, Tr("Who reads it"), "", {{VK_TAB, 0}});
+	HelpEntry(kLocalRow, Tr("What you sent"), "", {{VK_UP, 0}, {VK_DOWN, 0}});
+	HelpEntry(kLocalRow, Tr("Send with your camera's place"), "", {{VK_RETURN, kKeyCtrl}});
+	HelpEntry(kLocalRow, Tr("Close"), "", {{VK_ESCAPE, 0}});
 	HelpEntry(kLocalSection, Tr("Marks"));
 	const unsigned clickVk = ControlsPingClickVk();
-	if (clickVk) HelpEntry(kLocalRow, Tr("hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
+	if (clickVk) HelpEntry(kLocalRow, Tr("Hold and point: on my way, attack, danger, regroup"), "", {{static_cast<unsigned short>(clickVk), 0}}, "", true);
 	const struct {
 		int id;
 		const char *what;
-	} keys[] = {{kModKeyPing, "on my way"}, {kModKeyPingAttack, "attack here"}, {kModKeyPingDanger, "danger"}, {kModKeyPingRegroup, "regroup"}};
+	} keys[] = {{kModKeyPing, "On my way"}, {kModKeyPingAttack, "Attack here"}, {kModKeyPingDanger, "Danger"}, {kModKeyPingRegroup, "Regroup"}};
 	for (const auto &k : keys) {
 		const ControlKey key = ControlsModKey(k.id);
 		if (key.vk) HelpEntry(kLocalRow, Tr(k.what), "", {key});
 	}
-	HelpEntry(kLocalRow, Tr("they go to whoever the chip shows"));
+	HelpEntry(kLocalRow, Tr("They go to whoever the chip shows"));
 }
 
 // What a /w names, among the other players. Writes the local error and returns false when it does not settle on one.
@@ -254,7 +255,7 @@ void Mute(const ChatSlash &sl, const ChatMatch &m)
 	}();
 	if (lower == "all" || lower == "todos" || lower == "tutti") {
 		for (const ChatPlayer &p : m.others) who.push_back(p.index);
-		label = Tr("everyone");
+		label = Tr("Everyone");
 	}
 	else {
 		std::vector<std::string> names;
@@ -491,8 +492,8 @@ bool HandleMouse(UINT msg, WPARAM wp, POINT at)
 			ChatCenterOn(arg >> 16, arg & 0xffff);
 			return true;
 		}
-		if (action == kActPin) {
-			Send(true);
+		if (action == kActPin || action == kActSend) {
+			Send(action == kActPin);
 			return true;
 		}
 		if (action == kActGrip) {
@@ -806,6 +807,12 @@ Line LineOf(const ChatEntry &e, int alpha)
 		for (const auto &b : g_s.badges) {
 			if (!l.badge.Shown() && PlayerNameMatches(b.first, e.name)) l.badge = b.second;
 		}
+		for (const auto &c : g_s.clans) {
+			if (SamePlayerName(c.first, e.name)) l.clan = c.second;
+		}
+		for (const auto &c : g_s.clans) {
+			if (!l.clan.Shown() && PlayerNameMatches(c.first, e.name)) l.clan = c.second;
+		}
 		for (const auto &pt : g_s.patrons) {
 			if (SamePlayerName(pt.first, e.name)) l.patron = pt.second;
 		}
@@ -816,8 +823,9 @@ Line LineOf(const ChatEntry &e, int alpha)
 	return l;
 }
 
-// The room's players and their badges, as the room shows them, none when the options hide them; and their patron's laurels.
-std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pair<std::string, PatronTier>> &patrons)
+// The room's players and their badges and clans, as the room shows them, none when the options hide them; and their patron's laurels.
+std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pair<std::string, PatronTier>> &patrons,
+	std::vector<std::pair<std::string, ClanMark>> &clans)
 {
 	std::vector<std::pair<std::string, LeagueBadge>> out;
 	const OnlineRoom room = SteamCurrentRoom();
@@ -833,6 +841,8 @@ std::vector<std::pair<std::string, LeagueBadge>> ReadBadges(std::vector<std::pai
 		if (tier != PatronTier::None) patrons.push_back({m.name, tier});
 		const LeagueBadge badge = PlayerBadgeOf(m.id);
 		if (badge.Shown() && GetConfig().chatBadges) out.push_back({m.name, badge});
+		const ClanMark clan = PlayerClanOf(m.id);
+		if (clan.Shown() && GetConfig().chatBadges) clans.push_back({m.name, clan});
 	}
 	return out;
 }
@@ -860,9 +870,10 @@ void ChatUiGameTick()
 	const bool readBadges = now - g_badgesAt >= kBadgesEveryMs;
 	std::vector<std::pair<std::string, LeagueBadge>> badges;
 	std::vector<std::pair<std::string, PatronTier>> patrons;
+	std::vector<std::pair<std::string, ClanMark>> clans;
 	if (readBadges) {
 		g_badgesAt = now;
-		badges = ReadBadges(patrons);
+		badges = ReadBadges(patrons, clans);
 	}
 	const uint32_t fresh = ChatLogSerial();
 	std::vector<ChatEntry> lines;
@@ -874,6 +885,7 @@ void ChatUiGameTick()
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (readBadges) {
 		g_s.badges = std::move(badges);
+		g_s.clans = std::move(clans);
 		g_s.patrons = std::move(patrons);
 	}
 	if (newLines) {
@@ -1033,6 +1045,12 @@ bool HandleHistoryBar(UINT msg, WPARAM wp, LPARAM lp)
 	if (!took || msg == WM_MOUSEMOVE) return false;
 	g_swallowLeftUp = msg != WM_LBUTTONUP;
 	return true;
+}
+
+bool ChatUiWriting()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.open;
 }
 
 bool ChatUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)

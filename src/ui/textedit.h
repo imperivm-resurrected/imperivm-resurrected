@@ -93,7 +93,8 @@ inline bool EditDeleteSel(std::string &t, EditState &e)
 	return true;
 }
 
-inline std::string ClipboardGet()
+// `lines` keeps its line breaks, for a text of several.
+inline std::string ClipboardGet(bool lines = false)
 {
 	std::string out;
 	if (!OpenClipboard(nullptr)) return out;
@@ -108,7 +109,7 @@ inline std::string ClipboardGet()
 		}
 	}
 	CloseClipboard();
-	out.erase(std::remove_if(out.begin(), out.end(), [](char c) { return c == '\r' || c == '\n' || c == '\t'; }), out.end());
+	if (!lines) out.erase(std::remove_if(out.begin(), out.end(), [](char c) { return c == '\r' || c == '\n' || c == '\t'; }), out.end());
 	return out;
 }
 inline void ClipboardSet(const std::string &s)
@@ -272,12 +273,14 @@ inline int EditIndexAt(const FieldGeom &g, const std::string &t, int mouseX)
 	return std::min(g.bytes[best], static_cast<int>(t.size()));
 }
 
+// `buttonsW`: what the buttons drawn inside the field take of its right end, with neither text nor clicks of its own.
 inline void PaintEditField(Painter &p, int x, int y, int w, int h, const std::string &text, const std::string &placeholder,
-	bool focused, bool secret, const EditState &es, int action)
+	bool focused, bool secret, const EditState &es, int action, int buttonsW = 0)
 {
 	// A block like the buttons beside it, with no border until it takes the keyboard.
 	p.Fill(x, y, w, h, pal::well);
 	if (focused) p.Frame(x, y, w, h, pal::redText);
+	w -= buttonsW;
 	p.Font(0);
 	std::vector<int> bytes;
 	for (int i = 0;; i = NextCp(text, i)) {

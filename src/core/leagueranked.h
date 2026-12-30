@@ -184,7 +184,7 @@ const LeaguePlayerCard *LeagueTicketPlayer(const LeagueMatchTicket &t, const std
 void LeagueHideRivals(LeagueQueueAnswer &found, LeagueMatchTicket &ticket, const std::string &own);
 // The lobby the server gives, as a number; 0 when there is none yet.
 uint64_t LeagueTicketLobby(const LeagueMatchTicket &t);
-// "ranked:<id>", what the host's Steam room carries in its "irm" data.
+// "ranked:<id>", what the host's Steam room carries in its "irm" data; "clan:<id>" for a number below zero, a clan battle's (core/clanfight.h).
 std::string LeagueRankedRoomTag(int64_t matchId);
 // The match may still be called off: both accepted and its game has not started.
 bool LeagueTicketAbandonable(const LeagueMatchTicket &t);
@@ -199,9 +199,6 @@ struct LeagueBoardRow {
 	int delta7 = 0;
 	// +3: three wins in a row, -2: two losses.
 	int streak = 0;
-	// The civilization of the player's highest mastery; empty without one.
-	std::string masteryCiv;
-	LeagueMastery mastery;
 };
 
 // GET /v1/league/leaderboard.

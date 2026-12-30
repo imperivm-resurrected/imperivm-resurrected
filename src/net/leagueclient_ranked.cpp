@@ -11,6 +11,8 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <memory>
+#include <tuple>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -35,6 +37,8 @@ namespace {
 const DWORD kQueuePollMs = 5000, kMatchPollMs = 3000, kPlayingPollMs = 10000, kResultPollMs = 10000, kRetryMs = 6000, kPresenceMs = 30000;
 const DWORD kSeasonKeepMs = 10 * 60 * 1000, kSeasonRetryMs = 60 * 1000, kBoardKeepMs = 60 * 1000, kRecoverAfterMs = 3000;
 const DWORD kRecentKeepMs = 60 * 1000, kRecentRetryMs = 20 * 1000, kStatsKeepMs = 15 * 1000;
+// While the server fails, what these screens read again waits longer each time, up to this.
+const unsigned kFailedCapMs = 5 * 60 * 1000;
 // The most the queue and the match wait between polls after failures in a row; the start of a game and the room are told again up to
 // these; the record of two players, after a failure, is asked again from a minute up to this.
 const DWORD kPollCapMs = 60 * 1000, kResultCapMs = 5 * 60 * 1000, kStartedCapMs = 5 * 60 * 1000, kRegisterCapMs = 60 * 1000, kHeadToHeadCapMs = 30 * 60 * 1000;
@@ -105,7 +109,8 @@ struct Queue {
 
 struct Board {
 	bool loading = false, loaded = false, failed = false;
-	DWORD at = 0;
+	DWORD at = 0, wait = kBoardKeepMs;
+	int fails = 0;
 	// The queue the first ten and the page around the player are of.
 	std::string queue;
 	LeagueBoard top, around;
@@ -118,7 +123,8 @@ struct Board {
 
 struct Season {
 	bool loading = false, loaded = false, none = false, failed = false;
-	DWORD at = 0;
+	DWORD at = 0, retry = kSeasonRetryMs;
+	int fails = 0;
 	// The language of the season read, and of the last answer, a 404 or a failure too.
 	std::string lang, asked;
 	LeagueSeason season;
@@ -132,6 +138,10 @@ struct Result {
 	int fails = 0;
 };
 
+// The page of a finished game, apart from the rest: any screen may ask for it.
+std::mutex g_detailMx;
+LeagueGameDetailView g_detail;
+
 // The player's ranked games as the server lists them: the hub's latest and a page of the full history.
 struct History {
 	bool recentLoading = false, recentLoaded = false, recentFailed = false;
@@ -144,16 +154,12 @@ struct History {
 	int64_t pageBefore = 0;
 	LeagueHistoryPage page;
 	std::string pageError;
-	unsigned detailGen = 0;
-	bool detailLoading = false, detailLoaded = false;
-	int64_t detailId = 0;
-	LeagueMatchDetail detail;
-	std::string detailError;
 };
 
 struct Stats {
 	bool loading = false, loaded = false;
-	DWORD at = 0;
+	DWORD at = 0, wait = kStatsKeepMs;
+	int fails = 0;
 	LeagueStats stats;
 };
 
@@ -168,6 +174,8 @@ struct Dispute {
 struct Badge {
 	bool busy = false;
 	std::string error;
+	// Chosen while another was being sent: it goes after it.
+	std::unique_ptr<std::pair<std::string, std::string>> next;
 };
 
 std::mutex g_mx;
@@ -200,14 +208,7 @@ Answer Call(const char *method, const std::string &path, const std::string &body
 	if (!a.r.Ok() && a.parsed) a.error = LeagueParseError(a.j);
 	a.error.retryAfter = std::max(a.error.retryAfter, a.r.retryAfterSec);
 	// The queue, the match and the stats say the server's time: the countdowns follow its clock, not this computer's.
-	if (a.parsed && a.j.type == Json::Object) {
-		const int64_t serverNow = a.j.GetInt64("serverNow");
-		if (serverNow > 0) {
-			const int64_t offset = LeagueClockOffsetMs(serverNow, sent, received);
-			const int64_t before = g_clockOffset.exchange(offset);
-			if (std::abs(offset - before) > 5000) LogI("league", "the server's clock is %lld s ahead of this computer's", static_cast<long long>(offset / 1000));
-		}
-	}
+	if (a.parsed && a.j.type == Json::Object) NoteServerClock(a.j.GetInt64("serverNow"), sent, received);
 	return a;
 }
 
@@ -405,6 +406,8 @@ void FetchSeason(std::string lang)
 	g_season.at = GetTickCount();
 	g_season.asked = lang;
 	g_season.failed = !ok && a.r.status != 404;
+	g_season.fails = g_season.failed ? g_season.fails + 1 : 0;
+	g_season.retry = RetryDelayMs(a.r, g_season.fails, kSeasonRetryMs, kSeasonRetryMs, kFailedCapMs);
 	if (ok) {
 		g_season.loaded = true;
 		g_season.none = false;
@@ -422,7 +425,7 @@ void FetchBoard(bool linked, std::string queue)
 	const std::string base = LeagueBoardPath(queue);
 	const Answer top = Call("GET", base + "&offset=0&limit=" + std::to_string(kHubRows), "", false);
 	Answer around;
-	if (linked) around = Call("GET", base + "&around=me&limit=" + std::to_string(kAroundRows), "", true);
+	if (linked && top.r.Ok()) around = Call("GET", base + "&around=me&limit=" + std::to_string(kAroundRows), "", true);
 	LeagueBoard t, m;
 	const bool okTop = top.r.Ok() && top.parsed && LeagueParseBoard(top.j, t);
 	const bool okAround = linked && around.r.Ok() && around.parsed && LeagueParseBoard(around.j, m);
@@ -436,6 +439,8 @@ void FetchBoard(bool linked, std::string queue)
 		return;
 	}
 	g_board.failed = !okTop;
+	g_board.fails = okTop ? 0 : g_board.fails + 1;
+	g_board.wait = RetryDelayMs(top.r, g_board.fails, kBoardKeepMs, kBoardKeepMs, kFailedCapMs);
 	if (okTop) {
 		g_board.loaded = true;
 		g_board.top = t;
@@ -511,21 +516,20 @@ void FetchHistory(unsigned gen, int64_t before, std::string queue)
 	else g_history.pageError = FailureText(a.r);
 }
 
-void FetchDetail(unsigned gen, int64_t id)
+void FetchDetail(unsigned serial, LeagueGameKind kind, int64_t id)
 {
-	const Answer a = Call("GET", "/v1/league/matches/" + std::to_string(id) + "/detail", "", false);
-	LeagueMatchDetail d;
-	const bool ok = a.r.Ok() && a.parsed && LeagueParseMatchDetail(a.j, d);
-	if (!ok) LogW("league", "could not read the page of ranked game %lld (%s)", static_cast<long long>(id), a.r.Describe().c_str());
-	std::lock_guard<std::mutex> lock(g_mx);
-	if (gen != g_history.detailGen) return;
-	g_history.detailLoading = false;
-	g_history.detailLoaded = ok;
-	if (ok) {
-		g_history.detail = d;
-		g_history.detailError.clear();
-	}
-	else g_history.detailError = FailureText(a.r);
+	const char *const path = kind == LeagueGameKind::Match ? "/v1/league/matches/" : kind == LeagueGameKind::Battle ? "/v1/clans/battles/" : "/v1/league/games/";
+	const Answer a = Call("GET", path + std::to_string(id) + "/detail", "", false);
+	const std::shared_ptr<LeagueMatchDetail> d = std::make_shared<LeagueMatchDetail>();
+	const bool ok = a.r.Ok() && a.parsed && LeagueParseMatchDetail(a.j, *d);
+	if (!ok) LogW("league", "could not read the page of a game, %s%lld (%s)", path, static_cast<long long>(id), a.r.Describe().c_str());
+	std::lock_guard<std::mutex> lock(g_detailMx);
+	if (serial != g_detail.serial) return;
+	g_detail.serial++;
+	g_detail.loading = false;
+	g_detail.loaded = ok;
+	if (ok) g_detail.detail = d;
+	else g_detail.error = FailureText(a.r);
 }
 
 void FetchStats()
@@ -537,6 +541,8 @@ void FetchStats()
 	std::lock_guard<std::mutex> lock(g_mx);
 	g_stats.loading = false;
 	g_stats.at = GetTickCount();
+	g_stats.fails = ok ? 0 : g_stats.fails + 1;
+	g_stats.wait = RetryDelayMs(a.r, g_stats.fails, kStatsKeepMs, kStatsKeepMs, kFailedCapMs);
 	if (!ok) return;
 	g_stats.loaded = true;
 	g_stats.stats = s;
@@ -765,7 +771,8 @@ void PollQueueThread(unsigned gen, bool recovering, bool watching)
 }
 
 // Under g_mx: the match was called off before its game (abandoned). Both are free to search again, unless this player was at fault.
-void CalledOff(const LeagueMatchTicket &t)
+// `lostGlory`: this player, who called it off, lost some.
+void CalledOff(const LeagueMatchTicket &t, bool lostGlory = false)
 {
 	const std::string me = OwnId();
 	LogI("league", "ranked: match %lld called off before its game by %s, %s at fault", static_cast<long long>(t.id),
@@ -774,7 +781,8 @@ void CalledOff(const LeagueMatchTicket &t)
 	ToIdle(g_q);
 	g_q.calledOff = t.id;
 	if (t.fault == me) {
-		SetNotice(g_q, t.abandonedBy == me ? "You called off the match: you can't search for a few minutes."
+		SetNotice(g_q, lostGlory ? "You called off the match: you lose 30 Glory and can't search for a few minutes."
+							: t.abandonedBy == me ? "You called off the match: you can't search for a few minutes."
 										   : "Your room did not open in time: the match was called off and you can't search for a few minutes.",
 			true);
 	}
@@ -801,7 +809,7 @@ void Cancelled(const LeagueMatchTicket &t)
 		ToIdle(g_q);
 		g_q.calledOff = t.id;
 		if (meReady) SetNotice(g_q, "The match was called off: not everyone was ready. It doesn't count.", false);
-		else if (anyReady) SetNotice(g_q, "You weren't ready in time: you lose 10 Glory and wait a few minutes.", true);
+		else if (anyReady) SetNotice(g_q, "You weren't ready in time: you lose 30 Glory and wait a few minutes.", true);
 		else SetNotice(g_q, "Nobody was ready in time: you can't search for a few minutes.", true);
 		return;
 	}
@@ -990,7 +998,7 @@ void AbandonThread(unsigned gen, int64_t id, bool automatic)
 			return;
 		}
 		LeagueMatchTicket t;
-		if (a.parsed && LeagueParseMatch(a.j, t) && t.outcome == "abandoned") CalledOff(t);
+		if (a.parsed && LeagueParseMatch(a.j, t) && t.outcome == "abandoned") CalledOff(t, a.j.GetNumber("gloryLost") > 0);
 		else ToIdle(g_q);
 		if (a.parsed && a.j.GetNumber("queueBanUntil") > 0) {
 			g_q.banUntil = a.j.GetInt64("queueBanUntil");
@@ -1070,21 +1078,21 @@ void PollResultThread(int64_t id)
 
 void BadgeThread(std::string kind, std::string id)
 {
-	Json body = Json::MakeObject();
-	body.Set("kind", Json::MakeString(kind));
-	// A rank names its queue ("2v2"); a season or a trophy is a number.
-	if (!id.empty()) body.Set("id", kind == "rank" ? Json::MakeString(id) : Json::MakeNumber(static_cast<double>(_strtoi64(id.c_str(), nullptr, 10))));
-	const Answer a = Call("PUT", "/v1/league/me/badge", body.Dump(), true);
-	{
+	for (bool more = true; more;) {
+		Json body = Json::MakeObject();
+		body.Set("kind", Json::MakeString(kind));
+		// A rank names its queue ("2v2"); a season or a trophy is a number.
+		if (!id.empty()) body.Set("id", kind == "rank" ? Json::MakeString(id) : Json::MakeNumber(static_cast<double>(_strtoi64(id.c_str(), nullptr, 10))));
+		const Answer a = Call("PUT", "/v1/league/me/badge", body.Dump(), true);
+		if (a.r.Ok()) LogI("league", "badge next to the name: %s", kind.c_str());
+		else LogW("league", "could not change the badge (%s)", a.r.Describe().c_str());
 		std::lock_guard<std::mutex> lock(g_mx);
-		g_badge.busy = false;
 		g_badge.error = a.r.Ok() ? std::string() : std::string(FailureText(a.r));
+		const auto next = std::move(g_badge.next);
+		more = g_badge.busy = next != nullptr;
+		if (more) std::tie(kind, id) = *next;
 	}
-	if (!a.r.Ok()) {
-		LogW("league", "could not change the badge (%s)", a.r.Describe().c_str());
-		return;
-	}
-	LogI("league", "badge next to the name: %s", kind.c_str());
+	// Also after a failure: what the screen already shows as chosen goes back to what the server has.
 	LeagueMeRefresh(true);
 	PatronsForget(SteamOwnId());
 	PatronsWatch({SteamOwnId()});
@@ -1092,7 +1100,32 @@ void BadgeThread(std::string kind, std::string id)
 
 }
 
+namespace {
+
+// Nothing ranked is on: no search and no match.
+bool RankedIdle()
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	return g_q.phase == LeagueRankedPhase::Idle;
+}
+
+// The match on screen is the battle of the player's clan.
+bool ClanTurn()
+{
+	return RankedIdle() && ClanFightOn();
+}
+
+}
+
 namespace leagueclient_impl {
+
+void NoteServerClock(int64_t serverNow, int64_t sent, int64_t received)
+{
+	if (serverNow <= 0) return;
+	const int64_t offset = LeagueClockOffsetMs(serverNow, sent, received);
+	const int64_t before = g_clockOffset.exchange(offset);
+	if (std::abs(offset - before) > 5000) LogI("league", "the server's clock is %lld s ahead of this computer's", static_cast<long long>(offset / 1000));
+}
 
 void RankedTick()
 {
@@ -1104,6 +1137,8 @@ void RankedTick()
 		linked = LeagueLinked();
 	}
 	PartyTick(linked);
+	ClansTick(linked);
+	ClanFightTick(linked, !RankedIdle());
 	const bool member = linked && LeagueDuoOwnRole() == LeagueDuoRole::Member;
 	const DWORD memberEvery = member ? static_cast<DWORD>(LeagueDuoQueuePollMs(PartyScreenOpen(), GameInFront())) : 0;
 	const bool inGame = InGame();
@@ -1182,6 +1217,7 @@ void RankedGameReported(const LeagueReport &report, const std::string &ownSteamI
 	g.bestLevel = facts.bestLevel;
 	g.bestUnit = facts.bestUnit;
 	g.produced = facts.produced;
+	g.damage = facts.damage;
 	int ownTeam = 0;
 	for (const LeagueReportPlayer &p : report.players) {
 		if (p.steamId == ownSteamId) ownTeam = p.team;
@@ -1235,6 +1271,7 @@ void RankedGameReported(const LeagueReport &report, const std::string &ownSteamI
 
 void RankedGameEnded(int64_t matchId)
 {
+	if (matchId < 0) return;
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (!g_q.inGame || (matchId && matchId != g_q.matchId)) return;
 	g_q.inGame = false;
@@ -1244,6 +1281,7 @@ void RankedGameEnded(int64_t matchId)
 
 bool RankedTicketOf(int64_t matchId, LeagueMatchTicket &out)
 {
+	if (matchId < 0) return ClanFightTicket(-matchId, out);
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (!matchId || !g_q.ticketLoaded || g_q.ticket.id != matchId) return false;
 	out = g_q.ticket;
@@ -1288,7 +1326,8 @@ void RankedGameStarted(int64_t matchId)
 
 }
 
-LeagueRankedView LeagueRankedState()
+namespace {
+LeagueRankedView RankedView()
 {
 	LeagueRankedView v;
 	v.linked = LeagueLinked();
@@ -1357,11 +1396,6 @@ LeagueRankedView LeagueRankedState()
 	v.historyBefore = g_history.pageBefore;
 	v.history = g_history.page;
 	v.historyError = g_history.pageError;
-	v.detailLoading = g_history.detailLoading;
-	v.detailLoaded = g_history.detailLoaded;
-	v.detailId = g_history.detailId;
-	v.detail = g_history.detail;
-	v.detailError = g_history.detailError;
 	v.statsLoaded = g_stats.loaded;
 	v.stats = g_stats.stats;
 	v.disputeBusy = g_dispute.busy;
@@ -1371,6 +1405,15 @@ LeagueRankedView LeagueRankedState()
 	v.disputeSerial = g_dispute.serial;
 	v.badgeBusy = g_badge.busy;
 	v.badgeError = g_badge.error;
+	return v;
+}
+}
+
+LeagueRankedView LeagueRankedState()
+{
+	LeagueRankedView v = RankedView();
+	if (v.phase == LeagueRankedPhase::Idle) ClanFightOverlay(v);
+	else v.foundSerial += ClanFightSerial();
 	return v;
 }
 
@@ -1489,25 +1532,34 @@ LeagueHeadToHeadView LeagueHeadToHeadState()
 	return v;
 }
 
-void LeagueMatchDetailRequest(int64_t matchId)
+void LeagueGameDetailRequest(LeagueGameKind kind, int64_t id)
 {
-	unsigned gen = 0;
+	unsigned serial = 0;
 	{
-		std::lock_guard<std::mutex> lock(g_mx);
-		gen = ++g_history.detailGen;
-		g_history.detailLoading = true;
-		g_history.detailLoaded = false;
-		g_history.detailId = matchId;
-		g_history.detailError.clear();
+		std::lock_guard<std::mutex> lock(g_detailMx);
+		// A finished game doesn't change: the one read last is not read again.
+		if (g_detail.kind == kind && g_detail.id == id && (g_detail.loaded || g_detail.loading)) return;
+		serial = g_detail.serial + 1;
+		g_detail = LeagueGameDetailView();
+		g_detail.loading = true;
+		g_detail.kind = kind;
+		g_detail.id = id;
+		g_detail.serial = serial;
 	}
-	SafeThread(FetchDetail, gen, matchId).detach();
+	SafeThread(FetchDetail, serial, kind, id).detach();
+}
+
+LeagueGameDetailView LeagueGameDetailState()
+{
+	std::lock_guard<std::mutex> lock(g_detailMx);
+	return g_detail;
 }
 
 void LeagueStatsRefresh()
 {
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
-		if (g_stats.loading || (g_stats.at && (GetTickCount() - g_stats.at < kStatsKeepMs || PlayerAway()))) return;
+		if (g_stats.loading || (g_stats.at && (GetTickCount() - g_stats.at < g_stats.wait || PlayerAway()))) return;
 		g_stats.loading = true;
 	}
 	SafeThread(FetchStats).detach();
@@ -1541,9 +1593,9 @@ void LeagueSeasonRefresh(bool force)
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		if (g_season.loading) return;
-		const DWORD keep = g_season.loaded ? kSeasonKeepMs : kSeasonRetryMs;
+		const DWORD keep = g_season.loaded ? kSeasonKeepMs : g_season.retry;
 		if (!force && g_season.at && GetTickCount() - g_season.at < keep && g_season.asked == lang) return;
-		if (!force && g_season.at && !g_season.loaded && GetTickCount() - g_season.at < kSeasonRetryMs) return;
+		if (!force && g_season.at && !g_season.loaded && GetTickCount() - g_season.at < g_season.retry) return;
 		g_season.loading = true;
 	}
 	SafeThread(FetchSeason, lang).detach();
@@ -1556,7 +1608,7 @@ void LeagueBoardRefresh(bool force)
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		if (g_board.loading) return;
-		if (!force && g_board.at && (GetTickCount() - g_board.at < kBoardKeepMs || PlayerAway())) return;
+		if (!force && g_board.at && (GetTickCount() - g_board.at < g_board.wait || PlayerAway())) return;
 		g_board.loading = true;
 		queue = g_sel;
 	}
@@ -1673,6 +1725,7 @@ void LeagueQueueLeave()
 
 void LeagueMatchAnswer(bool accept)
 {
+	if (ClanTurn()) return ClanFightAnswer(accept);
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (g_q.phase != LeagueRankedPhase::Found || g_q.answering || !g_q.matchId) return;
 	g_q.answering = true;
@@ -1681,6 +1734,7 @@ void LeagueMatchAnswer(bool accept)
 
 void LeagueRankedRoomOpened(uint64_t lobby)
 {
+	if (ClanTurn()) return ClanFightRoomOpened(lobby);
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (!lobby || g_q.wantLobby == lobby) return;
 	g_q.wantLobby = lobby;
@@ -1692,6 +1746,7 @@ void LeagueRankedRoomOpened(uint64_t lobby)
 
 void LeagueRankedRetryRoom()
 {
+	if (ClanTurn()) return ClanFightRetryRoom();
 	std::lock_guard<std::mutex> lock(g_mx);
 	g_q.nextPoll = 0;
 	g_q.registerAt = 0;
@@ -1756,6 +1811,8 @@ void LeagueRankedSurrender()
 
 void LeagueMatchAbandon(bool automatic)
 {
+	// A clan's battle is not called off: the server waits its time for the room.
+	if (ClanTurn()) return;
 	std::lock_guard<std::mutex> lock(g_mx);
 	if ((g_q.phase != LeagueRankedPhase::Ready && g_q.phase != LeagueRankedPhase::Playing) || g_q.abandoning || !g_q.matchId) return;
 	if (g_q.ticketLoaded && !LeagueTicketAbandonable(g_q.ticket)) return;
@@ -1766,6 +1823,7 @@ void LeagueMatchAbandon(bool automatic)
 
 void LeagueRankedInRoom()
 {
+	if (ClanTurn()) return ClanFightInRoom();
 	std::lock_guard<std::mutex> lock(g_mx);
 	if ((g_q.phase != LeagueRankedPhase::Ready && g_q.phase != LeagueRankedPhase::Playing) || !g_q.matchId) return;
 	const DWORD now = GetTickCount();
@@ -1776,6 +1834,7 @@ void LeagueRankedInRoom()
 
 void LeagueRankedReady(bool ready)
 {
+	if (ClanTurn()) return ClanFightReady(ready);
 	std::lock_guard<std::mutex> lock(g_mx);
 	if ((g_q.phase != LeagueRankedPhase::Ready && g_q.phase != LeagueRankedPhase::Playing) || !g_q.matchId) return;
 	const int value = ready ? 1 : 0;
@@ -1819,9 +1878,16 @@ void LeagueRankedClearNotice()
 
 void LeagueBadgeChoose(const std::string &kind, const std::string &id)
 {
+	LeagueMeChange([&](LeagueMe &me) {
+		me.badgeKind = kind;
+		me.badgeId = id;
+	});
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
-		if (g_badge.busy) return;
+		if (g_badge.busy) {
+			g_badge.next = std::make_unique<std::pair<std::string, std::string>>(kind, id);
+			return;
+		}
 		g_badge.busy = true;
 		g_badge.error.clear();
 	}

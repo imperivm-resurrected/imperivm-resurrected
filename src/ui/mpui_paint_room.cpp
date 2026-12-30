@@ -7,20 +7,24 @@
 #include <cstdio>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "ui/chatui_view.h"
 #include "ui/gestures.h"
 #include "ui/textedit.h"
 #include "MinHook.h"
 #include "core/names.h"
 #include "core/tournament.h"
+#include "game/controls.h"
 #include "game/mappreview.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
+#include "net/voice.h"
 
 #include "ui/fullscreen.h"
 #include "ui/hovertip.h"
@@ -31,11 +35,36 @@
 #include "ui/mpui_ranked_kit.h"
 #include "ui/mpui_tourney.h"
 #include "ui/patronui.h"
+#include "ui/voiceui.h"
 #include "game/gamemodes.h"
 
 using namespace mpui_impl;
 
 namespace mpui_impl {
+int VoiceMarkRoom(const State &st, uint64_t who, bool over)
+{
+	const auto member = std::find_if(st.room.members.begin(), st.room.members.end(), [&](const OnlineMember &m) { return who && m.id == who; });
+	if (member == st.room.members.end()) return 0;
+	return VoiceSpeaking(who) || VoiceMuted(who) || (over && (member->me ? VoiceMicOpen() : VoiceAvailable())) ? kVoiceMarkW : 0;
+}
+
+bool TabTalks(const State &st)
+{
+	const bool key = ControlsModKeyAt(kModKeyVoice, 0).vk == VK_TAB || ControlsModKeyAt(kModKeyVoice, 1).vk == VK_TAB;
+	return key && VoiceAvailable() && st.room.id && (st.focus == kNoField || st.focus == kChatField) && !st.passPrompt && !st.setupDialog && !st.dropOpen;
+}
+
+void PaintVoiceMark(Painter &p, const State &st, int x, int cy, uint64_t who)
+{
+	// The player's own is their microphone.
+	const bool turns = who != SteamOwnId() || VoiceMicOpen(), muted = VoiceMuted(who), talking = !muted && VoiceSpeaking(who);
+	const int bx = x - 2, by = cy - 16, bw = kVoiceIcon + 4, bh = 32;
+	const bool hot = turns && p.Hover(bx, by, bw, bh, st.mouseX, st.mouseY);
+	PaintVoiceIcon(p, x, cy, muted ? VoiceMark::Muted : talking ? VoiceMark::Talking : VoiceMark::Idle,
+		muted ? (hot ? pal::text : pal::redText) : talking || hot ? pal::text : pal::caption, VoiceLevel(who));
+	if (turns) p.AddHit(bx, by, bw, bh, kVoiceMute, static_cast<int>(static_cast<uint32_t>(who)));
+}
+
 namespace {
 const int kTableHeadH = 44, kMinRowH = 44, kMaxRowH = 64, kFieldH = 38, kAvatar = 40, kBlockGap = 40;
 const COLORREF kAvatarDisc = RGB(0x2e, 0x29, 0x26);
@@ -62,12 +91,16 @@ COLORREF Mix(COLORREF a, COLORREF b, int percent)
 		GetBValue(a) + (GetBValue(b) - GetBValue(a)) * percent / 100);
 }
 
-COLORREF TeamColor(int team)
-{
-	static const COLORREF kTeams[kRoomTeams] = {RGB(200, 78, 60), RGB(74, 128, 200), RGB(104, 168, 84), RGB(222, 184, 86)};
-	return team > 0 && team <= kRoomTeams ? kTeams[team - 1] : pal::hairline;
 }
 
+COLORREF TeamColor(int team)
+{
+	if (team < 1 || team > kRoomTeams) return pal::hairline;
+	const uint32_t rgb = RoomTeamColor(team);
+	return RGB(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255);
+}
+
+namespace {
 struct ShapeBuffer {
 	HBITMAP bmp = nullptr;
 	uint32_t *bits = nullptr;
@@ -235,6 +268,23 @@ void PaintCross(Painter &p, float cx, float cy, float size, float width, COLORRE
 		ShapeName("cross", {size, width, cx - x, cy - y}));
 }
 
+}
+
+void PaintStrokes(Painter &p, int x, int y, int size, const std::vector<Stroke> &strokes, float width, COLORREF c)
+{
+	std::string name = ShapeName("strokes", {static_cast<float>(size), width});
+	for (const Stroke &s : strokes) name += ShapeName("", {s.x0, s.y0, s.x1, s.y1});
+	PaintShape(
+		p, x - 1, y - 1, size + 2, size + 2, c, c, 255,
+		[&, x, y](float px, float py) {
+			float d = 1e6f;
+			for (const Stroke &s : strokes) d = std::min(d, SegmentDistance(px - x, py - y, s.x0, s.y0, s.x1, s.y1));
+			return width / 2 - d;
+		},
+		name);
+}
+
+namespace {
 // The Steam picture cut to a disc. GDI has no smooth clip, so the circle's coverage goes into the alpha of a copy scaled by hand.
 bool PaintRoundAvatar(Painter &p, int x, int y, int size, uint64_t id)
 {
@@ -496,8 +546,21 @@ void PlaceArrivals(const State &st, const RoomFacts &f, Arrival arriving[8])
 }
 
 // The avatar, the patron's laurel and the name, with `sub` under the name in small type.
+const int kTypingW = 40;
+
+// Three dots that light up and swell one after another.
+void PaintTyping(Painter &p, int x, int cy, DWORD tick)
+{
+	const int cycle = 1300, step = 180, pulse = 780;
+	for (int i = 0; i < 3; i++) {
+		const int at = (static_cast<int>(tick % cycle) + cycle - i * step) % cycle;
+		const float up = at < pulse ? 0.5f - 0.5f * std::cos(at * 6.2831853f / pulse) : 0.0f;
+		PaintDisc(p, x + 4.0f + i * 11.0f, static_cast<float>(cy), 2.9f + 1.5f * up, pal::text, pal::text, 90 + static_cast<int>(165 * up), false);
+	}
+}
+
 void PaintWho(Painter &p, const State &st, int x, int cy, int w, uint64_t who, const std::string &name, const std::string &sub, COLORREF subColor, bool subCaps,
-	int profileArg = -1)
+	int profileArg = -1, bool rowHovered = false)
 {
 	const int mx = st.mouseX, my = st.mouseY;
 	const int ay = cy - kAvatar / 2;
@@ -508,31 +571,50 @@ void PaintWho(Painter &p, const State &st, int x, int cy, int w, uint64_t who, c
 	int tx = x + kAvatar + 14;
 	const PatronInfo patron = who ? PatronOf(who) : PatronInfo();
 	const LeagueBadge badge = who ? PlayerBadgeOf(who) : LeagueBadge();
-	const int laurel = PatronLaurelSize(patron.tier);
-	if (patron.tier != PatronTier::None) tx += laurel + 4;
-	const int nameW = std::max(20, x + w - tx);
 	// The badge goes after the name, so the name gives up its room.
-	const int textW = std::max(20, nameW - LeagueBadgeRoom(badge));
+	const bool typing = std::any_of(st.room.members.begin(), st.room.members.end(), [&](const OnlineMember &m) { return m.typing && m.id == who; });
+	const int voice = VoiceMarkRoom(st, who, rowHovered);
+	const int after = LeagueBadgeRoom(badge) + voice + (typing ? kTypingW : 0);
 	const int nameY = sub.empty() ? cy - 13 : cy - 24, nameH = sub.empty() ? 26 : 24;
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+	const int laurel = NameLaurelSize(nameH), laurelRoom = patron.tier == PatronTier::None ? 0 : laurel + kNameLaurelGap;
 	p.Font(1);
+	// The line under the name starts at its left edge, under the clan.
+	const int subX = tx;
+	if (who) tx += DrawClanTag(p, tx, nameY, x + w - tx, nameH, PlayerClanOf(who), p.TextWidth(name) + laurelRoom + after, mx, my);
+	const int laurelX = tx;
+	tx += laurelRoom;
+	const int subW = std::max(20, x + w - subX), textW = std::max(20, x + w - tx - after);
 	if (patron.tier != PatronTier::None) {
-		const int lx = tx - laurel - 4, ly = cy - laurel / 2;
-		DrawPatron(p, lx, ly, laurel, tx, nameY, textW, nameH, name, patron.tier, fmt);
-		PatronHotspot(p, lx, ly, laurel, patron, mx, my, kPatronLink);
+		const int ly = nameY + (nameH - laurel) / 2;
+		DrawPatron(p, laurelX, ly, laurel, tx, nameY, textW, nameH, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, laurel, patron, mx, my, kPatronLink);
 	}
 	else {
 		p.Text(tx, nameY, textW, nameH, name, pal::text, fmt);
 	}
+	HoverPlayerRank(p, tx, nameY, std::min(textW, p.TextWidth(name)), nameH, who, name, mx, my);
 	DrawBadgeAfterName(p, tx, nameY, textW, nameH, name, badge, mx, my, who);
+	int afterX = tx;
+	if (voice || typing) {
+		p.Font(1);
+		afterX += std::min(textW, p.TextWidth(name)) + LeagueBadgeRoom(badge) + 10;
+	}
+	if (voice) {
+		PaintVoiceMark(p, st, afterX, nameY + nameH / 2 + 1, who);
+		afterX += voice;
+	}
+	if (typing) {
+		PaintTyping(p, afterX, nameY + nameH / 2 + 1, GetTickCount());
+	}
 	if (who && profileArg >= 0) {
 		p.AddHit(x, ay, kAvatar, kAvatar, kProfile, profileArg);
 		ProfileHotspot(p, st, tx, nameY, textW, nameH, name, profileArg);
 	}
 	if (!sub.empty()) {
 		p.Font(3);
-		if (subCaps) p.TextCaps(tx, cy + 1, nameW, 19, sub, subColor, fmt, 2);
-		else p.Text(tx, cy + 1, nameW, 19, sub, subColor, fmt);
+		if (subCaps) p.TextCaps(subX, cy + 1, subW, 19, sub, subColor, fmt, 2);
+		else p.Text(subX, cy + 1, subW, 19, sub, subColor, fmt);
 	}
 }
 
@@ -676,7 +758,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	};
 
 	if (!arrival.Empty()) {
-		PaintWho(p, st, c.player, cy, nameRight - c.player, arrival.id, arrival.name, arrival.status, pal::caption, false);
+		PaintWho(p, st, c.player, cy, nameRight - c.player, arrival.id, arrival.name, arrival.status, pal::caption, false, -1, hovered);
 		if (c.statusOn) p.Spinner(c.status + kCheckR, cy, 10, 4, GetTickCount());
 		if (g.host) PaintKick(p, st, c.kick, cy, kGKickJoining, i);
 		return;
@@ -745,7 +827,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 			p.TextCaps(nameRight - tagW, cy - 10, tagW, 20, tag, pal::redText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 2);
 			whoW -= tagW + 12;
 		}
-		PaintWho(p, st, c.player, cy, whoW, who, SlotLabel(s), std::string(), pal::redText, true, kProfileRoomSlot + i);
+		PaintWho(p, st, c.player, cy, whoW, who, SlotLabel(s), std::string(), pal::redText, true, kProfileRoomSlot + i, hovered);
 	}
 	paintSeat();
 
@@ -759,7 +841,9 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	}
 	{
 		const bool editable = RaceEditable(g, s, load) && !frozen;
-		const bool hidden = (g.rules & kRuleBlindPick) && !load && !s.local && !(g.host && s.type == 1);
+		// Only from the rivals: a team picks its civilizations together.
+		const bool ally = s.team > 0 && std::any_of(std::begin(g.slots), std::end(g.slots), [&](const GameRoomSlot &o) { return o.local && o.team == s.team; });
+		const bool hidden = (g.rules & kRuleBlindPick) && !load && !s.local && !ally && !(g.host && s.type == 1);
 		const bool known = s.race >= 0 && s.race < static_cast<int>(s.raceNames.size());
 		std::string race = hidden ? "Hidden"
 			: known ? (RaceSeparator(s.raceNames) && s.race == 9 ? "—" : s.raceNames[s.race])
@@ -857,7 +941,7 @@ void PaintPlayerTable(Painter &p, const State &st, const RoomFacts &f, int x, in
 	const auto explain = [&](int cx, int cw, const char *title, const char *text) { HoverTip(p, cx, hy, cw, hh, st.mouseX, st.mouseY, title, text); };
 	explain(c.team, c.teamW, "Team", "Players with the same team begin as allies.");
 	if (c.modOn) explain(c.mod, c.modW, "Mod", "Where the civilization comes from. Any is a random civilization of all the mods in the room; pick a mod to choose one of its civilizations, or a random one of it.");
-	explain(c.civ, c.civW, "Civilization", "The people each player begins with: their units and their buildings.");
+	explain(c.civ, c.civW, "Civilization", "The civilization each player begins with: their units and their buildings.");
 	explain(c.bonus, c.bonusW, "Bonus", "The boost each player begins with: gold or a level 12 hero.");
 	if (c.statusOn) explain(c.status, c.statusW, "Status", "The game can start when every player is ready.");
 
@@ -938,7 +1022,7 @@ void PaintRoomHeader(Painter &p, const State &st, const RoomFacts &f, const Room
 		ScreenLayout shifted = l;
 		const int mark = PaintRankedMark(p, st, l.margin, l.infoY, l.infoH);
 		shifted.margin += mark + 16;
-		add(Tr("the league sets the options"));
+		add(Tr("The league sets the options"));
 		PaintScreenInfo(p, shifted, info);
 		return;
 	}
@@ -976,7 +1060,11 @@ void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool mar
 {
 	const GameRoomSnapshot &g = st.game;
 	p.Fill(x, y, size, size, pal::bg);
-	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() ? nullptr : MapPreviewGet(g.scenario);
+	// The list of types is open: all of them are drawn ahead, so that each is there when the mouse gets to it.
+	if (const GameRoomOption *types = OpenMapTypes(st)) {
+		for (size_t i = 0; i < types->items.size(); i++) LeagueMapThumbWanted(p, size, MapTypeOfItem(*types, static_cast<int>(i)));
+	}
+	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() || st.mapTypeHover >= 0 ? nullptr : MapPreviewGet(g.scenario);
 	if (d && !d->failed && d->image.w > 0 && d->image.h > 0) {
 		int iw = size, ih = size * d->image.h / d->image.w;
 		if (ih > size) {
@@ -995,7 +1083,7 @@ void PaintMapThumb(Painter &p, const State &st, int x, int y, int size, bool mar
 		}
 	}
 	// A random map: the land of its type's template, as the game's generator shapes it.
-	else if (g.randomMap) PaintLeagueMapThumb(p, x, y, size, RoomRandomMapType(st));
+	else if (g.randomMap || st.mapTypeHover >= 0) PaintLeagueMapThumb(p, x, y, size, RoomRandomMapType(st));
 	else {
 		p.Fill(x + 1, y + 1, size - 2, size - 2, pal::raised);
 		p.Diamond(x + size / 2, y + size / 2 - 4, 4, pal::caption);
@@ -1129,8 +1217,8 @@ void PaintSummary(Painter &p, const State &st, int cardX, int cardY, int cardW, 
 }
 
 // The players as they will meet, filling the room it has: two sides face to face with VS between them (two teams, or two players without
-// one), else everyone in one or two columns. Online a mark says who is ready.
-void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
+// one), else everyone in one or two columns.
+void PaintLineup(Painter &p, const State &st, int x, int y, int w, int h)
 {
 	const GameRoomSnapshot &g = st.game;
 	struct Seat {
@@ -1169,52 +1257,21 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 		const float cy = static_cast<float>(sy + rowH / 2), dot = rowH >= 40 ? 7.0f : 6.0f;
 		const COLORREF color = SlotColor(st, g, slot);
 		PaintDisc(p, static_cast<float>(sx) + dot + 1, cy, dot, color, color);
-		int right = sx + colW;
-		if (g.online) {
-			const float mx = static_cast<float>(right) - 11;
-			if (s.type == 1 || s.ready) {
-				PaintDisc(p, mx, cy, 10, RGB(0x3d, 0x6b, 0x2e), RGB(0x3d, 0x6b, 0x2e));
-				PaintCheckMark(p, mx, cy, 11, 2.2f, pal::text);
-			}
-			else PaintRing(p, mx, cy, 9, 1.5f, pal::edge);
-			right -= 30;
-		}
-		const bool hidden = (g.rules & kRuleBlindPick) && !f.load && !s.local && !(g.host && s.type == 1);
-		std::string civ = hidden ? Tr("Hidden") : "";
-		if (!hidden && s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) && !(RaceSeparator(s.raceNames) && s.race == 9)) civ = s.raceNames[s.race];
-		// The AI's level goes under its name, with the civilization: "AI Unpredictable (hard)" did not fit a column.
-		std::string name = SlotLabel(s), sub = civ;
+		// Only who plays: the table of players, over this card, has who is ready, the AI's level and the civilization.
+		std::string name = SlotLabel(s);
 		if (s.type == 1 && s.nameSel >= 0 && s.nameSel < static_cast<int>(s.nameItems.size())) {
 			const std::string &item = s.nameItems[s.nameSel];
-			const size_t open = item.find('('), close = item.find(')', open == std::string::npos ? 0 : open);
-			if (open != std::string::npos && close != std::string::npos && open > 0) {
+			const size_t open = item.find('(');
+			if (open != std::string::npos && open > 0) {
 				std::string base = item.substr(0, open);
 				while (!base.empty() && base.back() == ' ') base.pop_back();
-				std::string level = item.substr(open + 1, close - open - 1);
-				if (!level.empty()) level[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(level[0])));
 				name = Tr("AI ") + base;
-				sub = civ.empty() ? level : level + " \xC2\xB7 " + civ;
 			}
 		}
-		const int tx = sx + static_cast<int>(dot * 2) + 10, tw = std::max(0, right - tx);
+		const int tx = sx + static_cast<int>(dot * 2) + 10;
 		p.raw = true;
-		if (rowH >= 40) {
-			p.Font(0);
-			p.Text(tx, static_cast<int>(cy) - 21, tw, 22, name, pal::text, line);
-			p.Font(3);
-			p.Text(tx, static_cast<int>(cy) + 1, tw, 18, sub, pal::textDim, line);
-		}
-		else {
-			// The name gives way to the level and civilization when those do not fit in what is left, down to two fifths of the row:
-			// squeezed into a fixed two fifths they wrapped to three lines and were cut.
-			p.Font(3);
-			const int subNeed = sub.empty() ? 0 : p.TextWidth(sub) + 8;
-			p.Font(0);
-			const int nameW = std::min(p.TextWidth(name), sub.empty() ? tw : std::max(tw * 2 / 5, tw - subNeed));
-			p.Text(tx, sy, nameW, rowH, name, pal::text, line);
-			p.Font(3);
-			if (!sub.empty() && tw - nameW > 24) p.Text(tx + nameW + 8, sy, tw - nameW - 8, rowH, sub, pal::textDim, line);
-		}
+		p.Font(0);
+		p.Text(tx, sy, std::max(0, sx + colW - tx), rowH, name, pal::text, line);
 		p.raw = false;
 	};
 	if (versus) {
@@ -1234,8 +1291,8 @@ void PaintLineup(Painter &p, const State &st, const RoomFacts &f, int x, int y, 
 	}
 }
 
-// What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, a mark for each player and a
-// wide button that says what a click does (be ready, stop being ready, start, stop the countdown).
+// What the room waits for and its one button, in a card at the right of the bottom row: how many are ready, who plays and a wide
+// button that says what a click does (be ready, stop being ready, start, stop the countdown).
 void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int y, int w, int h)
 {
 	const int mx = st.mouseX, my = st.mouseY;
@@ -1280,7 +1337,7 @@ void PaintReadyBlock(Painter &p, const State &st, const RoomFacts &f, int x, int
 		listBottom -= noteH + 8;
 		p.TextWrapped(ix, listBottom + 4, iw, noteH, f.block.label, pal::caption);
 	}
-	PaintLineup(p, st, f, ix, y + 52, iw, listBottom - (y + 52));
+	PaintLineup(p, st, ix, y + 52, iw, listBottom - (y + 52));
 
 	const bool enabled = look != kWait;
 	const bool hot = enabled && p.Hover(ix, btnY, iw, btnH, mx, my);
@@ -1342,18 +1399,40 @@ void PaintChatBlock(Painter &p, const State &st, int cardX, int cardY, int cardW
 	const int pad = 20, x = cardX + pad, y = cardY + 20, w = cardW - 2 * pad, h = cardH - 20 - pad;
 	p.Font(4);
 	p.TextCaps(x, y, w, 20, "Chat", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE, 2);
-	const int fieldH = 40, sendW = 104, logTop = y + 30;
+	const int fieldH = kFieldH, sendW = fieldH, logTop = y + 30;
+	// Who it is written to, before the field; alone in the room, or in a local network one, there is nobody to choose.
+	const std::vector<ChatRecipient> all = st.room.id ? ChatRecipients(st) : std::vector<ChatRecipient>();
+	int toW = 0;
+	std::string to;
+	if (all.size() > 1 || st.chatScope != kChatAll) {
+		to = st.chatScope == kChatPrivate ? st.chatToName : Tr(chatui::ScopeLabel(st.chatScope));
+		p.Font(0);
+		toW = std::max(96, std::min({p.TextWidth(to) + 48, 180, w / 3}));
+	}
+	const int fieldX = x + (toW ? toW + 10 : 0);
 	PaintChatLog(p, st, x, logTop, w, y + h - fieldH - 10 - logTop);
-	const int rowY = y + h - fieldH, fieldW = w - sendW - fieldH - 2 * 10, emojiX = x + fieldW + 10;
-	EmojiPanelUnder(p, {x, rowY, w, fieldH, fieldW, sendW});
+	const int rowY = y + h - fieldH, fieldW = x + w - sendW - 10 - fieldX, emojiX = fieldX + fieldW - fieldH;
+	if (toW) {
+		const int chosen = ChatRecipientChosen(st, all);
+		const COLORREF ink = chosen < 0 ? pal::disabled : all[static_cast<size_t>(chosen)].ink;
+		PaintValueBox(p, st, x, rowY, toW, to, ink, true, st.dropOpen && st.dropKind == kDropChatTo, kGDropOpen, DropArg(kDropChatTo, 0));
+		if (st.chatScope != kChatAll) p.Fill(x + 1, rowY + fieldH - 3, toW - 2, 2, chosen < 0 ? pal::edge : chatui::ScopeInk(st.chatScope));
+	}
+	EmojiPanelUnder(p, {fieldX, rowY, x + w - fieldX, fieldH, fieldW - fieldH, sendW});
 	SetGestureLook(OwnChatColor(st), static_cast<int>(GetTickCount() & 0xffffff));
-	PaintField(p, st, x, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus);
-	const bool hot = p.Hover(emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY);
-	p.Fill(emojiX, rowY, fieldH, fieldH, st.emojis.open ? pal::wellOn : hot ? pal::wellHover : pal::well);
+	PaintField(p, st, fieldX, rowY, fieldW, fieldH, st.chatInput, "Type a message...", st.focus == kChatField, kChatFocus, false, fieldH);
+	// Inside the field, clear of its border.
+	if (st.emojis.open || p.Hover(emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY))
+		p.Fill(emojiX + 4, rowY + 4, fieldH - 8, fieldH - 8, st.emojis.open ? pal::wellOn : pal::wellHover);
 	PaintEmojiButtonFace(p, emojiX, rowY, fieldH, fieldH, 24);
 	p.AddHit(emojiX, rowY, fieldH, fieldH, kEmojiOpen, 0);
 	HoverTip(p, emojiX, rowY, fieldH, fieldH, st.mouseX, st.mouseY, "Emojis and gestures", "Put emojis and animated gestures in your message.");
-	p.Button(x + w - sendW, rowY, sendW, fieldH, "Send", kChatSend, 0, st.mouseX, st.mouseY, true, false, 4);
+	const int sendX = x + w - sendW, arrow = 20;
+	const bool ready = st.chatInput.find_first_not_of(' ') != std::string::npos;
+	const bool hot = ready && (p.Hover(sendX, rowY, sendW, fieldH, st.mouseX, st.mouseY) || p.pressAction == kChatSend);
+	p.Fill(sendX, rowY, sendW, fieldH, !ready ? pal::well : hot ? pal::redPressed : pal::red);
+	PaintOrnament(p, kOrnamentSend, sendX + (sendW - arrow) / 2, rowY + (fieldH - arrow) / 2, arrow, arrow, ready ? pal::onRed : pal::disabled);
+	p.AddHit(sendX, rowY, sendW, fieldH, kChatSend, 0);
 }
 
 void PaintRoomTab(Painter &p, const State &st, const RoomFacts &f, const RoomLayout &l)
@@ -1517,10 +1596,12 @@ void PaintScreen(Painter &p, const State &st)
 	}
 	const bool linkOffer = LinkOfferShown(st);
 	const bool hiddenRoom = TourneyRoomHidden(st) || RankedRoomHidden(st) || RankedRoomLeaving(st) || RoomAway(st);
-	p.noHover = st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
+	p.noHover = st.menu.open || st.quick.open || st.dropOpen || st.emojis.open || st.passPrompt || st.setupDialog || st.syncConfirm || st.syncPhase || st.searching || st.connecting || st.recoverAsk ||
 		RejoinClientActive() || RejoinClientFailed() || (st.game.active && st.game.picker && !hiddenRoom) || linkOffer;
 	if (st.game.active && !hiddenRoom) {
+		ClanTagClicks(kClanAct, kClCard);
 		PaintGameRoom(p, st);
+		ClanTagClicks(-1);
 		if (st.game.picker && !SaveMapPicking(st)) {
 			PaintScenarioPicker(p, st);
 			PaintDropList(p, st);
@@ -1535,16 +1616,20 @@ void PaintScreen(Painter &p, const State &st)
 			UseSharedFonts(p);
 			if (st.setupDialog == kTransferOpen) PaintHostChoices(p, st);
 			else if (st.setupDialog == kSetupOpenSave) PaintSetupPrompt(p, st);
+			else if (st.setupDialog == kSetupOpenClan) PaintClanCardDialog(p, st);
 			else PaintSetupLoad(p, st);
 		}
 		return;
 	}
 	UseScreenFonts(p);
 	PaintHeader(p, st);
+	if (!st.room.id || RoomAway(st)) ClanTagClicks(kClanAct, kClOpen);
 	if (st.view == kViewRanked) PaintRanked(p, st);
 	else if (st.view == kViewCreate) PaintCreate(p, st);
 	else if (st.view == kViewTournaments) PaintTournaments(p, st);
+	else if (st.view == kViewClans) PaintClans(p, st);
 	else PaintList(p, st);
+	ClanTagClicks(-1);
 	// The menus and dialogs over the lobby keep the shared type their boxes are sized for.
 	UseSharedFonts(p);
 	if (!st.searching && !st.connecting) PaintDropList(p, st);
@@ -1574,6 +1659,7 @@ void PaintScreen(Painter &p, const State &st)
 	// over it while the room is joined or the game starts.
 	const bool cupRoom = st.view == kViewTournaments && st.room.id && !st.room.info.spectate && TourneyMatchOfTag(st.room.info.leagueTag) != 0;
 	// The same for the panel of a ranked match, which says how its room is made and entered.
+	PaintQuick(p, st);
 	if (!cupRoom && !RankedPanelOpen(st) && !RankedRoomLeaving(st) && (st.connecting || (st.room.id && !st.game.active && !st.syncPhase && !st.syncConfirm && !st.gameClosedAt))) PaintConnecting(p, st);
 }
 }

@@ -6,14 +6,21 @@
 #include <string>
 #include <vector>
 
+#include "core/mapshape.h"
+
 namespace ui {
 struct Painter;
 }
 
-// The picture of a league map where the screens name it. The game has none of its random map types (data/RandomMap/<id>.rm.xml), so
-// each type gets a clean drawing of its kind of land, coasts, islands, an inland sea or passes, with the two starting places.
+// The picture of a random map type where the screens name it, drawn from the shapes its template gives the game's generator, so a mod's
+// own type has its picture too.
 
-// BGRA, top row first, `px` by `px`; a type it does not know (or none) is land crossed by rivers.
+// Who reads the shapes of a type (game/randommaps.cpp): one, several for a type that can be anything, or none.
+void LeagueMapThumbSetSource(std::vector<MapShape> (*source)(const std::string &type));
+// 0xAARRGGBB, top row first, `px` by `px`; four shapes share the square. A type without shapes, a mod's that is not here, is the plain
+// random map's, and it is empty when that has none either. It reads files and takes its time: for a thread of its own.
 std::vector<uint32_t> LeagueMapThumbPixels(const std::string &type, int px);
-// The drawing in a square of `size` with its frame, at the painter's scale.
+// The picture in a square of `size` with its frame, at the painter's scale: the loading circle until it is drawn, on another thread.
 void PaintLeagueMapThumb(ui::Painter &p, int x, int y, int size, const std::string &type);
+// Has the picture drawn for a square of `size` before it is on screen, after the ones that are.
+void LeagueMapThumbWanted(const ui::Painter &p, int size, const std::string &type);

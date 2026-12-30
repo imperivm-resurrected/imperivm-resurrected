@@ -17,8 +17,10 @@
 #include "i18n/tr.h"
 
 #include "net/nettune.h"
+#include "net/animavatar.h"
 #include "net/patrons.h"
 #include "net/steamnet_internal.h"
+#include "net/typing.h"
 #include "core/version.h"
 
 using namespace steamnet_impl;
@@ -31,6 +33,11 @@ void StartSteamOnline()
 bool SteamOnlineReady()
 {
 	return g_ready;
+}
+
+bool SteamDisconnected()
+{
+	return g_ready && !g_loggedOn;
 }
 
 std::string SteamOnlineStatus()
@@ -86,6 +93,7 @@ void LoadAvatar(uint64 id)
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id)
 {
 	if (!id || !SteamOnlineReady()) return nullptr;
+	if (auto moving = AnimatedAvatar(id)) return moving;
 	std::shared_ptr<const OnlineAvatar> have;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -225,6 +233,8 @@ OnlineRoom SteamCurrentRoom()
 	std::lock_guard<std::mutex> lock(g_lock);
 	OnlineRoom room = g_room;
 	for (OnlineMember &m : room.members) {
+		const auto typing = g_share.typing.find(m.id);
+		m.typing = typing != g_share.typing.end() && GetTickCount() - typing->second < TypingNotice::kForgetMs;
 		const auto it = g_share.sendProgress.find(m.id);
 		if (it != g_share.sendProgress.end() && it->second.second) {
 			m.receiving = static_cast<int>(it->second.first * 100 / it->second.second);
@@ -558,6 +568,12 @@ void SteamPublishSlots(const std::string &text)
 	Post([text] { PublishOwned("slots", text); });
 }
 
+void SteamPublishDefeated(const std::string &lines)
+{
+	if (!SteamOnlineReady()) return;
+	Post([lines] { PublishOwned("out", lines); });
+}
+
 void SteamPublishSaveColors(const std::string &text)
 {
 	if (!SteamOnlineReady()) return;
@@ -686,7 +702,6 @@ void SteamSetPlaying(bool playing)
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "t0ms", playing ? std::to_string(g_startedAtMs.load()).c_str() : "");
 		S.SteamAPI_ISteamMatchmaking_SetLobbyData(g_steam.mm, g_lobby, "playing", playing ? "1" : "");
 		S.SteamAPI_ISteamMatchmaking_SetLobbyJoinable(g_steam.mm, g_lobby, !playing);
-		VoteMatchStart(g_lobby, g_startedAtMs.load());
 		MirrorSpectators();
 		LogI("steam", "room %s", playing ? "in game (closed to new players)" : "open again");
 	});
@@ -747,6 +762,14 @@ void SteamResetStaleSession(uint64_t peer)
 		if (st != k_ESteamNetworkingConnectionState_ProblemDetectedLocally && st != k_ESteamNetworkingConnectionState_ClosedByPeer) return;
 		S.SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser(g_steam.msgs, who);
 		LogI("steam", "restarting the session with %s, which was broken (reason %d: %s)", Name(peer).c_str(), static_cast<int>(info.m_eEndReason), info.m_szEndDebug);
+	});
+}
+
+void SteamRenewRoom()
+{
+	if (!SteamOnlineReady()) return;
+	Post([] {
+		if (g_lobby && !g_leave.active) S.SteamAPI_ISteamMatchmaking_JoinLobby(g_steam.mm, g_lobby);
 	});
 }
 

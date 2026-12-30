@@ -90,6 +90,9 @@ struct PaneArea {
 	RECT r = {};
 	int id = -1;
 	int max = 0, page = 0;
+	// A table with pages (ui/pager.h) goes here too, and does not scroll: the action that turns them, and its argument for the page before
+	// and the next, -1 where there is none.
+	int turn = -1, back = -1, on = -1;
 };
 
 inline std::wstring W(const std::string &s)
@@ -588,7 +591,7 @@ struct Painter {
 		SetTextCharacterExtra(dc, old);
 		return static_cast<int>(sz.cx / s + 0.99f);
 	}
-	int TextWrapped(int x, int y, int w, int h, const std::string &t, COLORREF c)
+	int TextWrapped(int x, int y, int w, int h, const std::string &t, COLORREF c, UINT align = DT_LEFT)
 	{
 		RECT r = R(x, y, w, h);
 		SetTextColor(dc, c);
@@ -604,7 +607,7 @@ struct Painter {
 			DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
 		}
 		if (calc.bottom - calc.top > boxH) ReportCut(ws, calc.bottom - calc.top, boxH);
-		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, align | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 		return static_cast<int>((std::min(calc.bottom, r.bottom) - r.top) / s);
 	}
 	int Measure(int w, const std::string &t)
@@ -613,6 +616,22 @@ struct Painter {
 		std::wstring ws = W(raw ? t : Tr(t));
 		DrawTextW(dc, ws.c_str(), static_cast<int>(ws.size()), &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
 		return static_cast<int>((r.bottom - r.top) / s + 0.99f);
+	}
+	// How far under the top of a line its letters stand, in canvas pixels and in the font in use: two texts side by side are level when they
+	// stand on the same pixel.
+	int Ascent() const
+	{
+		TEXTMETRICW m = {};
+		GetTextMetricsW(dc, &m);
+		return m.tmAscent;
+	}
+	// Paints as if everything were `px` canvas pixels further down.
+	template <class Draw> void Lowered(int px, const Draw &draw)
+	{
+		POINT was = {};
+		OffsetViewportOrgEx(dc, 0, px, &was);
+		draw();
+		SetViewportOrgEx(dc, was.x, was.y, nullptr);
 	}
 	int TextWidth(const std::string &t)
 	{
@@ -968,7 +987,7 @@ inline const wchar_t *UiFace()
 	return LoadBrandFonts() ? pal::kFontUi : pal::kFontUiFallback;
 }
 
-enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display };
+enum class BrandFace { Body, BodyBold, Ui, UiStrong, Display, BodyItalic, BodyBoldItalic };
 
 // A brand face at a size the shared set doesn't have, for the screens laid out on the whole screen. Made once per size in pixels and
 // never deleted: a frame's DC may still hold the last one, and only a change of resolution adds new ones.
@@ -985,8 +1004,10 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	const wchar_t *name = pal::kFontBodyFallback;
 	int weight = FW_NORMAL;
 	switch (face) {
-	case BrandFace::Body: name = brand ? pal::kFontBody : pal::kFontBodyFallback; break;
+	case BrandFace::Body:
+	case BrandFace::BodyItalic: name = brand ? pal::kFontBody : pal::kFontBodyFallback; break;
 	case BrandFace::BodyBold:
+	case BrandFace::BodyBoldItalic:
 		name = brand ? pal::kFontBody : pal::kFontBodyFallback;
 		weight = FW_BOLD;
 		break;
@@ -998,7 +1019,8 @@ inline HFONT BrandFont(BrandFace face, int size, float s)
 	// League Gothic has one weight: asking it bold would make Windows smear a fake one.
 	case BrandFace::Display: name = brand ? pal::kFontDisplay : pal::kFontDisplayFallback; break;
 	}
-	return cache[key] = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+	const bool italic = face == BrandFace::BodyItalic || face == BrandFace::BodyBoldItalic;
+	return cache[key] = CreateFontW(-px, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
 			   DEFAULT_PITCH, name);
 }
 

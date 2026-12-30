@@ -13,8 +13,10 @@
 #include <cstdint>
 
 #include "net/netdrop.h"
+#include "net/dropwait.h"
 #include "net/leagueclient.h"
 #include "net/spectator.h"
+#include "net/turnplay.h"
 #include "MinHook.h"
 #include "hooks/hookcount.h"
 #include "core/log.h"
@@ -30,10 +32,13 @@
 #include "core/uiport.h"
 #include "game/gamelayout.h"
 #include "game/gamestats.h"
+#include "game/scriptevents.h"
 #include "net/steamnet.h"
 
 namespace {
 const unsigned kGameConsole = 0x44cc;
+// In NetDropRecord: they left by themselves, and the AI keeps their army.
+const uint32_t kQuitRecord = UINT32_MAX;
 
 typedef void(__fastcall *Split_t)(void *cmd);
 typedef void(__cdecl *CreateAI_t)(int player, char *profile, short difficulty);
@@ -58,6 +63,7 @@ void __fastcall HookQueueCommand(void *game, void *edx, int *cmd)
 		LogI("match", "online game: the window is closing; no leave notice is sent (the others will see it as a drop)");
 		return;
 	}
+	if (cmd) rejoin_impl::TurnOrderQueued(cmd);
 	g_origQueue(game, edx, cmd);
 }
 
@@ -74,11 +80,13 @@ int g_inSplit = 0;
 
 std::mutex g_lock;
 std::set<int> g_dropped;
-// The players of a ranked 2v2 the AI plays for since they dropped: they may come back, and then it goes.
+// The players the AI plays for since they dropped: they may come back, and then it goes.
 std::set<int> g_dropAi;
 // The game's clock when each of those dropped (the drop notice runs on the same tick everywhere): their 5 minutes to come back are counted
 // from it, the same on every computer.
 std::map<int, uint32_t> g_dropClock;
+// The players whose AI went for them to come back, who are not in yet, and the clock of their drop.
+std::map<int, uint32_t> g_returning;
 
 std::atomic<bool> g_dropRules{false};
 bool g_hooksReady = false;
@@ -101,12 +109,17 @@ std::string ReadString(const char *s)
 	return text && size < 256 ? std::string(text, size) : std::string();
 }
 
+std::string WithoutAiSuffix(const std::string &name)
+{
+	const size_t open = name.find_last_of('(');
+	return open == std::string::npos || name.back() != ')' || name.size() - open > 6 ? name : name.substr(0, open);
+}
+
 std::string StripAiSuffix(char *s)
 {
 	const std::string name = ReadString(s);
-	const size_t open = name.find_last_of('(');
-	if (open == std::string::npos || name.back() != ')' || name.size() - open > 6) return name;
-	std::string clean = name.substr(0, open);
+	std::string clean = WithoutAiSuffix(name);
+	if (clean.size() == name.size()) return name;
 	const unsigned cap = *reinterpret_cast<const unsigned *>(s + 0x18);
 	char *text = cap < 0x10 ? s + 4 : *reinterpret_cast<char *const *>(s + 4);
 	text[clean.size()] = 0;
@@ -120,29 +133,58 @@ std::string StripAiSuffix(char *s)
 int LockstepMask(int &tick)
 {
 	const char *t = *reinterpret_cast<const char *const *>(addr::kTransport);
-	const char *gate = t ? *reinterpret_cast<const char *const *>(t + 0x50) : nullptr;
 	tick = t ? *reinterpret_cast<const int *>(t + 0x54) : -1;
-	return gate ? *reinterpret_cast<const uint8_t *>(gate + 0x108) : -1;
+	return t && *reinterpret_cast<const char *const *>(t + 0x50) ? static_cast<int>(rejoin_impl::ConnectedSeats(t)) : -1;
+}
+
+uint8_t *GateMask()
+{
+	char *t = *reinterpret_cast<char **>(addr::kTransport);
+	char *gate = t ? *reinterpret_cast<char **>(t + 0x50) : nullptr;
+	return gate ? reinterpret_cast<uint8_t *>(gate + 0x108) : nullptr;
+}
+
+// The game's mask while the coordinated turns keep it empty; null when it is the game's own business.
+uint8_t *LentMask()
+{
+	return rejoin_impl::TurnsTaken() && !reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() ? GateMask() : nullptr;
 }
 
 void __fastcall HookSplit(void *cmd)
 {
 	int tick = -1;
 	const int before = LockstepMask(tick);
+	// The game takes for gone whoever is missing from its mask, which the coordinated turns keep empty: it is lent one where only those of
+	// the command are missing.
+	uint8_t *mask = LentMask();
+	const uint8_t own = mask ? *mask : 0;
+	if (mask) *mask = static_cast<uint8_t>(~*reinterpret_cast<const unsigned *>(static_cast<const char *>(cmd) + 0xc));
 	g_inSplit++;
 	g_origSplit(cmd);
 	g_inSplit--;
+	if (mask && GateMask() == mask) *mask = own;
 	int tickAfter = -1;
 	const int after = LockstepMask(tickAfter);
 	LogI("match", "online game: drop notice at tick %d (players %02x; the lockstep had %02x, now %02x)", tick,
 		*reinterpret_cast<unsigned *>(static_cast<char *>(cmd) + 0xc), static_cast<unsigned>(before) & 0xff, static_cast<unsigned>(after) & 0xff);
 }
 
+void TellFarewell(int player);
+
 void __fastcall HookWantsToQuit(void *cmd)
 {
+	const int player = *reinterpret_cast<const int *>(static_cast<const char *>(cmd) + 0x10);
+	// Lent a full mask (see HookSplit), the player who leaves is the only one missing, on every computer alike.
+	uint8_t *mask = LentMask();
+	const uint8_t before = mask ? *mask : 0;
+	TellFarewell(player);
+	if (mask) *mask = 0xff;
 	g_inQuit++;
 	g_origWantsToQuit(cmd);
 	g_inQuit--;
+	if (!mask) return;
+	if (GateMask() == mask) *mask = before;
+	rejoin_impl::TurnPlayerQuit(player);
 }
 
 std::string PlayerName(int player)
@@ -157,6 +199,30 @@ void ConsoleMessage(const std::string &text)
 	char *game = *reinterpret_cast<char **>(addr::kGame);
 	void *console = game ? *reinterpret_cast<void **>(game + kGameConsole) : nullptr;
 	if (console) reinterpret_cast<ConsolePrintf_t>(addr::kConsolePrintf)(console, "%s", text.c_str());
+}
+
+// Who had lost already when they left: told once.
+std::set<int> g_farewells;
+bool g_surrendering = false;
+
+void TellFarewell(int player)
+{
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	if (!game || player < 0 || player >= 8 || reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
+	const char *p = layout::PlayerAt(game, player);
+	if (p == Field<const char *>(game, 0x12c8) || Field<int>(p, layout::kPlayerState) == layout::kStatePlaying) return;
+	const std::string name = NetDropPlayerName(player);
+	if (name.empty() || !g_farewells.insert(player).second) return;
+	LogI("match", "online game: player %d left, out of the match already", player);
+	ConsoleMessage(name + Tr(" has left the game."));
+}
+
+void OnDefeat(int player)
+{
+	// A surrender has its own line.
+	if (g_surrendering || !*reinterpret_cast<void **>(addr::kTransport) || reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
+	const std::string name = NetDropPlayerName(player);
+	if (!name.empty()) ConsoleMessage(TrFmt("%s has been defeated.", {name}));
 }
 
 // The other player of that one's alliance, from the game's state; -1 when there is none.
@@ -217,8 +283,20 @@ void __fastcall HookSurrender(void *cmd)
 		LeagueMatchSurrendered(index);
 		ConsoleMessage((name.empty() ? std::string("A player") : name) + Tr(" has surrendered."));
 	}
+	g_surrendering = true;
 	g_origSurrender(cmd);
+	g_surrendering = false;
 	SurrenderTeam(index, demo);
+}
+
+// The match waits for the player whom the game calls like this.
+bool Awaited(const char *name)
+{
+	const unsigned seats = rejoin_impl::TurnWaitState().seats;
+	for (int i = 0; name && i < 8; i++) {
+		if ((seats & (1u << i)) && PlayerName(i) == name) return true;
+	}
+	return false;
 }
 
 char *__cdecl HookLocFormat(void *db, char *out, const char *key, ...)
@@ -235,8 +313,10 @@ char *__cdecl HookLocFormat(void *db, char *out, const char *key, ...)
 		const bool rules = TeamRules(false);
 		std::string text;
 		if (g_inQuit > 0) text = name + Tr(rules && !LeagueMatchRankedTeam() ? " has left the game." : " has left the game; their army is controlled by the AI.");
+		else if (Awaited(raw)) text = TrFmt("%s has dropped: the game waits for them up to %s.", {name, LeagueClockText(turns::DropWait::kMs)});
 		else if (rules) text = TrFmt("%s has dropped: the AI controls them. They have %s to come back.", {name, LeagueClockText(kLeagueTeamDropWaitMs)});
-		else text = name + Tr(" has disconnected. They can rejoin the game from Multiplayer.");
+		else text = TrFmt(SteamCurrentRoom().id ? "%s has dropped: the AI controls their army. They can rejoin the game from Multiplayer." :
+			"%s has dropped: the AI controls their army.", {name});
 		strncpy_s(out, 1024, text.c_str(), _TRUNCATE);
 		va_end(args);
 		return out;
@@ -257,19 +337,20 @@ void __cdecl HookCreateAI(int player, char *profile, short difficulty)
 	// A live broadcast is the replay of a game played with this rule, so its drops must not bring the AI either, or
 	// the spectator's copy drifts from the game. Saved replays keep the game's behaviour: they may come from without the mod.
 	const bool demo = reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0;
-	// Under the drop rules the AI plays for whoever drops, and for whoever quits only with a partner to play beside (a 2v2): a 1v1's quitter
-	// has lost. The partner is read from the game's state, the same on every computer and in the broadcast.
+	// The AI plays for whoever drops, in any game. Under the drop rules, for whoever quits only with a partner to play beside (a 2v2): a
+	// 1v1's quitter has lost. The partner is read from the game's state, the same on every computer and in the broadcast.
 	const bool rules = (g_inSplit > 0 || g_inQuit > 0) && TeamRules(demo);
-	const bool team = rules && (g_inSplit > 0 || AllyOf(player) >= 0);
-	if ((g_inSplit > 0 || (g_inQuit > 0 && rules)) && demo && SpectatorViewing() && game && player >= 0 && player < 16 && !team) {
-		LogI("match", "broadcast: player %d %s the game; the AI does not replace them", player, g_inSplit > 0 ? "dropped in" : "left");
+	const bool team = g_inSplit > 0 || (rules && AllyOf(player) >= 0);
+	if (g_inQuit > 0 && rules && demo && SpectatorViewing() && game && player >= 0 && player < 16 && !team) {
+		LogI("match", "broadcast: player %d left the game; the AI does not replace them", player);
 		return;
 	}
-	// Under the drop rules the AI plays for whoever drops, as the game itself does, and their return takes it away (NetDropAiRelease); a
-	// 2v2's player who quits keeps it, as in a normal game. Its broadcast does the same.
+	// The AI plays for whoever drops, as in the game itself, and their return takes it away (NetDropAiRelease); a 2v2's player who quits
+	// keeps it, as in a normal game. The broadcast does the same.
 	if (team && game && player >= 0 && player < 16) {
 		char *slot = static_cast<char *>(game) + player * 800 + 0x12cc;
-		const std::string name = ReadString(slot + 0x90);
+		// A normal game keeps the name as it was, without the game's "(AI)".
+		const std::string name = rules ? ReadString(slot + 0x90) : StripAiSuffix(slot + 0x90);
 		bool first;
 		{
 			std::lock_guard<std::mutex> lock(g_lock);
@@ -284,15 +365,15 @@ void __cdecl HookCreateAI(int player, char *profile, short difficulty)
 		}
 		if (g_inQuit > 0 && !demo) LeagueMatchPlayerQuit(player);
 		if (first) {
-			LogI("match", "league game: player %d (%s) %s; the AI plays for them%s", player, name.c_str(), g_inSplit > 0 ? "dropped" : "left",
-				g_inSplit > 0 ? " until they come back" : "");
+			LogI("match", "%s game: player %d (%s) %s; the AI plays for them%s", rules ? "league" : "online", player, name.c_str(),
+				g_inSplit > 0 ? "dropped" : "left", g_inSplit > 0 ? " until they come back" : "");
+			if (!rules && !demo && !(rejoin_impl::TurnWaitState().seats & (1u << player))) UiToast(TrFmt("%s has dropped: the AI controls their army.", {name.empty() ? std::string("A player") : name}));
 		}
 		g_origCreateAI(player, profile, difficulty);
 		return;
 	}
 	// Nobody takes the place of the one who leaves a league 1v1: the game is the other's.
-	const bool rankedQuit = g_inQuit > 0 && rules;
-	if ((g_inSplit > 0 || rankedQuit) && game && player >= 0 && player < 16 && !demo) {
+	if (g_inQuit > 0 && rules && game && player >= 0 && player < 16 && !demo) {
 		char *slot = static_cast<char *>(game) + player * 800 + 0x12cc;
 		const std::string name = StripAiSuffix(slot + 0x90);
 		bool first;
@@ -300,12 +381,8 @@ void __cdecl HookCreateAI(int player, char *profile, short difficulty)
 			std::lock_guard<std::mutex> lock(g_lock);
 			first = g_dropped.insert(player).second;
 		}
-		if (rankedQuit) LeagueMatchPlayerQuit(player);
-		if (first && rankedQuit) LogI("match", "league game: player %d (%s) left; the AI does not replace them", player, name.c_str());
-		else if (first) {
-			LogI("match", "online game: player %d (%s) dropped; the AI does not replace them", player, name.c_str());
-			UiToast((name.empty() ? std::string("A player") : name) + Tr(" has disconnected. Their spot is now free: they can rejoin the game from Multiplayer."));
-		}
+		LeagueMatchPlayerQuit(player);
+		if (first) LogI("match", "league game: player %d (%s) left; the AI does not replace them", player, name.c_str());
 		return;
 	}
 	g_origCreateAI(player, profile, difficulty);
@@ -326,12 +403,91 @@ bool NetDropHooksReady()
 	return g_hooksReady;
 }
 
+std::string NetDropPlayerName(int player)
+{
+	std::string name = WithoutAiSuffix(PlayerName(player));
+	while (!name.empty() && name.back() == ' ') name.pop_back();
+	return name;
+}
+
+void NetDropPlaying(unsigned &playing, unsigned &people)
+{
+	playing = people = 0;
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	for (int i = 0; game && i < 8; i++) {
+		const char *p = layout::PlayerAt(game, i);
+		if (Field<int>(p, layout::kPlayerState) != layout::kStatePlaying) continue;
+		playing |= 1u << i;
+		if (!Field<void *>(p, layout::kPlayerAi)) people |= 1u << i;
+	}
+}
+
+unsigned NetDropQueue(unsigned seats)
+{
+	char *game = *reinterpret_cast<char **>(addr::kGame);
+	char *transport = *reinterpret_cast<char **>(addr::kTransport);
+	void *pump = transport ? *reinterpret_cast<void **>(transport + 0x28) : nullptr;
+	if (!g_hooksReady || !game || !pump) return 0;
+	// As CNetTransport::SplitNetwork does: only who was still playing, and by themselves.
+	unsigned playing = 0, people = 0;
+	NetDropPlaying(playing, people);
+	const unsigned told = seats & people;
+	for (int i = 0; i < 8; i++) {
+		if (seats & (1u << i)) TellFarewell(i);
+	}
+	if (!told) return 0;
+	int *cmd = static_cast<int *>(reinterpret_cast<void *(__cdecl *)(unsigned)>(addr::kOperatorNew)(0x10));
+	if (!cmd) return 0;
+	cmd[0] = static_cast<int>(addr::kNetworkSplitVtable);
+	cmd[1] = 0;
+	cmd[2] = -1;
+	cmd[3] = 0;
+	reinterpret_cast<void(__fastcall *)(void *, void *, void *)>((*reinterpret_cast<void ***>(cmd))[3])(cmd, nullptr, layout::PlayerAt(game, 0));
+	cmd[3] = static_cast<int>(told);
+	reinterpret_cast<void(__fastcall *)(void *, void *, int *)>(addr::kInsertCommandFront)(pump, nullptr, cmd);
+	return told;
+}
+
 void NetDropReset()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_dropped.clear();
 	g_dropAi.clear();
 	g_dropClock.clear();
+	g_returning.clear();
+	g_farewells.clear();
+}
+
+void NetDropAwaited(int player, unsigned seconds)
+{
+	void *db = *reinterpret_cast<void **>(addr::kUiLocalization);
+	const std::string name = PlayerName(player);
+	if (!db || name.empty()) return;
+	char text[2048] = {};
+	reinterpret_cast<LocFormat_t>(addr::kLocFormat)(db, text, "Waiting for player %s1 (%d2)", name.c_str(), seconds);
+	ConsoleMessage(text);
+}
+
+void NetDropRecord(uint32_t drops[8])
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	for (int i = 0; i < 8; i++) {
+		const auto at = g_dropClock.find(i);
+		drops[i] = g_dropAi.count(i) && at != g_dropClock.end() ? at->second + 1 : g_dropped.count(i) && !g_dropAi.count(i) ? kQuitRecord : 0;
+	}
+}
+
+void NetDropRestore(const uint32_t drops[8])
+{
+	NetDropReset();
+	std::lock_guard<std::mutex> lock(g_lock);
+	for (int i = 0; i < 8; i++) {
+		if (!drops[i]) continue;
+		g_dropped.insert(i);
+		if (drops[i] == kQuitRecord) continue;
+		g_dropAi.insert(i);
+		g_dropClock[i] = drops[i] - 1;
+	}
 }
 
 bool NetDropAiReturnable(int player)
@@ -343,15 +499,18 @@ bool NetDropAiReturnable(int player)
 void NetDropAiRelease(int player)
 {
 	char *game = *reinterpret_cast<char **>(addr::kGame);
-	if (!game || player < 0 || player >= 16 || !TeamRules(reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)() != 0)) return;
+	if (!game || player < 0 || player >= 16) return;
+	char *slot = game + player * 800 + 0x12cc;
+	void **ai = reinterpret_cast<void **>(slot + 0x88);
 	{
+		// The next drop is a new one, and is told.
 		std::lock_guard<std::mutex> lock(g_lock);
+		const auto at = g_dropClock.find(player);
+		if (*ai) g_returning[player] = at != g_dropClock.end() ? at->second : Field<uint32_t>(game, layout::kGameClock);
 		g_dropAi.erase(player);
 		g_dropped.erase(player);
 		g_dropClock.erase(player);
 	}
-	char *slot = game + player * 800 + 0x12cc;
-	void **ai = reinterpret_cast<void **>(slot + 0x88);
 	if (!*ai) return;
 	// What the game's script native AIStop does, and CreatePlayerAI before it makes a new one: the AI's deleting
 	// destructor (vtable slot 0, with 1), then no AI.
@@ -359,7 +518,43 @@ void NetDropAiRelease(int player)
 	reinterpret_cast<void(__fastcall *)(void *, void *, int)>(vt[0])(*ai, nullptr, 1);
 	*ai = nullptr;
 	const std::string name = StripAiSuffix(slot + 0x90);
-	LogI("match", "league game: player %d (%s) is coming back; the AI stops playing for them", player, name.c_str());
+	LogI("match", "online game: player %d (%s) is coming back; the AI stops playing for them", player, name.c_str());
+}
+
+int NetDropUnattended(unsigned connected)
+{
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	if (!game) return -1;
+	std::lock_guard<std::mutex> lock(g_lock);
+	for (const auto &r : g_returning) {
+		if (r.first >= 8 || (connected & (1u << r.first))) continue;
+		const char *p = layout::PlayerAt(game, r.first);
+		if (Field<int>(p, layout::kPlayerState) == layout::kStatePlaying && !Field<void *>(p, layout::kPlayerAi)) return r.first;
+	}
+	return -1;
+}
+
+void NetDropAiAgain(int player)
+{
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	if (!game || player < 0 || player >= 8) return;
+	// By what every copy of the game holds: the stop order that took the AI away ran on all of them.
+	const char *p = layout::PlayerAt(game, player);
+	uint32_t dropped = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		const auto at = g_returning.find(player);
+		if (at == g_returning.end() || Field<int>(p, layout::kPlayerState) != layout::kStatePlaying || Field<void *>(p, layout::kPlayerAi)) return;
+		dropped = at->second;
+		g_returning.erase(at);
+	}
+	LogI("match", "online game: player %d did not come back in; the AI plays for them again", player);
+	g_inSplit++;
+	HookCreateAI(player, nullptr, 0);
+	g_inSplit--;
+	// Their time to come back is the one they had.
+	std::lock_guard<std::mutex> lock(g_lock);
+	if (g_dropAi.count(player)) g_dropClock[player] = dropped;
 }
 
 bool NetDropGoneDue(int player)
@@ -405,6 +600,7 @@ bool NetDropGoneCommand(void *cmd, const char *text, unsigned size)
 void InstallNetDrop(bool knownExe)
 {
 	if (!knownExe) return;
+	SetDefeatListener(&OnDefeat);
 	void *split = reinterpret_cast<void *>(addr::kNetworkSplitExecute);
 	void *create = reinterpret_cast<void *>(addr::kCreatePlayerAI);
 	void *endDlg = reinterpret_cast<void *>(addr::kShowEndMultiplayerDlg);
@@ -427,7 +623,7 @@ void InstallNetDrop(bool knownExe)
 		HookCreate(create, reinterpret_cast<void *>(&HookCreateAI), reinterpret_cast<void **>(&g_origCreateAI)) == MH_OK &&
 		HookEnable(split) == MH_OK && HookEnable(create) == MH_OK) {
 		g_hooksReady = true;
-		LogI("match", "online game: drops are no longer replaced by the AI (only whoever leaves on purpose)");
+		LogI("match", "online game: the AI plays for whoever drops, until they come back");
 	}
 	else {
 		LogE("match", "online game: could not hook the drop notice");

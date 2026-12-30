@@ -66,6 +66,8 @@ struct ChatMarkLabel {
 	uint32_t rgb = 0;
 };
 std::vector<ChatMarkLabel> ChatMarkLabels();
+// The colour (0xRRGGBB) of who put the mark at this projected point of the map; false without one there.
+bool ChatMarkColor(int x, int y, uint32_t &rgb);
 bool ChatMutedMessages(int player);
 bool ChatMutedMarks(int player);
 // An empty chat line with a location: the point under the mouse on the map, else the centre of the camera. The

@@ -53,9 +53,7 @@ void RecordOnlineGame(const OnlineRoom &room)
 			otherIds += (otherIds.empty() ? "" : ",") + std::to_string(m.id);
 		}
 	}
-	const std::string value = std::to_string(UnixNow()) + "|" + (host ? "1" : "0") + "|" + std::to_string(hostId) + "|" + hostName + "|" + others +
-		"|" + otherIds;
-	WritePrivateProfileStringA("Online", "GameInProgress", value.c_str(), IniFile().c_str());
+	RecordOnlineGameRaw({UnixNow(), host, hostId, hostName, others, otherIds, room.info.leagueTag.empty() ? room.info.mode : room.info.leagueTag});
 }
 
 LeagueMatchInfo LeagueInfoOfRoom(const OnlineRoom &room)
@@ -74,7 +72,7 @@ LeagueMatchInfo LeagueInfoOfRoom(const OnlineRoom &room)
 void RecordOnlineGameRaw(const RecoverInfo &r)
 {
 	const std::string value = std::to_string(r.start) + "|" + (r.host ? "1" : "0") + "|" + std::to_string(r.hostId) + "|" + r.hostName + "|" + r.others +
-		"|" + r.otherIds;
+		"|" + r.otherIds + "|" + r.room;
 	WritePrivateProfileStringA("Online", "GameInProgress", value.c_str(), IniFile().c_str());
 }
 
@@ -88,7 +86,7 @@ namespace mpui_impl {
 namespace {
 bool ReadOnlineGame(RecoverInfo &out)
 {
-	char buf[512] = {};
+	char buf[2048] = {};
 	GetPrivateProfileStringA("Online", "GameInProgress", "", buf, sizeof(buf), IniFile().c_str());
 	std::vector<std::string> f;
 	std::string s = buf;
@@ -105,16 +103,22 @@ bool ReadOnlineGame(RecoverInfo &out)
 	out.hostName = f[3];
 	out.others = f[4];
 	out.otherIds = f.size() > 5 ? f[5] : "";
+	out.room = f.size() > 6 ? f[6] : "";
 	return out.start && UnixNow() - out.start < 24 * 3600;
 }
 }
 }
 
 namespace mpui_impl {
-void CheckRecover()
+namespace {
+// The others play on without whoever left once their time is over: past it nobody lets them back.
+constexpr DWORD kRecoverKeepMs = 10 * 60 * 1000;
+}
+
+void LoadRecover()
 {
 	RecoverInfo r;
-	if (!ReadOnlineGame(r)) return;
+	if (g_s.recoverAt || !ReadOnlineGame(r)) return;
 	// The host of the game that was cut off returns to it as a guest of one of the others.
 	if (r.host) {
 		if (r.otherIds.empty()) return;
@@ -126,7 +130,36 @@ void CheckRecover()
 		if (!r.hostId) return;
 	}
 	g_s.recover = r;
-	g_s.recoverAsk = true;
+	g_s.recoverAt = GetTickCount() | 1;
+}
+
+void CheckRecover()
+{
+	g_s.recoverAt = 0;
+	LoadRecover();
+	if (g_s.recoverAt) g_s.recoverAsk = true;
+}
+
+bool RecoverOffered(const State &st)
+{
+	return st.recoverAt && GetTickCount() - st.recoverAt < kRecoverKeepMs && !st.room.id && !st.game.active && !st.connecting && !RejoinBusy();
+}
+
+bool RecoverOfferedOf(const State &st, const std::string &room)
+{
+	return !room.empty() && st.recover.room == room && RecoverOffered(st);
+}
+
+std::vector<GhostButton> HeaderButtons(const State &st, const std::string &back, bool returns)
+{
+	std::vector<GhostButton> out;
+	if (returns && RecoverOffered(st)) {
+		GhostButton b{Tr("Return to the game"), kRecoverYes, false, !SteamDisconnected()};
+		b.strong = true;
+		out.push_back(b);
+	}
+	out.push_back({back, kBack, true, true});
+	return out;
 }
 
 bool CanReturnToGame(const State &st, const OnlineLobby &g)

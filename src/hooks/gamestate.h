@@ -19,4 +19,6 @@ struct ReplayRules {
 ReplayRules GameReplayRules();
 // Those of the replay the mod is about to ask for at this path, instead of what is written next to it.
 void GameStageReplayRules(const std::string &vfsPath, const ReplayRules &rules);
+// How many replays have been loaded, to tell when one that was asked for is.
+unsigned GameReplayLoads();
 void *GameLoadReplayWithRules(const char *vfsPath, void *(__cdecl *load)(const char *));

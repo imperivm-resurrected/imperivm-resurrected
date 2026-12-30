@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "core/league.h"
 #include "core/statshistory.h"
 
 // One player's values at a tick of the game.
@@ -47,7 +48,8 @@ struct LeagueStatsSeat {
 // {v: 1, every, metrics, players: [{index, steamId|null, name, team, points: [[tick, ms, v0...], ...]}]}: only the seats given.
 Json LeagueStatsJson(const LeagueTickStats &stats, const std::vector<LeagueStatsSeat> &seats);
 
-// GET /v1/league/matches/:id/detail: a finished ranked game for its page.
+// GET /v1/league/games/:id/detail, or by a ranked match (/v1/league/matches/:id/detail) or a battle between two clans
+// (/v1/clans/battles/:id/detail): a finished game for its page.
 struct LeagueDetailPlayer {
 	std::string steamId, name, civ, result;
 	int team = 0;
@@ -63,8 +65,12 @@ struct LeagueDetailStats {
 // The two reports' numbers: "verified" (both agree), "mismatch", "single" (one sent numbers) or "none".
 struct LeagueMatchDetail {
 	int64_t id = 0, playedAt = 0;
+	// "ranked", "clan" or "cup", with the cup's name.
+	std::string kind = "ranked", cup;
 	std::string queue, endedBy, statsCheck = "none", mapName, mapSize;
 	uint32_t durationMs = 0;
+	// Of a battle: the winner's clan and the other's, whose players are of team 1 and 2, in that order.
+	std::vector<ClanMark> clans;
 	std::vector<LeagueDetailPlayer> players;
 	std::vector<LeagueDetailStats> stats;
 };

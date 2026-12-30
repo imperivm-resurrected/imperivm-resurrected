@@ -13,6 +13,8 @@ void ChatUiGameTick();
 bool ChatUiNeedsDraw();
 void ChatUiDraw(uint32_t *buf, int w, int h);
 bool ChatUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);
+// The bar is open.
+bool ChatUiWriting();
 // The chat goes back to its place above the command bar.
 void ChatUiResetPosition();
 bool ChatUiPositionMoved();

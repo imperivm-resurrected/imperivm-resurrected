@@ -3,5 +3,5 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 
-#define IMPERIVM_VERSION_TEXT "1.3.4"
-#define IMPERIVM_VERSION_NUMBER 1, 3, 4, 0
+#define IMPERIVM_VERSION_TEXT "1.6.2"
+#define IMPERIVM_VERSION_NUMBER 1, 6, 2, 0

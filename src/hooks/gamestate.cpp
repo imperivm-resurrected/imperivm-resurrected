@@ -18,6 +18,7 @@ namespace {
 std::string g_stagedPath;
 ReplayRules g_stagedRules;
 std::optional<ReplayRules> g_replayRules, g_previousRules;
+unsigned g_loads = 0;
 void *g_previousSettings = nullptr;
 
 std::string ReplayPathKey(std::string path)
@@ -63,12 +64,15 @@ void GameStageReplayRules(const std::string &vfsPath, const ReplayRules &rules)
 	g_stagedRules = rules;
 }
 
+unsigned GameReplayLoads() { return g_loads; }
+
 void *GameLoadReplayWithRules(const char *vfsPath, void *(__cdecl *load)(const char *))
 {
 	g_previousRules = GameReplayRules();
 	g_previousSettings = *reinterpret_cast<void **>(addr::kGameSettings);
 	g_replayRules = ReadReplayRules(vfsPath);
 	void *error = load(vfsPath);
+	g_loads++;
 	if (error) g_replayRules = g_previousSettings == *reinterpret_cast<void **>(addr::kGameSettings) ? g_previousRules : std::nullopt;
 	g_previousSettings = nullptr;
 	g_previousRules.reset();

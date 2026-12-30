@@ -20,5 +20,9 @@ bool CampaignNeverTarget(const void *target);
 // The copy of the class `name` to use while the engine builds something for an object of a campaign; null outside of that.
 void *CampaignScopedClass(const char *name);
 
+// An order about to be given to the objects of a list. Imperivm I's soldiers leave their hero for one of their own: this does it for the
+// orders that a script gives to the whole group.
+void CampaignGroupOrder(const char *list, const void *command);
+
 // The siege machine of the campaign being played in place of `machine`, the one of the race in Great Battles of Rome.
 void *CampaignSiegeMachine(void *machine);

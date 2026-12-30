@@ -161,7 +161,7 @@ void Badges()
 void Lookup()
 {
 	const Json j = Parse("{\"76561198000000001\": {\"patron\": {\"tier\": \"gold\", \"place\": 1}, \"badge\": {\"kind\": \"rank\", \"id\": \"1v1\", "
-						 "\"tier\": \"legado\", \"division\": 3}, \"linked\": true}, \"76561198000000002\": {\"patron\": null, \"badge\": null}, \"x\": {}}");
+						 "\"tier\": \"legado\", \"division\": 3}, \"linked\": true, \"glory\": {\"2v2\": 1540}}, \"76561198000000002\": {\"patron\": null, \"badge\": null}, \"x\": {}}");
 	std::map<uint64_t, LeagueLookupEntry> out;
 	CHECK(LeagueParsePlayersLookup(j, out));
 	CHECK_EQ(static_cast<unsigned>(out.size()), 2u);
@@ -171,10 +171,13 @@ void Lookup()
 	CHECK(a.badge.tier == LeagueTier::Legate);
 	CHECK_EQ(a.badge.division, 3);
 	CHECK(a.linked);
+	CHECK_EQ(a.glory.solo, -1);
+	CHECK_EQ(a.glory.duo, 1540);
 	const LeagueLookupEntry &b = out[76561198000000002ULL];
 	CHECK(b.patronTier.empty());
 	CHECK(!b.badge.Shown());
 	CHECK(!b.linked);
+	CHECK(!b.glory.Any());
 	std::map<uint64_t, LeagueLookupEntry> none;
 	CHECK(!LeagueParsePlayersLookup(Parse("[]"), none));
 }
@@ -271,29 +274,6 @@ void Me()
 	CHECK_EQ(banned.ban.kind, std::string("desync"));
 }
 
-void GloryChart()
-{
-	// Round steps, at most five of them, with room over and under the line.
-	LeagueGloryAxis a = LeagueGloryAxisOf({{1, 1000}, {2, 1180}, {3, 1090}});
-	CHECK_EQ(a.step, 50);
-	CHECK_EQ(a.low, 950);
-	CHECK_EQ(a.high, 1200);
-	a = LeagueGloryAxisOf({{1, 1050}});
-	CHECK_EQ(a.step, 10);
-	CHECK_EQ(a.low, 1040);
-	CHECK_EQ(a.high, 1070);
-	a = LeagueGloryAxisOf({{1, 0}, {2, 4}});
-	CHECK_EQ(a.low, 0);
-	CHECK_EQ(a.high, 20);
-	a = LeagueGloryAxisOf({{1, 200}, {2, 2600}});
-	CHECK_EQ(a.step, 1000);
-	CHECK_EQ(a.low, 0);
-	CHECK_EQ(a.high, 3000);
-	a = LeagueGloryAxisOf({});
-	CHECK(a.high > a.low);
-
-}
-
 void Link()
 {
 	LeagueLinkCode s;
@@ -384,8 +364,17 @@ void KeyAndTags()
 	CHECK(!LeagueParseRoomTag("ranked:", kind, id));
 	CHECK(!LeagueParseRoomTag("ranked:-3", kind, id));
 	CHECK(!LeagueParseRoomTag("ranked:0", kind, id));
-	CHECK(!LeagueParseRoomTag("clan:5", kind, id));
+	CHECK(LeagueParseRoomTag("clan:5", kind, id));
+	CHECK(kind == LeagueMatchKind::Clan && id == 5);
+	CHECK(!LeagueParseRoomTag("clans:5", kind, id));
 	CHECK(!LeagueParseRoomTag("", kind, id));
+	for (const char *tag : {"ranked:123", "tournament:7", "clan:5"}) {
+		CHECK(LeagueRoomListed(tag, true, true));
+		CHECK(!LeagueRoomListed(tag, true, false));
+		CHECK(!LeagueRoomListed(tag, false, true));
+	}
+	CHECK(LeagueRoomListed("", false, false));
+	CHECK(LeagueRoomListed("", true, false));
 	CHECK_EQ(std::string(LeagueMatchKindId(LeagueMatchKind::Tournament)), std::string("tournament"));
 }
 
@@ -641,6 +630,13 @@ void ReportJson()
 							   "\"contentKey\":\"c7d1e0aa\",\"startedAt\":1763112345678,\"durationMs\":1874000,\"endedBy\":\"victory\",\"dropAtMs\":null,\"players\":"
 							   "[{\"steamId\":\"76561198000000001\",\"name\":\"Marcus \\\"Rex\\\"\",\"team\":1,\"civ\":\"Carthage\",\"result\":\"win\",\"leftAtMs\":null}],"
 							   "\"hashes\":[123456, 4294967295]}"));
+	// Who played it besides the ones listed, once it is known.
+	CHECK(LeagueReportJson(r).Get("ai") == nullptr);
+	r.ai = 0;
+	CHECK(LeagueReportJson(r).Get("ai") != nullptr);
+	CHECK_EQ(LeagueReportJson(r).GetInt("ai", 9), 0);
+	r.ai = 2;
+	CHECK_EQ(LeagueReportJson(r).GetInt("ai"), 2);
 	// A normal game never carries a match id; a ranked one does.
 	r.matchId = 9;
 	CHECK(LeagueReportJson(r).Get("matchId") == nullptr);
@@ -736,6 +732,21 @@ void Queue()
 	CHECK_EQ(static_cast<unsigned>(LeagueQueuePrune(old, kLeagueQueueKeepMs + 1)), 1u);
 	CHECK_EQ(old[0].body.GetString("key"), std::string("b"));
 
+	const auto cut = [](const char *steamId, const char *key, const char *kind, int matchId, const char *endedBy) {
+		LeagueQueuedReport r = Queued(steamId, key, 0, 0);
+		r.body.Set("kind", Json::MakeString(kind));
+		r.body.Set("matchId", Json::MakeNumber(matchId));
+		r.body.Set("endedBy", Json::MakeString(endedBy));
+		return r;
+	};
+	std::vector<LeagueQueuedReport> cuts = {cut("1", "9:5", "ranked", 7, "disconnect"), cut("1", "9:6", "ranked", 8, "disconnect"),
+		cut("2", "9:5", "ranked", 7, "disconnect"), cut("1", "9:7", "tournament", 7, "disconnect"), cut("1", "9:8", "tournament", 7, "victory")};
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Ranked, 7, "8:1")), 1u);
+	CHECK_EQ(cuts[0].body.GetString("key"), std::string("9:6"));
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Tournament, 7, "9:8")), 0u);
+	CHECK_EQ(static_cast<unsigned>(LeagueQueueReturned(cuts, "1", LeagueMatchKind::Tournament, 7, "9:7")), 1u);
+	CHECK_EQ(static_cast<unsigned>(cuts.size()), 3u);
+
 	CHECK_EQ(static_cast<unsigned long long>(LeagueRetryDelayMs(1)), 30000ULL);
 	CHECK_EQ(static_cast<unsigned long long>(LeagueRetryDelayMs(2)), 60000ULL);
 	CHECK_EQ(static_cast<unsigned long long>(LeagueRetryDelayMs(0)), 30000ULL);
@@ -772,7 +783,6 @@ int main()
 	Badges();
 	Lookup();
 	Me();
-	GloryChart();
 	Link();
 	SteamLink();
 	LinkOffer();

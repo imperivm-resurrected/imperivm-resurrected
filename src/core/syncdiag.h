@@ -17,6 +17,8 @@ struct SyncSnapshot {
 	// The turn size and the added delay (CNetTransport +0x70, +0x74), the players in the lockstep (this one included), the game's speed and
 	// clock.
 	uint32_t turn = 0, delay = 0, mask = 0, speed = 0, clock = 0;
+	// The seed of the shared random generator. Only told, never compared.
+	uint32_t seed = 0;
 	uint32_t Hash() const;
 };
 
@@ -34,6 +36,56 @@ std::string SyncEncode(bool reply, int32_t desyncTick, const std::vector<SyncSna
 bool SyncDecode(const std::string &text, bool &reply, int32_t &desyncTick, std::vector<SyncSnapshot> &snapshots);
 const SyncSnapshot *SyncFind(const std::vector<SyncSnapshot> &snapshots, int32_t tick);
 const SyncSnapshot *SyncFindHash(const std::vector<SyncSnapshot> &snapshots, uint32_t hash);
+
+// Something that changed the positions or the timers fingerprint, in the order it happened. What is in it is in net/rejoin_trace.cpp.
+struct SyncOp {
+	int32_t tick = 0;
+	uint16_t handle = 0;
+	char kind = 0;
+	// Its class, the position or the timer and its time, who called, and the fingerprint after it.
+	uint32_t vt = 0, x = 0, y = 0, from = 0, hash = 0;
+};
+std::string SyncOpLine(const SyncOp &op);
+
+// What one computer knows of a desync, for the others' files.
+struct SyncDossier {
+	// The match, and the turn on which this computer stopped for it.
+	uint64_t match = 0;
+	int32_t tick = 0;
+	std::vector<SyncSnapshot> snapshots;
+	// Of that turn and the one before it: how many there were, and the first of them.
+	uint32_t opsTotal = 0;
+	std::vector<SyncOp> ops;
+};
+constexpr size_t kSyncMaxOps = 8000, kSyncMaxSnapshots = 128;
+// In pieces of at most `size` bytes, each one with the match, the turn and its place.
+std::vector<std::string> SyncDossierEncode(const SyncDossier &d, size_t size);
+// Puts together what one computer sends.
+class SyncDossierReader {
+public:
+	// True when `out` is whole. A piece of another dossier starts again.
+	bool Add(const std::string &piece, SyncDossier &out);
+	// The match of a piece; 0 when it is not one.
+	static uint64_t Match(const std::string &piece);
+
+private:
+	uint64_t match_ = 0;
+	int32_t tick_ = 0;
+	std::vector<std::string> pieces_;
+};
+
+// The first operation that is not the same on both, of the turns both sent; false when there is none. `mine` or `theirs` is kSyncNoOp when
+// that one had no more.
+constexpr size_t kSyncNoOp = static_cast<size_t>(-1);
+bool SyncFirstOpDifference(const SyncDossier &a, const SyncDossier &b, size_t &mine, size_t &theirs);
+
+struct SyncCasePlayer {
+	uint64_t id = 0;
+	std::string name;
+	SyncDossier data;
+};
+// The file of one desync: what is different first between the first player, this computer's, and each other one, and then everybody's data.
+std::string SyncCaseText(const std::string &head, const std::vector<SyncCasePlayer> &players);
 
 // What decides the simulation besides the mod's build and its rules: two computers that differ in it must not play together.
 struct SimInputs {

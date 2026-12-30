@@ -167,9 +167,15 @@ std::string LeagueFramePlate(const std::string &tierName, int season)
 	return (initial.empty() ? std::string("?") : initial) + " \xC2\xB7 " + LeagueRoman(season);
 }
 
-std::string LeagueSeasonTitle(LeagueTier tier, bool founder, const std::string &seasonName, int season)
+std::string LeagueTierPlaced(LeagueTier t, int place)
 {
-	const std::string who = tier != LeagueTier::None ? Tr(LeagueTierName(tier)) : Tr(founder ? "Founder" : "Unranked");
+	const std::string name = Tr(LeagueTierName(t));
+	return place > 0 && t != LeagueTier::None && !LeagueTierHasDivisions(t) ? TrFmt("%s no. %s", {name, std::to_string(place)}) : name;
+}
+
+std::string LeagueSeasonTitle(LeagueTier tier, bool founder, const std::string &seasonName, int season, int place)
+{
+	const std::string who = tier != LeagueTier::None ? LeagueTierPlaced(tier, place) : Tr(founder ? "Founder" : "Unranked");
 	if (!seasonName.empty()) return TrFmt("%s of %s", {who, seasonName});
 	return TrFmt("%s of Season %s", {who, LeagueRoman(season)});
 }
@@ -232,6 +238,7 @@ LeagueFrame LeagueFrameOfReward(const LeagueReward &r)
 	f.season = r.season;
 	f.tier = r.tier;
 	f.founder = r.founder && r.tier == LeagueTier::None;
+	if (r.tier != LeagueTier::None && !LeagueTierHasDivisions(r.tier)) f.place = r.place;
 	f.seasonName = r.seasonName;
 	return f;
 }

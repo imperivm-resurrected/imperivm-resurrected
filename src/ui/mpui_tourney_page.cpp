@@ -13,11 +13,13 @@
 #include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/leagueui.h"
 #include "ui/mpui_tourney_internal.h"
 #include "ui/scrollpane.h"
+#include "ui/tableview.h"
 
 namespace mpui_tourney_impl {
 namespace {
@@ -134,7 +136,7 @@ void PaintSide(Painter &p, Ctx &c, const TourneyMatch &m, const TourneyCard &car
 		const bool mine = card.entryId == c.me;
 		const int youW = 0;
 		std::string extra;
-		if (c.next && c.next->match == m.id && !mine && c.next->opponent.inRoom && !over) extra = Tr("in the room");
+		if (c.next && c.next->match == m.id && !mine && c.next->opponent.inRoom && !over) extra = Tr("In the room");
 		// A team: its name over its players, when the box is tall enough and the name is not theirs already.
 		const std::string players = c.d.Teams() ? TeamPlayersLine(card.name, card.members) : std::string();
 		const bool two = !players.empty() && h >= 36;
@@ -142,13 +144,9 @@ void PaintSide(Painter &p, Ctx &c, const TourneyMatch &m, const TourneyCard &car
 		p.raw = true;
 		const int textW = std::min(nw - youW, p.TextWidth(card.name) + 2);
 		p.raw = false;
-		if (c.d.Teams()) {
-			p.raw = true;
-			p.Text(nx, nameY, nw - youW - (extra.empty() ? 0 : 70), nameH, card.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
-		}
 		int at = nx;
-		if (!c.d.Teams()) at = PaintName(p, nx, y, nw - youW - (extra.empty() ? 0 : 70), h, card.name, card.steamId, ink, c.mx, c.my);
+		if (c.d.Teams()) at = PaintTeamName(p, nx, nameY, nw - youW - (extra.empty() ? 0 : 70), nameH, card.name, card.clan, ink, c.mx, c.my, false);
+		else at = PaintName(p, nx, y, nw - youW - (extra.empty() ? 0 : 70), h, card.name, card.steamId, ink, c.mx, c.my);
 		const int shownW = std::min(textW, nw - youW - (at - nx));
 		// Out of the match: the name struck through.
 		if (lost && m.status != TourneyMatchStatus::Bye) p.Fill(at - 2, nameY + nameH / 2, shownW + 4, 1, pal::caption);
@@ -548,8 +546,11 @@ void PaintDragged(Painter &p, const Ctx &c)
 	p.raw = false;
 }
 
+// The headings of the tables of a cup, inside its card.
+const int kCupHeadH = 36;
+
 // The players beside the bracket: seed, name, and how they stand (signed up, checked in, still in, knocked out) or their place.
-void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h)
 {
 	const TourneyDetail &d = c.d;
 	const bool teams = d.Teams() && !d.DrawPending();
@@ -559,45 +560,37 @@ void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut
 	p.Text(x + w - 90, y, 90, 20, std::to_string(d.entrants.size()) + (d.maxEntries ? " / " + std::to_string(d.DrawPending() ? d.maxEntries * 2 : d.maxEntries) : std::string()), pal::caption,
 		DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = false;
-	int top = y + 28;
-	const int rowH = 46, viewH = y + h - top;
-	const int total = static_cast<int>(d.entrants.size()) * rowH, maxY = std::max(0, total - viewH), sy = std::min(c.u.sideScroll, maxY);
-	SetScrollArea(p, out.sideArea, x, top, w, viewH, maxY);
-	p.Clip(x, top, w, viewH);
-	int ry = top - sy;
-	for (const TourneyEntrant &e : d.entrants) {
+	const int top = y + 28, viewH = y + h - top;
+	const TablePages pages = TablePaged(static_cast<int>(d.entrants.size()), viewH, kPagerH, 46);
+	const int page = pages.Clamp(c.st.pages[kPagesEntrants]);
+	int ry = top;
+	for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) {
+		const int rowH = pages.Tall(i);
+		const TourneyEntrant &e = d.entrants[static_cast<size_t>(i)];
+		const int mid = ry + (rowH - 46) / 2;
 		p.Fill(x, ry, w, 1, pal::hairline);
-		if (ry + rowH < top || ry > top + viewH) {
-			ry += rowH;
-			continue;
-		}
 		UseFace(p, BrandFace::UiStrong, 12);
 		p.raw = true;
 		p.Text(x, ry, 22, rowH, e.seed ? std::to_string(e.seed) : std::string("-"), pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 		p.raw = false;
 		const std::vector<TourneyMember> players = TourneyPlayersOf(e);
 		int nx = x + 26;
-		if (teams) nx += PaintSideDiscs(p, nx, ry + 9, 28, players) + 8;
+		if (teams) nx += PaintSideDiscs(p, nx, mid + 9, 28, players) + 8;
 		else {
-			PaintPlayerDisc(p, nx, ry + 9, 28, e.steamId, e.name);
+			PaintPlayerDisc(p, nx, mid + 9, 28, e.steamId, e.name);
 			nx += 36;
 		}
 		// Before the draw the organizer takes a player off from their row, on hovering it.
 		const bool own = e.steamId == SteamOwnId() || TourneyMemberOf(e.members, SteamOwnId());
 		const bool before = d.status == TourneyStatus::Signup || d.status == TourneyStatus::Checkin;
-		const bool removable = CanManage(d) && before && !own && (e.status == TourneyEntryStatus::Signed || e.status == TourneyEntryStatus::Waitlist) &&
-			ry >= top && ry + rowH <= top + viewH;
+		const bool removable = CanManage(d) && before && !own && (e.status == TourneyEntryStatus::Signed || e.status == TourneyEntryStatus::Waitlist);
 		const bool busy = removable && LeagueTourneyBusy(TourneyOp::RemoveEntry, e.entryId);
 		const bool offer = removable && (busy || p.Hover(x, ry, w, rowH, c.mx, c.my));
 		const int place = EntrantPlace(d, e), placeW = offer ? 76 : place ? 40 : 0, nw = x + w - nx - placeW - 4;
 		UseFace(p, e.entryId == c.me ? BrandFace::UiStrong : BrandFace::Body, 15);
 		const COLORREF ink = e.entryId == c.me ? pal::redText : e.status == TourneyEntryStatus::Out ? pal::caption : pal::text;
-		if (teams) {
-			p.raw = true;
-			p.Text(nx, ry + 4, nw, 22, e.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
-		}
-		else PaintName(p, nx, ry + 4, nw, 22, e.name, e.steamId, ink, c.mx, c.my);
+		if (teams) PaintTeamName(p, nx, mid + 4, nw, 22, e.name, e.clan, ink, c.mx, c.my);
+		else PaintName(p, nx, mid + 4, nw, 22, e.name, e.steamId, ink, c.mx, c.my);
 		AddIds(c, players);
 		const char *status = "Signed up";
 		COLORREF sink = pal::caption;
@@ -630,8 +623,8 @@ void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut
 			sink = place == 1 ? kGold : pal::caption;
 		}
 		UseFace(p, BrandFace::Ui, 12);
-		p.Text(nx, ry + 25, nw, 16, status, sink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		if (offer) p.Button(x + w - 72, ry + 9, 72, 28, busy ? "Taking off..." : "Take off", kTourney, ArgOf(kSubRemove, e.entryId), c.mx, c.my, !busy, false, 3);
+		p.Text(nx, mid + 25, nw, 16, status, sink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		if (offer) p.Button(x + w - 72, mid + 9, 72, 28, busy ? "Taking off..." : "Take off", kTourney, ArgOf(kSubRemove, e.entryId), c.mx, c.my, !busy, false, 3);
 		else if (place) {
 			const int last = TourneyIsDouble(d) ? TourneyDoublePlaceEnd(place) : place;
 			UseDisplay(p, 20);
@@ -640,14 +633,9 @@ void PaintEntrantColumn(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut
 				place == 1 ? kGold : pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			p.raw = false;
 		}
-		ry += rowH;
 	}
-	if (d.entrants.empty()) {
-		p.Font(3);
-		p.Text(x, top + 8, w, 24, teams ? "No team has signed up yet." : "Nobody has signed up yet.", pal::textDim);
-	}
-	p.Unclip();
-	if (maxY > 0) PaintScrollbar(p, kBarSide, x + w + 6, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
+	if (d.entrants.empty()) PaintEmptyState(p, x, top, w, viewH, Tr(teams ? "No team has signed up yet." : "Nobody has signed up yet."));
+	PaintPages(p, c.st, kPagesEntrants, pages, x, y, w, h);
 }
 
 // A double elimination's column heading: the plain stage, as the title over the bracket says which bracket it is.
@@ -800,7 +788,7 @@ void PaintSwissStrip(Painter &p, Ctx &c, int x, int y, int w, int selected)
 
 // The Swiss standings: place, player, each round's result when there is room, points, wins and losses, Buchholz and byes. The player's
 // own row is marked, and the podium coloured once it is over.
-void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h)
 {
 	const TourneyDetail &d = c.d;
 	const bool over = d.status == TourneyStatus::Finished;
@@ -810,29 +798,29 @@ void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 	const int nameX = x + col.name, formW = col.roundsW, formX = x + col.rounds, nameW = col.nameW;
 	const bool form = col.showRounds;
 	const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-	p.raw = true;
-	PaintCaps(p, x + 14, y, 40, 20, "#", pal::caption);
-	p.raw = false;
-	const bool teams = d.Teams();
-	PaintCaps(p, nameX, y, nameW, 20, teams ? "Team" : "Player", pal::caption);
-	if (form) PaintCaps(p, formX, y, formW, 20, "Rounds", pal::caption, center);
-	PaintCaps(p, ptsX, y, numW, 20, "Points", pal::caption, center);
-	PaintCaps(p, wlX, y, numW, 20, "W\xE2\x80\x93L", pal::caption, center);
-	const bool robin = TourneyIsRoundRobin(d);
-	PaintCaps(p, buchX, y, col.buchholzW, 20, robin ? "Diff." : "Buchholz", pal::caption, center);
-	PaintCaps(p, byesX, y, numW, 20, robin ? "Rests" : "Byes", pal::caption, center);
+	const bool teams = d.Teams(), robin = TourneyIsRoundRobin(d);
+	std::vector<TableTitle> titles = {{"#", x + 14, 40}, {teams ? "Team" : "Player", nameX, nameW}};
+	if (form) titles.push_back({"Rounds", formX, formW, false, true});
+	titles.push_back({"Points", ptsX, numW, false, true});
+	titles.push_back({"W\xE2\x80\x93L", wlX, numW, false, true});
+	titles.push_back({robin ? "Diff." : "Buchholz", buchX, col.buchholzW, false, true});
+	titles.push_back({robin ? "Rests" : "Byes", byesX, numW, false, true});
+	std::sort(titles.begin(), titles.end(), [](const TableTitle &a, const TableTitle &b) { return a.x < b.x; });
+	PaintTableTitles(p, titles, x, y, w, kCupHeadH);
 	// A team's row holds its name over its players.
-	const int foot = over ? 30 : 54, top = y + 30, rowH = teams ? 56 : 46, viewH = h - 30 - foot;
+	const int foot = over ? 0 : 34, top = y + kCupHeadH, baseH = teams ? 56 : 46, viewH = h - kCupHeadH - foot;
 	if (d.standings.empty()) {
 		p.Font(0);
 		p.Text(x, top + 10, w, 30, "The standings show once the first round is paired.", pal::textDim);
 		return;
 	}
-	const int rows = static_cast<int>(d.standings.size()) * rowH, maxY = std::max(0, rows - viewH), sy = std::min(c.u.bracketY, maxY);
-	SetScrollArea(p, out.bracketArea, x, top, w, viewH, maxY);
-	ClipArea view(p, x, top, w, viewH);
-	int ry = top - sy;
-	for (const TourneyStanding &s : d.standings) {
+	const TablePages pages = TablePaged(static_cast<int>(d.standings.size()), viewH, kPagerH, baseH);
+	const int page = pages.Clamp(c.st.pages[kPagesStandings]);
+	int ry = top;
+	for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) {
+		const int rowH = pages.Tall(i);
+		const TourneyStanding &s = d.standings[static_cast<size_t>(i)];
+		const int mid = ry + (rowH - baseH) / 2;
 		const bool mine = c.me && s.entryId == c.me;
 		if (mine) {
 			p.Fill(x, ry, w, rowH, pal::selected);
@@ -847,7 +835,7 @@ void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		p.raw = false;
 		const std::vector<TourneyMember> players = !s.members.empty() ? s.members : std::vector<TourneyMember>{{s.steamId, s.name, -1}};
 		int nx = nameX + (teams ? PaintSideDiscs(p, nameX, ry + (rowH - 26) / 2, 26, players) : 28) + 12;
-		if (!teams) PaintPlayerDisc(p, nameX, ry + 9, 28, s.steamId, s.name);
+		if (!teams) PaintPlayerDisc(p, nameX, mid + 9, 28, s.steamId, s.name);
 		if (podium && d.official) {
 			DrawLeaguePhalera(p, nx, ry + (rowH - 22) / 2, 22, s.place == 1 ? LeagueMetal::Gold : s.place == 2 ? LeagueMetal::Silver : LeagueMetal::Bronze);
 			nx += 30;
@@ -855,20 +843,20 @@ void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		const int youW = mine ? TagWidth(p, "You") + 10 : 0, room = nameW - (nx - nameX) - youW;
 		UseFace(p, mine ? BrandFace::UiStrong : BrandFace::Body, 17);
 		p.raw = true;
-		const int textW = std::min(room, p.TextWidth(s.name) + 2 + (teams ? 0 : LeagueBadgeRoom(s.steamId ? PlayerBadgeOf(s.steamId) : LeagueBadge())));
+		const int textW = std::min(room, teams ? TeamNameRoom(p, room, 24, s.name, s.clan) : NameRoom(p, room, rowH, s.name, s.steamId));
 		p.raw = false;
 		const std::string under = teams ? TeamPlayersLine(s.name, players) : std::string();
 		if (teams) {
 			p.raw = true;
-			p.Text(nx, under.empty() ? ry : ry + 6, room, under.empty() ? rowH : 24, s.name, mine ? pal::redText : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			PaintTeamName(p, nx, under.empty() ? ry : mid + 6, room, under.empty() ? rowH : 24, s.name, s.clan, mine ? pal::redText : pal::text, c.mx, c.my);
 			if (!under.empty()) {
 				p.Font(3);
-				p.Text(nx, ry + 30, nameW - (nx - nameX), 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+				p.Text(nx, mid + 30, nameW - (nx - nameX), 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			}
 			p.raw = false;
 		}
 		else PaintName(p, nx, ry, room, rowH, s.name, s.steamId, mine ? pal::redText : pal::text, c.mx, c.my);
-		if (mine) PaintTag(p, nx + textW + 10, (under.empty() ? ry + (rowH - 22) / 2 : ry + 7), "You", pal::red, pal::onRed);
+		if (mine) PaintTag(p, nx + textW + 10, (under.empty() ? ry + (rowH - 22) / 2 : mid + 7), "You", pal::red, pal::onRed);
 		AddIds(c, players);
 		for (int r = 1; form && r <= total; r++) {
 			const int fx = x + TourneyRoundSquareX(col, r), fy = ry + rowH / 2 - 8;
@@ -896,18 +884,11 @@ void PaintStandings(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		p.Text(buchX, ry, col.buchholzW, rowH, (robin && tie > 0 ? "+" : "") + std::to_string(tie), pal::body, center);
 		p.Text(byesX, ry, numW, rowH, std::to_string(idle), idle ? pal::body : pal::caption, center);
 		p.raw = false;
-		ry += rowH;
 	}
-	view.End();
-	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
-	int ny = y + h - foot + 8;
+	PaintPages(p, c.st, kPagesStandings, pages, x, y, w, h - foot);
+	if (over) return;
 	p.Font(3);
-	p.raw = true;
-	if (!over) {
-		p.Text(x, ny, w, 22, Tr("Provisional until the last round is over."), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		ny += 24;
-	}
-	p.raw = false;
+	p.Text(x, y + h - foot + 8, w, 22, "Provisional until the last round is over.", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 // The match of a round robin between two entries; null while it is not paired.
@@ -923,33 +904,35 @@ const TourneyMatch *RobinMatch(const TourneyDetail &d, int64_t a, int64_t b)
 // green won and red lost with the games of the series from the row's side, framed while it is to be played and a dot while it is being
 // played. Then the points, wins and losses and the games won minus lost. A group's (`group`): no podium, and its first two, who go on,
 // with their place in full.
-void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out, bool group = false)
+void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, bool group = false)
 {
 	const TourneyDetail &d = c.d;
 	const bool over = d.status == TourneyStatus::Finished && !group, teams = d.Teams();
-	const int n = static_cast<int>(d.standings.size()), statW = 76, stats = 3 * statW, placeW = 50;
-	const int cell = std::max(34, std::min(60, n ? (w - placeW - 220 - stats - 16) / n : 60));
-	const int nameX = x + placeW, cellsX = x + w - stats - n * cell, nameW = std::max(80, cellsX - 16 - nameX), statsX = x + w - stats;
+	const int n = static_cast<int>(d.standings.size()), statW = 76, placeW = 50;
+	const int cell = std::max(34, std::min(60, n ? (w - placeW - 220 - 3 * statW - 16) / n : 60));
+	// Without room for a name beside them, the results stay in the rounds and the table keeps its figures.
+	const int cells = w - 3 * statW - placeW - 16 - n * cell >= 120 ? n : 0;
+	const bool diff = cells || w >= 480;
+	const int stats = (diff ? 3 : 2) * statW;
+	const int nameX = x + placeW, cellsX = x + w - stats - cells * cell, nameW = std::max(80, cellsX - 16 - nameX), statsX = x + w - stats;
 	const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-	p.raw = true;
-	PaintCaps(p, x + 14, y, 40, 20, "#", pal::caption);
-	for (int i = 0; i < n; i++) PaintCaps(p, cellsX + i * cell, y, cell, 20, std::to_string(i + 1), pal::caption, center);
-	p.raw = false;
-	PaintCaps(p, nameX, y, nameW, 20, teams ? "Team" : "Player", pal::caption);
-	PaintCaps(p, statsX, y, statW, 20, "Points", pal::caption, center);
-	PaintCaps(p, statsX + statW, y, statW, 20, "W\xE2\x80\x93L", pal::caption, center);
-	PaintCaps(p, statsX + 2 * statW, y, statW, 20, "Diff.", pal::caption, center);
-	const int foot = group ? 0 : over ? 30 : 54, top = y + 30, rowH = teams ? 56 : 46, viewH = h - 30 - foot;
+	std::vector<TableTitle> titles = {{"#", x + 14, placeW - 14}, {teams ? "Team" : "Player", nameX, nameW}};
+	for (int i = 0; i < cells; i++) titles.push_back({std::to_string(i + 1), cellsX + i * cell, cell, false, true});
+	titles.push_back({"Points", statsX, statW, false, true});
+	titles.push_back({"W\xE2\x80\x93L", statsX + statW, statW, false, true});
+	if (diff) titles.push_back({"Diff.", statsX + 2 * statW, statW, false, true});
+	PaintTableTitles(p, titles, x, y, w, kCupHeadH);
+	const int foot = group || over ? 0 : 34, top = y + kCupHeadH, viewH = h - kCupHeadH - foot;
 	if (d.standings.empty()) {
 		p.Font(0);
 		p.Text(x, top + 10, w, 30, "The standings show once the first round is paired.", pal::textDim);
 		return;
 	}
-	const int maxY = std::max(0, n * rowH - viewH), sy = std::min(c.u.bracketY, maxY);
-	SetScrollArea(p, out.bracketArea, x, top, w, viewH, maxY);
-	ClipArea view(p, x, top, w, viewH);
-	int ry = top - sy;
-	for (int r = 0; r < n; r++, ry += rowH) {
+	const TablePages pages = TablePaged(n, viewH, kPagerH, teams ? 56 : 46);
+	const int page = pages.Clamp(c.st.pages[kPagesStandings]);
+	int ry = top;
+	for (int r = pages.First(page); r < pages.End(page); ry += pages.Tall(r++)) {
+		const int rowH = pages.Tall(r);
 		const TourneyStanding &s = d.standings[r];
 		const bool mine = c.me && s.entryId == c.me;
 		if (mine) {
@@ -966,21 +949,19 @@ void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &o
 		p.raw = false;
 		const std::vector<TourneyMember> players = !s.members.empty() ? s.members : std::vector<TourneyMember>{{s.steamId, s.name, -1}};
 		int nx = nameX + (teams ? PaintSideDiscs(p, nameX, ry + (rowH - 26) / 2, 26, players) : 28) + 12;
-		if (!teams) PaintPlayerDisc(p, nameX, ry + 9, 28, s.steamId, s.name);
+		if (!teams) PaintPlayerDisc(p, nameX, ry + (rowH - 28) / 2, 28, s.steamId, s.name);
 		if (podium && d.official) {
 			DrawLeaguePhalera(p, nx, ry + (rowH - 22) / 2, 22, s.place == 1 ? LeagueMetal::Gold : s.place == 2 ? LeagueMetal::Silver : LeagueMetal::Bronze);
 			nx += 30;
 		}
 		const int room = nameW - (nx - nameX);
+		UseFace(p, mine ? BrandFace::UiStrong : BrandFace::Body, 17);
 		if (teams) {
-			UseFace(p, mine ? BrandFace::UiStrong : BrandFace::Body, 17);
-			p.raw = true;
-			p.Text(nx, ry, room, rowH, s.name, mine ? pal::redText : pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
+			PaintTeamName(p, nx, ry, room, rowH, s.name, s.clan, mine ? pal::redText : pal::text, c.mx, c.my);
 		}
 		else PaintName(p, nx, ry, room, rowH, s.name, s.steamId, mine ? pal::redText : pal::text, c.mx, c.my);
 		AddIds(c, players);
-		for (int col = 0; col < n; col++) {
+		for (int col = 0; col < cells; col++) {
 			const int cx = cellsX + col * cell + 3, cy = ry + (rowH - (cell - 6)) / 2, cs = cell - 6;
 			if (col == r) {
 				p.Fill(cx, cy, cs, cs, pal::raised);
@@ -1012,11 +993,10 @@ void PaintCrossTable(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &o
 		p.Text(statsX, ry, statW, rowH, std::to_string(s.points), pal::text, center);
 		UseFace(p, BrandFace::Body, 16);
 		p.Text(statsX + statW, ry, statW, rowH, std::to_string(s.wins) + "\xE2\x80\x93" + std::to_string(s.losses), pal::body, center);
-		p.Text(statsX + 2 * statW, ry, statW, rowH, (s.gameDiff > 0 ? "+" : "") + std::to_string(s.gameDiff), pal::body, center);
+		if (diff) p.Text(statsX + 2 * statW, ry, statW, rowH, (s.gameDiff > 0 ? "+" : "") + std::to_string(s.gameDiff), pal::body, center);
 		p.raw = false;
 	}
-	view.End();
-	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
+	PaintPages(p, c.st, kPagesStandings, pages, x, y, w, h - foot);
 	if (!over && !group) {
 		p.Font(3);
 		p.Text(x, y + h - foot + 8, w, 22, "Provisional until the last round is over.", pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1075,7 +1055,7 @@ void PaintGroups(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 		if (s.group >= 0 && s.group < groups) most = std::max(most, ++sizes[static_cast<size_t>(s.group)]);
 	}
 	const int cols = std::min(2, groups), gap = 32, colW = (w - (cols - 1) * gap) / cols, rowH = d.Teams() ? 56 : 46;
-	const int tableH = 30 + 30 + std::max(1, most) * rowH + 4, rows = (groups + cols - 1) / cols;
+	const int tableH = 30 + kCupHeadH + std::max(1, most) * rowH + 4, rows = (groups + cols - 1) / cols;
 	if (rows > 1) {
 		const bool drawn = std::any_of(d.matches.begin(), d.matches.end(), [](const TourneyMatch &m) { return m.bracket != TourneyBracket::Swiss; });
 		const bool knockout = c.u.pageTab == kRoundTab + 2 || (c.u.pageTab != kRoundTab + 1 && drawn);
@@ -1101,7 +1081,7 @@ void PaintGroups(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 		gc.mx = c.mx;
 		gc.my = c.my;
 		gc.next = c.next;
-		PaintCrossTable(p, gc, gx, gy + 30, colW, tableH - 30, out, true);
+		PaintCrossTable(p, gc, gx, gy + 30, colW, tableH - 30, true);
 		c.ids.insert(c.ids.end(), gc.ids.begin(), gc.ids.end());
 	}
 	const int ky = y + rows * (tableH + 16) + 8;
@@ -1124,8 +1104,8 @@ void PaintPairingSide(Painter &p, Ctx &c, const TourneyMatch &m, const TourneyCa
 	const COLORREF ink = mine ? pal::redText : won ? pal::text : lost ? pal::caption : pal::textDim;
 	UseFace(p, won || mine ? BrandFace::UiStrong : BrandFace::Body, 17);
 	p.raw = true;
-	const int nameW = std::min(avail, p.TextWidth(card.name) + 2 + (d.Teams() ? 0 : LeagueBadgeRoom(card.steamId ? PlayerBadgeOf(card.steamId) : LeagueBadge())));
-	if (d.Teams()) p.Text(right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const int nameW = std::min(avail, d.Teams() ? TeamNameRoom(p, avail, 26, card.name, card.clan) : NameRoom(p, avail, 26, card.name, card.steamId));
+	if (d.Teams()) PaintTeamName(p, right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, card.clan, ink, c.mx, c.my);
 	p.raw = false;
 	if (!d.Teams()) PaintName(p, right ? textX1 : textX2 - nameW, y + 4, nameW, 26, card.name, card.steamId, ink, c.mx, c.my);
 	UseFace(p, BrandFace::Ui, 13);
@@ -1203,7 +1183,7 @@ void PaintPairing(Painter &p, Ctx &c, const TourneyMatch &m, int table, int x, i
 }
 
 // A Swiss round: its heading (which of how many, how it stands, its series and map) and its pairings by table.
-void PaintSwissRound(Painter &p, Ctx &c, int round, int x, int y, int w, int h, PaintOut &out)
+void PaintSwissRound(Painter &p, Ctx &c, int round, int x, int y, int w, int h)
 {
 	const TourneyDetail &d = c.d;
 	const std::vector<const TourneyMatch *> list = TourneyRoundMatches(d, round, TourneyBracket::Swiss);
@@ -1224,7 +1204,7 @@ void PaintSwissRound(Painter &p, Ctx &c, int round, int x, int y, int w, int h, 
 	p.Text(x + titleW + 16, y, w - titleW - 16 - seriesW - 16, 26, state, playing ? pal::redText : pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.Text(x + w - seriesW, y, seriesW, 26, series, pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	p.raw = false;
-	const int top = y + 42, rowH = 64, viewH = h - 42;
+	const int top = y + 42, gap = 8;
 	if (list.empty()) {
 		p.Font(0);
 		p.raw = true;
@@ -1232,42 +1212,36 @@ void PaintSwissRound(Painter &p, Ctx &c, int round, int x, int y, int w, int h, 
 		p.raw = false;
 		return;
 	}
-	const int rows = static_cast<int>(list.size()) * rowH - 8, maxY = std::max(0, rows - viewH), sy = std::min(c.u.bracketY, maxY);
-	SetScrollArea(p, out.bracketArea, x, top, w, viewH, maxY);
-	ClipArea view(p, x, top, w, viewH);
-	int ry = top - sy, table = 0;
-	for (const TourneyMatch *m : list) {
-		PaintPairing(p, c, *m, ++table, x, ry, w, rowH - 8);
-		ry += rowH;
-	}
-	view.End();
-	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
+	const TablePages pages = TablePaged(static_cast<int>(list.size()), h - 42 + gap, kPagerH + gap, 56 + gap);
+	const int page = pages.Clamp(c.st.pages[kPagesRound]);
+	int ry = top;
+	for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) PaintPairing(p, c, *list[static_cast<size_t>(i)], i + 1, x, ry, w, pages.Tall(i) - gap);
+	PaintPages(p, c.st, kPagesRound, pages, x, y, w, h);
 }
 
 // A Swiss tournament's tab: the strip, then the standings or the round chosen in it.
-void PaintSwiss(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+void PaintSwiss(Painter &p, Ctx &c, int x, int y, int w, int h)
 {
 	const int round = c.u.pageTab >= kRoundTab ? std::min(c.u.pageTab - kRoundTab, SwissPaired(c.d)) : 0;
 	PaintSwissStrip(p, c, x, y, w + 20, round);
-	if (round > 0) PaintSwissRound(p, c, round, x, y + 60, w, h - 60, out);
-	else if (TourneyIsRoundRobin(c.d)) PaintCrossTable(p, c, x, y + 60, w, h - 60, out);
-	else PaintStandings(p, c, x, y + 60, w, h - 60, out);
+	if (round > 0) PaintSwissRound(p, c, round, x, y + 60, w, h - 60);
+	else if (TourneyIsRoundRobin(c.d)) PaintCrossTable(p, c, x, y + 60, w, h - 60);
+	else PaintStandings(p, c, x, y + 60, w, h - 60);
 }
 
-void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h)
 {
 	const TourneyDetail &d = c.d;
 	const bool teams = d.Teams();
-	PaintCaps(p, x, y, 60, 20, "Seed", pal::caption);
-	PaintCaps(p, x + 70, y, w / 2, 20, teams ? "Team" : "Player", pal::caption);
-	PaintCaps(p, x + w / 2 + 40, y, w / 4, 20, "Status", pal::caption);
-	PaintCaps(p, x + w - 120, y, 120, 20, "Place", pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	const int top = y + 30, rowH = teams ? 54 : 42, viewH = h - 30;
-	const int total = static_cast<int>(d.entrants.size()) * rowH, maxY = std::max(0, total - viewH), sy = std::min(c.u.bracketY, maxY);
-	SetScrollArea(p, out.bracketArea, x, top, w, viewH, maxY);
-	ClipArea view(p, x, top, w, viewH);
-	int ry = top - sy;
-	for (const TourneyEntrant &e : d.entrants) {
+	PaintTableTitles(p, {{"Seed", x, 60}, {teams ? "Team" : "Player", x + 70, w / 2 - 40}, {"Status", x + w / 2 + 40, w / 2 - 170}, {"Place", x + w - 120, 120, true}}, x, y, w, kCupHeadH);
+	const int top = y + kCupHeadH, baseH = teams ? 54 : 42, viewH = h - kCupHeadH;
+	const TablePages pages = TablePaged(static_cast<int>(d.entrants.size()), viewH, kPagerH, baseH);
+	const int page = pages.Clamp(c.st.pages[kPagesEntrants]);
+	int ry = top;
+	for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) {
+		const int rowH = pages.Tall(i);
+		const TourneyEntrant &e = d.entrants[static_cast<size_t>(i)];
+		const int mid = ry + (rowH - baseH) / 2;
 		p.Fill(x, ry, w, 1, pal::hairline);
 		UseFace(p, BrandFace::UiStrong, 15);
 		p.raw = true;
@@ -1279,16 +1253,15 @@ void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out
 			const int nx = x + 70 + PaintSideDiscs(p, x + 70, ry + (rowH - 28) / 2, 28, players) + 12, nw = x + w / 2 + 30 - nx;
 			const std::string under = TeamPlayersLine(e.name, players);
 			p.raw = true;
-			p.Text(nx, under.empty() ? ry : ry + 6, nw, under.empty() ? rowH : 24, e.name, e.entryId == c.me ? pal::redText : pal::text,
-				DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			PaintTeamName(p, nx, under.empty() ? ry : mid + 6, nw, under.empty() ? rowH : 24, e.name, e.clan, e.entryId == c.me ? pal::redText : pal::text, c.mx, c.my);
 			if (!under.empty()) {
 				p.Font(3);
-				p.Text(nx, ry + 29, nw, 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+				p.Text(nx, mid + 29, nw, 20, under, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			}
 			p.raw = false;
 		}
 		else {
-			PaintPlayerDisc(p, x + 70, ry + 7, 28, e.steamId, e.name);
+			PaintPlayerDisc(p, x + 70, mid + 7, 28, e.steamId, e.name);
 			PaintName(p, x + 108, ry, w / 2 - 70, rowH, e.name, e.steamId, e.entryId == c.me ? pal::redText : pal::text, c.mx, c.my);
 		}
 		AddIds(c, players);
@@ -1327,7 +1300,7 @@ void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out
 		p.Text(x + w / 2 + 40, ry, w / 4, rowH, status, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (place) {
 			const LeagueMetal metal = place == 1 ? LeagueMetal::Gold : place == 2 ? LeagueMetal::Silver : place == 3 ? LeagueMetal::Bronze : LeagueMetal::None;
-			if (metal != LeagueMetal::None && d.official) DrawLeaguePhalera(p, x + w - 120, ry + 11, 20, metal);
+			if (metal != LeagueMetal::None && d.official) DrawLeaguePhalera(p, x + w - 120, mid + 11, 20, metal);
 			// A double elimination shares the places below the fourth: 5-6, 7-8, 9-12...
 			const int last = TourneyIsDouble(d) ? TourneyDoublePlaceEnd(place) : place;
 			UseDisplay(p, 22);
@@ -1336,14 +1309,9 @@ void PaintEntrants(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out
 				DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 			p.raw = false;
 		}
-		ry += rowH;
 	}
-	if (d.entrants.empty()) {
-		p.Font(0);
-		p.Text(x, top + 10, w, 30, teams ? "No team has signed up yet." : "Nobody has signed up yet.", pal::textDim);
-	}
-	view.End();
-	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, top, viewH, {sy, maxY, viewH}, c.st.dropBar, c.mx, c.my);
+	if (d.entrants.empty()) PaintEmptyState(p, x, top, w, viewH, Tr(teams ? "No team has signed up yet." : "Nobody has signed up yet."));
+	PaintPages(p, c.st, kPagesEntrants, pages, x, y, w, h);
 }
 
 void PaintRules(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
@@ -1365,13 +1333,13 @@ void PaintRules(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 	PaintSectionLabel(p, x, ry, w, 22, "Format");
 	ry += 32;
 	row(Tr(swiss ? "Format" : "Bracket"),
-		FormatText(d) + ", " + TrFmt(d.Teams() ? "%s to %s teams" : "%s to %s players", {std::to_string(d.minEntries), std::to_string(d.maxEntries)}));
+		FormatText(d) + " \xC2\xB7 " + TrFmt(d.Teams() ? "%s to %s teams" : "%s to %s players", {std::to_string(d.minEntries), std::to_string(d.maxEntries)}));
 	if (d.Teams() && d.teamDraw) {
 		row(Tr("Teams"), Tr("Everyone signs up alone; when the check-in closes, the strongest by Glory is paired with the weakest"));
 		row(Tr("Check-in and room"), Tr("Each player checks in; side A's captain, the stronger of the pair, opens the room"));
 	}
 	else if (d.Teams()) {
-		row(Tr("Teams"), Tr("A captain and the partner they invite; if either withdraws, the team withdraws"));
+		row(Tr("Teams"), Tr(d.clanOnly ? "Two players of the same clan; if either withdraws, the team withdraws" : "A captain and the partner they invite; if either withdraws, the team withdraws"));
 		row(Tr("Check-in and room"), Tr("Either player checks the team in; side A's captain opens the room"));
 	}
 	if (TourneyIsRoundRobin(d)) {
@@ -1424,18 +1392,18 @@ void PaintRules(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 	if (!d.seriesPool.empty()) {
 		std::string pool;
 		for (const TourneyMap &m : d.seriesPool) pool += (pool.empty() ? "" : ", ") + MapText(m);
-		row(Tr("Next games of a series"), TrFmt("the loser of the last game picks: %s", {pool}));
+		row(Tr("Next games of a series"), TrFmt("The loser of the last game picks: %s", {pool}));
 	}
 	row(Tr("Content"), ContentText(d));
 	if (d.mods.set) row(Tr("Gameplay mods"), d.mods.BaseGame() ? Tr("None: the base game") : LeagueModsNames(d.mods.mods));
 	const TourneyRoomRules rules = TourneyRulesOf(d.settings);
 	row(Tr("Settings"), PresetText(d.settings) + " (" + PresetSummary(rules.preset) + ")");
 	row(Tr("Civilizations"), Tr(rules.hideCivs ? "Hidden until the game starts" : "Visible in the room"));
-	row(Tr("Map and diplomacy"), Tr(rules.fog ? "fog" : "no fog") + ", " + Tr(rules.explored ? "map explored" : "map unexplored") + ", " +
-		Tr(rules.lockedDiplomacy ? "diplomacy locked" : "free diplomacy"));
+	row(Tr("Map and diplomacy"), Tr(rules.fog ? "Fog" : "No fog") + " \xC2\xB7 " + Tr(rules.explored ? "Map explored" : "Map unexplored") + " \xC2\xB7 " +
+		Tr(rules.lockedDiplomacy ? "Diplomacy locked" : "Free diplomacy"));
 	const int delay = TourneySpecDelay(d.settings);
 	row(Tr("Spectators"), delay ? TrFmt("With a %s s delay", {std::to_string(delay)}) : Tr("No spectators"));
-	if (!d.official) row(Tr("Requirements"), RequirementsText(d.requirements) + (d.Teams() && d.requirements.Any() ? " \xC2\xB7 " + Tr("both players") : std::string()));
+	if (!d.official) row(Tr("Requirements"), RequirementsText(d.requirements) + (d.Teams() && d.requirements.Any() ? " \xC2\xB7 " + Tr("Both players") : std::string()));
 	if (d.official && d.Teams()) row(Tr("Prizes"), Tr("Phalerae for both players of the podium's teams"));
 	ry += 10;
 	PaintSectionLabel(p, x, ry, w, 22, "If something fails");
@@ -1465,14 +1433,15 @@ const char *LogAction(const std::string &action)
 	return nullptr;
 }
 
-void PaintLog(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
+void PaintLog(Painter &p, Ctx &c, int x, int y, int w, int h)
 {
 	const TourneyDetail &d = c.d;
-	const int rowH = 36, total = static_cast<int>(d.log.size()) * rowH, maxY = std::max(0, total - h), sy = std::min(c.u.bracketY, maxY);
-	SetScrollArea(p, out.bracketArea, x, y, w, h, maxY);
-	ClipArea view(p, x, y, w, h);
-	int ry = y - sy;
-	for (const TourneyLogLine &l : d.log) {
+	const TablePages pages = TablePaged(static_cast<int>(d.log.size()), h, kPagerUnderRows, 36);
+	const int page = pages.Clamp(c.st.pages[kPagesLog]);
+	int ry = y;
+	for (int i = pages.First(page); i < pages.End(page); ry += pages.Tall(i++)) {
+		const int rowH = pages.Tall(i);
+		const TourneyLogLine &l = d.log[static_cast<size_t>(i)];
 		p.Fill(x, ry + rowH - 1, w, 1, pal::hairline);
 		p.Font(3);
 		p.raw = true;
@@ -1484,10 +1453,8 @@ void PaintLog(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &out)
 		const std::string who = l.actor == "system" ? Tr("Automatic") : l.actor == "staff" ? Tr("Organisers") : Tr("A player");
 		p.Text(x + 450, ry, w - 450, rowH, who + (l.detail.empty() ? std::string() : "  \xC2\xB7  " + l.detail), pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.raw = false;
-		ry += rowH;
 	}
-	view.End();
-	if (maxY > 0) PaintScrollbar(p, kBarBracketY, x + w + 8, y, h, {sy, maxY, h}, c.st.dropBar, c.mx, c.my);
+	PaintPages(p, c.st, kPagesLog, pages, x, y, w, h);
 }
 
 // The bar over the page when the player has something to do in this tournament now.
@@ -1498,7 +1465,13 @@ bool PaintBanner(Painter &p, Ctx &c, int x, int y, int w)
 	std::string title, text;
 	std::vector<std::pair<std::string, int>> buttons;
 	int strong = -1;
-	if (c.next && c.next->status == TourneyMatchStatus::Ready) {
+	const bool back = c.next && RecoverOfferedOf(c.st, TourneyRoomTag(c.next->match));
+	if (back) {
+		title = Tr("Your match is being played.");
+		buttons.push_back({Tr("Return to the game"), 0});
+		strong = 0;
+	}
+	else if (c.next && c.next->status == TourneyMatchStatus::Ready) {
 		const TourneyNext &n = *c.next;
 		const int64_t left = n.deadlineAt - NowMs();
 		const TourneyMatch *match = MatchById(d, n.match);
@@ -1556,7 +1529,8 @@ bool PaintBanner(Painter &p, Ctx &c, int x, int y, int w)
 		p.raw = true;
 		const int bw = p.CapsWidth(buttons[static_cast<size_t>(i)].first, 1) + 48;
 		bx -= bw;
-		p.Button(bx, y + 13, bw, 38, buttons[static_cast<size_t>(i)].first, kTourney, buttons[static_cast<size_t>(i)].second, c.mx, c.my, true, i == strong);
+		p.Button(bx, y + 13, bw, 38, buttons[static_cast<size_t>(i)].first, back ? kRecoverYes : kTourney, buttons[static_cast<size_t>(i)].second, c.mx, c.my,
+			!back || !SteamDisconnected(), i == strong);
 		p.raw = false;
 		bx -= 10;
 	}
@@ -1643,7 +1617,7 @@ int PaintStatusCard(Painter &p, Ctx &c, int x, int y, int w)
 		p.Text(x + pad, y + 98, w - 2 * pad, 22, window, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		int ly = y + 122;
 		if (reqs) {
-			const std::string both = teams ? " \xC2\xB7 " + Tr("both players") : std::string();
+			const std::string both = teams ? " \xC2\xB7 " + Tr("Both players") : std::string();
 			p.Text(x + pad, ly, w - 2 * pad, 22, Tr("Requirements") + ": " + RequirementsText(d.requirements) + both, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			ly += 26;
 		}
@@ -1718,13 +1692,12 @@ int PaintStatusCard(Painter &p, Ctx &c, int x, int y, int w)
 	for (const TourneyMatch &m : d.matches) {
 		if (m.status == TourneyMatchStatus::Live && !live) live = &m;
 	}
-	const int h = live ? 250 : 120;
+	const int h = live ? 250 : 170;
 	PaintGlassCard(p, x, y, w, h);
 	p.Shape(x + pad, y + 26, 8, 8, InUnitEllipse, live ? pal::red : pal::disabled);
 	PaintCaps(p, x + pad + 18, y + 20, w - 2 * pad, 20, live ? Tr("Live") + " \xC2\xB7 " + MatchStageText(d, *live) : Tr("Live"), live ? pal::redText : pal::caption);
 	if (!live) {
-		p.Font(0);
-		p.Text(x + pad, y + 52, w - 2 * pad, 26, "No game is being played right now.", pal::textDim);
+		PaintEmptyThing(p, x, y + 42, w, h - 50, Tr("No game is being played right now."), "battle");
 		return h;
 	}
 	int cy = y + 54;
@@ -1732,9 +1705,7 @@ int PaintStatusCard(Painter &p, Ctx &c, int x, int y, int w)
 		UseFace(p, BrandFace::UiStrong, 18);
 		if (d.Teams()) {
 			const int dw = PaintSideDiscs(p, x + pad, cy, 32, TourneyPlayersOf(*card)) + 12;
-			p.raw = true;
-			p.Text(x + pad + dw, cy, w - 2 * pad - dw - 90, 32, card->name, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.raw = false;
+			PaintTeamName(p, x + pad + dw, cy, w - 2 * pad - dw - 90, 32, card->name, card->clan, pal::text, mx, my);
 		}
 		else {
 			PaintPlayerDisc(p, x + pad, cy, 32, card->steamId, card->name);
@@ -1775,9 +1746,9 @@ void PaintOrganizer(Painter &p, Ctx &c, int x, int y, int w, int h, PaintOut &ou
 		return;
 	}
 	if (disputes.disputes.empty()) {
-		p.Font(0);
-		const char *text = !disputes.loaded ? "No connection to the league." : "No disputes.";
-		p.TextWrapped(rx, dTop + 6, rw, 80, text, pal::textDim);
+		PaintGlassCard(p, rx, dTop, rw, y + h - dTop);
+		if (disputes.loaded) PaintEmptyThing(p, rx, dTop, rw, y + h - dTop, Tr("No disputes."), "tribune");
+		else PaintEmptyState(p, rx, dTop, rw, y + h - dTop, Tr("No connection to the league."));
 		return;
 	}
 	// The four answers to a dispute go on one row when their labels fit it, else two by two, and the card grows by a row.
@@ -1987,7 +1958,7 @@ int PaintProgressCard(Painter &p, Ctx &c, int x, int y, int w)
 	if (rounds) when = TourneyIsSwiss(d) ? TrFmt("Round %s of %s", {std::to_string(round), std::to_string(TourneySwissTotalRounds(d))}) : TrFmt("Round %s", {std::to_string(round)});
 	// A cup of one evening still to end: when it should, from its format and those in it.
 	const int64_t end = d.status != TourneyStatus::Finished && d.status != TourneyStatus::Cancelled ? TourneyEstimatedEnd(d) : 0;
-	if (!rounds && end > NowMs()) when += "  \xC2\xB7  " + TrFmt("estimated end around %s", {HourText(end)});
+	if (!rounds && end > NowMs()) when += "  \xC2\xB7  " + TrFmt("Estimated end around %s", {HourText(end)});
 	p.Font(3);
 	p.raw = true;
 	p.Text(x + pad, y + 104, w - 2 * pad, 22, when, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2033,7 +2004,10 @@ bool PaintPageHeader(Painter &p, const State &st, const HeaderUi &u)
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const auto view = LeagueTourneyPage(u.slug);
 	const TourneyPageView &page = *view;
-	const int right = PaintHeaderActions(p, l, {{Tr("Tournaments"), kBack, true, true}}, mx, my);
+	// The bar over the page has the way back to a game of this cup.
+	const auto mine = LeagueTourneyMine();
+	const bool returns = mine->mine.next.tournamentId != page.detail.id || !RecoverOfferedOf(st, TourneyRoomTag(mine->mine.next.match));
+	const int right = PaintHeaderActions(p, l, HeaderButtons(st, Tr("Tournaments"), returns), mx, my);
 	// A Swiss tournament has standings instead of a bracket, and its rounds open from them.
 	const bool swiss = page.loaded && TourneyIsSwiss(page.detail);
 	std::vector<TabSpec> tabs = {{Tr(swiss ? "Standings" : "Bracket"), kTourney, ArgOf(kSubPageTab, 0), u.pageTab == 0 || u.pageTab >= kRoundTab, true},
@@ -2114,15 +2088,15 @@ void PaintPageScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const bool pairing = page.detail.matches.empty() && !page.detail.firstRound.empty();
 	if ((tab == 0 || tab >= kRoundTab) && (swiss || groups) && !pairing) {
 		if (page.detail.matches.empty()) {
-			PaintEntrants(p, c, ix, iy, iw - 20, ih, out);
+			PaintEntrants(p, c, ix, iy, iw - 20, ih);
 		}
 		else if (groups) PaintGroups(p, c, ix, iy, iw - 20, ih, out);
-		else PaintSwiss(p, c, ix, iy, iw - 20, ih, out);
+		else PaintSwiss(p, c, ix, iy, iw - 20, ih);
 	}
 	else if (tab == 0 || tab >= kRoundTab) {
 		// The players on the left, the bracket they fill on the right: empty until the draw.
 		const int listW = std::max(240, std::min(320, iw * 24 / 100)), gap = 36, bx = ix + listW + gap, bw = iw - listW - gap;
-		PaintEntrantColumn(p, c, ix, iy, listW, ih, out);
+		PaintEntrantColumn(p, c, ix, iy, listW, ih);
 		p.Fill(ix + listW + gap / 2, iy, 1, ih, pal::hairline);
 		if (page.detail.matches.empty() && swiss) PaintFirstPairings(p, c, bx, iy, bw, ih, out);
 		else if (page.detail.matches.empty()) PaintBracketPreview(p, c, bx, iy, bw, ih, out);
@@ -2134,9 +2108,9 @@ void PaintPageScreen(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		// The organizer's disputes over the log, while there are any.
 		const int dh = std::min(ih / 2 + 40, 40 + static_cast<int>(c.disputes.disputes.size()) * 180);
 		PaintOrganizer(p, c, ix, iy, iw - 20, dh, out);
-		PaintLog(p, c, ix, iy + dh + 24, iw - 20, ih - dh - 24, out);
+		PaintLog(p, c, ix, iy + dh + 24, iw - 20, ih - dh - 24);
 	}
-	else PaintLog(p, c, ix, iy, iw - 20, ih, out);
+	else PaintLog(p, c, ix, iy, iw - 20, ih);
 	mainClip.End();
 
 	// The side column scrolls when its cards are taller than the screen; its height is last frame's, as the cards measure as they paint.
@@ -2180,7 +2154,7 @@ void PaintWalkoverDialog(Painter &p, const State &st, const Ui &u)
 	by += bh + 8;
 	p.Button(bx, by, bw, bh, TrFmt("%s goes through", {b}), kTourney, ArgOf(kSubWalkoverB, 0), mx, my);
 	by += bh + 8;
-	p.Button(bx, by, bw, bh, Tr("Both are out"), kTourney, ArgOf(kSubWalkoverNobody, 0), mx, my);
+	p.Button(bx, by, bw, bh, Tr("Eliminate both"), kTourney, ArgOf(kSubWalkoverNobody, 0), mx, my);
 	p.raw = false;
 	DialogButtons(p, d, {{"Cancel", kTourney, ArgOf(kSubWalkoverCancel, 0)}}, mx, my);
 }

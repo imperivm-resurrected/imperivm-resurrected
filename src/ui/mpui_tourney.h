@@ -91,3 +91,5 @@ void LeagueSideChoice(int &race, int &color, uint32_t &rgb);
 // Every frame on the game thread: the notices in any menu, the answers of the server and the room of the player's match.
 void TourneyGameThreadTick();
 bool CupReturnPending();
+// Locked. The tab on the page of a tournament.
+void TourneyShowPage(const std::string &slug);

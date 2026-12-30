@@ -130,19 +130,23 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 	p.Fill(x + 6, y, 1, kCardH, pal::shadow);
 
 	const int ix = x + kInnerPad + 6, iw = w - kInnerPad * 2 - 6;
-	std::string tag = Tr(c.ai ? "AI" : "Human");
-	if (c.team > 0) tag += "  ·  " + TrFmt("Team %d", {std::to_string(c.team)});
+	std::string tag = c.ai ? Tr("AI") : std::string();
+	if (c.team > 0) tag += (tag.empty() ? "" : "  ·  ") + TrFmt("Team %d", {std::to_string(c.team)});
 	p.Font(3);
 	Raw(p, true);
 	int right = ix + iw;
-	// A human's messages and marks can be hidden on this computer: two small switches, crossed out while muted.
+	// A human's messages, marks and voice can be hidden on this computer: small switches, crossed out while muted.
 	if (!c.ai) {
 		const struct {
 			const char *label;
 			bool muted;
 			int action;
-		} mutes[2] = {{"Marks", c.mutedMarks, kActMuteMarks}, {"Chat", c.mutedChat, kActMuteChat}};
+			const char *hide, *show;
+		} mutes[] = {{"Marks", c.mutedMarks, kActMuteMarks, "Hide this player's marks on the map, only on your screen", "Show this player's marks again"},
+			{"Chat", c.mutedChat, kActMuteChat, "Hide this player's messages, only on your screen", "Show this player's messages again"},
+			{"Voice", c.mutedVoice, kActMuteVoice, "Stop hearing this player", "Hear this player again"}};
 		for (const auto &m : mutes) {
+			if (m.action == kActMuteVoice && !c.voice) continue;
 			const std::string label = Tr(m.label);
 			const int bw = p.TextWidth(label) + 18, bx = right - bw, by = y + 12;
 			const bool hot = p.Hover(bx, by, bw, 24, v.mouseX, v.mouseY);
@@ -151,13 +155,16 @@ void PaintPlayerCard(Painter &p, const View &v, int index, int x, int y, int w, 
 			if (m.muted) p.Line(bx + 6, by + 12, bx + bw - 6, by + 12, pal::redText, 1);
 			p.AddHit(bx, by, bw, 24, m.action, index);
 			if (hot) {
-				tip.text = m.muted ? (m.action == kActMuteChat ? "Show this player's messages again" : "Show this player's marks again")
-								   : (m.action == kActMuteChat ? "Hide this player's messages, only on your screen" : "Hide this player's marks on the map, only on your screen");
+				tip.text = m.muted ? m.show : m.hide;
 				tip.x = bx;
 				tip.y = by + 28;
 			}
 			right = bx - 6;
 		}
+		const std::string mute = Tr("Mute");
+		const int muteW = p.TextWidth(mute) + 2;
+		p.Text(right - muteW, y + 12, muteW, 24, mute, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		right -= muteW + 12;
 	}
 	const int tagW = std::min((right - ix) / 2, p.TextWidth(tag) + 4);
 	p.Text(right - tagW, y + 12, tagW, 24, tag, pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);

@@ -48,3 +48,8 @@ bool NetRenameRoom(const std::string &name)
 {
 	return g_link.renameRoom && g_link.renameRoom(name);
 }
+
+void NetFixSeatAddresses(char *settings)
+{
+	if (g_link.fixSeatAddresses) g_link.fixSeatAddresses(settings);
+}

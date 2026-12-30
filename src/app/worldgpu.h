@@ -25,6 +25,8 @@ struct WorldGpuTarget {
 
 // The map view of `frame` is inside a picture of fw x fh.
 bool WorldGpuFits(const WorldFrame &frame, int fw, int fh);
+// The device is lost: all it held is let go, and made again with the next one from what the game thread reads anew (WorldZoomCardLost).
+void WorldGpuForget();
 // With every frame, the camera on or off: the strips of land drawn on the game thread go to the card (game/worldterrain.h), so the land
 // is there when the camera needs it.
 void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx);

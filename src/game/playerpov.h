@@ -17,6 +17,9 @@ struct PovPoint {
 
 constexpr unsigned kPovMaxSelection = 512;
 constexpr unsigned kPovClickMs = 600;
+// Game thread: what is selected on this computer, into room for kPovMaxSelection handles. CSelectionManager's effective selection is also
+// updated by control groups, the command bar and keyboard shortcuts.
+unsigned PlayerPovSelection(uint16_t *handles);
 
 struct PlayerPovFrame {
 	uint32_t clock = 0;
@@ -38,6 +41,8 @@ struct PlayerPovView {
 	uint32_t clock = 0;
 	PovPoint cursor, dragStart;
 	bool strategicMap = false;
+	// The spectator without the continuous zoom looks at the strategic map: the player has it open, or a camera as far out.
+	bool wholeMap = false;
 	std::vector<PlayerPovClick> clicks;
 	std::vector<uint16_t> selection;
 };

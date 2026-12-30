@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -22,8 +24,11 @@
 #include "core/hull.h"
 #include "core/log.h"
 #include "core/workers.h"
+#include "game/chat.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
+#include "game/noticeunits.h"
+#include "game/worldpick.h"
 #include "game/worldsprites.h"
 
 namespace {
@@ -34,6 +39,10 @@ typedef unsigned(__fastcall *VectorToDir_t)(void *table, void *edx, unsigned cou
 typedef void *(__fastcall *GetEntity_t)(void *cls);
 typedef int(__fastcall *RingColour_t)(void *obj);
 typedef int(__fastcall *StartAnimation_t)(void *obj, void *edx, int anim, int fromX, int fromY, int toX, int toY, int delay, int duration);
+typedef int(__cdecl *PickFilter_t)(const char *obj);
+typedef int(__fastcall *MapObjIs_t)(const char *obj);
+typedef int(__fastcall *RleClear_t)(const void *rle, void *edx, int x, int y);
+typedef void(__stdcall *ScreenToMap_t)(unsigned *out, const unsigned *in);
 typedef const char *(__fastcall *ImageForSize_t)(void *images, void *edx, int radius, unsigned second);
 
 // CVXGame: its CVXFog (+0xd4 set while units out of sight are hidden, +0xd8 while what is not explored is shaded).
@@ -173,6 +182,8 @@ const uint32_t kNobodyZoneColor = 0xb4b8c8d0u;
 const int kMaxRelief = 2048;
 // The objects of the scene are drawn up to this far out of it (their pictures reach that far from where they stand).
 const float kSceneMargin = 1024;
+// The game looks for what is under the mouse among the objects this near it.
+const int kPickFrom = 512;
 // One scene in this many finds the frame of the objects with a visual from their own fields too, to check that reading.
 const uint64_t kCheckEvery = 30;
 // A shot's visual is moved some milliseconds apart: its layers may be this far from where they are now.
@@ -410,6 +421,8 @@ struct Context {
 	const char *placing = nullptr;
 	// Each player's colour for the line round what it owns, 0 for those that are nobody.
 	uint32_t ownerColors[layout::kPlayerCount] = {};
+	// The units of the whole map are read, for the minimap, not only those near the view.
+	bool everywhere = false;
 };
 
 // A layer's z without a visual. Inside a __try of the caller.
@@ -421,8 +434,8 @@ int OwnZ(const Frame &f, int layer)
 // The layers of the frame, each with its cell, in `out` (at most kMaxLayers); -1 on a fault. As CVXRLEImage::DrawToDC 0060bd30 draws a
 // sheet: mode 3 and those past 6 not at all; only the palette modes (1, 2) with an opacity, which a layer with its owner's tint takes
 // from the visual (its percent times the visual's opacity, CVXVisibleEntity::Draw 00629a50) and one without it from kDefaultLayerTint; the
-// others opaque.
-int ResolveLayers(const Frame &f, const Context &k, Layer *out)
+// others opaque. With `undrawn`, those of mode 3 too: the mouse picks them all the same.
+int ResolveLayers(const Frame &f, const Context &k, Layer *out, bool undrawn = false)
 {
 	int n = 0;
 	++g_crashLogQuiet;
@@ -432,7 +445,7 @@ int ResolveLayers(const Frame &f, const Context &k, Layer *out)
 			Pick p;
 			CellPick c;
 			if (!FramePick(f, L, p) || !CellOf(p.image, p.col, p.row, c)) continue;
-			if (c.mode == kModeNotDrawn || c.mode < 0 || c.mode > kModeLast) continue;
+			if ((c.mode == kModeNotDrawn && !undrawn) || c.mode < 0 || c.mode > kModeLast) continue;
 			const char *l = f.entity + kEntityLayer0 + static_cast<ptrdiff_t>(L) * kLayerSize;
 			const int percent = Field<uint8_t>(l, kLayerPercent);
 			const int xray = Field<uint8_t>(l, kLayerXray) && k.xray ? 40 : 100;
@@ -525,11 +538,14 @@ bool WalkCells(const Context &c, std::vector<char *> &out, size_t most)
 // What the game asks of an object's class by name (CVXScriptClass::IsKindOfName), once a class.
 struct ClassKind {
 	bool animal = false, military = false, waterSteps = false;
-	// Whose it is shows from afar: what fights, the priests (BaseMage, which the game has among the peaceful) and the beasts a player
-	// summons. Not the sentries on the walls: they are the settlement's, which has its own line.
+	// Whose it is shows from afar: what fights, the priests (BaseMage, which the game has among the peaceful), the mules with what they
+	// carry and the beasts a player summons. Not the sentries on the walls: they are the settlement's, which has its own line.
 	bool army = false;
-	// Of those, the beasts: nobody's are the wild ones, which only have a line when they are `onMap` (kClassOnMap: not the hens nor the fish).
+	// Of those, the beasts: nobody's are the wild ones, which only have a line when they are `onMap` (kClassOnMap: not the hens nor the fish)
+	// and no crows nor eagles, which fly over the whole map and are not hunted.
 	bool beast = false, onMap = false;
+	// What the settlement it is the centre of shows as on the minimap.
+	uint8_t place = kDotPlace;
 };
 std::unordered_map<const char *, ClassKind> g_classKinds;
 
@@ -625,8 +641,9 @@ bool AskClass(const char *cls, ClassKind &k)
 		k.military = is(const_cast<char *>(cls), nullptr, "Military") != 0;
 		const auto isA = [&](const char *name) { return is(const_cast<char *>(cls), nullptr, name) != 0; };
 		k.beast = isA("BaseAnimal");
-		k.onMap = Field<int>(cls, kClassOnMap) != 0;
-		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || k.beast;
+		k.onMap = Field<int>(cls, kClassOnMap) != 0 && !isA("Crow") && !isA("Eagle");
+		k.place = isA("BaseTownhall") ? kDotCity : isA("BaseVillage") ? kDotVillage : isA("Outpost") ? kDotFort : kDotPlace;
+		k.army = (k.military && !isA("Sentry")) || isA("BaseMage") || isA("Wagon") || k.beast;
 		k.waterSteps = is(const_cast<char *>(cls), nullptr, "Watersteps") != 0;
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
@@ -906,7 +923,8 @@ void ReadBar(const Context &c, Obj &o, bool shown, int row)
 {
 	o.barKind = Field<int>(o.cls, kClassBarKind);
 	o.barHalf = Field<int>(o.cls, kClassBarHalf);
-	o.barY = row;
+	// A visual has its row only while the game shows bars; it is always its class's.
+	o.barY = shown ? row : Field<short>(o.cls, kClassBarY);
 	o.bar = shown && c.barMode != 0 && o.barKind != 0 && o.health > 0 && o.maxHealth > 0;
 	if (o.bar && c.barMode != 1) {
 		const char *owner = Field<const char *>(o.ptr, kObjOwner);
@@ -1023,11 +1041,12 @@ int ReadObject(const Context &c, char *obj, const ObjectKind &kind, const float 
 			else {
 				o.frame.entity = o.entity;
 				o.nearby = o.entity && wx >= nearby[0] && wx <= nearby[2] && flatY >= nearby[1] && flatY <= nearby[3] + kMaxRelief;
-				if (eyes) {
+				const bool dot = c.everywhere && o.script && (o.flags & kFlagUnit) && o.health > 0 && !o.held && !o.offMap;
+				if (eyes || dot) {
 					o.frame.px = wx;
 					o.frame.py = Projected(c.map, wx, wy);
 				}
-				r = o.nearby || eyes ? 1 : 0;
+				r = o.nearby || eyes || dot ? 1 : 0;
 			}
 		}
 	}
@@ -1466,8 +1485,9 @@ Eyes g_eyes;
 struct Stored {
 	std::vector<Layer> layers;
 	uint64_t seen = 0;
-	// Where it was then.
-	int px = 0, py = 0;
+	// Where it was then, its health bar's row from there, and the way to where it was a scene before.
+	int px = 0, py = 0, barY = 0;
+	int16_t backX = 0, backY = 0;
 };
 std::unordered_map<const char *, Stored> g_stored;
 
@@ -1921,15 +1941,66 @@ namespace {
 // CUINotificationIcon: its state (+0x6c) and priority (+0x74). NotifState: where its units are (+0), or its fixed point (+0x18).
 // CWindow: its next sibling (+0x18) and its first child, the one on top (+0x20).
 const ptrdiff_t kIconPoint = 0x58, kIconImage = 0x60, kIconCol = 0x64, kIconRow = 0x68, kIconState = 0x6c, kIconPriority = 0x74;
+// Its CNotificationDef (+0x20) lies in the node of a map, right after the std::string with the notice's name.
+const ptrdiff_t kStateDef = 0x20;
 const ptrdiff_t kStatePoint = 0, kStateFixed = 0x18, kWindowNext = 0x18, kWindowChild = 0x20;
 const int kMostIcons = 64, kMostChildren = 4096;
+
+// NotifState: its units (+0xc), a std::list of their handles (+8), each with the tick it is no longer in the notice (+0x10).
+const ptrdiff_t kStateUnits = 0xc, kStateUnitHandle = 8, kStateUnitEnd = 0x10;
+// CVXUnit: the hero it follows (+0x170) and the food it has left (+0x16c): it starves with none (CVXUnit::OnFoodSearchTick 005dbba0).
+const ptrdiff_t kUnitHero = 0x170, kUnitFood = 0x16c;
+const int kMostNoticeUnits = 512;
+// From the top of the health bar to the picture over it.
+const float kIconOverBar = 3;
 
 struct MapIcon {
 	int px = 0, py = 0;
 	bool note = false;
+	uint8_t alert = kAlertNone;
 	uint32_t priority = 0;
+	const char *state = nullptr;
 	CellPick cell;
+	// What all the frames of its picture take, from the point: the middle column and the row under them.
+	int middle = 0, under = 0;
 };
+
+// Who carried the icon of a notice in the scene before: it goes on with it once the game drops the unit from the notice, a while before
+// the notice ends.
+struct Carrier {
+	const char *state;
+	uint16_t leader, handle;
+};
+std::vector<Carrier> g_carriers;
+
+// What the minimap makes of a notification, by its state.
+uint8_t AlertOf(const char *state)
+{
+	const char *def = Field<const char *>(state, kStateDef);
+	if (!def) return kAlertNone;
+	const layout::GameString *type = reinterpret_cast<const layout::GameString *>(def) - 1;
+	char name[32] = {};
+	if (type->size >= sizeof(name)) return kAlertNone;
+	memcpy(name, type->capacity < sizeof(type->buf) ? type->buf : type->ptr, type->size);
+	return MinimapAlertOf(name);
+}
+
+// Each frame of a sheet is cut to what it has: placed by its own size the picture would shake. Inside a __try.
+void FramesBox(const CellPick &cell, MapIcon &o)
+{
+	const int cells = Field<int>(cell.sheet, kImageCols) * Field<int>(cell.sheet, kImageRows);
+	const char *at = Field<const char *>(cell.sheet, kImageCells);
+	int left = INT_MAX, right = INT_MIN, under = INT_MIN;
+	for (int i = 0; i < cells; i++, at += kImageCellSize) {
+		if (!Field<const void *>(at, 0)) continue;
+		left = std::min(left, Field<int>(at, 4));
+		right = std::max(right, Field<int>(at, 0xc) + 1);
+		under = std::max(under, Field<int>(at, 0x10) + 1);
+	}
+	if (left > right) return;
+	o.middle = (left + right) / 2;
+	o.under = under;
+}
 
 // The icons, the one on top first; -1 on a fault. Their own clock moves them and takes them away, whether that map is open or not.
 int ReadIcons(char *map, MapIcon *out)
@@ -1947,6 +2018,7 @@ int ReadIcons(char *map, MapIcon *out)
 			MapIcon &o = out[n];
 			int x = Field<int>(icon, kIconPoint), y = Field<int>(icon, kIconPoint + 4);
 			o.note = note;
+			o.state = nullptr;
 			if (!note) {
 				o.priority = Field<uint32_t>(icon, kIconPriority);
 				const char *state = Field<const char *>(icon, kIconState);
@@ -1955,6 +2027,8 @@ int ReadIcons(char *map, MapIcon *out)
 					x = Field<int>(state, at);
 					y = Field<int>(state, at + 4);
 				}
+				if (state) o.alert = AlertOf(state);
+				if (at == kStatePoint) o.state = state;
 			}
 			if (!CellOf(Field<const char *>(icon, kIconImage), Field<int>(icon, kIconCol), Field<int>(icon, kIconRow), o.cell)) continue;
 			if (o.cell.mode == kModeNotDrawn || o.cell.mode < 0 || o.cell.mode > kModeLast) continue;
@@ -1962,6 +2036,7 @@ int ReadIcons(char *map, MapIcon *out)
 			if (x < bounds[0] || x > bounds[2] || y < bounds[1] || y > bounds[3]) continue;
 			o.px = x;
 			o.py = Projected(map, x, y);
+			FramesBox(o.cell, o);
 			n++;
 		}
 	}
@@ -1972,9 +2047,117 @@ int ReadIcons(char *map, MapIcon *out)
 	return n;
 }
 
-// In the order they are drawn: the one on top last.
-void PlaceIcons(char *map, std::vector<WorldIcon> &icons)
+struct NoticeHandle {
+	const char *unit;
+	uint16_t handle, leader;
+};
+
+// A live unit, without food when the notice is of hunger. Inside a __try.
+bool NoticeUnitOf(uint16_t handle, bool hunger, NoticeHandle &out)
 {
+	const char *unit = handle == kNoUnit ? nullptr : reinterpret_cast<const char *const *>(addr::kHandleTable)[handle];
+	if (!unit) return false;
+	const unsigned flags = Field<unsigned>(unit, kObjFlags);
+	if (!(flags & kFlagUnit) || Field<int>(unit, kObjHealth) <= 0 || (hunger && Field<int>(unit, kUnitFood) != 0)) return false;
+	out = {unit, handle, (flags & kFlagHero) ? handle : Field<uint16_t>(unit, kUnitHero)};
+	return true;
+}
+
+// The units a notice is of now, and those of `kept`; none on a fault.
+int ReadNoticeUnits(const char *state, bool hunger, unsigned tick, const uint16_t *kept, int keptCount, NoticeHandle *out)
+{
+	int n = 0;
+	++g_crashLogQuiet;
+	__try {
+		const char *head = Field<const char *>(state, kStateUnits);
+		const char *node = head ? Field<const char *>(head, 0) : nullptr;
+		for (int i = 0; node && node != head && i < kMostChildren && n < kMostNoticeUnits; i++, node = Field<const char *>(node, 0)) {
+			if (Field<unsigned>(node, kStateUnitEnd) >= tick && NoticeUnitOf(Field<uint16_t>(node, kStateUnitHandle), hunger, out[n])) n++;
+		}
+		const int listed = n;
+		for (int k = 0; k < keptCount && n < kMostNoticeUnits; k++) {
+			bool there = false;
+			for (int i = 0; i < listed && !there; i++) there = out[i].handle == kept[k];
+			if (!there && NoticeUnitOf(kept[k], hunger, out[n])) n++;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		n = 0;
+		g_report.faults++;
+	}
+	--g_crashLogQuiet;
+	return n;
+}
+
+// Puts the icon of a notice of units over one of them that is in the scene: with hunger over one of each army, at any z, as soldiers without
+// food look like any other; under attack over one of them all, from afar alone. With none in the scene it stays at the game's point.
+void PutOverUnits(const MapIcon &read, WorldIcon icon, const WorldScene &scene, std::vector<Carrier> &carriers, std::vector<uint16_t> &told,
+	std::vector<WorldIcon> &icons)
+{
+	const bool hunger = read.alert == kAlertHunger;
+	std::vector<uint16_t> kept;
+	for (const Carrier &c : g_carriers) {
+		if (c.state == read.state) kept.push_back(c.handle);
+	}
+	static NoticeHandle handles[kMostNoticeUnits];
+	const int n = ReadNoticeUnits(read.state, hunger, scene.tick, kept.data(), static_cast<int>(kept.size()), handles);
+	std::vector<NoticeUnit> units;
+	for (int i = 0; i < n; i++) {
+		const auto it = g_stored.find(handles[i].unit);
+		if (it == g_stored.end() || it->second.seen != scene.serial) continue;
+		const Stored &s = it->second;
+		NoticeUnit u;
+		u.handle = handles[i].handle;
+		u.leader = hunger ? handles[i].leader : kNoUnit;
+		u.x = s.px;
+		u.y = s.py;
+		u.barY = s.barY;
+		u.backX = s.backX;
+		u.backY = s.backY;
+		units.push_back(u);
+	}
+	if (units.empty()) {
+		icons.push_back(icon);
+		return;
+	}
+	icon.sprite.x -= static_cast<float>(read.middle);
+	icon.sprite.y -= static_cast<float>(read.under) + kIconOverBar;
+	icon.always = hunger;
+	bool placed = false;
+	for (const std::vector<NoticeUnit> &army : NoticeArmies(units)) {
+		const uint16_t leader = army.front().leader;
+		uint16_t before = kNoUnit;
+		for (const Carrier &c : g_carriers) {
+			if (leader != kNoUnit ? c.leader == leader : c.leader == kNoUnit && c.state == read.state) before = c.handle;
+		}
+		const NoticeUnit *u = NoticeCarrier(army, before);
+		carriers.push_back({read.state, leader, u->handle});
+		// An army may have several notices at once: one icon says it.
+		if (leader != kNoUnit) {
+			if (std::find(told.begin(), told.end(), leader) != told.end()) continue;
+			told.push_back(leader);
+		}
+		icon.place = kIconOverUnit;
+		icon.overX = static_cast<float>(u->x);
+		icon.overY = static_cast<float>(u->y + u->barY);
+		icon.backX = u->backX;
+		icon.backY = u->backY;
+		// On the minimap the notice is one, at its point.
+		if (placed) icon.alert = kAlertNone;
+		icons.push_back(icon);
+		placed = true;
+	}
+	if (placed) return;
+	icon.place = kIconMinimapOnly;
+	icons.push_back(icon);
+}
+
+// In the order they are drawn: the one on top last.
+void PlaceIcons(char *map, const WorldScene &scene, std::vector<WorldIcon> &icons)
+{
+	std::vector<Carrier> carriers;
+	// The heroes whose army has its icon of hunger already.
+	std::vector<uint16_t> told;
 	MapIcon read[kMostIcons];
 	const int n = ReadIcons(map, read);
 	if (n < 0) g_report.faults++;
@@ -1987,8 +2170,14 @@ void PlaceIcons(char *map, std::vector<WorldIcon> &icons)
 		icon.y = static_cast<float>(read[i].py);
 		icon.note = read[i].note;
 		icon.priority = read[i].priority;
-		icons.push_back(icon);
+		icon.alert = read[i].alert;
+		uint32_t rgb = 0xffffff;
+		if (icon.alert == kAlertPing) ChatMarkColor(read[i].px, read[i].py, rgb);
+		icon.color = 0xff000000u | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255);
+		if (read[i].state && (icon.alert == kAlertHunger || icon.alert == kAlertAttack)) PutOverUnits(read[i], icon, scene, carriers, told, icons);
+		else icons.push_back(icon);
 	}
+	g_carriers = std::move(carriers);
 }
 }
 
@@ -2024,6 +2213,7 @@ DWORD g_zonesAt = 0;
 
 struct Settlement {
 	uint32_t color = 0;
+	const char *owner = nullptr;
 	int count = 0;
 	char *centre = nullptr;
 	char *buildings[kMostBuildings] = {};
@@ -2039,7 +2229,8 @@ int ReadSettlement(const Context &c, int index, Settlement &s)
 		if (list && index < end - list) {
 			r = 1;
 			const char *from = list[index];
-			s.color = from ? ColorOfOwner(c, Field<const char *>(from, kSettlementOwner)) : 0;
+			s.owner = from ? Field<const char *>(from, kSettlementOwner) : nullptr;
+			s.color = from ? ColorOfOwner(c, s.owner) : 0;
 			if (from) {
 				char *const *table = reinterpret_cast<char *const *>(addr::kHandleTable);
 				const uint16_t *const *blocks = Field<const uint16_t *const *>(from, kBuildingBlocks);
@@ -2184,9 +2375,231 @@ void ColorBuildings()
 		for (const char *b : z.lined) g_buildingColors[b] = white ? kSelectedColor : z.shape.color;
 	}
 }
+
+// What the minimap shows is read this often.
+const DWORD kDotsEveryMs = 250;
+const int kMostSelected = 1024;
+std::shared_ptr<const std::vector<WorldDot>> g_dots;
+DWORD g_dotsAt = 0;
+
+// Whose each settlement was, by its central building, and when the player took or lost it. Not read for this long (without the minimap), what changed
+// meanwhile is no news.
+const DWORD kOwnersStaleMs = 3000;
+struct Owned {
+	const char *owner = nullptr;
+	int64_t takenAt = 0;
+};
+std::unordered_map<const char *, Owned> g_owned;
+DWORD g_ownedAt = 0;
+
+bool DotsDue()
+{
+	const DWORD now = GetTickCount();
+	if (g_dots && now - g_dotsAt < kDotsEveryMs) return false;
+	g_dotsAt = now;
+	return true;
 }
 
-std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned)
+// Where a settlement stands and what kind it is. False on a fault, or where the local player has not explored.
+bool DotOf(const Context &c, char *building, WorldDot &dot)
+{
+	int x = 0, y = 0, py = 0;
+	char *cls = nullptr;
+	const bool read = Quietly([&] {
+		__try {
+			x = Field<int>(building, kObjPos);
+			y = Field<int>(building, kObjPos + 4);
+			cls = Field<char *>(building, kObjClass);
+			if (x < 0 || y < 0 || !cls) return false;
+			py = Projected(c.map, x, y);
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	});
+	if (!read || Quietly([&] { return Explored(c, x, y); }) <= 0) return false;
+	dot.x = static_cast<float>(x);
+	dot.y = static_cast<float>(py);
+	dot.kind = ClassOf(cls).place;
+	return true;
+}
+
+// The dots of the minimap: the settlements the local player has explored and the soldiers, heroes and priests it sees, of the players. The
+// peasants, the wagons and what is nobody's are left out, for what matters to be told apart; a siege engine is a settlement of its own.
+void ReadDots(const Context &c)
+{
+	std::vector<WorldDot> dots, heroes;
+	static const char *selected[kMostSelected];
+	const int count = ReadSelected(selected, kMostSelected);
+	std::sort(selected, selected + count);
+	const auto chosen = [&](const char *object) { return std::binary_search(selected, selected + count, object); };
+	static Settlement s;
+	const char *const viewer = c.viewer < static_cast<unsigned>(layout::kPlayerCount) ? layout::PlayerAt(c.game, static_cast<int>(c.viewer)) : nullptr;
+	const DWORD now = GetTickCount();
+	if (now - g_ownedAt > kOwnersStaleMs) g_owned.clear();
+	g_ownedAt = now;
+	for (int i = 0; i < kMostSettlements; i++) {
+		s = Settlement();
+		const int r = ReadSettlement(c, i, s);
+		if (r == 0) break;
+		if (r < 0) g_report.faults++;
+		if (r < 0 || !s.count || std::any_of(s.buildings, s.buildings + s.count, IsEngine)) continue;
+		Owned &owned = g_owned.try_emplace(s.centre ? s.centre : s.buildings[0], Owned{s.owner, 0}).first->second;
+		// Only one the player gains or loses is news: others take each other's all the time, and its mark already shows whose it is.
+		if (owned.owner != s.owner) owned = {s.owner, viewer && (s.owner == viewer || owned.owner == viewer) ? Now() : 0};
+		WorldDot dot;
+		dot.takenAt = owned.takenAt;
+		dot.nobody = !s.color;
+		dot.color = std::any_of(s.buildings, s.buildings + s.count, chosen) ? kSelectedColor : s.color ? s.color : kNobodyZoneColor;
+		if (!DotOf(c, s.centre ? s.centre : s.buildings[0], dot)) continue;
+		dots.push_back(dot);
+	}
+	// What is worth more over the rest, and nobody's under all.
+	const auto worth = [](const WorldDot &d) { return d.nobody ? 0 : d.kind == kDotCity ? 2 : 1; };
+	std::stable_sort(dots.begin(), dots.end(), [&](const WorldDot &a, const WorldDot &b) { return worth(a) < worth(b); });
+	for (const Obj *o : g_objs) {
+		if (!o->ownerColor || o->held || o->offMap) continue;
+		const ClassKind &kind = ClassOf(o->cls);
+		if (!HasLine(kind, *o) || o->ownerColor == kNobodyColor || !Visible(c, kind, *o)) continue;
+		if (!o->shared && Quietly([&] { return Explored(c, o->wx, o->wy); }) <= 0) continue;
+		WorldDot dot;
+		dot.x = static_cast<float>(o->frame.px);
+		dot.y = static_cast<float>(o->frame.py);
+		dot.color = chosen(o->ptr) ? kSelectedColor : o->ownerColor;
+		dot.kind = (o->flags & kFlagHero) ? kDotHero : kDotUnit;
+		(dot.kind == kDotHero ? heroes : dots).push_back(dot);
+	}
+	dots.insert(dots.end(), heroes.begin(), heroes.end());
+	g_dots = std::make_shared<const std::vector<WorldDot>>(std::move(dots));
+}
+}
+
+namespace {
+// What the last scene was read with.
+Context g_seen;
+
+// The objects the mouse may pick near the point; each one's place in g_objs and its layers, from `first` on in g_pickLayers.
+struct Picked {
+	int object = 0, first = 0, layers = 0;
+};
+std::vector<WorldPickable> g_pickable;
+std::vector<Picked> g_picked;
+std::vector<Layer> g_pickLayers;
+
+// CRLE's test of a pixel: its slot, and its measures.
+const int kSlotRleClear = 0x14 / 4;
+const ptrdiff_t kRleW = 4, kRleH = 8;
+const ptrdiff_t kObjHandle = 8;
+
+// Whether an object of the last scene is still there and the mouse may pick it; its frame, without what was of a visual that is gone.
+bool Pickable(const Obj &o, Frame &f)
+{
+	bool ok = false;
+	++g_crashLogQuiet;
+	__try {
+		if (reinterpret_cast<const char *const *>(addr::kHandleTable)[Field<uint16_t>(o.ptr, kObjHandle)] == o.ptr &&
+			reinterpret_cast<PickFilter_t>(addr::kPickFilterSelectable)(o.ptr)) {
+			const char *vis = Field<const char *>(o.ptr, kObjVisual);
+			f = o.frame;
+			if (f.offsets && (!vis || f.offsets != reinterpret_cast<const int *>(vis + kVisOffsets))) {
+				f.offsets = nullptr;
+				f.zs = nullptr;
+			}
+			ok = true;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		ok = false;
+	}
+	--g_crashLogQuiet;
+	return ok;
+}
+
+// Its rectangle and its place, with its pictures in `n` layers; its shadows do not count.
+bool ReadPickable(const Obj &o, const Layer *layers, int n, WorldPickable &out)
+{
+	bool ok = false;
+	++g_crashLogQuiet;
+	__try {
+		for (int i = 0; i < n; i++) {
+			if (layers[i].cell.mode == kModeShadow) continue;
+			const int x = layers[i].x, y = layers[i].y, right = x + Field<int>(layers[i].cell.key.rle, kRleW), bottom = y + Field<int>(layers[i].cell.key.rle, kRleH);
+			out.left = ok ? std::min(out.left, x) : x;
+			out.top = ok ? std::min(out.top, y) : y;
+			out.right = ok ? std::max(out.right, right) : right;
+			out.bottom = ok ? std::max(out.bottom, bottom) : bottom;
+			ok = true;
+		}
+		out.x = o.wx;
+		out.y = o.wy;
+		out.radius = (o.flags & kFlagUnit) ? Field<int>(o.cls, kClassBarHalf) : 0;
+		out.sentry = reinterpret_cast<MapObjIs_t>(addr::kIsSentry)(o.ptr) != 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		ok = false;
+	}
+	--g_crashLogQuiet;
+	return ok;
+}
+
+// The z of the topmost picture that covers the point.
+int HitLayers(const Layer *layers, int n, int x, int y)
+{
+	int z = kNoPick;
+	++g_crashLogQuiet;
+	__try {
+		for (int i = 0; i < n; i++) {
+			const Layer &l = layers[i];
+			if (l.cell.mode == kModeShadow || l.z <= z || x < l.x || y < l.y || x >= l.x + Field<int>(l.cell.key.rle, kRleW) ||
+				y >= l.y + Field<int>(l.cell.key.rle, kRleH))
+				continue;
+			const RleClear_t clear = (*reinterpret_cast<const RleClear_t *const *>(l.cell.key.rle))[kSlotRleClear];
+			if (!(clear(l.cell.key.rle, nullptr, x - l.x, y - l.y) & 0xff)) z = l.z;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		z = kNoPick;
+	}
+	--g_crashLogQuiet;
+	return z;
+}
+}
+
+char *WorldObjectsPick(float x, float y, float z)
+{
+	if (g_objs.empty() || g_looked.size() != g_objs.size()) return nullptr;
+	const int px = static_cast<int>(std::floor(x)), py = static_cast<int>(std::floor(y));
+	unsigned at[2] = {static_cast<unsigned>(std::max(px, 0)), static_cast<unsigned>(std::max(py, 0))}, map[2] = {};
+	reinterpret_cast<ScreenToMap_t>(addr::kScreenToMap)(map, at);
+	const int mx = static_cast<int>(map[0]), my = static_cast<int>(map[1]);
+	if (Explored(g_seen, mx, my) <= 0) return nullptr;
+	const int reach = static_cast<int>(std::ceil(WorldPickReach(z)));
+	g_pickable.clear();
+	g_picked.clear();
+	g_pickLayers.clear();
+	Layer room[kMaxLayers];
+	for (int k = 0; k < static_cast<int>(g_objs.size()); k++) {
+		const Obj &o = *g_objs[k];
+		if (g_looked[k].look != Look::kDrawn || !o.script || o.onlyLine || o.ptr == g_seen.placing) continue;
+		if (std::abs(o.frame.px - px) > kPickFrom + reach || std::abs(o.frame.py - py) > kPickFrom + reach) continue;
+		Frame f;
+		WorldPickable p;
+		if (!Pickable(o, f)) continue;
+		const int layers = ResolveLayers(f, g_seen, room, true);
+		if (layers <= 0 || !ReadPickable(o, room, layers, p)) continue;
+		if (!p.radius && (px < p.left - reach || px > p.right + reach || py < p.top - reach || py > p.bottom + reach)) continue;
+		g_pickable.push_back(p);
+		g_picked.push_back({k, static_cast<int>(g_pickLayers.size()), layers});
+		g_pickLayers.insert(g_pickLayers.end(), room, room + layers);
+	}
+	const int i = WorldPickAmong(g_pickable, px, py, mx, my, z, [&](int index, int hx, int hy) {
+		return HitLayers(g_pickLayers.data() + g_picked[index].first, g_picked[index].layers, hx, hy);
+	});
+	return i < 0 ? nullptr : g_objs[g_picked[i].object]->ptr;
+}
+
+std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool owned, bool minimap)
 {
 	const int64_t t0 = Now();
 	char *game = *reinterpret_cast<char **>(addr::kGame);
@@ -2198,6 +2611,8 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		return ReadContext(game, map, c);
 	};
 	if (!game || !map || !Quietly(read)) return nullptr;
+	c.everywhere = minimap && DotsDue();
+	g_seen = c;
 	const uint64_t serial = ++g_serial;
 	WorldSpritesBeginFrame(game);
 	g_walk.clear();
@@ -2216,6 +2631,8 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		if (r <= 0) part.objs.pop_back();
 		if (r < 0) part.faults++;
 	};
+	g_objs.clear();
+	g_looked.clear();
 	for (Part &part : g_parts) {
 		part.objs.clear();
 		part.later.clear();
@@ -2241,7 +2658,6 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 			take(g_parts[parts], obj, kind);
 		}
 	}
-	g_objs.clear();
 	for (Part &part : g_parts) {
 		g_report.faults += part.faults;
 		for (Obj &o : part.objs) g_objs.push_back(&o);
@@ -2285,6 +2701,9 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		RefreshZones(c);
 		ColorBuildings();
 	}
+	if (!minimap) g_dots.reset();
+	else if (c.everywhere) ReadDots(c);
+	scene->dots = g_dots;
 
 	g_items.clear();
 	g_order.clear();
@@ -2361,6 +2780,9 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 		stored.seen = serial;
 		stored.px = f.px;
 		stored.py = f.py;
+		stored.barY = o.barY;
+		stored.backX = static_cast<int16_t>(backX);
+		stored.backY = static_cast<int16_t>(backY);
 		if (whole) {
 			stored.layers.assign(layers, layers + n);
 			for (Layer &l : stored.layers) {
@@ -2504,7 +2926,7 @@ std::shared_ptr<const WorldScene> WorldObjectsCapture(const float view[4], bool 
 	}
 	g_report.drawn += drawn;
 	g_report.decor += decorDrawn;
-	PlaceIcons(map, scene->icons);
+	PlaceIcons(map, *scene, scene->icons);
 	scene->missing += static_cast<int>(g_report.decorMissing - decorMissingBefore) + (decor ? 0 : 1);
 	g_report.reading += readAt - t0;
 	g_report.placing += placedAt - readAt;
@@ -2524,12 +2946,16 @@ void WorldObjectsForget()
 	g_parts.clear();
 	g_objs.clear();
 	g_looked.clear();
+	g_seen = Context();
 	g_viewers.clear();
 	g_eyes = Eyes();
 	g_stored.clear();
+	g_carriers.clear();
 	g_footprints.clear();
 	g_zones.clear();
 	g_zonesAt = 0;
+	g_dots.reset();
+	g_owned.clear();
 	g_unresolved.clear();
 	g_entities.clear();
 	g_sheets.clear();

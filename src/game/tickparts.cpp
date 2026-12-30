@@ -11,6 +11,7 @@
 
 #include "addr/net.h"
 #include "core/log.h"
+#include "game/matchtick.h"
 #include "game/orderstats.h"
 #include "game/pathsearch.h"
 
@@ -66,8 +67,7 @@ void RunTicksInParts(void(__fastcall *run)(void *timer, void *edx, unsigned targ
 	while (tick < target) {
 		const unsigned searches = PathSearches();
 		const double searchMs = PathSearchMs(), wholeMs = PathWholeMs();
-		PathTick();
-		run(timer, nullptr, tick + 1);
+		RunMatchTick(run, timer);
 		const double now = Ms();
 		g_times.ticks++;
 		g_times.worstTick = std::max(g_times.worstTick, now - last);

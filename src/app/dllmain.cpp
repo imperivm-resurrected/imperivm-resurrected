@@ -44,6 +44,8 @@
 #include "mods/spritediag.h"
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
+#include "game/exactsave.h"
+#include "game/matchtick.h"
 #include "game/credits.h"
 #include "game/greatbattles.h"
 #include "game/options.h"
@@ -57,6 +59,7 @@
 #include "game/autosave.h"
 #include "game/seasondecors.h"
 #include "net/steamnet.h"
+#include "ui/leaguemapthumb.h"
 #include "ui/mpui.h"
 #include "net/vnet.h"
 #include "game/gameroom.h"
@@ -71,28 +74,33 @@
 #include "hooks/handleguard.h"
 #include "game/packrules.h"
 #include "hooks/builtinfixes.h"
-#include "hooks/lzisfix.h"
 #include "hooks/xmlbuffer.h"
 #include "net/nettune.h"
 #include "hooks/movestart.h"
 #include "hooks/orderdelay.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
-#include "game/bigmap.h"
+#include "game/mapfog.h"
 #include "game/povfog.h"
 #include "game/herokeys.h"
 #include "game/quickicons.h"
+#include "game/zoomoutlines.h"
+#include "game/zoomsharp.h"
+#include "game/zoomview.h"
 #include "game/noteicons.h"
 #include "game/objectives.h"
 #include "game/respawnsites.h"
 #include "game/pathsearch.h"
 #include "game/gateblocks.h"
+#include "game/pathholes.h"
 #include "game/unitpreload.h"
 #include "game/groupselect.h"
 #include "game/orderstats.h"
+#include "game/supplyroutes.h"
 #include "game/unitroutes.h"
 #include "game/simlists.h"
 #include "game/viewgrid.h"
+#include "game/scoreboardhooks.h"
 #include "game/worldhooks.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
@@ -265,7 +273,6 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSpriteDiag(knownExe);
 		InstallModsHooks(knownExe);
 		InstallXmlBufferFix(knownExe);
-		InstallLzisFix(knownExe);
 		InstallHotReload(knownExe);
 		InstallNetModsHooks(knownExe);
 		DlStartUpdateCheck();
@@ -273,6 +280,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSeasonDecors(knownExe);
 		MediaInstall(knownExe);
 		InstallMpSave(knownExe);
+		InstallExactSave(knownExe);
+		InstallMatchTick(knownExe);
 		InstallOnlineSaves(knownExe);
 		InstallNetDrop(knownExe);
 		InstallLobbyGates(knownExe);
@@ -289,11 +298,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallSpectator(knownExe);
 		InstallChat(knownExe);
 		ChatUiInstall();
-		InstallBigMap(knownExe);
+		InstallZoomFog(knownExe);
 		InstallPovFog(knownExe);
 		InstallQuickIcons(knownExe);
 		InstallNoteIcons(knownExe);
 		InstallObjectives(knownExe);
+		InstallZoomView(knownExe);
+		InstallZoomOutlines(knownExe);
+		InstallZoomSharp(knownExe);
 		InstallFormDir(knownExe);
 		InstallTerrainFix(knownExe);
 		InstallRespawnSites(knownExe);
@@ -301,11 +313,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		InstallGroupSelect(knownExe);
 		InstallOrderStats(knownExe);
 		InstallUnitRoutes(knownExe);
+		InstallSupplyRoutes(knownExe);
 		InstallPathSearch(knownExe);
 		InstallGateBlocks(knownExe);
+		InstallPathHoles(knownExe);
 		InstallUnitPreload(knownExe);
 		InstallViewGrid(knownExe);
 		InstallWorldHooks(knownExe);
+		InstallScoreboard(knownExe);
 		InstallHealthBars(knownExe);
 		InstallLoadCurtain(knownExe);
 		InstallSavesUi(knownExe);
@@ -321,6 +336,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 		// A league match and a game watched as a spectator keep the speed they were started at.
 		OptionsSetSpeedFixedQuery([] { return LeagueMatchDropRules() || SpectatorWatching(); });
 		LeagueMapSetContentSource(&RandomMapTypesOfContent);
+		LeagueMapThumbSetSource(&RandomMapShapes);
 		InstallGameMenuHooks(knownExe);
 		InstallGameStats(knownExe);
 		InstallProfileHooks(knownExe);

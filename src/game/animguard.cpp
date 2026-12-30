@@ -12,11 +12,9 @@
 #include "game/cmdcheck.h"
 #include "hooks/hookcount.h"
 
-// A script (Obj::PlayAnim, Obj::StartAnim, Flying::PlayAnim...) or a unit asks CVXMapObj::StartAnimation for an animation number, and the game reads
-// that slot of the entity's table (+0x4c, the duration, and +0x40) as if it always held an entry. An entity that lacks the <anim idx> (a mod's .ent.xml
-// that drops it, or a script of one mod played on the entity of another) has a NULL there: the read of 0000004c crashed gbr.exe+13e764. The game's own
-// content never asks for one it lacks. The start is skipped and 0 is returned, as the game does for an object without a position: the object stays
-// as it was, and the script goes on (OnAnimThread with nothing playing hands over to the next step of ContinuePlayAnim).
+// A script (Obj::PlayAnim, Obj::StartAnim, Obj::StartDelayedAnim) asks CVXMapObj::StartAnimation for an animation number, and the game reads that
+// slot of the entity's table (its duration) as if it always held an entry. An entity that lacks the <anim idx> (a mod's .ent.xml that drops it, or
+// a script of one mod played on the entity of another) has a NULL there, and reading it closed the game.
 namespace {
 typedef int(__fastcall *StartAnimation_t)(void *obj, void *edx, int anim, int fromX, int fromY, int toX, int toY, int delay, int duration);
 StartAnimation_t g_origStartAnimation = nullptr;
@@ -26,6 +24,8 @@ AnimMissLog g_missLog;
 // Its position (+0x24, +0x28; (-1, -1) is none: kInvalidPoint).
 const unsigned kObjX = 0x24, kObjY = 0x28, kObjClass = 0x3c, kClassId = 4, kClassEntity = 0x74;
 typedef void *(__fastcall *GetEntity_t)(void *cls);
+const AnimCalls kAnimCalls = {reinterpret_cast<ObjCall_t>(addr::kStopAnimation), reinterpret_cast<ObjCall_t>(addr::kRecalcAnimTimes),
+	reinterpret_cast<StartAnimThread_t>(addr::kStartAnimThread)};
 
 void Say(char *cls, int anim)
 {
@@ -46,7 +46,7 @@ int __fastcall HookStartAnimation(void *obj, void *edx, int anim, int fromX, int
 	const char *entity = cls ? static_cast<const char *>(reinterpret_cast<GetEntity_t>(addr::kScriptClassGetEntity)(cls)) : nullptr;
 	if (!EntityHasAnim(entity, anim)) {
 		Say(cls, anim);
-		return 0;
+		return SkipAnimation(self, kAnimCalls);
 	}
 	return g_origStartAnimation(obj, edx, anim, fromX, fromY, toX, toY, delay, duration);
 }

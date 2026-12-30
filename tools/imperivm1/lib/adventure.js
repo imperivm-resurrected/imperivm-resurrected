@@ -114,8 +114,8 @@ function classResolver(i1, gbr, keep, report, i1Classes = { byGbr: new Map(), by
 		resolve(id) {
 			if (i1Classes.byI1.has(lower(id))) return { to: i1Classes.byI1.get(lower(id)), substituted: true };
 			let r = { to: null, substituted: false };
-			if (gbrIds.has(lower(id))) r = { to: id, substituted: false };
-			else if (substitutes[lower(id)]) r = { to: substitutes[lower(id)], substituted: true };
+			if (substitutes[lower(id)]) r = { to: substitutes[lower(id)], substituted: true };
+			else if (gbrIds.has(lower(id))) r = { to: id, substituted: false };
 			if (r.to && i1Classes.byGbr.has(lower(r.to))) return { to: i1Classes.byGbr.get(lower(r.to)), substituted: true };
 			return r;
 		},

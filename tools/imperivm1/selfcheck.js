@@ -337,7 +337,10 @@ function check(cond, what) {
 	const ships = new Map([['shipl', [{ id: 'I1ShipL', i1Names: ['shipl', 'ranged', 'unit'] }]], ['unit', [{ id: 'I1GX', i1Names: ['gx', 'unit'] }]]]);
 	const bc = IC.portCommands('<cmd name="boardunit" method="x">\r\n\t<src obj="ShipL"/>\r\n\t<nsrc obj="Unit"/>\r\n</cmd>\r\n', ships, fakeGbr, {});
 	check(bc.count === 1 && bc.text.includes('<src obj="I1ShipL"/>') && !bc.text.includes('I1GX'), 'the ship takes units on board');
-	const rc = IC.copyTargets('<class>\n\t<defaultcmd target="Inn">\n\t\t<cmd name="enter"/>\n\t</defaultcmd>\n\t<defaultcmd target="ShipL"><cmd name="boardship"/></defaultcmd>\n\t<cmdtext target="Inn" text="t"/>\n</class>', { Inn: 'I1Inn', ShipL: 'I1ShipL' }, (copy) => copy === 'I1ShipL');
+	const rc = IC.copyTargets('<class>\n\t<defaultcmd target="Inn">\n\t\t<cmd name="enter"/>\n\t</defaultcmd>\n\t<defaultcmd target="ShipL"><cmd name="boardship"/></defaultcmd>\n\t<cmdtext target="Inn" text="t"/>\n</class>', [
+		{ id: 'I1Inn', from: ['inn', 'basehouse'], to: ['i1inn', 'basehouse'] },
+		{ id: 'I1ShipL', from: ['shipl', 'ranged'], to: ['i1shipl', 'shipl', 'ranged'] },
+	].map((c) => ({ id: c.id, from: c.from.map((n) => new Set([n])), to: c.to.map((n) => new Set([n])) })));
 	check(rc.added.join() === 'I1Inn,I1Inn' && rc.text.split('<defaultcmd target="I1Inn">').length === 2 && rc.text.includes('<cmdtext target="I1Inn" text="t"/>') && !rc.text.includes('target="I1ShipL"') && rc.text.split('</defaultcmd>').length === 4, "a right-click rule is also for the campaign's class, unless it derives from the one named");
 
 	// A full copy: Great Battles of Rome's file for what the player sees, Imperivm I's ancestry for the rest.
@@ -368,6 +371,89 @@ function check(cond, what) {
 	const { readFormations } = require('./lib/i1classes');
 	const rf = readFormations('<Formations><Default Name="B"/><FormationClass Name="A" BonusAttack="6" BonusDefensePierce="50" BonusRange="20"><Class Name="Unit"/></FormationClass><FormationClass Name="B" BonusDefenceSlash="5" BonusDefence="2000"/></Formations>');
 	check(rf.defaultName === 'B' && rf.formations.length === 2 && rf.formations[0].attack === 6 && rf.formations[0].defense_pierce === 0 && rf.formations[0].range === 20 && rf.formations[1].defense_slash === 1000 && rf.formations[1].defense_pierce === 1000, "Imperivm I's formations read as its reader does (misspelt attributes ignored, BonusDefence for both, 0..1000)");
+}
+
+// Pictures: two are the same when their frames have the same sizes, whatever the files are called.
+{
+	const A = require('./lib/art');
+	const D = require('./lib/decor');
+	const rle = (frames) => {
+		const head = Buffer.alloc(26);
+		head.write('IMGRLE');
+		head.writeUInt32LE(1, 18);
+		head.writeUInt32LE(frames.length, 22);
+		return Buffer.concat([head, ...frames.flatMap(([x, y, w, h]) => {
+			const box = Buffer.alloc(16);
+			[x, y, x + w - 1, y + h - 1].forEach((n, i) => box.writeInt32LE(n, i * 4));
+			const cell = Buffer.alloc(30);
+			cell.write('RLE2');
+			cell.writeInt32LE(w, 4);
+			cell.writeInt32LE(h, 8);
+			return [box, cell];
+		})]);
+	};
+	const entity = (pic, x, y, sort) => Buffer.from(`<entity name="e" pass_file="e.pass"><image idx="1" file="s_shadow"/><image idx="2" file="${pic}"/><layer idx="1" image="1" offsetx="${x}" offsety="${y}" sortoffsety="0"/><layer idx="2" image="2" offsetx="${x}" offsety="${y}" sortoffsety="${sort}"/></entity>`);
+	const catalog = (files) => A.artCatalog((f) => files[f] || null);
+	const [passA, passB] = [Buffer.alloc(24, 1), Buffer.alloc(24, 2)];
+	const older = catalog({ 'c/e.xml': entity('cliff', -50, -40, -5), 'c/cliff.rle': rle([[10, 10, 80, 60]]), 'c/e.pass': passA, 'k/e.xml': entity('kat', 0, 0, 0), 'k/kat.rle': rle([[0, 0, 30, 20], [0, 0, 31, 22]]) });
+	const now = catalog({
+		'r/e.xml': entity('rock', -30, -20, 0), 'r/rock.rle': rle([[2, 3, 80, 60]]), 'r/e.pass': passB,
+		'k/e.xml': entity('kat', 0, 0, 0), 'k/kat.rle': rle([[0, 0, 55, 44], [0, 0, 50, 41]]),
+		'g/e.xml': entity('gkat', 0, 0, 0), 'g/gkat.rle': rle([[5, 5, 30, 20], [4, 4, 31, 22]]),
+	});
+	check(A.likeness(older('k/e.xml'), now('k/e.xml')) === 0 && A.likeness(older('k/e.xml'), now('g/e.xml')) === 1, 'the same picture is found under another name, and not in the class of the same name');
+	const cliff = { id: 'Cliff', cpp: 'CVXDecor', entity: 'c/e.xml' };
+	const stone = { id: 'Stone', cpp: 'CVXDecor', entity: 'r/e.xml', file: 'stone' };
+	const [made] = D.rockClasses({ art: now, readData: () => Buffer.from('<class id="Stone" cpp_class="CVXDecor" parent="Object" entity="r/e.xml">\n</class>') }, { prefix: 'I1', classes: new Map([['Cliff', cliff]]), art: older }, () => stone);
+	const xml = made.files.get('r/I1Cliff.ent.xml').toString();
+	check(made.id === 'I1Cliff' && made.text.includes('entity="r/I1Cliff.ent.xml"') && made.files.get('r/I1Cliff.pass').equals(passA) && xml.includes('pass_file="I1Cliff.pass"'), 'a rock keeps its footprint, in a class of the campaign');
+	check(xml.split('offsetx="-42" offsety="-33"').length === 3 && xml.includes('sortoffsety="-5"') && xml.includes('sortoffsety="0"'), 'a rock is drawn where it was');
+	check(!D.rockClasses({ art: older }, { prefix: 'I1', classes: new Map([['Cliff', cliff]]), art: older }, () => cliff).length, 'a rock that is the same needs no class');
+}
+
+// Right clicks: class by class, the nearest kind of target first, and <nodefcmdinherit/> ends them.
+{
+	const R = require('./lib/rightclick');
+	const cmd = (t, n, ctrl = '') => `<defaultcmd target="${t}"><cmd name="${n}"${ctrl}/></defaultcmd>`;
+	const trader = `<class id="Trader">${cmd('Unit', 'follow')}${cmd('', 'move')}${cmd('Unit', 'chase', ' ctrl="1"')}</class>`;
+	const unit = `<class id="Unit">${cmd('Hero', 'attach')}${cmd('', 'move')}</class>`;
+	const state = (c, kind) => ({ follow: 'object', chase: 'object', attach: 'object', move: 'point' }[c] === kind ? 'maybe' : 'never');
+	const hero = [new Set(['ghero']), new Set(['hero']), new Set(['unit'])];
+	const order = (texts, kinds, ctrl = false) => R.clickOrder(texts.map(R.clickRules), kinds, ctrl, state).join();
+	check(order([trader, unit], hero) === 'follow,@move,attach', "a nearer class's rule for units comes before an older one's for heroes");
+	check(order([trader.replace('</class>', '<nodefcmdinherit/></class>'), unit], hero) === 'follow,@move', '<nodefcmdinherit/> ends the search');
+	check(order([trader, unit], hero, true) === 'chase' && order([trader, unit], []) === '@move', 'ctrl has its own rules, and the ground has no kinds');
+}
+
+// The ways of a map: a wider rock that closes one is an error, when there is something behind it.
+{
+	const { checkMaps } = require('./lib/mapcheck');
+	const pass = (w, h) => {
+		const b = Buffer.alloc(20 + (64 * 64) / 8);
+		b.write('DIRG');
+		b.writeUInt32LE(16, 4);
+		b.writeUInt32LE(64 * 16, 12);
+		b.writeUInt32LE(64 * 16, 16);
+		for (let y = 32 - h; y < 32 + h; y++) for (let x = 32 - w; x < 32 + w; x++) b[20 + ((y * 64 + x) >> 3)] |= 1 << ((y * 64 + x) & 7);
+		return b;
+	};
+	const xml = Buffer.from('<entity pass_file="e.pass"/>');
+	const art = (p) => require('./lib/art').artCatalog((f) => (f === 'e' ? xml : f === 'e.pass' ? p : null));
+	const game = (p) => ({ prefix: 'I1', art: art(p), classes: new Map([['Rock', { id: 'Rock', cpp: 'CVXDecor', entity: 'e' }], ['Inn', { id: 'Inn', cpp: 'CVXBuilding', entity: '' }]]) });
+	const map = (inn) => new Map([['Maps/7/terrain.pass.grid', Buffer.alloc(20 + (64 * 64) / 8)], ['Maps/7/map.obj.xml', Buffer.from(`<scriptobj num="1" class="Rock" x="320" y="512"/>${inn ? '<scriptobj num="2" class="Inn" x="160" y="512"/>' : ''}`)]]);
+	const run = (was, is, inn) => checkMaps({ gbr: game(is), src: game(was), before: map(inn), after: map(inn), files: new Map() }).errors.length;
+	check(run(pass(2, 30), pass(2, 32), true) === 1 && run(pass(2, 30), pass(2, 30), true) === 0 && run(pass(2, 30), pass(2, 32), false) === 0, 'a way that a wider rock closes is found');
+}
+
+// What the mod's DLL does because the older engine did it (lib/classcheck.js) is still in its code.
+{
+	const fs = require('fs');
+	const path = require('path');
+	const { EFFECTS, PICTURES, effects } = require('./lib/classcheck');
+	const game = path.join(__dirname, '..', '..', 'src', 'game');
+	const code = fs.readdirSync(game).filter((f) => f.endsWith('.cpp')).map((f) => fs.readFileSync(path.join(game, f), 'utf8')).join('\n');
+	for (const engine of new Set([...Object.values(EFFECTS), ...Object.values(PICTURES)].map((e) => e.engine).filter(Boolean))) check(code.includes(`addr::${engine}`), `the DLL has ${engine}`);
+	check([...effects('// .Erase();\n.SetCommand("idle"); x = "Damage"; .health;')].join() === 'SetCommand', "a script's effects are its calls, not its comments or texts");
 }
 
 // The real conversion, when both games are installed (I1_DIR / GBR_DIR, or their usual folders): it must convert with no

@@ -11,6 +11,7 @@
 #include <string>
 #include "game/randommaps.h"
 #include "core/log.h"
+#include "hooks/gamefiles.h"
 #include "mods/downloads.h"
 #include "mods/mods.h"
 
@@ -110,16 +111,6 @@ std::vector<LeagueContentMapType> RandomMapTypesOfContent()
 				if (loc.empty()) loc = ReadAll(dir + "\\Local\\" + lang + "\\GAME.LOC.XML");
 				(lang[0] == 's' ? t.nameEs : t.nameIt) = t.nameEn.empty() ? std::string() : Translated(loc, t.nameEn);
 			}
-			// The picture of its shape: the template's bitmap folder, coloured by what each colour of it means.
-			const std::vector<std::string> bitmap = Tags(text, "bitmap");
-			std::string folderOf = bitmap.empty() ? std::string() : Attr(bitmap.front(), "file");
-			std::replace(folderOf.begin(), folderOf.end(), '/', '\\');
-			if (!folderOf.empty()) t.bitmapDir = dir + "\\" + folderOf;
-			for (const std::string &code : Tags(text, "color-code")) {
-				const uint32_t rgb = static_cast<uint32_t>(atoi(Attr(code, "red").c_str()) & 0xff) << 16 | static_cast<uint32_t>(atoi(Attr(code, "green").c_str()) & 0xff) << 8 |
-					static_cast<uint32_t>(atoi(Attr(code, "blue").c_str()) & 0xff);
-				t.codes.push_back({rgb, Attr(code, "meaning")});
-			}
 			if (mod != mods.end()) {
 				t.gbId = mod->gbId;
 				t.gbFile = DlInstalledGbFile(*mod);
@@ -130,5 +121,47 @@ std::vector<LeagueContentMapType> RandomMapTypesOfContent()
 		FindClose(h);
 	}
 	LogI("league", "random map types of the content: %s", names.empty() ? "none beyond the game's" : names.c_str());
+	return out;
+}
+
+std::vector<MapShape> RandomMapShapes(const std::string &type)
+{
+	const std::string templates = "data/randommap/";
+	std::vector<MapShape> out;
+	std::vector<char> file;
+	// The plain random map has the pictures of all the other types: one of each kind of land says so.
+	if (type == "randommap") {
+		for (const char *kind : {"coastal", "island", "mediterranean", "continent"}) {
+			for (MapShape &shape : RandomMapShapes(kind)) out.push_back(std::move(shape));
+		}
+		return out;
+	}
+	for (const std::string &name : ListGameFiles(templates.c_str())) {
+		if (LeagueMapIdOfTemplate(name) != type || !ReadGameFile((templates + name).c_str(), 1, file)) continue;
+		const std::string text(file.begin(), file.end());
+		MapShapeCodes codes;
+		for (const std::string &code : Tags(text, "color-code")) {
+			const auto part = [&code](const char *of) { return static_cast<uint32_t>(atoi(Attr(code, of).c_str()) & 0xff); };
+			codes.push_back({part("red") << 16 | part("green") << 8 | part("blue"), Attr(code, "meaning")});
+		}
+		const std::vector<std::string> bitmap = Tags(text, "bitmap");
+		const std::string from = bitmap.empty() ? std::string() : Attr(bitmap.front(), "file");
+		if (from.empty()) break;
+		std::vector<std::string> pictures;
+		if (from.back() != '/') pictures.push_back(from);
+		else {
+			for (const std::string &picture : ListGameFiles(from.c_str())) {
+				if (picture.size() > 4 && picture.compare(picture.size() - 4, 4, ".bmp") == 0) pictures.push_back(from + picture);
+			}
+		}
+		if (pictures.empty()) break;
+		// The game takes one of them at random for each match. The first is the plainest of its type, but for the passes: theirs start with
+		// even rows of points, and the last have the walls and gaps they are known for.
+		const std::string &one = type.compare(0, 15, "mountain_passes") == 0 ? pictures.back() : pictures.front();
+		MapShape shape;
+		if (ReadGameFile(one.c_str(), 1, file) && MapShapeRead(reinterpret_cast<const unsigned char *>(file.data()), file.size(), codes, shape)) out.push_back(std::move(shape));
+		break;
+	}
+	if (out.empty()) LogW("game", "random map \"%s\": the pictures of its template could not be read", type.c_str());
 	return out;
 }

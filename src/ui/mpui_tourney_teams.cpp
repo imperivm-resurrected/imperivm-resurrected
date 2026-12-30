@@ -15,10 +15,12 @@
 #include "core/tournament.h"
 #include "i18n/tr.h"
 #include "net/leagueclient.h"
+#include "net/leagueclient_clans.h"
 #include "net/leagueclient_tourney.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
 #include "ui/modui.h"
+#include "ui/emptystate.h"
 #include "ui/mpui_tourney_internal.h"
 #include "ui/textedit.h"
 
@@ -119,11 +121,27 @@ int MemberRoomState(const State &st, int64_t match, uint64_t steamId)
 	return 0;
 }
 
-std::vector<SteamFriendInfo> TeamFriends(const std::string &filter)
+std::vector<SteamFriendInfo> TeamFriends(const std::string &filter, bool clan)
 {
 	std::vector<SteamFriendInfo> out;
 	const std::string want = Folded(TourneyTrim(filter));
-	for (const SteamFriendInfo &f : SteamFriendsInfo()) {
+	std::vector<SteamFriendInfo> from = SteamFriendsInfo();
+	if (clan) {
+		// The player's clan instead: Steam says who of them is in the game, when they are friends.
+		std::vector<SteamFriendInfo> mates;
+		const std::shared_ptr<const ClansView> clans = ClansState();
+		for (const ClanMember &m : clans->mine.clan.members) {
+			SteamFriendInfo f;
+			f.id = _strtoui64(m.steamId.c_str(), nullptr, 10);
+			f.name = m.name;
+			for (const SteamFriendInfo &x : from) {
+				if (x.id == f.id) f = x;
+			}
+			if (f.id != SteamOwnId()) mates.push_back(f);
+		}
+		from = mates;
+	}
+	for (const SteamFriendInfo &f : from) {
 		if (f.id && (want.empty() || Folded(f.name).find(want) != std::string::npos)) out.push_back(f);
 	}
 	std::stable_sort(out.begin(), out.end(), [](const SteamFriendInfo &a, const SteamFriendInfo &b) {
@@ -133,15 +151,16 @@ std::vector<SteamFriendInfo> TeamFriends(const std::string &filter)
 	return out;
 }
 
-void OpenTeamDialog(Ui &u, int64_t tournament)
+void OpenTeamDialog(Ui &u, int64_t tournament, bool clans)
 {
 	u.teamCup = tournament;
+	u.teamClans = clans;
 	u.teamPartner = 0;
 	u.teamPartnerName.clear();
 	u.teamName.clear();
 	u.teamSearch.clear();
 	u.teamError.clear();
-	u.teamScroll = 0;
+	g_s.pages[kPagesFriends] = 0;
 	FocusField(kTeamSearchField);
 }
 
@@ -153,21 +172,23 @@ void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out)
 	const Dialog d = DialogBegin(p, st.viewW, st.viewH, w, h, Tr("Sign up my team"), pal::redText);
 	const int bx = d.BodyX(), bw = d.BodyW();
 	p.Font(3);
-	const std::string intro = Tr("Choose your partner among your Steam friends. They have to have the game linked to the league, and they accept from the game: "
+	if (u.teamClans) ClansWatch({});
+	const std::string intro = Tr(u.teamClans ? "Choose your partner among the members of your clan. They accept from the game: until then your team takes no place."
+		: "Choose your partner among your Steam friends. They have to have the game linked to the league, and they accept from the game: "
 								 "until then your team takes no place.");
 	const int introH = std::min(66, p.Measure(bw, intro));
 	p.TextWrapped(bx, d.BodyTop(), bw, introH + 2, intro, pal::textDim);
 	int y = d.BodyTop() + introH + 16;
 
 	// The friends, with a field that narrows them down.
-	const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch);
+	const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch, u.teamClans);
 	PaintCaps(p, bx, y, bw / 2, 20, Tr("Partner"), pal::caption);
 	if (u.teamPartner) {
 		p.Font(3);
 		p.Text(bx + bw / 2, y, bw / 2, 20, u.teamPartnerName, pal::ok, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 	y += 26;
-	PaintEditField(p, bx, y, bw, 40, u.teamSearch, Tr("Look for a friend by name"), st.focus == kTeamSearchField, false, st.edit, kFieldTeamSearch);
+	PaintEditField(p, bx, y, bw, 40, u.teamSearch, Tr(u.teamClans ? "Search a player by name..." : "Look for a friend by name"), st.focus == kTeamSearchField, false, st.edit, kFieldTeamSearch);
 	y += 48;
 	// From the bottom: the buttons, the team's name, and what the league answered.
 	const int fieldY = d.FooterTop() - 18 - 44, labelY = fieldY - 28;
@@ -178,26 +199,26 @@ void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out)
 		listBottom -= eh + 10;
 		p.TextWrapped(bx, labelY - 12 - eh, bw, eh + 2, u.teamError, pal::bad);
 	}
-	const int listY = y, listH = std::max(60, listBottom - listY), rowH = 52;
+	const int listY = y, listH = std::max(60, listBottom - listY), count = static_cast<int>(friends.size());
 	p.Fill(bx, listY, bw, listH, pal::bg);
 	p.Frame(bx, listY, bw, listH, pal::lineStrong);
-	const int viewRows = std::max(1, (listH - 4) / rowH), count = static_cast<int>(friends.size());
-	const int maxScroll = std::max(0, count - viewRows), scroll = std::max(0, std::min(u.teamScroll, maxScroll));
+	const TablePages pages = TablePaged(count, listH - 4, kPagerH, 52);
+	const int page = pages.Clamp(st.pages[kPagesFriends]), first = pages.First(page), end = pages.End(page);
 	{
 		std::vector<uint64_t> shown;
-		for (int r = 0; r < viewRows && scroll + r < count; r++) shown.push_back(friends[static_cast<size_t>(scroll + r)].id);
+		for (int r = first; r < end; r++) shown.push_back(friends[static_cast<size_t>(r)].id);
 		PatronsWatch(shown);
 	}
 	const std::string league = Tr("League");
-	p.Clip(bx + 1, listY + 1, bw - 2, listH - 2);
-	for (int r = 0; r < viewRows && scroll + r < count; r++) {
-		const SteamFriendInfo &f = friends[static_cast<size_t>(scroll + r)];
-		const int ry = listY + 2 + r * rowH;
-		const bool on = f.id == u.teamPartner, hot = !on && p.Hover(bx + 2, ry, bw - 16, rowH, mx, my);
+	int ry = listY + 2;
+	for (int r = first; r < end; ry += pages.Tall(r++)) {
+		const SteamFriendInfo &f = friends[static_cast<size_t>(r)];
+		const int rowH = pages.Tall(r);
+		const bool on = f.id == u.teamPartner, hot = !on && p.Hover(bx + 2, ry, bw - 4, rowH, mx, my);
 		if (on) p.Fill(bx + 2, ry, bw - 4, rowH, pal::selected);
 		else if (hot) p.Fill(bx + 2, ry, bw - 4, rowH, pal::raised);
 		if (on) p.Fill(bx + 2, ry, 3, rowH, pal::red);
-		PaintPlayerDisc(p, bx + 14, ry + 8, 36, f.id, f.name);
+		PaintPlayerDisc(p, bx + 14, ry + (rowH - 36) / 2, 36, f.id, f.name);
 		// Who has the league account a team needs.
 		const bool linked = PlayerLinkedOf(f.id) || PlayerBadgeOf(f.id).kind != LeagueBadgeKind::None || PlayerFrameOf(f.id).Shown();
 		const int tagW = linked ? TagWidth(p, league) + 12 : 0;
@@ -211,19 +232,20 @@ void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out)
 			p.Font(3);
 			p.Text(sx + 14, ry, stateW - 14, rowH, Tr("In the game now"), pal::ok, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
-		if (!on) p.AddHit(bx + 2, ry, bw - 16, rowH, kTourney, ArgOf(kSubTeamPick, scroll + r));
+		if (!on) p.AddHit(bx + 2, ry, bw - 4, rowH, kTourney, ArgOf(kSubTeamPick, r));
 	}
 	if (friends.empty()) {
-		p.Font(0);
-		const std::string empty = !st.ready ? Tr("Steam is not available. Open Steam and try again.")
+		const auto clans = ClansState();
+		const std::string empty = u.teamClans && !clans->mineLoaded ? Tr("Reading your clan...")
+			: u.teamClans && !clans->mine.clan.Present() ? Tr("This cup is for clans: join one, or found yours, in Clans.")
+			: u.teamClans && TourneyTrim(u.teamSearch).empty() ? Tr("Nobody else is in your clan yet.")
+			: !st.ready ? Tr("Steam is not available. Open Steam and try again.")
 			: !TourneyTrim(u.teamSearch).empty() ? TrFmt("No friend's name has \"%s\".", {TourneyTrim(u.teamSearch)})
 												 : Tr("Your Steam friends show here. Add your partner as a friend on Steam first.");
-		p.TextWrapped(bx + 16, listY + 16, bw - 32, listH - 32, empty, pal::textDim);
+		PaintEmptyState(p, bx, listY, bw, listH, empty);
 	}
-	p.Unclip();
-	SetScrollArea(p, out.teamArea, bx, listY, bw, listH, maxScroll);
 	out.teamRows = friends;
-	if (maxScroll > 0) PaintScrollbar(p, kBarFriends, bx + bw - 10, listY + 2, listH - 4, {scroll, maxScroll, viewRows}, st.dropBar, mx, my);
+	PaintPages(p, st, kPagesFriends, pages, bx, listY, bw, listH);
 
 	// The team's name: the cup's views show it.
 	const int n = TourneyTextLength(TourneyTrim(u.teamName));

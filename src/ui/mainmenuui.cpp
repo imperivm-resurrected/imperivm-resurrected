@@ -67,7 +67,7 @@ const int kIdAdditionalContent = 0x1041, kIdMultiplayer = 0x1003, kIdOptions = 0
 // for a copy that gets through anyway. Asked by id in each class the menus use: a piece of another class (a picture, a frame) is not found, and not hidden.
 const int kStrayIds[] = {0x1051, 0x1053, 0x1054, 0x1055};
 // What is played with the player's own content: out of a campaign's.
-const int kOwnContentIds[] = {kMultiRooms, kMultiRanked, kMultiTournaments, kIdMultiplayer, 0x1002, 0x1010, 0x1060};
+const int kOwnContentIds[] = {kMultiRooms, kMultiRanked, kMultiTournaments, kMultiClans, kIdMultiplayer, 0x1002, 0x1010, 0x1060};
 // A screen asked for a group's submenu to be open when the menu comes back (the multiplayer screen's Back).
 std::atomic<int> g_groupWanted{1};
 const DWORD kLabelsEveryMs = 1000;
@@ -247,7 +247,7 @@ void Sync(void *dlg, bool onShow)
 		group.label = Tr("Single-player");
 		main.insert(main.begin(), group);
 	}
-	// Multiplayer opens its own submenu: the rooms, the ranked mode and the tournaments.
+	// Multiplayer opens its own submenu: the rooms, the ranked mode, the tournaments and the clans.
 	std::vector<Item> multi;
 	for (Item &item : main) {
 		if (item.id != kIdMultiplayer) continue;
@@ -255,7 +255,7 @@ void Sync(void *dlg, bool onShow)
 		const struct {
 			int id;
 			const char *label;
-		} rows[] = {{kMultiRooms, "Rooms"}, {kMultiRanked, "Ranked"}, {kMultiTournaments, "Tournaments"}};
+		} rows[] = {{kMultiRooms, "Rooms"}, {kMultiRanked, "Ranked"}, {kMultiTournaments, "Tournaments"}, {kMultiClans, "Clans"}};
 		for (const auto &row : rows) {
 			Item sub2;
 			sub2.id = row.id;
@@ -330,19 +330,19 @@ void Click(int id)
 		return;
 	}
 	// A row of the multiplayer group: the game's Multiplayer button, and the screen opens on that section.
-	if (id == kMultiRooms || id == kMultiRanked || id == kMultiTournaments) {
-		MpUiOpenSection(id == kMultiRanked ? MpSection::Ranked : id == kMultiTournaments ? MpSection::Tournaments : MpSection::Rooms);
+	if (id == kMultiRooms || id == kMultiRanked || id == kMultiTournaments || id == kMultiClans) {
+		MpUiOpenSection(id == kMultiRanked ? MpSection::Ranked : id == kMultiTournaments ? MpSection::Tournaments : id == kMultiClans ? MpSection::Clans : MpSection::Rooms);
 		id = kIdMultiplayer;
 	}
 	// The game's dialog can close itself and call back into the mod: no lock here.
 	NativeButtonClick(dlg, id);
 }
 
-// After a restart for a campaign's content, or for the player's again: what was being opened.
-void Resume()
+// After a restart for a campaign's content, or for the player's again: what was being opened. False when nothing was.
+bool Resume()
 {
 	const CampaignResume resume = ModsTakeResume();
-	if (resume.Empty()) return;
+	if (resume.Empty()) return false;
 	LogI("ui", "main menu: going on after the restart (save \"%s\", tab %d, button %#x)", resume.save.c_str(), resume.tab, resume.menu);
 	if (!resume.save.empty()) SavesUiLoadSave(resume.save);
 	else if (resume.tab >= 0) {
@@ -350,6 +350,7 @@ void Resume()
 		Click(kIdGreatBattles);
 	}
 	else Click(resume.menu);
+	return true;
 }
 
 void OpenGroup(View &v, int group, bool focusFirst)
@@ -477,8 +478,16 @@ bool HandleClick(UINT msg, POINT at, int &clickId)
 
 }
 
+// Once, the first time: which way of playing (ControlsModern). After whatever else the menu asks (a new version, a question of the
+// mod), never over it.
+void AskWheel()
+{
+	if (!MpUiCupReturnPending() && !OtherScreenOnTop()) ControlsUiOpenWayChoice();
+}
+
 void MainMenuUiGameTick()
 {
+	if (!MpUiMainMenuVisible()) ControlsUiLeaveWayChoice();
 	void *dlg = ShownDialog();
 	if (!dlg) {
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -487,15 +496,14 @@ void MainMenuUiGameTick()
 		return;
 	}
 	Sync(dlg, false);
-	if (!OtherScreenOnTop()) Resume();
+	if (!OtherScreenOnTop() && !Resume()) AskWheel();
 }
 
 void MainMenuUiShown(void *dlg)
 {
 	// Before the dialog's first frame, so the game's buttons never show.
 	if (dlg) Sync(dlg, true);
-	// Once, the first time: which way of the wheel and Space to play with.
-	if (!MpUiCupReturnPending()) ControlsUiOpenWheelChoice();
+	AskWheel();
 	// The league account's standing, frame and title read ahead, so Statistics opens with them in place (at most once a minute).
 	LeagueMeRefresh();
 }

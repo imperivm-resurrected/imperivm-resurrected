@@ -23,7 +23,8 @@ const size_t kSettingsCap = 256u << 10;
 const unsigned long long kDay = 86400ull * 10000000ull;
 const unsigned long long kCrashMaxAge = 7 * kDay;
 const unsigned long long kDesyncMaxAge = 7 * kDay;
-const size_t kRejoinFiles = 4;
+// The last five desyncs (net/rejoin_case.cpp) and what the game did before the last one.
+const size_t kRejoinFiles = 9;
 const char kReportPrefix[] = "imperivm-report-";
 const char kPrivacyNote[] =
 	"\r\nPrivacy\r\n"

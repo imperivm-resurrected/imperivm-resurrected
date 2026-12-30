@@ -3,35 +3,29 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "game/gamestats.h"
+#include "ui/statsview.h"
 #include "ui/uikit.h"
 
 namespace ui { struct PanelRender; }
 
 namespace gamemenuui {
 
-enum Action { kActNone, kActButton, kActYes, kActNo, kActCategory, kActView, kActMetric, kActZoomOut, kActGroup, kActPlayer, kActChartArea };
-enum StatsViewKind { kViewSummary, kViewPlayers, kViewTeams };
+enum Action { kActNone, kActButton, kActYes, kActNo, kActStats, kActSteam, kActTable };
 
 struct Row {
 	int id = 0;
 	std::string label;
+	// The one of the row of buttons under the board, where a word has to do.
+	std::string shortLabel;
 	bool enabled = true;
 	bool strong = false;
 	bool startsGroup = false;
-};
-
-struct StatsFilters {
-	int view = kViewSummary, category = 0, metric = 0, group = 0;
-	uint32_t hidden = 0;
-	bool sortAscending = false;
-	StatsWindow zoom;
-	// While the mouse is selecting a part of the chart, in pixels of the screen.
-	int dragStartX = -1, dragLeft = 0, dragRight = 0;
 };
 
 struct View {
@@ -41,19 +35,23 @@ struct View {
 	std::vector<std::string> notes;
 	std::vector<Row> rows;
 	std::string question;
-	StatsFilters stats;
+	ui::StatsFilters stats;
 	std::vector<int> statsPlayers;
+	// The Steam account of the players that is known, by their index.
+	std::map<int, uint64_t> ids;
 	std::shared_ptr<const StatsSnapshot> statsData;
 };
 
-constexpr int kMenuW = 460, kConfirmW = 560, kConfirmH = 220, kStatsW = 1040, kStatsH = 680;
+constexpr int kMenuW = 460, kConfirmW = 560, kConfirmH = 220, kStatsW = 1240, kStatsH = 800, kBoardW = 1240;
 constexpr int kStatsClose = 8;
 
 int MenuHeight(const View &v);
+// The end of a game goes with its board, unless there is nothing to put on it.
+bool HasBoard(const View &v);
+int BoardHeight(const View &v);
+void PaintEndBoard(ui::Painter &p, const View &v);
 void PaintMenu(ui::Painter &p, const View &v);
 void PaintConfirm(ui::Painter &p, const View &v);
-bool BeginStatisticsWindow(ui::PanelRender &r, const View &v);
 void PaintStatistics(ui::Painter &p, const View &v);
-void FinishChartDrag(View &v, int mouseX);
 
 }

@@ -14,6 +14,7 @@ enum StatMetric {
 	kStatGoldHeld, kStatFoodHeld, kStatGoldSpent, kStatFoodSpent,
 	kStatGoldTaxes, kStatGoldCaptured, kStatGoldOther, kStatGoldTotal,
 	kStatInGame,  // 1 while the player has not lost; files from before it count as 1
+	kStatCaptures,  // settlements taken from anybody but an ally; 0 in files from before it
 	kStatMetricCount
 };
 
@@ -94,20 +95,28 @@ int StatsWinningTeam(const StatsHistory &history, const std::vector<StatsPlayerI
 // Who has the highest last value of a metric, above zero; -1 if nobody.
 int StatsBestPlayer(const StatsHistory &history, const std::vector<StatsPlayerInfo> &players, StatMetric metric);
 
+// The seats of a game: past them come the natives and the wild tribes of the map, which are nobody's.
+constexpr int kStatSeats = 8;
+std::vector<StatsPlayerInfo> StatsSeated(const std::vector<StatsPlayerInfo> &players);
+
+// A part of a chart: of the game's time in its statistics, of a player's games or days in theirs.
 struct StatsWindow {
-	uint32_t from = 0, to = 0;
+	int64_t from = 0, to = 0;
+	bool Set() const { return to > from; }
 };
 // The part of a window between two fractions of its width, in either order and at least minSpan long, always inside the limits.
-StatsWindow StatsZoom(StatsWindow window, double a, double b, uint32_t minSpan, StatsWindow limits);
+StatsWindow StatsZoom(StatsWindow window, double a, double b, int64_t minSpan, StatsWindow limits);
 
 // The last sample at or before the time, or the first one if they all come later. Null if there are none.
 const StatSample *StatsSampleAt(const std::vector<StatSample> &samples, uint32_t ms);
 
 struct StatsAxis {
-	int top = 4, step = 1;
+	int low = 0, top = 4, step = 1;
 };
 // Round numbers for a chart's value axis, about four divisions up to at least the maximum.
 StatsAxis StatsNiceAxis(int maximum);
+// The same from under the lowest value to over the highest, for values far from zero.
+StatsAxis StatsAxisAround(int lowest, int highest);
 
 // "12:05", or "1:02:09" from the first hour.
 std::string StatsFormatTime(uint32_t ms);

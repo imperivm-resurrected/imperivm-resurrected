@@ -55,6 +55,8 @@ void Report(const std::string &dir)
 	test::WriteFile(p.logsDir + "\\comp_out.txt", "Now compiling 'a.vs'\r\n");
 	test::WriteFile(p.modDir + "\\rejoin\\threads.txt", "threads of Thiong\r\n");
 	test::WriteFile(p.modDir + "\\rejoin\\objects-host.bin", "binary");
+	for (const char *name : {"desync", "moves", "ai-history", "desync-1", "desync-2", "desync-3", "desync-4", "desync-5"})
+		test::WriteFile(p.modDir + "\\rejoin\\" + name + ".txt", "x\r\n");
 
 	ReportInput input;
 	input.currentLog = p.current;
@@ -74,6 +76,7 @@ void Report(const std::string &dir)
 	CHECK(Listed(r, "game\\comp_out.txt"));
 	CHECK(Listed(r, "rejoin\\threads.txt"));
 	CHECK(!Listed(r, "rejoin\\objects-host.bin"));
+	for (const char *name : {"desync", "moves", "ai-history", "desync-1", "desync-5"}) CHECK(Listed(r, std::string("rejoin\\") + name + ".txt"));
 	CHECK(r.path.compare(0, ReportFolder(p).size() + 1, ReportFolder(p) + "\\") == 0);
 	CHECK(test::Exists(r.path));
 	if (!r.zipped) return;

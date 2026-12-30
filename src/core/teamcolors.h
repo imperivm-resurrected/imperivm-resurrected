@@ -7,6 +7,10 @@
 
 constexpr int kTeamColorPalette = 12, kTeamColorSlots = 8;
 
+// The colour the rooms give a team (1 to 4), 0xRRGGBB.
+constexpr int kTeamCount = 4;
+uint32_t RoomTeamColor(int team);
+
 // Black, grey and white shades reserved from player selection, in 0xRRGGBB.
 bool IsReservedPlayerColor(uint32_t rgb);
 

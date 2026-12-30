@@ -40,9 +40,27 @@ struct LeaguePartyInvite {
 	std::string id, fromId, fromName;
 	int64_t expiresAt = 0;
 };
+// How much of the player's clan waits for their answer, told with the duo so that no menu asks for it apart: invitations to a clan, and
+// the requests and the challenges of the clan they run.
+// A challenge of the clan that is gathering its players: how many it still misses, and how many the rival has.
+struct ClanMuster {
+	int64_t id = 0;
+	std::string rival;
+	int missing = 0, theirs = 0, province = -1;
+	int64_t playAt = 0;
+};
+struct ClanCounts {
+	int invites = 0, requests = 0, challenges = 0;
+	// The challenges it is playing, and the battle this player is in.
+	int on = 0;
+	int64_t fight = 0;
+	std::vector<ClanMuster> calls;
+	int Total() const { return invites + requests + challenges; }
+};
 struct LeaguePartyState {
 	LeagueParty party;
 	std::vector<LeaguePartyInvite> invites;
+	ClanCounts clan;
 };
 // {party, invites}, and the {party} the invitation answers with. False when it is not an object.
 bool LeagueParseParty(const Json &j, LeaguePartyState &out);
@@ -58,10 +76,12 @@ enum class LeagueDuoRole { Solo, Waiting, Leader, Member };
 LeagueDuoRole LeagueDuoRoleOf(const LeagueParty &p, const std::string &me);
 // The invitations not in `seen` (their ids), for the notice of a new one.
 std::vector<LeaguePartyInvite> LeagueNewInvites(const std::vector<LeaguePartyInvite> &now, const std::vector<std::string> &seen);
-// How often to ask for the duo (GET /v1/league/party), which every linked player does in every menu: every 5 s while the 2v2 is on
-// screen or an invitation waits for an answer, every minute in a duo and every 2 alone (an invitation lasts 5); while the player is
-// `away`, every minute with an invitation waiting, 5 in a duo and 10 alone; every 10 from a server without the duo (`missing`).
-int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away);
+// How often to ask for the duo (GET /v1/league/party), which every linked player does in every menu: every 5 s while an
+// invitation waits for an answer, every 15 with the 2v2 on screen, every minute in a duo and every 2 alone (an invitation lasts 5);
+// while the player is `away`, every minute with an invitation waiting, 5 in a duo and 10 alone; every 10 from a server without the duo
+// (`missing`).
+// A clan with a challenge on (`clan`) calls its players: they hear of it within the minute, away or not.
+int LeaguePartyPollMs(bool missing, bool waiting, bool screen, bool inDuo, bool away, bool clan = false);
 // How often the partner of a duo, not searching, asks the queue whether the leader started (the server's party does not say): the
 // match found then has 20 s to be accepted. Every 5 s with the 2v2 on screen, 10 in the other menus, 15 with the game behind other
 // windows (a match found flashes it).
@@ -83,8 +103,10 @@ std::vector<LeagueMatchTeam> LeagueTicketTeams(const LeagueMatchTicket &t);
 int LeagueSideOf(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 // The player of the ticket with that SteamID, with what the ticket's players say of it (accepted, in the room); null when absent.
 const LeaguePlayerCard *LeagueTicketCard(const LeagueMatchTicket &t, const std::string &steamId);
-// The first player of `steamId`'s side who is not them, from the teams; null when there is none.
+// The first player of `steamId`'s side who is not them, from the teams; null when there is none. It points into `teams`, which has to
+// outlive it: a temporary does not compile.
 const LeaguePlayerCard *LeagueTeamPartner(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
+const LeaguePlayerCard *LeagueTeamPartner(std::vector<LeagueMatchTeam> &&teams, const std::string &steamId) = delete;
 // The players of the other side.
 std::vector<LeaguePlayerCard> LeagueTeamOpponents(const std::vector<LeagueMatchTeam> &teams, const std::string &steamId);
 
@@ -115,6 +137,8 @@ int64_t LeagueVoteLeftMs(const LeagueVote &v, int64_t nowMs);
 bool LeagueVoteExpired(const LeagueVote &v, int64_t nowMs);
 // An answer the game ran at `atMs` of its clock counts: the vote is open and its 30 s had not passed then.
 bool LeagueVoteAnswerCounts(const LeagueVote &v, int64_t atMs);
+// How many of the `others` of a side have to say yes: with who proposed it, more than half; the partner of a pair always.
+int LeagueVoteNeeded(int others);
 
 // The vote travels as a message command of the game, which every computer runs on the same tick: "#IRV:p" proposes, "#IRV:y" and
 // "#IRV:n" answer.

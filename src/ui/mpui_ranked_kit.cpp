@@ -64,6 +64,17 @@ void Ghost(Painter &p, int x, int y, int w, int h, const std::string &label, int
 	if (enabled) p.AddHit(x, y, w, h, kRankedAct, arg);
 }
 
+PresenceLook PresenceLookOf(FriendPresence presence)
+{
+	switch (presence) {
+	case FriendPresence::Playing: return {Tr("Playing Imperivm"), pal::ok, pal::ok};
+	case FriendPresence::Online: return {Tr("Connected"), pal::ok, pal::textDim};
+	case FriendPresence::Away: return {Tr("Away"), pal::warn, pal::caption};
+	case FriendPresence::Busy: return {Tr("Busy"), pal::warn, pal::caption};
+	default: return {Tr("Offline"), pal::disabled, pal::disabled};
+	}
+}
+
 void Chip(Painter &p, int x, int y, int w, int h, const std::string &text, COLORREF ink, COLORREF back)
 {
 	p.Fill(x, y, w, h, back);
@@ -110,7 +121,7 @@ RankedBoardFrame RankedBoardFrameFor(int viewW, int viewH)
 	const int queue = 2 * std::max(chip(RankedQueueLabel(kLeagueQueueDuel), 96), chip(RankedQueueLabel(kLeagueQueueTeam), 96)) - 1;
 	p.raw = false;
 	const int seg = std::max(chip("All", 96), chip("Friends", 96));
-	const int need = 56 + 16 + queue + 16 + 170 + 16 + 2 * seg + 16 + chip("My place", 130) + 12 + 2 * 48 + 8;
+	const int need = 56 + 16 + queue + 16 + 170 + 16 + 2 * seg + 16 + chip("My place", 130);
 	DeleteDC(dc);
 	if (need > f.tableW) f.secondRow = 52;
 	return f;
@@ -129,9 +140,9 @@ COLORREF Ink(LeagueTier t)
 	return t == LeagueTier::None ? pal::caption : LeagueTierInk(t);
 }
 
-std::string RankName(LeagueTier t, int division)
+std::string RankName(LeagueTier t, int division, int place)
 {
-	return t == LeagueTier::None ? Tr("Unranked") : LeagueRankLabel(t, division);
+	return t == LeagueTier::None ? Tr("Unranked") : LeagueTierHasDivisions(t) ? LeagueRankLabel(t, division) : LeagueTierPlaced(t, place);
 }
 
 std::string RankOrPlacement(LeagueTier t, int division)
@@ -174,7 +185,7 @@ std::string RecordText(const LeaguePlayerCard &c)
 std::string StandingText(const LeaguePlayerCard &c)
 {
 	std::string text = TrFmt("%s Glory", {std::to_string(c.glory)});
-	if (c.place > 0) text += "  \xC2\xB7  " + TrFmt("place %s", {std::to_string(c.place)});
+	if (c.place > 0) text += "  \xC2\xB7  " + TrFmt("Place %s", {std::to_string(c.place)});
 	return text;
 }
 
@@ -241,7 +252,7 @@ void PaintMatchClock(Painter &p, const State &st, int mid, int top, int h)
 	else if (v.ticketLoaded && v.ticket.startBy) {
 		// In the room, before its start countdown: the minute the server gives to be ready.
 		const int64_t startLeft = std::max<int64_t>(0, v.ticket.startBy - now);
-		ring(startLeft < 15000 ? pal::red : pal::warn, static_cast<float>(startLeft) / 60000.0f);
+		ring(startLeft < 15000 ? pal::red : pal::warn, std::min(1.0f, static_cast<float>(startLeft) / (v.clan.on ? 180000.0f : 60000.0f)));
 		number((startLeft + 999) / 1000, 0);
 	}
 	else p.Spinner(mid, y, 32, 7, GetTickCount());
@@ -295,20 +306,23 @@ void PaintPlayerAvatar(Painter &p, int x, int y, int size, uint64_t id, const st
 	else if (!PaintAvatar(p, x, y, size, id)) p.Fill(x, y, size, size, pal::hairline);
 }
 
-int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name)
+int PaintPlayerName(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name, bool clan)
 {
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	const bool person = id && !TourneyIsTestBot(id);
 	const PatronInfo patron = person ? PatronOf(id) : PatronInfo();
 	const LeagueBadge badge = person ? PlayerBadgeOf(id) : LeagueBadge();
-	const int laurel = patron.tier != PatronTier::None ? std::min(h, PatronLaurelSize(patron.tier)) : 0;
-	const int nx = x + (laurel ? laurel + 4 : 0);
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(h) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	int nx = x;
 	p.raw = true;
+	if (person && clan) nx += DrawClanTag(p, nx, y, x + w - nx, h, PlayerClanOf(id), p.TextWidth(name) + 4 + laurelRoom + LeagueBadgeRoom(badge), st.mouseX, st.mouseY);
+	const int laurelX = nx;
+	nx += laurelRoom;
 	const int nameW = std::max(20, std::min(x + w - nx - LeagueBadgeRoom(badge), p.TextWidth(name) + 4));
 	if (laurel) {
 		const int ly = y + (h - laurel) / 2;
-		DrawPatron(p, x, ly, laurel, nx, y, nameW, h, name, patron.tier, fmt);
-		PatronHotspot(p, x, ly, laurel, patron, st.mouseX, st.mouseY, kPatronLink);
+		DrawPatron(p, laurelX, ly, laurel, nx, y, nameW, h, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, laurel, patron, st.mouseX, st.mouseY, kPatronLink);
 	}
 	else p.Text(nx, y, nameW, h, name, pal::text, fmt);
 	if (person) {

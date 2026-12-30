@@ -2,7 +2,8 @@
 // names and script function names.
 'use strict';
 
-// Classes of Imperivm I that Great Battles of Rome does not have, and the closest class it has (same role and race).
+// Classes of Imperivm I that Great Battles of Rome does not have, or has with another picture, and the closest class it has (the
+// same picture, which lib/classcheck.js checks, or the same role and race).
 // A class listed here can still be kept with --keep-class when a mod provides it (a later phase brings the real sprites).
 const CLASS_SUBSTITUTES = {
 	// Same heroes under another id.
@@ -18,29 +19,34 @@ const CLASS_SUBSTITUTES = {
 	TeutonWolf: 'TTeutonRider',
 	TeutonMetal: 'TTeutonRider',
 	GWFighter: 'GWomanWarrior',
-	// Heroes without an equivalent: another hero of the same race; the object keeps the original name.
+	// Heroes under another name: the one of the same picture; the object keeps the original name.
 	NHero01: 'GHero4', // Brand
-	RHero6: 'RHero1', // Marius
-	RHero08: 'RHero2', // Tuvius
-	RHero09: 'RHero3', // Julius
-	RHero10: 'RHero2', // Cornelius
-	RHero11: 'RHero3', // Pavonius
+	RHero6: 'RHero3', // Marius
+	RHero08: 'MHero2', // Tuvius
+	RHero09: 'MHero1', // Julius
+	RHero10: 'RHero1', // Cornelius
+	RHero11: 'RHero2', // Pavonius
 	// A Gaul storage building inside a settlement.
 	GWarehouse: 'GHouse1',
 	// The sparkle of a druid learning (druid_learn.vs: CreateFeedback("Teach", this)): Great Battles of Rome's is Experience.
 	Teach: 'Experience',
-	// Rocks and cliffs of Imperivm I: the large and medium rocks of Great Battles of Rome.
-	Cliffs1: 'Rock Large 01',
-	Cliffs2: 'Rock Large 02',
-	Cliffs3: 'Rock Large 03',
+	// Rocks and cliffs of Imperivm I: the same pictures under other numbers. A larger rock than the original closes passages.
+	Cliffs1: 'Rock Medium 01', // cut again: 463x272, now 458x268
+	Cliffs2: 'Rock Medium 03',
+	Cliffs3: 'Rock Medium 04', // cut again: 384x392, now 383x392
 	Cliffs4: 'Rock Large 01',
-	Cliffs7: 'Rock Large 02',
-	Cliffs8: 'Rock Large 03',
-	GrObj01: 'Rock Medium 01',
-	GrObj02: 'Rock Medium 02',
-	TeleportRocks_3: 'Rock Medium 03',
-	TeleportRocks_4: 'Rock Medium 04',
+	Cliffs7: 'Rock Large 03',
+	TeleportRocks_3: 'Rock Medium 07',
+	TeleportRocks_4: 'Rock Medium 06',
 	TeleportRocks_5: 'Rock Medium 05',
+	// The game no longer has these: the rock nearest in size.
+	Cliffs8: 'Rock Large 01',
+	GrObj01: 'Rock Small 01',
+	GrObj02: 'Rock Small 01',
+	// Great Battles of Rome has these names, each on another of them.
+	WaterRocks02: 'WaterRocks04',
+	WaterRocks03: 'WaterRocks02',
+	WaterRocks04: 'WaterRocks03',
 };
 
 // A class's race that Great Battles of Rome does not read (its class parser, gbr.exe 0059f540, takes RepublicanRome or Roman,

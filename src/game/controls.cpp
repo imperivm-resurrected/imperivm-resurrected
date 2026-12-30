@@ -7,7 +7,9 @@
 #include "game/controls.h"
 #include "game/diplomacy.h"
 #include "game/gamehook.h"
+#include "game/playerpov.h"
 #include "game/worldzoom.h"
+#include "core/config.h"
 #include "core/legacy.h"
 #include "i18n/tr.h"
 #include "core/log.h"
@@ -26,6 +28,7 @@
 #include "addr/state.h"
 #include "addr/ui.h"
 #include "addr/world.h"
+#include "core/heldkey.h"
 #include "core/keypixel.h"
 #include "core/winpath.h"
 #include "game/herokeys.h"
@@ -76,13 +79,13 @@ const Action kActions[] = {
 	{"center", kPageCamera, "Center on selection", "", VK_HOME, 0, kGeneral, kRuleAny},
 	{"last_alert", kPageCamera, "Go to last alert", "", 'Q', 0, kNotif, kRuleAny},
 
-	{"cancel", kPageSelection, "Cancel", "the command or the selection; if there is none, opens the menu", VK_ESCAPE, 0, kGeneral, kRuleAny},
-	{"next_hero", kPageSelection, "Next hero", "with Shift, the previous one; also Shift and the wheel", VK_OEM_COMMA, 0, kGeneral, kRulePlain, VK_SPACE, VK_OEM_COMMA},
+	{"cancel", kPageSelection, "Cancel", "The command or the selection; if there is none, opens the menu", VK_ESCAPE, 0, kGeneral, kRuleAny},
+	{"next_hero", kPageSelection, "Next hero", "With Shift, the previous one; also Shift and the wheel", VK_OEM_COMMA, 0, kGeneral, kRulePlain, VK_SPACE, VK_OEM_COMMA},
 	{"hero_group", kPageSelection, "Select the hero's group", "", VK_F7, 0, kGeneral, kRuleAny},
-	{"keep_healthiest", kPageSelection, "Keep the healthiest", "half; with Ctrl, those above 2/3 health", VK_PRIOR, 0, kGeneral, kRulePlain},
-	{"keep_wounded", kPageSelection, "Keep the most wounded", "half", VK_NEXT, 0, kGeneral, kRulePlain},
-	{"keep_highest_level", kPageSelection, "Keep the highest level", "half; with Ctrl, only max-level ones", VK_INSERT, 0, kGeneral, kRulePlain},
-	{"keep_lowest_level", kPageSelection, "Keep the lowest level", "half", VK_DELETE, 0, kGeneral, kRulePlain},
+	{"keep_healthiest", kPageSelection, "Keep the healthiest", "Half; with Ctrl, those above 2/3 health", VK_PRIOR, 0, kGeneral, kRulePlain},
+	{"keep_wounded", kPageSelection, "Keep the most wounded", "Half", VK_NEXT, 0, kGeneral, kRulePlain},
+	{"keep_highest_level", kPageSelection, "Keep the highest level", "Half; with Ctrl, only max-level ones", VK_INSERT, 0, kGeneral, kRulePlain},
+	{"keep_lowest_level", kPageSelection, "Keep the lowest level", "Half", VK_DELETE, 0, kGeneral, kRulePlain},
 
 	{"group_1", kPageGroups, "Group 1", kGroupHint, '1', 0, kGeneral, kRulePlain},
 	{"group_2", kPageGroups, "Group 2", kGroupHint, '2', 0, kGeneral, kRulePlain},
@@ -104,16 +107,16 @@ const Action kActions[] = {
 	{"diplomacy", kPageGame, "Diplomacy", "", VK_F5, 0, kGeneral, kRuleAny},
 	{"notes", kPageGame, "Notes", "", VK_F8, 0, kGeneral, kRuleAny},
 	{"chat", kPageGame, "Type in chat", "", VK_RETURN, 0, kGeneral, kRuleAny},
-	{"screenshot", kPageGame, "Screenshot", "saved in the game folder", VK_SNAPSHOT, 0, kGeneral, kRuleAny},
+	{"screenshot", kPageGame, "Screenshot", "Saved in the game folder", VK_SNAPSHOT, 0, kGeneral, kRuleAny},
 
 	{"scoreboard", kPageInterface, "Change scoreboard", "", VK_F4, 0, kGeneral, kRuleAny},
-	{"next_scoreboard", kPageInterface, "Next scoreboard", "with Shift, the previous one", VK_OEM_2, 0, kGeneral, kRulePlain},
+	{"next_scoreboard", kPageInterface, "Next scoreboard", "With Shift, the previous one", VK_OEM_2, 0, kGeneral, kRulePlain},
 	{"compact_scoreboard", kPageInterface, "Compact scoreboard", "", VK_OEM_PERIOD, 0, kGeneral, kRuleAny},
-	{"health_bars", kPageInterface, "Health bars", "with Ctrl, changes which ones are shown", VK_OEM_3, 0, kGeneral, kRulePlain},
-	{"see_through", kPageInterface, "See through buildings and trees", "while held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
+	{"health_bars", kPageInterface, "Health bars", "With Ctrl, changes which ones are shown", VK_OEM_3, 0, kGeneral, kRulePlain},
+	{"see_through", kPageInterface, "See through buildings and trees", "While held down", VK_OEM_5, 0, kGeneral, kRuleHeld},
 	{"info_panel", kPageInterface, "Switch the info panel tab", "", 'I', 0, kInfobar, kRuleAny},
 
-	{"minimap", kPageInterface, "Whole map", "again, back to the normal view", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
+	{"minimap", kPageInterface, "Whole map", "Again, back to the zoom you had", VK_SPACE, 0, kGeneral, kRuleAny, VK_END, VK_MBUTTON},
 
 	{"zoom_in", kPageMod, "Zoom in", "", VK_ADD, 0, kMapKey, kRuleAny, 0, kVkWheelUp},
 	{"zoom_out", kPageMod, "Zoom out", "", VK_SUBTRACT, 0, kMapKey, kRuleAny, 0, kVkWheelDown},
@@ -122,78 +125,93 @@ const Action kActions[] = {
 	{"improve_skill_3", kPageMod, "Improve skill 3", "", 'E', kAlt, kMapKey, kRuleAny},
 	{"improve_skill_4", kPageMod, "Improve skill 4", "", 'R', kAlt, kMapKey, kRuleAny},
 	{"improve_skill_5", kPageMod, "Improve skill 5", "", 'T', kAlt, kMapKey, kRuleAny},
-	{"use_item_1", kPageMod, "Use item 1", "only those that can be used count", '1', kAlt, kMapKey, kRuleAny},
-	{"use_item_2", kPageMod, "Use item 2", "only those that can be used count", '2', kAlt, kMapKey, kRuleAny},
-	{"use_item_3", kPageMod, "Use item 3", "only those that can be used count", '3', kAlt, kMapKey, kRuleAny},
-	{"use_item_4", kPageMod, "Use item 4", "only those that can be used count", '4', kAlt, kMapKey, kRuleAny},
-	{"use_item_5", kPageMod, "Use item 5", "only those that can be used count", '5', kAlt, kMapKey, kRuleAny},
-	{"use_item_6", kPageMod, "Use item 6", "only those that can be used count", '6', kAlt, kMapKey, kRuleAny},
+	{"use_item_1", kPageMod, "Use item 1", "Only those that can be used count", '1', kAlt, kMapKey, kRuleAny},
+	{"use_item_2", kPageMod, "Use item 2", "Only those that can be used count", '2', kAlt, kMapKey, kRuleAny},
+	{"use_item_3", kPageMod, "Use item 3", "Only those that can be used count", '3', kAlt, kMapKey, kRuleAny},
+	{"use_item_4", kPageMod, "Use item 4", "Only those that can be used count", '4', kAlt, kMapKey, kRuleAny},
+	{"use_item_5", kPageMod, "Use item 5", "Only those that can be used count", '5', kAlt, kMapKey, kRuleAny},
+	{"use_item_6", kPageMod, "Use item 6", "Only those that can be used count", '6', kAlt, kMapKey, kRuleAny},
 
-	{"performance_panel", kPageMod, "Performance panel", "off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
-	{"replay_pause", kPageMod, "Replay: pause", "pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
+	{"performance_panel", kPageMod, "Performance panel", "Off, compact or full; works everywhere", 'P', kCtrl, kMod, kRuleShortcut},
+	{"replay_pause", kPageMod, "Replay: pause", "Pause or resume while watching a replay or a broadcast", VK_SPACE, kCtrl, kMod, kRuleShortcut},
 	{"replay_faster", kPageMod, "Replay: faster", "x1, x2, x4 and x8", VK_UP, kCtrl, kMod, kRuleShortcut},
 	{"replay_slower", kPageMod, "Replay: slower", "", VK_DOWN, kCtrl, kMod, kRuleShortcut},
 	{"replay_back", kPageMod, "Replay: back 10 seconds", "", VK_LEFT, kCtrl, kMod, kRuleShortcut},
 	{"replay_forward", kPageMod, "Replay: forward 10 seconds", "", VK_RIGHT, kCtrl, kMod, kRuleShortcut},
 	{"replay_live", kPageMod, "Broadcast: jump to live", "", VK_END, kCtrl, kMod, kRuleShortcut},
-	{"replay_hide_ui", kPageMod, "Replay: hide the game interface", "to watch the game without bars", 'H', kCtrl, kMod, kRuleShortcut},
+	{"replay_hide_ui", kPageMod, "Replay: hide the game interface", "To watch the game without bars", 'H', kCtrl, kMod, kRuleShortcut},
 	{"replay_collapse_bar", kPageMod, "Replay: collapse the control bar", "", 'B', kCtrl, kMod, kRuleShortcut},
-	{"cheats_panel", kPageMod, "Cheats: open or close the panel", "only if the game allows cheats", 'T', kCtrl, kMod, kRuleShortcut},
-	{"ping_location", kPageMod, "Ping location", "marks the point under the cursor for your allies", 0, 0, kMod, kRuleShortcut},
-	{"ping_attack", kPageMod, "Ping: attack here", "the point under the cursor, with the swords", 0, 0, kMod, kRuleShortcut},
-	{"ping_danger", kPageMod, "Ping: danger", "the point under the cursor, with the red flag", 0, 0, kMod, kRuleShortcut},
-	{"ping_regroup", kPageMod, "Ping: regroup", "the point under the cursor, with the horn", 0, 0, kMod, kRuleShortcut},
-	{"ally_colors", kPageMod, "Ally and enemy colors", "each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
-	{"performance_capture", kPageMod, "Record frame times", "for a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
-	{"replay_follow", kPageMod, "Broadcast: follow the next player", "their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
+	{"cheats_panel", kPageMod, "Cheats: open or close the panel", "Only if the game allows cheats", 'T', kCtrl, kMod, kRuleShortcut},
+	{"ping_location", kPageMod, "Ping location", "Marks the point under the cursor for your allies", 0, 0, kMod, kRuleShortcut},
+	{"ping_attack", kPageMod, "Ping: attack here", "The point under the cursor, with the swords", 0, 0, kMod, kRuleShortcut},
+	{"ping_danger", kPageMod, "Ping: danger", "The point under the cursor, with the red flag", 0, 0, kMod, kRuleShortcut},
+	{"ping_regroup", kPageMod, "Ping: regroup", "The point under the cursor, with the horn", 0, 0, kMod, kRuleShortcut},
+	{"ally_colors", kPageMod, "Ally and enemy colors", "Each side in its own colour, only on your screen", 'G', kAlt, kMod, kRuleShortcut},
+	{"performance_capture", kPageMod, "Record frame times", "For a bug report: a file in the logs folder", 'P', kCtrl | kShift, kMod, kRuleShortcut},
+	{"replay_follow", kPageMod, "Broadcast: follow the next player", "Their camera, clicks and selection", 'F', kCtrl, kMod, kRuleShortcut},
+	{"minimap_size", kPageMod, "Minimap size", "Normal, large or very large", 'M', kCtrl, kMod, kRuleShortcut},
+	{"voice_talk", kPageMod, "Voice chat", "Hold it down to talk; with the microphone always on, it turns it off and on", VK_TAB, 0, kMod, kRuleHeld, 0, VK_XBUTTON1},
 };
-// What the mouse does with no key to change, each after the row it goes with.
+// What the mouse does with no key to change, each after the row it goes with, and in which way of playing.
+enum Way : unsigned char { kBothWays, kOnlyModern, kOnlyClassic, kClassicLiveMap };
 struct Gesture {
 	const char *after, *id, *name, *hint, *how;
+	Way way;
 };
 const Gesture kGestures[] = {
-	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag"},
-	{"zoom_out", "drag_facing", "Choose where the troops face", "with troops selected", "Hold right click and drag"},
+	{"minimap", "go_near", "Go to a place on the map", "With the camera far away, on the land or a building", "Double click", kOnlyModern},
+	{"minimap", "map_go", "Go to a place on the map", "On a building or troops, the first click selects them", "Left click", kOnlyClassic},
+	{"minimap", "map_box", "Select troops on the strategic map", "With Shift too, they are added", "Hold Ctrl and drag", kOnlyClassic},
+	{"minimap", "map_zoom", "Zoom in and out", "", "Ctrl + wheel", kClassicLiveMap},
+	{"zoom_out", "drag_view", "Move the view with the mouse", "", "Hold the wheel and drag", kOnlyModern},
+	{"zoom_out", "drag_facing", "Choose where the troops face", "With troops selected", "Hold right click and drag", kBothWays},
+	{"minimap_size", "minimap_move", "Move the minimap to another place", "Left near an edge, it goes to it", "Hold Ctrl and drag", kOnlyModern},
 };
 
-// What the wheel and Space do: the zoom on the wheel and the heroes on Space, as default; or as in the original game (the wheel goes through
-// the heroes, Space opens the whole map, and the wheel zooms with Ctrl).
-bool g_wheelZoom = true;
-// The keys that change with it: those of the original game's way. The table has the other's.
-struct ClassicKeys {
-	const char *id;
-	KeySpec key, key2;
-	const char *hint;
-};
-const ClassicKeys kClassicKeys[] = {
-	{"next_hero", {VK_OEM_COMMA, 0}, {}, "with Shift, the previous one; also the wheel"},
-	{"minimap", {VK_SPACE, 0}, {VK_MBUTTON, 0}, nullptr},
-	{"zoom_in", {VK_ADD, 0}, {kVkWheelUp, kCtrl}, nullptr},
-	{"zoom_out", {VK_SUBTRACT, 0}, {kVkWheelDown, kCtrl}, nullptr},
-};
+// The way of playing (ControlsModern). The classic one has the game's own keys, and no minimap.
+bool g_modern = true;
+bool g_gridMode = false;
 
-const ClassicKeys *ClassicOf(const Action &a)
+bool WayNow(Way way)
 {
-	for (const ClassicKeys &c : kClassicKeys) {
-		if (!g_wheelZoom && strcmp(c.id, a.id) == 0) return &c;
+	switch (way) {
+	case kOnlyModern: return g_modern;
+	case kOnlyClassic: return !g_modern;
+	case kClassicLiveMap: return !g_modern && ControlsLiveMap();
+	default: return true;
 	}
-	return nullptr;
+}
+
+bool IsModern(const Action &a) { return strcmp(a.id, "zoom_in") == 0 || strcmp(a.id, "zoom_out") == 0 || strcmp(a.id, "minimap_size") == 0; }
+
+// The action is not of the way of playing in use.
+bool OffNow(const Action &a) { return !g_modern && IsModern(a); }
+
+const char *NameOf(const Action &a) { return !g_modern && strcmp(a.id, "minimap") == 0 ? "Strategic map" : a.name; }
+
+const char *HintOf(const Action &a)
+{
+	if (!g_modern && strcmp(a.id, "next_hero") == 0) return "With Shift, the previous one; also the wheel";
+	if (!g_modern && strcmp(a.id, "minimap") == 0) return "A tap opens or closes it; held down, only while you press it";
+	return a.hint;
 }
 
 KeySpec DefaultOf(const Action &a, int slot)
 {
-	if (const ClassicKeys *c = ClassicOf(a)) return slot ? c->key2 : c->key;
 	KeySpec k;
-	if (slot) k.vk = a.ourVk2;
+	if (OffNow(a)) return k;
+	// The keys by position give Tab to the info tab.
+	if (g_gridMode && a.kind == kMod && a.defVk == VK_TAB) k.vk = slot ? 0 : a.ourVk2;
+	else if (slot) k.vk = g_modern || a.kind == kMod ? a.ourVk2 : 0;
 	else {
-		k.vk = a.ourVk ? a.ourVk : a.defVk;
+		k.vk = g_modern && a.ourVk ? a.ourVk : a.defVk;
 		k.mods = a.defMods;
 	}
 	return k;
 }
 
 const int kActionCount = static_cast<int>(sizeof(kActions) / sizeof(kActions[0]));
-const int kFirstModAction = kActionCount - (kModKeySpecFollow + 1);
+const int kFirstModAction = kActionCount - kModKeyCount;
 
 // The action's kind and place among those of its kind, or false when it is not of the hero's panel.
 bool HeroAction(int action, HeroKeyKind &kind, int &index)
@@ -268,7 +286,6 @@ std::vector<FileRange> g_fileRanges;
 uintptr_t g_loadingRegistry = 0;
 std::vector<Order> g_orders;
 
-bool g_gridMode = false;
 bool g_barLetters = true;
 int g_pingClickMode = kPingClickAlt;
 const char *const kPingClickNames[kPingClickModes] = {"alt", "off"};
@@ -578,7 +595,10 @@ void LoadControls()
 		// Before the keys: their defaults go by it.
 		char wheel[16];
 		GetPrivateProfileStringA("General", "Wheel", "", wheel, sizeof(wheel), path.c_str());
-		g_wheelZoom = _stricmp(wheel, "classic") != 0;
+		g_modern = _stricmp(wheel, "classic") != 0;
+		char mode[32];
+		GetPrivateProfileStringA("General", "Layout", "", mode, sizeof(mode), path.c_str());
+		g_gridMode = _stricmp(mode, "grid") == 0;
 	}
 	int changed = 0;
 	for (int i = 0; i < kActionCount; i++) {
@@ -615,9 +635,18 @@ void LoadControls()
 			else if (!taken && g_bind[i].vk && !g_bind2[i].vk) g_bind2[i] = own;
 		}
 	}
-	char mode[32];
-	GetPrivateProfileStringA("General", "Layout", "", mode, sizeof(mode), path.c_str());
-	g_gridMode = _stricmp(mode, "grid") == 0;
+	// The keys to talk are newer than the file may be: they give way to whatever the player has on them.
+	for (int i = 0; i < kActionCount; i++) {
+		char own[4];
+		if (kActions[i].kind != kMod || kActions[i].rule != kRuleHeld) continue;
+		if (GetPrivateProfileStringA("Keys", kActions[i].id, "\x01", own, sizeof(own), path.c_str()), own[0] != '\x01') continue;
+		for (KeySpec *k : {&g_bind[i], &g_bind2[i]}) {
+			bool taken = false;
+			for (int j = 0; j < kActionCount; j++) taken = taken || (j != i && (g_bind[j] == *k || g_bind2[j] == *k));
+			if (taken) *k = KeySpec();
+		}
+		NormalizePair(g_bind[i], g_bind2[i]);
+	}
 	g_barLetters = GetPrivateProfileIntA("General", "LettersOnBar", 1, path.c_str()) != 0;
 	{
 		char click[16];
@@ -673,6 +702,7 @@ Decision Decide(unsigned short vk, unsigned char mods)
 	Decision d;
 	int best = -1, bestScore = -1;
 	for (int i = 0; i < kActionCount; i++) {
+		if (OffNow(kActions[i])) continue;
 		for (int slot = 0; slot < 2; slot++) {
 			const KeySpec &b = slot ? g_bind2[i] : g_bind[i];
 			if (kActions[i].kind == kMod || !b.vk || b.vk != vk || (mods & b.mods) != b.mods) continue;
@@ -720,6 +750,8 @@ Decision Decide(unsigned short vk, unsigned char mods)
 bool g_blockOrders = false, g_blockInfobar = false, g_blockNotif = false;
 Decision g_down[256];
 bool g_downSeen[256];
+HeldKey g_held[256];
+bool g_strayed = false;
 bool g_eatChar = false;
 
 bool InEditor()
@@ -743,10 +775,14 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 	const unsigned short vk = static_cast<unsigned short>(key);
 	Decision d;
 	bool repeated = false;
+	g_strayed = false;
 	if (msg == 0x201) {
+		uint16_t selected[kPovMaxSelection];
+		const unsigned count = vk < 256 ? PlayerPovSelection(selected) : 0;
 		if (vk < 256 && g_downSeen[vk]) {
 			d = g_down[vk];
 			repeated = true;
+			g_strayed = g_held[vk].Strayed(selected, count);
 		}
 		else {
 			ControlsNoteLayout();
@@ -755,6 +791,7 @@ void __fastcall HookMapViewOnKey(void *self, void *edx, int msg, unsigned key, u
 			if (vk < 256) {
 				g_down[vk] = d;
 				g_downSeen[vk] = true;
+				g_held[vk].Down(selected, count);
 			}
 		}
 	}
@@ -929,7 +966,7 @@ HotkeyChar_t g_origHotkeyChar = nullptr;
 
 void __fastcall HookHotkeyChar(void *self, void *edx, unsigned ch)
 {
-	if (g_blockOrders) return;
+	if (g_blockOrders || g_strayed) return;
 	if (!g_gridMode) {
 		g_origHotkeyChar(self, edx, ch);
 		return;
@@ -1053,7 +1090,7 @@ bool Hook(uintptr_t addr, void *detour, void **orig, const char *what)
 
 bool ControlsModKeyPressed(int id, unsigned vk)
 {
-	if (id < kModKeyPanel || id > kModKeySpecFollow) return false;
+	if (id < kModKeyPanel || id >= kModKeyCount) return false;
 	const int index = kFirstModAction + id;
 	const unsigned char mods = CurrentMods();
 	for (const KeySpec *k : {&g_bind[index], &g_bind2[index]}) {
@@ -1064,9 +1101,15 @@ bool ControlsModKeyPressed(int id, unsigned vk)
 
 ControlKey ControlsModKey(int id)
 {
-	if (id < kModKeyPanel || id > kModKeySpecFollow) return {};
+	if (id < kModKeyPanel || id >= kModKeyCount) return {};
 	const int index = kFirstModAction + id;
 	return g_bind[index].vk ? g_bind[index] : g_bind2[index];
+}
+
+ControlKey ControlsModKeyAt(int id, int slot)
+{
+	if (id < kModKeyPanel || id >= kModKeyCount) return {};
+	return (slot ? g_bind2 : g_bind)[kFirstModAction + id];
 }
 
 std::string ControlsCommandFile(size_t index)
@@ -1167,7 +1210,7 @@ void SaveControls()
 		WritePrivateProfileStringA("General", "Layout", "grid", path.c_str());
 		count++;
 	}
-	if (!g_wheelZoom) {
+	if (!g_modern) {
 		WritePrivateProfileStringA("General", "Wheel", "classic", path.c_str());
 		count++;
 	}
@@ -1214,9 +1257,8 @@ std::vector<ControlInfo> ControlsList()
 		const Action &a = kActions[i];
 		ControlInfo c;
 		c.id = a.id;
-		c.name = a.name;
-		const ClassicKeys *classic = ClassicOf(a);
-		c.hint = classic && classic->hint ? classic->hint : a.hint;
+		c.name = NameOf(a);
+		c.hint = HintOf(a);
 		c.page = a.page;
 		c.rule = a.rule;
 		c.context = a.kind == kMod ? -1 : 0;
@@ -1225,9 +1267,9 @@ std::vector<ControlInfo> ControlsList()
 		c.def2 = DefaultOf(a, 1);
 		c.key = g_bind[i];
 		c.key2 = g_bind2[i];
-		out.push_back(c);
+		if (!OffNow(a)) out.push_back(c);
 		for (const Gesture &g : kGestures) {
-			if (strcmp(g.after, a.id) != 0) continue;
+			if (strcmp(g.after, a.id) != 0 || !WayNow(g.way)) continue;
 			ControlInfo m;
 			m.id = g.id;
 			m.name = g.name;
@@ -1387,13 +1429,12 @@ void ControlsResetRow(const std::string &id, bool order)
 
 void ControlsResetAll()
 {
-	g_wheelZoom = true;
+	g_gridMode = false;
 	for (int i = 0; i < kActionCount; i++) {
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
 	g_orderOverrides.clear();
-	g_gridMode = false;
 	g_barLetters = true;
 	g_pingClickMode = kPingClickAlt;
 	ApplyOrders();
@@ -1491,25 +1532,35 @@ bool ControlsKeyAllowed(KeyRule rule, ControlKey k, std::string &why)
 	return true;
 }
 
-bool ControlsWheelZoom()
+bool ControlsModern()
 {
-	return g_wheelZoom;
+	return g_modern;
 }
 
-void ControlsSetWheelZoom(bool on)
+bool ControlsLiveMap()
 {
-	if (on == g_wheelZoom) return;
-	// A row the player changed stays as it is.
+	return g_modern || GetConfig().liveMap;
+}
+
+// What the defaults go by changes: a row the player changed stays as it is.
+static void ChangeDefaults(bool &what, bool on)
+{
 	bool own[kActionCount];
 	for (int i = 0; i < kActionCount; i++) own[i] = g_bind[i] != DefaultOf(kActions[i], 0) || g_bind2[i] != DefaultOf(kActions[i], 1);
-	g_wheelZoom = on;
+	what = on;
 	for (int i = 0; i < kActionCount; i++) {
 		if (own[i]) continue;
 		g_bind[i] = DefaultOf(kActions[i], 0);
 		g_bind2[i] = DefaultOf(kActions[i], 1);
 	}
+}
+
+void ControlsSetModern(bool on)
+{
+	if (on == g_modern) return;
+	ChangeDefaults(g_modern, on);
 	SaveControls();
-	LogI("controls", "the wheel %s", on ? "zooms" : "goes through the heroes");
+	LogI("controls", "the %s way of playing", on ? "modern" : "classic");
 }
 
 bool ControlsGridMode()
@@ -1520,7 +1571,7 @@ bool ControlsGridMode()
 std::string ControlsSetGridMode(bool on)
 {
 	if (on == g_gridMode) return "";
-	g_gridMode = on;
+	ChangeDefaults(g_gridMode, on);
 	std::string note;
 	struct Move {
 		const char *id;
@@ -1640,8 +1691,8 @@ MouseUse ControlsMouseUse(unsigned short vk)
 	const unsigned char mods = CurrentMods();
 	if (ModActionHas({vk, mods})) return kMouseKey;
 	Decision d = Decide(vk, mods);
-	// The wheel zooms whatever is held, except Shift, with which it is the game's.
-	if (d.act == kPass && IsWheel(vk) && mods && !(mods & kShift)) d = Decide(vk, 0);
+	// The wheel zooms whatever is held, except Shift, with which it is the game's. In the classic way of playing it is Ctrl that zooms.
+	if (d.act == kPass && IsWheel(vk) && mods && !(mods & kShift) && (g_modern || !ControlsLiveMap())) d = Decide(vk, 0);
 	if (d.act == kPass) return kMouseFree;
 	if (d.act == kUseMapKey) {
 		const char *id = kActions[d.target].id;
@@ -1698,8 +1749,8 @@ bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down)
 	}
 	else {
 		const MouseUse use = ControlsMouseUse(key);
-		// The middle button opens the whole map only from the map itself (game/worldzoom.cpp).
-		ours = use != kMouseFree && !(index == 2 && use == kMouseWholeMap);
+		// With the zoom, the middle button opens the whole map only from the map itself (game/worldzoom.cpp).
+		ours = use != kMouseFree && !(index == 2 && use == kMouseWholeMap && WorldZoomCameraOn());
 	}
 	g_mouseDown[index] = ours;
 	return ours;
@@ -2193,9 +2244,11 @@ bool ControlsMapHasFocus()
 	return *reinterpret_cast<void **>(addr::kGame) && !InEditor() && MapViewFocused();
 }
 
-bool ControlsEatChar(unsigned msg, unsigned wp)
+bool ControlsEatChar(unsigned msg, unsigned wp, bool held)
 {
 	if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+		// Its release went to another window.
+		if (!held && wp < 256) g_downSeen[wp] = false;
 		g_eatChar = false;
 		if (wp >= 256 || wp == VK_RETURN || InEditor() || !*reinterpret_cast<void **>(addr::kGame) || !MapViewFocused()) return false;
 		if (!MapVirtualKeyA(wp, MAPVK_VK_TO_CHAR)) return false;

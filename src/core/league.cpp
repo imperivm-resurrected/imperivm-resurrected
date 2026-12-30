@@ -357,6 +357,11 @@ LeagueBadge LeagueBadgeFromJson(const Json *v)
 	return b;
 }
 
+LeagueScale LeagueScaleOf(bool testSeason)
+{
+	return testSeason ? LeagueScale{20, 40, 10, 1500} : LeagueScale{25, 50, 13, 1600};
+}
+
 LeagueFrame LeagueFrameFromJson(const Json *v)
 {
 	LeagueFrame f;
@@ -370,6 +375,7 @@ LeagueFrame LeagueFrameFromJson(const Json *v)
 	f.tier = LeagueTierFromJson(v->Get("tier"));
 	if (f.tier == LeagueTier::None) f.tier = LeagueTierFromJson(v->Get("peakTier"));
 	f.founder = f.tier == LeagueTier::None && FounderTier(v->Get("tier"));
+	if (f.tier != LeagueTier::None && !LeagueTierHasDivisions(f.tier)) f.place = std::max(0, v->GetInt("place"));
 	f.seasonName = v->GetString("seasonName", v->GetString("name"));
 	return f;
 }
@@ -392,29 +398,22 @@ LeaguePeak LeaguePeakFromJson(const Json *v)
 	return p;
 }
 
-LeagueGloryAxis LeagueGloryAxisOf(const std::vector<LeagueGloryPoint> &points)
+ClanRole ClanRoleFrom(const std::string &s)
 {
-	LeagueGloryAxis a;
-	if (points.empty()) return a;
-	int lo = points[0].glory, hi = points[0].glory;
-	for (const LeagueGloryPoint &p : points) {
-		lo = std::min(lo, p.glory);
-		hi = std::max(hi, p.glory);
-	}
-	// A little room around the line, so that a flat season does not lie on the axis.
-	lo = std::max(0, lo - 10);
-	hi += 10;
-	static const int steps[] = {10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000};
-	a.step = steps[sizeof(steps) / sizeof(steps[0]) - 1];
-	for (int s : steps) {
-		if (((hi / s + 1) * s - lo / s * s) / s <= 5) {
-			a.step = s;
-			break;
-		}
-	}
-	a.low = lo / a.step * a.step;
-	a.high = (hi / a.step + 1) * a.step;
-	return a;
+	return s == "leader" ? ClanRole::Leader : s == "officer" ? ClanRole::Officer : s == "member" ? ClanRole::Member : ClanRole::None;
+}
+
+ClanMark ClanMarkFromJson(const Json *v)
+{
+	ClanMark m;
+	if (!v || v->type != Json::Object) return m;
+	m.id = std::max(0, v->GetInt("id"));
+	m.tag = v->GetString("tag");
+	m.name = v->GetString("name");
+	m.emblem = v->GetString("emblem");
+	m.role = ClanRoleFrom(v->GetString("role"));
+	m.showTag = v->GetBool("showTag");
+	return m;
 }
 
 bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntry> &out)
@@ -433,6 +432,8 @@ bool LeagueParsePlayersLookup(const Json &j, std::map<uint64_t, LeagueLookupEntr
 		e.badge = LeagueBadgeFromJson(kv.second.Get("badge"));
 		e.frame = LeagueFrameFromJson(kv.second.Get("frame"));
 		e.linked = kv.second.GetBool("linked");
+		e.clan = ClanMarkFromJson(kv.second.Get("clan"));
+		if (const Json *g = kv.second.Get("glory"); g && g->type == Json::Object) e.glory = {g->GetInt("1v1", -1), g->GetInt("2v2", -1)};
 		out[id] = e;
 	}
 	return true;
@@ -444,10 +445,11 @@ LeagueMastery LeagueMasteryFromJson(const Json *v)
 	if (!v || v->type != Json::Object) return m;
 	m.present = true;
 	m.level = std::max(0, std::min(kLeagueMasteryTop, v->GetInt("level")));
+	m.master = m.Top() ? std::max(1, v->GetInt("master", 1)) : 0;
 	m.wins = std::max(0, v->GetInt("wins"));
 	m.levelWins = std::max(0, v->GetInt("levelWins"));
 	const Json *next = v->Get("nextWins");
-	m.nextWins = m.Top() || !next || next->type != Json::Number ? -1 : std::max(m.levelWins, static_cast<int>(next->num));
+	m.nextWins = !next || next->type != Json::Number ? -1 : std::max(m.levelWins, static_cast<int>(next->num));
 	return m;
 }
 
@@ -457,9 +459,15 @@ const char *LeagueMasteryName(int level)
 	return kNames[std::max(0, std::min(kLeagueMasteryTop, level))];
 }
 
+int LeagueMasteryWins(int level)
+{
+	static const int kWins[kLeagueMasteryTop + 1] = {0, 3, 10, 25, 50};
+	return kWins[std::max(0, std::min(kLeagueMasteryTop, level))];
+}
+
 float LeagueMasteryProgress(const LeagueMastery &m)
 {
-	if (m.Top() || m.nextWins < 0) return 1.0f;
+	if (m.nextWins < 0) return 1.0f;
 	const int span = m.nextWins - m.levelWins;
 	if (span <= 0) return 0.0f;
 	return std::max(0.0f, std::min(1.0f, static_cast<float>(m.wins - m.levelWins) / static_cast<float>(span)));
@@ -467,7 +475,7 @@ float LeagueMasteryProgress(const LeagueMastery &m)
 
 int LeagueMasteryWinsLeft(const LeagueMastery &m)
 {
-	return m.Top() || m.nextWins < 0 ? 0 : std::max(0, m.nextWins - m.wins);
+	return m.nextWins < 0 ? 0 : std::max(0, m.nextWins - m.wins);
 }
 
 LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v)
@@ -479,6 +487,7 @@ LeagueMasteryChange LeagueMasteryChangeFromJson(const Json *v)
 	c.present = true;
 	c.mastery = LeagueMasteryFromJson(v);
 	c.levelBefore = std::max(0, std::min(c.mastery.level, v->GetInt("levelBefore", c.mastery.level)));
+	c.masterBefore = c.levelBefore < c.mastery.level ? 0 : std::max(0, std::min(c.mastery.master, v->GetInt("masterBefore", c.mastery.master)));
 	return c;
 }
 
@@ -530,6 +539,18 @@ bool LeagueParseMe(const Json &j, LeagueMe &out)
 	if (const Json *e = j.Get("equipped"); e && e->type == Json::Object) {
 		out.equippedFrame = SeasonNumber(e->Get("frame"));
 		out.equippedTitle = SeasonNumber(e->Get("title"));
+	}
+	if (const Json *h = j.Get("hidden"); h && h->type == Json::Object) {
+		out.hidden.known = true;
+		out.hidden.patron = h->GetBool("patron");
+		out.hidden.clan = h->GetBool("clan");
+		out.hidden.tagKnown = h->Get("tag") != nullptr;
+		out.hidden.tag = h->GetBool("tag", true);
+		if (const Json *laurel = h->Get("laurel"); laurel && laurel->type == Json::Object) {
+			out.hidden.patronTier = laurel->GetString("tier");
+			out.hidden.patronPlace = std::max(0, laurel->GetInt("place"));
+		}
+		out.hidden.mark = ClanMarkFromJson(h->Get("mark"));
 	}
 	out.queueBanUntil = j.GetInt64("queueBanUntil");
 	if (const Json *ban = j.Get("ban"); ban && ban->type == Json::Object) {
@@ -692,6 +713,7 @@ const char *LeagueMatchKindId(LeagueMatchKind k)
 	switch (k) {
 	case LeagueMatchKind::Ranked: return "ranked";
 	case LeagueMatchKind::Tournament: return "tournament";
+	case LeagueMatchKind::Clan: return "clan";
 	default: return "normal";
 	}
 }
@@ -706,9 +728,17 @@ bool LeagueParseRoomTag(const std::string &tag, LeagueMatchKind &kind, int64_t &
 	if (id <= 0) return false;
 	if (what == "ranked") kind = LeagueMatchKind::Ranked;
 	else if (what == "tournament") kind = LeagueMatchKind::Tournament;
+	else if (what == "clan") kind = LeagueMatchKind::Clan;
 	else return false;
 	matchId = id;
 	return true;
+}
+
+bool LeagueRoomListed(const std::string &tag, bool playing, bool watchable)
+{
+	LeagueMatchKind kind = LeagueMatchKind::Normal;
+	int64_t matchId = 0;
+	return !LeagueParseRoomTag(tag, kind, matchId) || (playing && watchable);
 }
 
 LeagueMapFacts LeagueMapFromOptions(const std::string &optionsText, const std::string &lobbyMap)
@@ -758,6 +788,7 @@ Json LeagueReportJson(const LeagueReport &r)
 	Json hashes = Json::MakeArray();
 	for (uint32_t h : r.hashes) hashes.arr.push_back(Json::MakeNumber(h));
 	o.Set("hashes", hashes);
+	if (r.ai >= 0) o.Set("ai", Json::MakeNumber(r.ai));
 	if (r.stats.type == Json::Object) o.Set("stats", r.stats);
 	return o;
 }
@@ -955,6 +986,19 @@ void LeagueQueueAdd(std::vector<LeagueQueuedReport> &queue, const LeagueQueuedRe
 		queue.end());
 	queue.push_back(item);
 	if (queue.size() > kLeagueQueueMax) queue.erase(queue.begin(), queue.begin() + (queue.size() - kLeagueQueueMax));
+}
+
+size_t LeagueQueueReturned(std::vector<LeagueQueuedReport> &queue, const std::string &steamId, LeagueMatchKind kind, int64_t matchId, const std::string &key)
+{
+	const size_t before = queue.size();
+	queue.erase(std::remove_if(queue.begin(), queue.end(),
+					[&](const LeagueQueuedReport &q) {
+						if (q.steamId != steamId || q.body.GetString("endedBy") != "disconnect") return false;
+						if (kind == LeagueMatchKind::Ranked) return q.body.GetString("kind") == "ranked" && q.body.GetInt64("matchId") == matchId;
+						return q.body.GetString("key") == key;
+					}),
+		queue.end());
+	return before - queue.size();
 }
 
 size_t LeagueQueuePrune(std::vector<LeagueQueuedReport> &queue, int64_t nowMs)

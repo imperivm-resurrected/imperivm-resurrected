@@ -6,7 +6,6 @@
 #include <vector>
 
 enum Ornament {
-	kOrnamentLaurel,  // grows from the lower right to the upper left
 	kOrnamentRule,  // a line that swells towards a central lozenge and fades out at both ends
 	kOrnamentScreen,
 	kOrnamentSound,
@@ -19,6 +18,7 @@ enum Ornament {
 	kOrnamentMouse,  // a mouse seen from above, its left button solid and the right one outlined
 	kOrnamentSteam,  // the Steam logo: a disc with its piston cut out
 	kOrnamentBack,  // an arrow pointing left, drawn with a pen: meant for a square
+	kOrnamentSend,  // the same arrow, pointing right
 	kOrnamentShields,  // three shields side by side, the middle one in front
 	kOrnamentRecent,  // a clock whose rim is an arrow that turns back: meant for a square
 	kOrnamentCount

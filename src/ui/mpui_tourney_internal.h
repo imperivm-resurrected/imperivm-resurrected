@@ -15,6 +15,7 @@
 #include "ui/mpui_internal.h"
 #include "ui/mpui_league_room.h"
 #include "ui/mpui_tourney.h"
+#include "ui/mpui_tourney_kit.h"
 
 namespace mpui_tourney_impl {
 using namespace mpui_impl;
@@ -80,7 +81,7 @@ inline int ArgOf(int sub, int64_t value)
 }
 
 // The tab's scroll bars, as their hits name them.
-enum Bar { kBarList = 0x7100, kBarBracketY, kBarSide, kBarForm, kBarChooser, kBarFriends, kBarPageSide, kBarSummary, kBarMatchRules };
+enum Bar { kBarBracketY = 0x7100, kBarSide, kBarForm, kBarChooser, kBarPageSide, kBarSummary, kBarMatchRules };
 
 // Where something scrolls, in the canvas' pixels, and how far it can go.
 struct ScrollArea {
@@ -119,49 +120,6 @@ struct PendingJoin {
 	DWORD at = 0, refresh = 0;
 };
 
-// What the room of a tournament match has had applied: the tournament's preset, rules and map, once per room.
-struct RoomLock {
-	uint64_t room = 0;
-	bool applied = false, applying = false, mapAllowed = false;
-	int tries = 0;
-	DWORD at = 0;
-	std::set<uint64_t> kicked;
-	int64_t presenceMatch = 0;
-	DWORD presenceAt = 0;
-	bool startedSent = false;
-	// A scenario being chosen in the room's selector: the item picked and when, and the warning about this computer's copy, once.
-	int pick = -1;
-	DWORD pickAt = 0;
-	// The scenario offered to the game's selector, which holds none until then.
-	std::string offered;
-	// The civilization of the match page put in the player's slot, and the player made ready, once each; since when the room is shown.
-	bool civSet = false, readySent = false;
-	DWORD shownAt = 0;
-	// What the page chose, kept in the slot (mpui_league_room.h).
-	LeagueSlotKeep slot;
-	// The game's AI put in a test bot's seat.
-	bool aiSet = false;
-	// The room's seats the game's AI plays for the staging test bots.
-	std::vector<int> aiSlots;
-	bool mapWarned = false;
-	// This room was the player's match: once the match is settled without a game (a no-show), the room has nothing left to do.
-	bool wasMine = false;
-	// The map the room was set for: the next game of a series may be on another one, and the room is set again.
-	TourneyMap appliedMap;
-	// A match of teams: the room's team of this player (1 for side A, 2 for side B; 0 not known yet), once their slot has it, and when it
-	// was last asked for.
-	int team = 0;
-	bool teamSet = false;
-	DWORD teamAt = 0;
-	// The tries made; after kTeamTries the room is left as it is: a slot whose team the game won't change must not keep its player
-	// from getting ready.
-	int teamTries = 0;
-	// The player was made not ready once to be put in the team.
-	bool teamUnready = false;
-	// The sides of the claim this player made, which the room's teams follow.
-	std::vector<std::vector<uint64_t>> teams;
-};
-
 struct Ui {
 	int screen = kScreenList;
 	// The cup whose game is being played, to come back to its page in the menu when the game ends.
@@ -187,8 +145,8 @@ struct Ui {
 	bool listPlayable = false;
 	std::string slug;
 	int pageTab = 0;
-	int listScroll = 0, bracketX = 0, bracketY = 0, sideScroll = 0;
-	ScrollArea listArea, bracketArea, sideArea;
+	int bracketX = 0, bracketY = 0, sideScroll = 0;
+	ScrollArea bracketArea, sideArea;
 	// The bracket's zoom in percent, and its drag: by the bracket itself (0) or by its bottom bar's thumb (1).
 	int bracketZoom = 100;
 	bool panning = false;
@@ -245,10 +203,10 @@ struct Ui {
 	// The dialog of a team's sign-up (0 closed): its cup, the partner chosen among the Steam friends, the team's name, the filter of the
 	// friends, their list's scroll and what the league answered against it.
 	int64_t teamCup = 0;
+	// Its cup is for clans: the partner is one of the player's.
+	bool teamClans = false;
 	uint64_t teamPartner = 0;
 	std::string teamPartnerName, teamName, teamSearch, teamError;
-	int teamScroll = 0;
-	ScrollArea teamArea;
 	// The friends of the list as it was painted, so a click picks the one it was on while the list is read again.
 	std::vector<SteamFriendInfo> teamRows;
 	// The sides the last claim gave, and its match: the room keeps its teams by them.
@@ -261,7 +219,7 @@ extern Ui g_tourney;
 
 // What a frame painted that the input needs: the scrolling areas.
 struct PaintOut {
-	ScrollArea listArea, bracketArea, sideArea, formArea, chooserArea, teamArea, pageSideArea, summaryArea, matchRulesArea;
+	ScrollArea bracketArea, sideArea, formArea, chooserArea, pageSideArea, summaryArea, matchRulesArea;
 	BracketPanGeom pan;
 	// How tall the scrolled blocks came out, for the next frame's limits: -1 when this frame did not paint them.
 	int pageSideH = -1, summaryH = -1, matchRulesH = -1;
@@ -388,9 +346,6 @@ std::string CupMapWarning(const TourneyMap &m);
 // The room of the player's match (mpui_tourney_room.cpp), on the game thread under g_lock: the host puts the tournament's preset, switches
 // and map (the game's, TourneyGameMap) in it, a scenario picked in the room's own selector, until they all hold; true once they do.
 bool ApplyTourneyRoom(const TourneyNext &next, RoomLock &k);
-// A match of teams: this player's slot to their team (k.team), as the team button would; true once the slot has it. Only a player's own slot
-// can change, so each of the four sets theirs.
-bool ApplyTourneyTeam(RoomLock &k);
 
 // The cups of teams (mpui_tourney_teams.cpp).
 // "Varo and Tulia": a side's players by name.
@@ -411,9 +366,9 @@ bool MemberInRoom(const State &st, int64_t match, const TourneyMember &m, bool s
 // not in it, 1 in it, 2 in it and ready.
 int MemberRoomState(const State &st, int64_t match, uint64_t steamId);
 // The Steam friends the team's dialog lists, by name with those playing the game first; only the ones whose name has `filter`.
-std::vector<SteamFriendInfo> TeamFriends(const std::string &filter);
+std::vector<SteamFriendInfo> TeamFriends(const std::string &filter, bool clan);
 // Opens the dialog of a team's sign-up for a cup.
-void OpenTeamDialog(Ui &u, int64_t tournament);
+void OpenTeamDialog(Ui &u, int64_t tournament, bool clans);
 void PaintTeamDialog(Painter &p, const State &st, const Ui &u, PaintOut &out);
 // The invitation to a team, over any menu outside a room, with Accept, Decline and Later; a notice instead in a room, where a dialog would be
 // in the way, or without `ask`.
@@ -449,24 +404,23 @@ void PaintDashedFrame(Painter &p, int x, int y, int w, int h, COLORREF c);
 // A name and the badge after it, drawn as given.
 // A player's name: a patron's laurel before it (and the name in their tier's colour, as in the rooms), the league badge after it.
 // Returns where the name starts.
+// What a player's name takes whole, with its clan and its badge, in a box up to `w` wide; in the font and rawness it will be drawn with.
+int NameRoom(Painter &p, int w, int h, const std::string &name, uint64_t id);
 int PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, COLORREF ink, int mx, int my);
+// A team's name after its clan's emblem and tag, in a cup for clans; returns where the name begins.
+int TeamNameRoom(Painter &p, int w, int h, const std::string &name, const ClanMark &clan);
+int PaintTeamName(Painter &p, int x, int y, int w, int h, const std::string &name, const ClanMark &clan, COLORREF ink, int mx, int my, bool tag = true);
 // A scrolling area as the input finds it: the box painted at (x, y, w, h) and how far it scrolls.
 void SetScrollArea(Painter &p, ScrollArea &a, int x, int y, int w, int h, int max);
 
 // Texts.
-// "Sun 15 Nov · 18:00", "Today, 18:00", "Tomorrow, 18:00", in this computer's time.
-std::string WhenText(int64_t ms);
-// "18:00".
-std::string HourText(int64_t ms);
-// "Sunday 15 November".
-std::string DayText(int64_t ms);
 // "41 min", "1 h 52 min".
 std::string DurationText(int64_t ms);
 // "2 d 4 h" from two days on, otherwise as DurationText.
 std::string LongWaitText(int64_t ms);
 // A moment some days away, after "until" or "from": "until today, 20:00", "until Thursday 20:00", "until Thursday 26, 20:00".
-std::string UntilText(int64_t ms);
-std::string FromText(int64_t ms);
+std::string UntilText(int64_t ms, bool alone = false);
+std::string FromText(int64_t ms, bool alone = false);
 // "Thu 20:00", "Today 20:00".
 std::string ShortWhenText(int64_t ms);
 std::string StageText(TourneyStage stage, int round);
@@ -500,8 +454,6 @@ int64_t NowMs();
 // A time in this computer's local time, as milliseconds counted from 1 January 1970 there (core's calendar), and back.
 int64_t LocalMs(int64_t utcMs);
 int64_t UtcMs(int64_t localMs);
-// "Saturday 21 November".
-std::string LongDayText(int64_t ms);
 // The player organises this cup.
 bool IsOrganizer(const TourneySummary &t);
 // Who runs the cup from the game: its organizer, and for an official tournament the team's developers.
