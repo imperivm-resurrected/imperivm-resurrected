@@ -20,6 +20,7 @@
 #include "core/config.h"
 #include "core/crashlog.h"
 #include "core/log.h"
+#include "core/sysinfo.h"
 #include "core/winpath.h"
 #include "i18n/tr.h"
 #include "game/artcache.h"
@@ -648,6 +649,8 @@ void *__fastcall HookLoadGameData(void *self, void *edx)
 			plan == ModsReload::kReload ? "the rules mounted are not the ones the game holds, they are loaded now"
 				: plan == ModsReload::kRestart ? "the rules mounted cannot be loaded in place, the game restarts" : "the rules the game holds are the mounted ones");
 	}
+	// A game that runs out of memory while loading its data dies with a crash report that names a missing map file: this is the number before it.
+	LogI("game", "memory at the start of a game: %s", DescribeMemoryNow().c_str());
 	// A game that does not reload says its memory too, so that a match after a reload can be compared with one without it.
 	if (plan != ModsReload::kReload && GetConfig().memoryTrace) LogProcessState("start of a game, nothing reloaded");
 	switch (plan) {

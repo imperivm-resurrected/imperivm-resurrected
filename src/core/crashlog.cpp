@@ -10,6 +10,7 @@
 
 #include "core/crashlog.h"
 #include "core/log.h"
+#include "core/sysinfo.h"
 
 thread_local int g_crashLogQuiet = 0;
 
@@ -75,16 +76,53 @@ void LogContext(const char *tag, const CONTEXT *c, LogLevel level, const uintptr
 	if (line[0]) LogAt(level, "crash", "%s stack:%s", tag, line);
 }
 
+// The text of a C++ exception: MSVC's std::exception holds a vtable and then the text. A failed `new` ("bad allocation") and a missing file
+// look alike in the game's own crash report, which only says "COULDN'T FIND OR PARSE MAP FILE" (what its symbol lookup prints without a map file).
+void CppExceptionText(const EXCEPTION_RECORD *er, char *what, size_t size)
+{
+	strcpy_s(what, size, "?");
+	__try {
+		if (er->NumberParameters >= 2 && er->ExceptionInformation[1]) {
+			const char *text = reinterpret_cast<const char *const *>(er->ExceptionInformation[1])[1];
+			size_t n = 0;
+			for (; text && n < size - 1 && text[n] >= 32 && text[n] < 127; n++) what[n] = text[n];
+			if (n) what[n] = 0;
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+}
+
+// What is left of the game's 4 GB, in a stack buffer (the heap may be what ran out). The largest free block matters more than the sum: a heap
+// grows by one piece.
+void MemoryLeft(char *out, size_t size)
+{
+	MEMORYSTATUSEX m = {};
+	m.dwLength = sizeof(m);
+	if (!GlobalMemoryStatusEx(&m)) {
+		strcpy_s(out, size, "memory unknown");
+		return;
+	}
+	sprintf_s(out, size, "free: %lu MB of the game's addresses (largest block %lu MB), %lu MB of memory, %lu MB with the page file",
+		static_cast<unsigned long>(m.ullAvailVirtual >> 20), LargestFreeBlockMb(), static_cast<unsigned long>(m.ullAvailPhys >> 20),
+		static_cast<unsigned long>(m.ullAvailPageFile >> 20));
+}
+
 LONG CALLBACK Handler(EXCEPTION_POINTERS *ep)
 {
 	const DWORD code = ep->ExceptionRecord->ExceptionCode;
 	if (code == 0xE06D7363 && g_crashLogQuiet == 0) {
-		static LONG cpp = 0;
-		if (InterlockedIncrement(&cpp) <= 8) {
+		static LONG cpp = 0, noMemory = 0;
+		char what[64];
+		CppExceptionText(ep->ExceptionRecord, what, sizeof(what));
+		// Always for a failed `new`, whatever the other exceptions used of the limit: it is the one that ends in a crash.
+		const bool bad = strncmp(what, "bad alloc", 9) == 0;
+		if (InterlockedIncrement(bad ? &noMemory : &cpp) <= 8) {
 			g_crashLogQuiet++;
-			char where[160] = "?";
+			char where[160] = "?", left[200] = "";
 			DescribeAddress(reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress), where, sizeof(where));
-			LogW("crash", "C++ exception thrown in %s; thread %lu", where, GetCurrentThreadId());
+			if (bad) MemoryLeft(left, sizeof(left));
+			LogW("crash", "C++ exception \"%s\" thrown in %s; thread %lu%s%s", what, where, GetCurrentThreadId(), bad ? "; " : "", left);
 			g_crashLogQuiet--;
 		}
 		return EXCEPTION_CONTINUE_SEARCH;
