@@ -339,22 +339,27 @@ void SlotCombo(Painter &p, const State &st, int x, int y, int w, const std::stri
 
 // Where each column of the player table starts; the player's column takes what the others leave.
 struct Columns {
-	int player = 0, playerW = 0, team = 0, teamW = 0, civ = 0, civW = 0, color = 0, colorW = 0, bonus = 0, bonusW = 0, status = 0, statusW = 0,
+	int player = 0, playerW = 0, team = 0, teamW = 0, mod = 0, modW = 0, civ = 0, civW = 0, color = 0, colorW = 0, bonus = 0, bonusW = 0, status = 0, statusW = 0,
 		kick = 0, kickW = 32;
-	bool statusOn = false;
+	bool statusOn = false, modOn = false;
+	// Where the civilization of a slot starts: its Mod dropdown when the table has one.
+	int FirstCiv() const { return modOn ? mod : civ; }
 };
 
 // The columns grow from the narrow widths, a table of 1150 that still fits "No team" and the longest civilization, to the wide ones of
 // the full-width table at 1080p; the player's column, where an empty slot or an AI keeps its menu, takes the rest. The bonus column is
 // always there, a dash while the game has bonuses off, so the table keeps its shape.
-Columns TableColumns(int x, int w, bool statusOn)
+Columns TableColumns(int x, int w, bool statusOn, bool modOn)
 {
 	Columns c;
 	c.statusOn = statusOn;
+	c.modOn = modOn;
 	const float t = std::max(0.0f, std::min(1.0f, (w - 1150) / 550.0f));
 	auto width = [t](int narrow, int wide) { return narrow + static_cast<int>((wide - narrow) * t + 0.5f); };
 	c.teamW = width(140, 190);
-	c.civW = width(170, 230);
+	// With a Mod dropdown the civilization one is the narrower: the names no longer carry the mod's.
+	c.civW = modOn ? width(130, 170) : width(170, 230);
+	c.modW = width(100, 130);
 	c.colorW = width(64, 76);
 	c.bonusW = width(150, 200);
 	c.statusW = width(150, 190);
@@ -372,6 +377,10 @@ Columns TableColumns(int x, int w, bool statusOn)
 	right = c.color - gap;
 	c.civ = right - c.civW;
 	right = c.civ - gap;
+	if (modOn) {
+		c.mod = right - c.modW;
+		right = c.mod - gap;
+	}
 	c.team = right - c.teamW;
 	right = c.team - 24;
 	c.player = x + 20;
@@ -563,6 +572,9 @@ void PaintKick(Painter &p, const State &st, int x, int cy, int action, int arg)
 struct TableCtx {
 	Columns c;
 	RoomFacts f;
+	// The room's Mod dropdown, when it has one; and each mod's Civilization dropdown, made when the first row asks for it.
+	CivPicks picks;
+	mutable std::map<int, std::vector<CivModItem>> modItems;
 	int x = 0, w = 0;
 	bool moving = false;
 };
@@ -655,7 +667,7 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 			p.Button(seatX, cy - seatH / 2, seatW, seatH, seatLabel, seatAction, i, mx, my, true, seatStrong, 4);
 		}
 	};
-	const int nameRight = seatShown ? seatX - 12 : compact ? c.civ - 16 : playerRight;
+	const int nameRight = seatShown ? seatX - 12 : compact ? c.FirstCiv() - 16 : playerRight;
 	const UINT line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	auto waiting = [&]() {
 		if (!c.statusOn) return;
@@ -748,10 +760,31 @@ void PaintSlotRow(Painter &p, const State &st, const TableCtx &t, int i, const A
 	{
 		const bool editable = RaceEditable(g, s, load) && !frozen;
 		const bool hidden = (g.rules & kRuleBlindPick) && !load && !s.local && !(g.host && s.type == 1);
-		const std::string race = hidden ? "Hidden"
-			: s.race >= 0 && s.race < static_cast<int>(s.raceNames.size()) ? (RaceSeparator(s.raceNames) && s.race == 9 ? "—" : s.raceNames[s.race])
-																			: "?";
-		SlotCombo(p, st, c.civ, ctlY, c.civW, race, hidden ? pal::textDim : pal::text, kDropRace, i, editable);
+		const bool known = s.race >= 0 && s.race < static_cast<int>(s.raceNames.size());
+		std::string race = hidden ? "Hidden"
+			: known ? (RaceSeparator(s.raceNames) && s.race == 9 ? "—" : s.raceNames[s.race])
+					: "?";
+		if (!t.picks.mods.empty()) {
+			// The civilization is two dropdowns: its mod, and which of the mod's (Random first). Without a mod it is Random, and fixed.
+			const int mod = SlotMod(t.picks, s);
+			std::string modText = hidden ? "Hidden" : mod < 0 ? Tr("Any") : race;
+			for (const CivMod &m : t.picks.mods) {
+				if (!hidden && m.group == mod) modText = m.name;
+			}
+			if (!hidden && mod >= 0) {
+				auto it = t.modItems.find(mod);
+				if (it == t.modItems.end()) it = t.modItems.emplace(mod, CivsModItems(mod, s.raceNames)).first;
+				for (const CivModItem &m : it->second) {
+					if (m.item == s.race) race = m.name;
+				}
+			}
+			else if (!hidden && known) race = s.raceNames[8];
+			SlotCombo(p, st, c.mod, ctlY, c.modW, modText, hidden || mod < 0 ? pal::textDim : pal::text, kDropMod, i, editable);
+			SlotCombo(p, st, c.civ, ctlY, c.civW, race, hidden || mod < 0 ? pal::textDim : pal::text, kDropRace, i, editable && mod >= 0);
+		}
+		else {
+			SlotCombo(p, st, c.civ, ctlY, c.civW, race, hidden ? pal::textDim : pal::text, kDropRace, i, editable);
+		}
 	}
 	{
 		const bool editable = !load && own && !frozen && !TeamColorsOn(st, g);
@@ -803,19 +836,27 @@ void PaintPlayerTable(Painter &p, const State &st, const RoomFacts &f, int x, in
 	t.x = x;
 	t.w = w;
 	t.moving = g.host && st.moveFrom >= 0 && st.moveFrom < 8;
-	t.c = TableColumns(x, w, g.online);
+	for (const GameRoomSlot &s : g.slots) {
+		if (!s.raceNames.empty()) {
+			t.picks = RoomPicks(s);
+			break;
+		}
+	}
+	t.c = TableColumns(x, w, g.online, !t.picks.mods.empty());
 	const Columns &c = t.c;
 	p.Font(4);
 	const int hy = y + 2, hh = kTableHeadH - 4;
 	const UINT head = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	p.TextCaps(c.player, hy, c.playerW, hh, "Player", pal::caption, head, 2);
 	p.TextCaps(c.team, hy, c.teamW, hh, "Team", pal::caption, head, 2);
+	if (c.modOn) p.TextCaps(c.mod, hy, c.modW, hh, "Mod", pal::caption, head, 2);
 	p.TextCaps(c.civ, hy, c.civW, hh, "Civilization", pal::caption, head, 2);
 	p.TextCaps(c.color, hy, c.colorW + 8, hh, "Color", pal::caption, head, 2);
 	p.TextCaps(c.bonus, hy, c.bonusW, hh, "Bonus", pal::caption, head, 2);
 	if (c.statusOn) p.TextCaps(c.status, hy, c.statusW, hh, "Status", pal::caption, head, 2);
 	const auto explain = [&](int cx, int cw, const char *title, const char *text) { HoverTip(p, cx, hy, cw, hh, st.mouseX, st.mouseY, title, text); };
 	explain(c.team, c.teamW, "Team", "Players with the same team begin as allies.");
+	if (c.modOn) explain(c.mod, c.modW, "Mod", "Where the civilization comes from. Any is a random civilization of all the mods in the room; pick a mod to choose one of its civilizations, or a random one of it.");
 	explain(c.civ, c.civW, "Civilization", "The people each player begins with: their units and their buildings.");
 	explain(c.bonus, c.bonusW, "Bonus", "The boost each player begins with: gold or a level 12 hero.");
 	if (c.statusOn) explain(c.status, c.statusW, "Status", "The game can start when every player is ready.");

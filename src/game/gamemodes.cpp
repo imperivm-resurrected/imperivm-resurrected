@@ -10,6 +10,7 @@
 
 #include "game/gamemodes.h"
 #include "game/civs.h"
+#include "game/civroom.h"
 #include "game/gamelayout.h"
 #include "core/json.h"
 #include "core/log.h"
@@ -207,7 +208,7 @@ const GameMode *GameModeOfSettings(const char *settings)
 
 bool GameModeAllows(const GameMode &mode, int race)
 {
-	if (mode.civs.empty() || race == kRandomRace) return true;
+	if (mode.civs.empty() || race == kRandomRace || race >= kRandomInGroupRace) return true;
 	if (std::find(mode.civs.begin(), mode.civs.end(), race) != mode.civs.end()) return true;
 	if (race >= 10) {
 		const Civ *c = CivByIndex(race);

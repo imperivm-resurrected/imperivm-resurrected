@@ -4007,5 +4007,10 @@ extern const TrRow kTrRows[] = {
 	{"Emojis and gestures", "Emojis y gestos", "Emoji e gesti"},
 	{"Put emojis and animated gestures in your message.", "Pon emojis y gestos animados en tu mensaje.", "Metti emoji e gesti animati nel messaggio."},
 	{"A message can have 5 gestures at most.", "Un mensaje puede llevar 5 gestos como mucho.", "Un messaggio può avere al massimo 5 gesti."},
+	{"Mod", "Mod", "Mod"},
+	{"Any", "Cualquiera", "Qualsiasi"},
+	{"Random (%s)", "Aleatoria (%s)", "Casuale (%s)"},
+	{"Own civilizations", "Civilizaciones propias", "Civiltà proprie"},
+	{"Where the civilization comes from. Any is a random civilization of all the mods in the room; pick a mod to choose one of its civilizations, or a random one of it.", "De dónde viene la civilización. Cualquiera es una civilización al azar de todos los mods de la sala; elige un mod para escoger una de sus civilizaciones, o una al azar de él.", "Da dove viene la civiltà. Qualsiasi è una civiltà casuale tra tutte le mod della stanza; scegli una mod per scegliere una sua civiltà, o una casuale tra le sue."},
 };
 extern const int kTrCount = sizeof(kTrRows) / sizeof(kTrRows[0]);

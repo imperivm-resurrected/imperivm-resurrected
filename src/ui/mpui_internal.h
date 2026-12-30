@@ -21,6 +21,7 @@
 #include "mods/mods.h"
 #include "ui/mpui.h"
 #include "game/gameroom.h"
+#include "game/civs.h"
 #include "game/cupmaps.h"
 #include "game/mapinfo.h"
 #include "game/mappreview.h"
@@ -114,7 +115,7 @@ enum Field { kNoField, kChatField, kNameField, kPassField, kJoinPassField, kSear
 
 enum { kPredTeam, kPredRace, kPredAi, kPredReady, kPredOptSel, kPredOptVal, kPredColor };
 
-enum { kDropRace, kDropAi, kDropOption, kDropColor, kDropSlot, kDropSites, kDropModOption, kDropPreset, kDropPlayers, kDropProfile, kDropVisibility, kDropSaveGame, kDropSpectators, kDropPickSort, kDropBonus, kDropTeam, kDropTourney, kDropRankedSeason };
+enum { kDropRace, kDropAi, kDropOption, kDropColor, kDropSlot, kDropSites, kDropModOption, kDropPreset, kDropPlayers, kDropProfile, kDropVisibility, kDropSaveGame, kDropSpectators, kDropPickSort, kDropBonus, kDropTeam, kDropTourney, kDropRankedSeason, kDropMod };
 
 // The room's game speed is a pace (gameroom.h); its slider is the options' one, 1 to 100, which the game turns into a pace with
 // value * 0x8fd / 100 + 700 and reads back rounding to the nearest step.
@@ -805,6 +806,13 @@ void PaintSearch(Painter &p, const State &st);
 COLORREF PlayerColor(const GameRoomSnapshot &g, int index);
 bool RaceSeparator(const std::vector<std::string> &names);
 int RaceRealIndex(const std::vector<std::string> &names, int shown);
+// A slot's civilization is two dropdowns, Mod and Civilization, when the room offers more than one mod: RoomPicks says which (none: the
+// Civilization dropdown alone lists everything, as before). SlotMod is the mod the slot is on, -1 for Any.
+CivPicks RoomPicks(const GameRoomSlot &s);
+int SlotMod(const CivPicks &picks, const GameRoomSlot &s);
+// The dropdown item the slot takes when the player picks row `arg` of its Civilization or Mod dropdown.
+int RacePickedItem(const GameRoomSlot &s, int arg);
+int ModPickedItem(const GameRoomSlot &s, int arg);
 std::vector<std::string> DropItems(const State &st, int &sel);
 int ClampDropScroll(int scroll, int count);
 extern RECT g_dropAnchor;

@@ -62,6 +62,80 @@ int CivRoomItemOfBase(int race)
 	return -1;
 }
 
+int CivRoomRandomItem(int civs, int group)
+{
+	return kFirstModItem + civs + group;
+}
+
+int CivRoomGroupOfRandomItem(int item, int civs, int groups)
+{
+	const int group = item - kFirstModItem - civs;
+	return civs >= 0 && group >= 0 && group < groups ? group : -1;
+}
+
+int CivRoomItemGroup(const std::vector<RoomCiv> &civs, int item, int groups)
+{
+	if (item >= 0 && item < kRandomItem) return kCivGroupGame;
+	if (item < kFirstModItem) return -1;
+	const size_t pos = static_cast<size_t>(item - kFirstModItem);
+	if (pos < civs.size()) return civs[pos].group;
+	return CivRoomGroupOfRandomItem(item, static_cast<int>(civs.size()), groups);
+}
+
+std::vector<int> CivRoomGroupItems(const std::vector<RoomCiv> &civs, bool gameAllowed, int group)
+{
+	std::vector<int> out;
+	for (const int item : CivRoomOrder(civs, kFirstModItem + static_cast<int>(civs.size()), gameAllowed)) {
+		if (item != kRandomItem && CivRoomItemGroup(civs, item, 0) == group) out.push_back(item);
+	}
+	return out;
+}
+
+std::vector<int> CivRoomGroups(const std::vector<RoomCiv> &civs, bool gameAllowed)
+{
+	std::vector<int> out;
+	for (const int item : CivRoomOrder(civs, kFirstModItem + static_cast<int>(civs.size()), gameAllowed)) {
+		if (item == kRandomItem) continue;
+		const int group = CivRoomItemGroup(civs, item, 0);
+		if (group >= 0 && std::find(out.begin(), out.end(), group) == out.end()) out.push_back(group);
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+std::vector<std::string> CivShortNames(const std::vector<std::string> &names)
+{
+	std::vector<std::string> out;
+	std::string suffix;
+	for (size_t i = 0; i < names.size(); i++) {
+		const std::string &n = names[i];
+		const size_t open = n.rfind(" (");
+		const std::string s = open != std::string::npos && open > 0 && n.back() == ')' ? n.substr(open) : std::string();
+		if (s.empty() || (i && s != suffix)) return names;
+		suffix = s;
+		out.push_back(n.substr(0, open));
+	}
+	for (size_t i = 0; i < out.size(); i++) {
+		if (std::count(out.begin(), out.end(), out[i]) > 1) return names;
+	}
+	return out;
+}
+
+std::vector<int> CivRandomPoolIn(const std::vector<RandomCiv> &civs, bool ai, bool gameAllowed, int group)
+{
+	std::vector<int> pool;
+	if (group == kCivGroupGame) {
+		for (const std::vector<int> &g : CivRandomGroups(civs, ai, gameAllowed)) {
+			if (g[0] < kFirstModItem) pool.push_back(g[0]);
+		}
+		return pool;
+	}
+	for (const RandomCiv &c : civs) {
+		if (c.group == group && c.allowed && c.random && (!ai || c.ai)) pool.push_back(c.index);
+	}
+	return pool;
+}
+
 std::vector<std::vector<int>> CivRandomGroups(const std::vector<RandomCiv> &civs, bool ai, bool gameAllowed)
 {
 	const auto drawn = [ai](const RandomCiv &c) { return c.allowed && c.random && (!ai || c.ai); };
@@ -83,6 +157,11 @@ std::vector<std::vector<int>> CivRandomGroups(const std::vector<RandomCiv> &civs
 bool CivRaceAllowed(const std::vector<RandomCiv> &civs, bool gameAllowed, int race)
 {
 	if (race == kRandomRace) return true;
+	if (race >= kRandomInGroupRace) {
+		const int group = race - kRandomInGroupRace;
+		if (group == kCivGroupGame) return gameAllowed;
+		return std::any_of(civs.begin(), civs.end(), [group](const RandomCiv &c) { return c.group == group && c.allowed; });
+	}
 	if (race >= kFirstModItem) {
 		for (const RandomCiv &c : civs) {
 			if (c.index == race) return c.allowed;

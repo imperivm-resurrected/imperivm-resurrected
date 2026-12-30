@@ -94,7 +94,7 @@ civilization an object really plays as, use `Mod_TrueRace(objeto)`.
 
 ## In the lobby and on the map
 
-Declared civilizations appear in the multiplayer lobby's dropdowns, after the game's. On a random map, yours uses its biome's terrain and starts with a city and a village built from its classes
+Declared civilizations appear in the room's two dropdowns: **Mod** (Any, Game, then each package with civilizations the room allows) and **Civilization** (the mod's **Random**, then its civilizations). Any is the random draw over every allowed civilization, as before; a mod's Random draws only among its civilizations (the AI only the ones with `"ai": true`, and nobody the ones with `"random": false`). With a single mod to choose from the Mod dropdown is hidden. A game mode's random pool keeps priority: if it shares a civilization with the chosen mod, only those are drawn, if not, the mode's own pool. Under its mod, a name loses the ` (Pack)` ending that all of the package's names share (`Egypt (Asvr)`, `Gaul (Asvr)` show as `Egypt`, `Gaul`); the match screen, the statistics and the logs keep the full name. If any of them lacks the ending, or removing it would make two names equal, none is shortened. A civilization from the `civs` folder of the mod itself is listed under *Own civilizations*. On a random map, yours uses its biome's terrain and starts with a city and a village built from its classes
 (`DacTownhall`, `DacBarracks`…). If you don't give it templates, the building layout is the base's. The player's interface (command bars, corners, quick icons and the
 end screen) is the base's.
 

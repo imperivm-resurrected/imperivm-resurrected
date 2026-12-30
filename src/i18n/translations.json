@@ -3999,5 +3999,10 @@
 {"en":"You win together with your allies when no other player is left.","es":"Ganas junto a tus aliados cuando no queda ningún otro jugador.","it":"Vinci insieme ai tuoi alleati quando non resta nessun altro giocatore."},
 {"en":"Emojis and gestures","es":"Emojis y gestos","it":"Emoji e gesti"},
 {"en":"Put emojis and animated gestures in your message.","es":"Pon emojis y gestos animados en tu mensaje.","it":"Metti emoji e gesti animati nel messaggio."},
-{"en":"A message can have 5 gestures at most.","es":"Un mensaje puede llevar 5 gestos como mucho.","it":"Un messaggio può avere al massimo 5 gesti."}
+{"en":"A message can have 5 gestures at most.","es":"Un mensaje puede llevar 5 gestos como mucho.","it":"Un messaggio può avere al massimo 5 gesti."},
+{"en":"Mod","es":"Mod","it":"Mod"},
+{"en":"Any","es":"Cualquiera","it":"Qualsiasi"},
+{"en":"Random (%s)","es":"Aleatoria (%s)","it":"Casuale (%s)"},
+{"en":"Own civilizations","es":"Civilizaciones propias","it":"Civiltà proprie"},
+{"en":"Where the civilization comes from. Any is a random civilization of all the mods in the room; pick a mod to choose one of its civilizations, or a random one of it.","es":"De dónde viene la civilización. Cualquiera es una civilización al azar de todos los mods de la sala; elige un mod para escoger una de sus civilizaciones, o una al azar de él.","it":"Da dove viene la civiltà. Qualsiasi è una civiltà casuale tra tutte le mod della stanza; scegli una mod per scegliere una sua civiltà, o una casuale tra le sue."}
 ]

@@ -227,15 +227,47 @@ bool CivInRoom(const Civ &c)
 	return c.modId.empty() || CivSetsAllow(CivRoomSets(), c.modId);
 }
 
+struct CivGroup {
+	std::string id, name;
+};
+
+// The "mods" of the room's Mod dropdown: the game's civilizations (group 0), then the civilizations folder of the mod itself, if it has
+// any, and one for each content pack that has civilizations, in the order of CivsSets. The same on every computer with the same content.
+std::vector<CivGroup> CivGroups(const std::vector<const Civ *> &civs, bool names = false)
+{
+	std::vector<CivGroup> out = {{kCivSetGame, names ? Tr("Game") : std::string()}};
+	for (const Civ *c : civs) {
+		if (std::any_of(out.begin(), out.end(), [&](const CivGroup &g) { return g.id == c->modId; })) continue;
+		ModInfo m;
+		std::string name;
+		if (names) name = c->modId.empty() ? Tr("Own civilizations") : ModsFind(c->modFolder, m) && !m.name.empty() ? m.name : c->modFolder;
+		out.push_back({c->modId, name});
+	}
+	return out;
+}
+
+int GroupOf(const std::vector<CivGroup> &groups, const Civ &c)
+{
+	for (size_t i = 1; i < groups.size(); i++) {
+		if (groups[i].id == c.modId) return static_cast<int>(i);
+	}
+	return -1;
+}
+
 std::vector<RandomCiv> RandomCivs(const std::vector<const Civ *> &civs, bool filter)
 {
+	const std::vector<CivGroup> groups = CivGroups(civs);
 	std::vector<RandomCiv> out;
-	for (const Civ *c : civs) out.push_back({c->index, c->base, c->replacesBase, c->random, c->ai, !filter || CivInRoom(*c)});
+	for (const Civ *c : civs) out.push_back({c->index, c->base, c->replacesBase, c->random, c->ai, !filter || CivInRoom(*c), GroupOf(groups, *c)});
 	return out;
 }
 
 const unsigned char kRandomDrawOriginal[21] = {0x8b, 0x93, 0xa0, 0x12, 0x00, 0x00, 0x8d, 0x8b, 0xa0, 0x12, 0x00, 0x00, 0x6a,
 	0x07, 0x6a, 0x00, 0xff, 0x52, 0x14, 0x8b, 0xc8};
+
+// The mod each player of the match being started asked to draw from (CivGroup index), -1: any. Written when the room's settings are
+// built, read once by that player's draw.
+int g_randomGroup[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 
 int __cdecl PickRandomRace(char *game, char *frame)
 {
@@ -246,14 +278,31 @@ int __cdecl PickRandomRace(char *game, char *frame)
 	void *rng = game + 0x12a0;
 	void **vt = *reinterpret_cast<void ***>(rng);
 	auto rand = reinterpret_cast<int(__fastcall *)(void *, void *, int, int)>(vt[0x14 / 4]);
+	// "Random within a mod": the slot asked for it in the room (CivsBuildEnd kept it for this one draw).
+	const int modGroup = slot >= 0 && slot < 8 ? g_randomGroup[slot] : -1;
+	if (slot >= 0 && slot < 8) g_randomGroup[slot] = -1;
+	std::vector<int> inGroup;
+	if (modGroup >= 0) inGroup = CivRandomPoolIn(RandomCivs(civs, true), isAi, GameInRoom(), modGroup);
 	if (const GameMode *mode = GameModeOfSettings(gs)) {
-		const std::vector<int> allowed = GameModeRandomPool(*mode, isAi);
+		std::vector<int> allowed = GameModeRandomPool(*mode, isAi);
+		// The mode's pool has priority; the mod narrows it when they share a civilization, and when they share none the mode's stands.
+		std::vector<int> both;
+		for (const int race : allowed) {
+			if (std::find(inGroup.begin(), inGroup.end(), race) != inGroup.end()) both.push_back(race);
+		}
+		if (!both.empty()) allowed = both;
 		if (!allowed.empty()) {
 			const int race = allowed[rand(rng, nullptr, 0, static_cast<int>(allowed.size()) - 1)];
-			LogD("civilizations", "random civilization of player %d%s in the mode \"%s\" -> %d", slot, isAi ? " (AI)" : "", mode->key.c_str(), race);
+			LogD("civilizations", "random civilization of player %d%s in the mode \"%s\"%s -> %d", slot, isAi ? " (AI)" : "", mode->key.c_str(), both.empty() ? "" : " within mod group", race);
 			return race;
 		}
 	}
+	if (!inGroup.empty()) {
+		const int race = inGroup[rand(rng, nullptr, 0, static_cast<int>(inGroup.size()) - 1)];
+		LogD("civilizations", "random civilization of player %d%s within mod group %d -> %d", slot, isAi ? " (AI)" : "", modGroup, race);
+		return race;
+	}
+	if (modGroup >= 0) LogW("civilizations", "player %d asked for a random civilization of mod group %d, which has none to draw: any is drawn", slot, modGroup);
 	std::vector<std::vector<int>> groups = CivRandomGroups(RandomCivs(civs, true), isAi, GameInRoom());
 	if (groups.empty()) groups = CivRandomGroups(RandomCivs(civs, false), isAi, true);
 	const std::vector<int> &group = groups[rand(rng, nullptr, 0, static_cast<int>(groups.size()) - 1)];
@@ -344,6 +393,7 @@ const char *__fastcall HookClassStartElement(void *self, void *edx, unsigned p1,
 struct SlotCiv {
 	int slot, civ, base, type;
 	bool ai;
+	int group;
 };
 bool g_inBuild = false;
 DWORD g_buildThread = 0;
@@ -370,11 +420,15 @@ void AddCivsToRoomCombos(void *dlg)
 	const std::vector<const Civ *> civs = SortedCivs();
 	if (civs.empty()) return;
 	static std::vector<char *> texts;
-	if (texts.size() != civs.size() + 1) {
+	const std::vector<CivGroup> groups = CivGroups(civs, true);
+	if (texts.size() != civs.size() + 1 + groups.size()) {
 		for (char *t : texts) free(t);
 		texts.clear();
 		texts.push_back(_strdup(CivsRoomSeparator()));
 		for (const Civ *c : civs) texts.push_back(_strdup(CivDisplayName(*c).c_str()));
+		// One "Random (mod)" for each mod, after the civilizations: the slot's value in the room, which the Mod dropdown and the
+		// Civilization dropdown of the room's screen read as "this mod, Random", and everybody sees as is until the match starts.
+		for (const CivGroup &g : groups) texts.push_back(_strdup(TrFmt("Random (%s)", {g.name}).c_str()));
 	}
 	void **vt = *reinterpret_cast<void ***>(dlg);
 	auto getChild = reinterpret_cast<GetChild_t>(vt[0x7c / 4]);
@@ -400,8 +454,13 @@ int __fastcall HookSlotInfo(void *dlg, void *edx, int slot, const char **name, i
 		const std::vector<const Civ *> civs = SortedCivs();
 		const size_t pos = static_cast<size_t>(*race - 10);
 		if (pos < civs.size()) {
-			g_slotCivs.push_back({slot, civs[pos]->index, civs[pos]->base, *type, civs[pos]->ai});
+			g_slotCivs.push_back({slot, civs[pos]->index, civs[pos]->base, *type, civs[pos]->ai, -1});
 			*race = civs[pos]->index;
+		}
+		else if (const int group = CivRoomGroupOfRandomItem(*race, static_cast<int>(civs.size()), static_cast<int>(CivGroups(civs).size())); group >= 0) {
+			// Random within a mod: the game gets its own Random (8) and the draw (PickRandomRace) the mod.
+			g_slotCivs.push_back({slot, 8, 8, *type, false, group});
+			*race = 8;
 		}
 	}
 	return r;
@@ -987,7 +1046,9 @@ namespace {
 std::vector<RoomCiv> RoomCivs()
 {
 	std::vector<RoomCiv> out;
-	for (const Civ *c : SortedCivs()) out.push_back({c->base, c->replacesBase, CivInRoom(*c)});
+	const std::vector<const Civ *> civs = SortedCivs();
+	const std::vector<CivGroup> groups = CivGroups(civs);
+	for (const Civ *c : civs) out.push_back({c->base, c->replacesBase, CivInRoom(*c), GroupOf(groups, *c)});
 	return out;
 }
 }
@@ -1009,12 +1070,9 @@ std::vector<int> CivsSlotsToReset(const std::vector<int> &races)
 
 std::vector<CivSet> CivsSets()
 {
-	std::vector<CivSet> out = {{kCivSetGame, Tr("Game")}};
-	for (const Civ *c : SortedCivs()) {
-		if (c->modId.empty()) continue;
-		if (std::any_of(out.begin(), out.end(), [&](const CivSet &s) { return s.id == c->modId; })) continue;
-		ModInfo m;
-		out.push_back({c->modId, ModsFind(c->modFolder, m) && !m.name.empty() ? m.name : c->modFolder});
+	std::vector<CivSet> out;
+	for (const CivGroup &g : CivGroups(SortedCivs(), true)) {
+		if (!g.id.empty()) out.push_back({g.id, g.name});
 	}
 	return out;
 }
@@ -1029,17 +1087,66 @@ int CivsRaceOfRoomItem(int item)
 	if (item < 10) return CivRoomBaseOfItem(item);
 	const std::vector<const Civ *> civs = SortedCivs();
 	const size_t pos = static_cast<size_t>(item - 10);
-	return pos < civs.size() ? civs[pos]->index : -1;
+	if (pos < civs.size()) return civs[pos]->index;
+	const int group = CivRoomGroupOfRandomItem(item, static_cast<int>(civs.size()), static_cast<int>(CivGroups(civs).size()));
+	return group >= 0 ? kRandomInGroupRace + group : -1;
 }
 
 int CivsRoomItemOfRace(int race)
 {
 	if (race < 10) return CivRoomItemOfBase(race);
 	const std::vector<const Civ *> civs = SortedCivs();
+	if (race >= kRandomInGroupRace) {
+		const int group = race - kRandomInGroupRace;
+		return group < static_cast<int>(CivGroups(civs).size()) ? CivRoomRandomItem(static_cast<int>(civs.size()), group) : -1;
+	}
 	for (size_t i = 0; i < civs.size(); i++) {
 		if (civs[i]->index == race) return 10 + static_cast<int>(i);
 	}
 	return -1;
+}
+
+namespace {
+// The room's dropdown has the items of the mods only when it was filled by AddCivsToRoomCombos.
+bool HasModItems(int items, size_t civs, size_t groups)
+{
+	return items == 10 + static_cast<int>(civs + groups);
+}
+}
+
+CivPicks CivsRoomPicks(int items)
+{
+	const std::vector<const Civ *> civs = SortedCivs();
+	const std::vector<CivGroup> groups = CivGroups(civs, true);
+	CivPicks out;
+	if (!HasModItems(items, civs.size(), groups.size())) return out;
+	const std::vector<RoomCiv> room = RoomCivs();
+	for (const int g : CivRoomGroups(room, GameInRoom())) out.mods.push_back({g, groups[g].name});
+	if (out.mods.size() < 2) {
+		out.mods.clear();
+		return out;
+	}
+	for (int item = 0; item < items; item++) out.itemMod.push_back(CivRoomItemGroup(room, item, static_cast<int>(groups.size())));
+	return out;
+}
+
+int CivsModRandomItem(int group)
+{
+	return CivRoomRandomItem(static_cast<int>(SortedCivs().size()), group);
+}
+
+std::vector<CivModItem> CivsModItems(int group, const std::vector<std::string> &raceNames)
+{
+	std::vector<CivModItem> out;
+	const std::vector<const Civ *> civs = SortedCivs();
+	if (!HasModItems(static_cast<int>(raceNames.size()), civs.size(), CivGroups(civs).size())) return out;
+	out.push_back({CivsModRandomItem(group), raceNames[8]});
+	const std::vector<int> items = CivRoomGroupItems(RoomCivs(), GameInRoom(), group);
+	std::vector<std::string> names;
+	for (const int item : items) names.push_back(item < 10 ? raceNames[item] : CivDisplayName(*civs[item - 10]));
+	if (group != kCivGroupGame) names = CivShortNames(names);
+	for (size_t i = 0; i < items.size(); i++) out.push_back({items[i], names[i]});
+	return out;
 }
 
 void CivsOnRoomShown(void *dlg)
@@ -1050,6 +1157,7 @@ void CivsOnRoomShown(void *dlg)
 void CivsBuildBegin()
 {
 	g_slotCivs.clear();
+	std::fill(std::begin(g_randomGroup), std::end(g_randomGroup), -1);
 	g_inBuild = true;
 	g_buildThread = GetCurrentThreadId();
 }
@@ -1084,8 +1192,9 @@ void CivsBuildEnd(void *settings)
 		const int race = useBase ? s.base : s.civ;
 		At<int>(entry, layout::kEntryRace) = race;
 		At<signed char>(gs, layout::kSettingsRaces + i) = static_cast<signed char>(race);
+		if (s.group >= 0 && i < 8) g_randomGroup[i] = s.group;
 		LogD("civilizations", "game player %d (slot %d) plays civilization %d%s", i, s.slot, race,
-			useBase ? " (AI: the base of the chosen civilization)" : "");
+			s.group >= 0 ? " (random within a mod)" : useBase ? " (AI: the base of the chosen civilization)" : "");
 	}
 	g_slotCivs.clear();
 }

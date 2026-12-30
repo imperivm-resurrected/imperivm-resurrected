@@ -1112,6 +1112,33 @@ int RaceRealIndex(const std::vector<std::string> &names, int shown)
 	return shown >= 0 && shown < static_cast<int>(order.size()) ? order[shown] : shown;
 }
 
+CivPicks RoomPicks(const GameRoomSlot &s)
+{
+	return RaceSeparator(s.raceNames) ? CivsRoomPicks(static_cast<int>(s.raceNames.size())) : CivPicks();
+}
+
+int SlotMod(const CivPicks &picks, const GameRoomSlot &s)
+{
+	return s.race >= 0 && s.race < static_cast<int>(picks.itemMod.size()) ? picks.itemMod[s.race] : -1;
+}
+
+int RacePickedItem(const GameRoomSlot &s, int arg)
+{
+	const CivPicks picks = RoomPicks(s);
+	if (picks.mods.empty()) return RaceRealIndex(s.raceNames, arg);
+	const std::vector<CivModItem> items = CivsModItems(SlotMod(picks, s), s.raceNames);
+	return arg >= 0 && arg < static_cast<int>(items.size()) ? items[arg].item : s.race;
+}
+
+int ModPickedItem(const GameRoomSlot &s, int arg)
+{
+	const CivPicks picks = RoomPicks(s);
+	if (arg == 0) return CivsRoomItemOfRace(8);
+	if (arg < 0 || arg > static_cast<int>(picks.mods.size())) return s.race;
+	const int group = picks.mods[arg - 1].group;
+	return group == SlotMod(picks, s) ? s.race : CivsModRandomItem(group);
+}
+
 std::vector<std::string> DropItems(const State &st, int &sel)
 {
 	sel = -1;
@@ -1201,9 +1228,31 @@ std::vector<std::string> DropItems(const State &st, int &sel)
 		for (const SlotChoice &c : SlotChoices(st.game, st.game.slots[idx & 7], sel)) items.push_back(c.label);
 		return items;
 	}
+	if (st.dropKind == kDropMod) {
+		const GameRoomSlot &s = st.game.slots[idx & 7];
+		const CivPicks picks = RoomPicks(s);
+		const int mod = SlotMod(picks, s);
+		std::vector<std::string> items = {Tr("Any")};
+		sel = 0;
+		for (const CivMod &m : picks.mods) {
+			if (m.group == mod) sel = static_cast<int>(items.size());
+			items.push_back(m.name);
+		}
+		return items;
+	}
 	if (st.dropKind == kDropRace) {
 		const GameRoomSlot &s = st.game.slots[idx & 7];
 		sel = s.race;
+		const CivPicks picks = RoomPicks(s);
+		if (!picks.mods.empty()) {
+			std::vector<std::string> shown;
+			sel = -1;
+			for (const CivModItem &m : CivsModItems(SlotMod(picks, s), s.raceNames)) {
+				if (m.item == s.race) sel = static_cast<int>(shown.size());
+				shown.push_back(m.name);
+			}
+			return shown;
+		}
 		if (RaceSeparator(s.raceNames)) {
 			const std::vector<int> order = CivsRoomOrder(static_cast<int>(s.raceNames.size()));
 			std::vector<std::string> shown;

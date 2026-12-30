@@ -450,9 +450,10 @@ void DoAction(int action, int arg)
 			g_s.game.slots[idx & 7].bonus = arg;
 			GameRoomSetBonus(idx & 7, arg);
 		}
-		else if (g_s.dropKind == kDropRace) {
+		else if (g_s.dropKind == kDropRace || g_s.dropKind == kDropMod) {
 			GameRoomSlot &s = g_s.game.slots[idx & 7];
-			const int real = RaceRealIndex(s.raceNames, arg);
+			const int real = g_s.dropKind == kDropMod ? ModPickedItem(s, arg) : RacePickedItem(s, arg);
+			if (real == s.race) break;
 			s.race = real;
 			Predict(kPredRace, idx & 7, real);
 			GameRoomSetRace(idx & 7, real);
