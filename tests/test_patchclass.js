@@ -48,6 +48,13 @@ try {
 	assert.equal(skipped('<patch><add select="/commands"><cmd name="n"/></add><set select="/commands/cmd[@name=\'a\']" costgold="1" rollover="r"/></patch>').length, 1);
 	// what the patch added is its own: it can be changed and removed
 	assert.deepEqual(skipped('<patch><add select="/commands"><cmd name="n" c="1"/></add><set select="/commands/cmd[@name=\'n\']" c="2"/><remove select="/commands/cmd[@name=\'n\']"/></patch>'), []);
+	// entities in the selector and in the game's values are decoded once, like the DLL does (the real lines of TAVERN.XML and ITEMS.XML)
+	const quoted = '<commands><cmd name="Gambler\'s Day" costgold="5"/><cmd name="a&amp;b"/></commands>';
+	assert.equal(skipped('<patch><set select="/commands/cmd[@name=&quot;Gambler\'s Day&quot;]" costgold="1"/></patch>', quoted).length, 1);
+	assert.equal(skipped('<patch><replace select="/commands/cmd[@name=&quot;Gambler\'s Day&quot;]"><cmd name="z"/></replace></patch>', quoted).length, 1);
+	assert.equal(skipped('<patch><set select="/commands/cmd[@name=\'Gambler&apos;s Day\']" costgold="5"/></patch>', quoted).length, 0);
+	assert.equal(skipped('<patch><remove select="/commands/cmd[@name=\'a&amp;b\']"/></patch>', quoted).length, 1);
+	assert.equal(skipped('<patch><remove select="/commands/cmd[@name=\'a&amp;amp;b\']"/></patch>', quoted).length, 0);
 	// INI
 	const ini = '[GamePlay]\r\nDamageAmplify = 200 ;c\r\n[Vars.All]\r\nAIV_ExcessGold = 10000\r\nBare\r\n';
 	assert.deepEqual(skipped('[GamePlay]\nNew = 1\nDamageAmplify = 200\n[Mine]\nA=1\n[Vars.All]\n+Line\n', ini, 'data/const.ini'), []);
