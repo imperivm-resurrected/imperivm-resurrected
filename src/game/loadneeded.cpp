@@ -114,7 +114,7 @@ bool ScanMapFile(const std::string &path, NeedMapFacts &out)
 				blockLen = got;
 				if (at - blockAt >= blockLen) return false;
 			}
-			const size_t take = std::min(n, blockLen - static_cast<size_t>(at - blockAt));
+			const size_t left = blockLen - static_cast<size_t>(at - blockAt), take = n < left ? n : left;
 			memcpy(to, block.data() + (at - blockAt), take);
 			to += take;
 			at += take;
