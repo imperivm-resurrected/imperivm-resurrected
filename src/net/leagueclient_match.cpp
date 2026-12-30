@@ -35,6 +35,7 @@
 #include "net/rejoin.h"
 #include "net/spectator.h"
 #include "net/steamnet.h"
+#include "net/turnplay.h"
 
 using namespace leagueclient_impl;
 
@@ -44,7 +45,6 @@ namespace {
 // the one every other player sent for that tick (a difference is a desync and ends the game).
 const size_t kTransportTick = 0x54, kTransportPrevHash = 0x80, kTransportLocal = 0x4c, kTransportGate = 0x50;
 // The gate's bitmask of the players whose ticks it still waits for: a player who drops leaves it, one who rejoins comes back.
-const size_t kGateConnected = 0x108;
 const DWORD kPollMs = 1000, kSendCheckMs = 5000;
 // From the game being decided to its report: the states and the statistics of that moment land first.
 const DWORD kDecidedSettleMs = 1500;
@@ -87,6 +87,7 @@ struct Match {
 	// Noted in the list of league and cup games (the statistics tell them by it).
 	bool tagged = false;
 	std::set<int> quitters;
+	// Below zero: a clan's battle (core/clanfight.h).
 	int64_t rankedId = 0;
 	// The match a team's vote belongs to: the ranked match, or the cup's.
 	int64_t teamId = 0;
@@ -110,7 +111,7 @@ std::mutex g_mx;
 Match g_match;
 Outbox g_out;
 // Read from the game's hooks without the lock.
-std::atomic<bool> g_rankedNow{false}, g_teamNow{false}, g_dropNow{false};
+std::atomic<bool> g_rankedNow{false}, g_teamNow{false}, g_dropNow{false}, g_statsNow{false};
 
 // A name without the "(AI)" the game puts after a player the AI plays for, so the 2v2's seats keep their names.
 std::string WithoutAiSuffix(const std::string &name)
@@ -339,7 +340,7 @@ void NoteWhoIsWho(Match &m)
 		else if (member.number) it->number = member.number;
 	}
 	LeagueMatchTicket ticket;
-	if (m.ranked && m.ticketIds.empty() && RankedTicketOf(m.rankedId, ticket)) {
+	if (m.rankedId && m.ticketIds.empty() && RankedTicketOf(m.rankedId, ticket)) {
 		for (const LeaguePlayerCard &p : ticket.players) {
 			const uint64_t id = _strtoui64(p.steamId.c_str(), nullptr, 10);
 			if (id) m.ticketIds.push_back(id);
@@ -372,7 +373,7 @@ int ConnectedMask(int &localIndex)
 		const char *gate = *reinterpret_cast<char *const *>(t + kTransportGate);
 		if (!gate) return -1;
 		localIndex = *reinterpret_cast<const int *>(t + kTransportLocal);
-		return *reinterpret_cast<const uint8_t *>(gate + kGateConnected);
+		return static_cast<int>(rejoin_impl::ConnectedSeats(t));
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) {
 		return -1;
@@ -517,7 +518,7 @@ bool BuildReport(const Match &m, LeagueReport &r, std::string &why)
 	}
 	// The ticket of a ranked match knows both accounts: a report must go, or the server keeps the queue locked for hours.
 	LeagueMatchTicket ticket;
-	if (m.ranked && RankedTicketOf(m.rankedId, ticket)) {
+	if (m.rankedId && RankedTicketOf(m.rankedId, ticket)) {
 		// A seat told by a name that is not one of the ticket's players is not trusted: the ticket fills it.
 		for (LeagueSeat &s : seats) {
 			if (!s.human || s.local || !s.steamId || m.ticketIds.empty()) continue;
@@ -576,6 +577,7 @@ bool BuildReport(const Match &m, LeagueReport &r, std::string &why)
 	}
 	const LeagueOutcome outcome = LeagueResolve(seats, m.desync, rules);
 	r.players = LeagueReportPlayers(seats, outcome);
+	r.ai = static_cast<int>(seats.size() - r.players.size());
 	// A 2v2's teams are the ticket's sides, whichever player has the lower index in the game.
 	if (m.team && ticket.id) {
 		const std::vector<LeagueMatchTeam> sides = LeagueTicketTeams(ticket);
@@ -600,7 +602,8 @@ bool BuildReport(const Match &m, LeagueReport &r, std::string &why)
 	{
 		std::lock_guard<std::mutex> lock(g_syncMx);
 		r.hashes = g_checkpoints.Hashes();
-		if (r.kind != LeagueMatchKind::Normal && !g_tickStats.Empty()) {
+		// Of a game in a room, only when it may be a battle between clans.
+		if ((r.kind != LeagueMatchKind::Normal || (r.ai == 0 && r.players.size() >= 4)) && !g_tickStats.Empty()) {
 			std::vector<LeagueStatsSeat> statSeats;
 			for (const LeagueSeat &s : seats) {
 				LeagueStatsSeat x;
@@ -627,11 +630,11 @@ void MatchTick()
 	int64_t rankedId = 0;
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
-		ranked = g_match.active && g_match.ranked;
+		ranked = g_match.active && g_match.rankedId;
 		rankedId = g_match.rankedId;
 		over = g_match.decided || g_match.desync;
 	}
-	PauseTick(ranked, rankedId, false, over);
+	PauseTick(ranked, rankedId, rejoin_impl::TurnWaiting(), over);
 	TeamTick();
 	ReportIfDecided();
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -658,17 +661,31 @@ std::vector<MatchTag> LeagueGameTags()
 	return ReadTags();
 }
 
+namespace {
+// Under g_mx: back in a game whose cut was still to be reported.
+void DropCutReport(const Match &m, LeagueMatchKind kind, int64_t matchId)
+{
+	LoadOutbox();
+	if (!LeagueQueueReturned(g_out.items, std::to_string(SteamOwnId()), kind, matchId, LeagueMatchKey(m.info.lobby, m.info.startedAtMs))) return;
+	g_out.dirty = true;
+	LogI("league", "back in the game: the report of the cut is dropped");
+}
+}
+
 void LeagueMatchPlaying(const LeagueMatchInfo &info)
 {
 	if (!info.lobby || SpectatorWatching() || SpectatorViewing() || reinterpret_cast<IsDemo_t>(addr::kIsDemoPlayback)()) return;
 	LeagueMatchKind kind = LeagueMatchKind::Normal;
 	int64_t matchId = 0;
-	const bool ranked = LeagueParseRoomTag(info.roomTag, kind, matchId) && kind == LeagueMatchKind::Ranked;
+	const bool tagged = LeagueParseRoomTag(info.roomTag, kind, matchId);
+	const bool ranked = tagged && kind == LeagueMatchKind::Ranked, clan = tagged && kind == LeagueMatchKind::Clan;
+	const int64_t followed = ranked ? matchId : clan ? -matchId : 0;
 	if (ranked) RankedGameStarted(matchId);
+	if (clan) ClanFightPlaying(matchId);
 	// By the room's data only: whether the AI plays for a player who drops has to be the same on every computer. A cup game of teams
-	// plays as a ranked 2v2.
-	const bool team = info.team && (ranked || kind == LeagueMatchKind::Tournament);
-	const bool dropRules = ranked || kind == LeagueMatchKind::Tournament;
+	// and a battle between clans play as a ranked 2v2.
+	const bool team = clan || (info.team && tagged);
+	const bool dropRules = tagged;
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (!g_match.active || g_match.info.lobby != info.lobby) {
 		g_match = Match();
@@ -678,23 +695,29 @@ void LeagueMatchPlaying(const LeagueMatchInfo &info)
 		g_match.ranked = ranked;
 		g_match.team = team;
 		g_match.dropRules = dropRules;
-		g_match.rankedId = ranked ? matchId : 0;
+		g_match.rankedId = followed;
 		g_match.teamId = team ? matchId : 0;
 		g_rankedNow = ranked;
 		g_teamNow = team;
 		g_dropNow = dropRules;
-		LogI("league", "recording the online game%s (%s)", team ? (ranked ? ", a ranked 2v2" : ", a cup game of teams") : "", LeagueLinked() ? "it will be reported" : "the account is not linked, so it won't be reported");
+		// Of the rest only a battle between clans is told of, and it has four players at least.
+		g_statsNow = dropRules || info.members.size() >= 4;
+		LogI("league", "recording the online game%s (%s)", team ? (ranked ? ", a ranked 2v2" : clan ? ", a battle between clans" : ", a cup game of teams") : "", LeagueLinked() ? "it will be reported" : "the account is not linked, so it won't be reported");
 		NoteTaggedGame(g_match, kind);
+		DropCutReport(g_match, kind, matchId);
 		return;
 	}
 	Match &m = g_match;
-	if (!m.info.startedAtMs) m.info.startedAtMs = info.startedAtMs;
+	if (!m.info.startedAtMs && info.startedAtMs) {
+		m.info.startedAtMs = info.startedAtMs;
+		DropCutReport(m, kind, matchId);
+	}
 	if (m.info.map.name.empty()) m.info.map = info.map;
 	if (m.info.contentKey.empty()) m.info.contentKey = info.contentKey;
 	if (m.info.roomTag.empty()) m.info.roomTag = info.roomTag;
+	if (followed) m.rankedId = followed;
 	if (ranked && !m.ranked) {
 		m.ranked = true;
-		m.rankedId = matchId;
 		g_rankedNow = true;
 	}
 	if (team && !m.team) {
@@ -715,8 +738,11 @@ void LeagueMatchPlaying(const LeagueMatchInfo &info)
 
 namespace {
 
+// How long the report of a game this player was cut off from waits for them: the five minutes the others keep their place, and a little more.
+constexpr int64_t kCutReportMs = kLeagueTeamDropWaitMs + 60000;
+
 // Not under g_mx: the report goes to the outbox and the sender. The ranked queue learns its game was played.
-void QueueReport(const LeagueReport &report, bool ranked, int64_t rankedId, const GameRecordFacts &facts, bool factsRead)
+void QueueReport(const LeagueReport &report, bool ranked, int64_t rankedId, const GameRecordFacts &facts, bool factsRead, bool cut = false)
 {
 	unsigned wins = 0;
 	for (const LeagueReportPlayer &p : report.players) wins += p.result == "win" ? 1 : 0;
@@ -728,11 +754,17 @@ void QueueReport(const LeagueReport &report, bool ranked, int64_t rankedId, cons
 		if (ranked) RankedGameEnded(rankedId);
 		return;
 	}
-	if (report.kind == LeagueMatchKind::Ranked) RankedGameReported(report, steamId, facts, factsRead);
+	// Cut off: the ranked match is still followed, and its panel offers to go back to the game.
+	if (cut) RankedGameEnded(rankedId);
+	else if (report.kind == LeagueMatchKind::Ranked) RankedGameReported(report, steamId, facts, factsRead);
+	else if (report.kind == LeagueMatchKind::Clan) {
+		ClanFightReported(report.matchId, std::any_of(report.players.begin(), report.players.end(), [&](const LeagueReportPlayer &p) { return p.steamId == steamId && p.result == "win"; }));
+	}
 	LeagueQueuedReport item;
 	item.steamId = steamId;
 	item.body = LeagueReportJson(report);
 	item.createdAt = NowMs();
+	if (cut) item.nextAt = item.createdAt + kCutReportMs;
 	std::lock_guard<std::mutex> lock(g_mx);
 	LoadOutbox();
 	LeagueQueueAdd(g_out.items, item);
@@ -751,6 +783,8 @@ void ReportIfDecided()
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		Match &m = g_match;
+		// Decided on this computer, whose game may not be the one that goes on.
+		if (rejoin_impl::RepairUnderWay()) return;
 		if (!m.active || !m.decided || m.reported || m.desync || !m.decidedTick || GetTickCount() - m.decidedTick < kDecidedSettleMs) return;
 		Poll(m);
 		std::string why;
@@ -772,7 +806,7 @@ void ReportIfDecided()
 // Whether the online game that just ended on this computer was over (a winner, a surrender, a decided drop) rather than cut off.
 std::atomic<bool> g_lastGameOver{false};
 
-void LeagueMatchEnded()
+void LeagueMatchEnded(bool left)
 {
 	g_lastGameOver = false;
 	LeagueReport report;
@@ -785,6 +819,7 @@ void LeagueMatchEnded()
 		g_rankedNow = false;
 		g_teamNow = false;
 		g_dropNow = false;
+		g_statsNow = false;
 		if (!g_match.active) {
 			why = "it was not recorded";
 		}
@@ -811,8 +846,10 @@ void LeagueMatchEnded()
 		return;
 	}
 	// Only a game this computer lost the connection to (no winner, or this player gone) is one to come back to.
-	g_lastGameOver = report.endedBy != "disconnect";
-	QueueReport(report, ranked, rankedId, facts, factsRead);
+	const bool cut = report.endedBy == "disconnect";
+	g_lastGameOver = !cut;
+	if (cut && !left) LogI("league", "this player was cut off from the game: its report waits for them to go back");
+	QueueReport(report, ranked, rankedId, facts, factsRead, cut && !left);
 }
 
 bool LeagueLastGameOver()
@@ -830,6 +867,31 @@ void LeagueMatchDesync()
 {
 	std::lock_guard<std::mutex> lock(g_mx);
 	if (g_match.active) g_match.desync = true;
+}
+
+void LeagueMatchRepaired()
+{
+	std::vector<StatsLivePlayer> live;
+	uint32_t clock = 0;
+	if (!GameStatsLive(live, clock)) return;
+	std::lock_guard<std::mutex> lock(g_mx);
+	Match &m = g_match;
+	if (!m.active || m.reported) return;
+	m.decided = m.dropDecided = false;
+	m.decidedMs = 0;
+	m.decidedTick = 0;
+	for (const StatsLivePlayer &p : live) {
+		const auto it = m.seats.find(p.info.index);
+		if (it == m.seats.end()) continue;
+		Seat &s = it->second;
+		// Still loading.
+		if (p.state < 1 || p.state > 3) continue;
+		s.state = p.state;
+		s.leftAt = (std::min)(s.leftAt, clock);
+		if (p.state != 1) continue;
+		s.surrendered = false;
+		m.surrendered.erase(s.index);
+	}
 }
 
 bool LeagueMatchRanked()
@@ -911,8 +973,8 @@ void LeagueSyncAfterAdvance(void *transport)
 	if (!tick) return;
 	std::lock_guard<std::mutex> lock(g_syncMx);
 	g_checkpoints.Add(tick - 1, *reinterpret_cast<const uint32_t *>(t + kTransportPrevHash));
-	// The stats of a ranked or tournament game, at the same ticks on every computer: the league compares the two reports' numbers.
-	if (!g_dropNow || !g_tickStats.Due(tick)) return;
+	// The stats of the game, at the same ticks on every computer: the league compares the two reports' numbers.
+	if (!g_statsNow || !g_tickStats.Due(tick)) return;
 	StatSample samples[kStatMaxPlayers];
 	bool active[kStatMaxPlayers];
 	if (!GameStatsReadAll(samples, active)) return;

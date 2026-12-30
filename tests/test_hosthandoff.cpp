@@ -40,11 +40,14 @@ int main()
 	CHECK(guest.CanAttempt(2000));
 	guest = {};
 	CHECK(!guest.Matches(19, 3));
-	CHECK(!HostHandoffRowMatches(0x7f4d0001, true, 0));          // Waiting for the owner's number.
-	CHECK(!HostHandoffRowMatches(0x7f4d0001, true, 0x7f4d0102)); // The old native session is still listed.
-	CHECK(HostHandoffRowMatches(0x7f4d0102, true, 0x7f4d0102));
-	CHECK(HostHandoffRowMatches(0x7f4d0001, false, 0));
-	CHECK(!HostHandoffRowMatches(0, false, 0));
+	CHECK(!HostRowMatches(0x7f4d0001, true, 0));          // Waiting for the owner's number.
+	CHECK(!HostRowMatches(0x7f4d0001, true, 0x7f4d0102)); // The old native session is still listed.
+	CHECK(HostRowMatches(0x7f4d0102, true, 0x7f4d0102));
+	CHECK(!HostRowMatches(0xc0a80105, true, 0x7f4d0001)); // The same host, seen by a network of their own.
+	CHECK(!HostRowMatches(0xc0a80105, true, 0));
+	CHECK(HostRowMatches(0xc0a80105, false, 0));          // A room of the local network has no other address.
+	CHECK(HostRowMatches(0x7f4d0001, false, 0));
+	CHECK(!HostRowMatches(0, false, 0));
 	using Dial = HostReconnectDial;
 	CHECK(CheckHostReconnectDial(3, 3, true, 0x7f4d0102, 0x7f4d0102) == Dial::Connect);
 	CHECK(CheckHostReconnectDial(3, 3, true, 0x7f4d0001, 0x7f4d0102) == Dial::Retry);

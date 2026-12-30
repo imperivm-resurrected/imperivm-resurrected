@@ -35,9 +35,34 @@ static void LogsOncePerPairAndNoMoreThanThirty()
 	CHECK(lines == 30);
 }
 
+static std::string g_calls;
+
+static void __fastcall Stop(void *) { g_calls += "stop "; }
+static void __fastcall Recalc(void *obj) { g_calls += "recalc" + std::to_string(*reinterpret_cast<int *>(static_cast<char *>(obj) + kObjNextAnim)) + " "; }
+static void __fastcall StartThread(void *, void *, int delay) { g_calls += "thread" + std::to_string(delay); }
+
+static std::string Skip(int state, int next)
+{
+	static char obj[0x200];
+	*reinterpret_cast<int *>(obj + kObjAnimState) = state;
+	*reinterpret_cast<int *>(obj + kObjNextAnim) = next;
+	g_calls.clear();
+	CHECK_EQ(SkipAnimation(obj, {&Stop, &Recalc, &StartThread}), 1);
+	CHECK_EQ(*reinterpret_cast<int *>(obj + kObjNextAnim), -1);
+	return g_calls;
+}
+
+static void TheTimerStillRunsAfterASkip()
+{
+	CHECK(Skip(28, -1) == "recalc-1 thread1");	   // standing
+	CHECK(Skip(5, 5) == "stop recalc-1 thread1"); // in the middle of another one
+	CHECK(Skip(28, 5) == "recalc-1 thread1");	   // another one about to start
+}
+
 int main()
 {
 	EntityTable();
 	LogsOncePerPairAndNoMoreThanThirty();
+	TheTimerStillRunsAfterASkip();
 	return test::Summary("animguard");
 }

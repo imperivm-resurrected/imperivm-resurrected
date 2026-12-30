@@ -27,6 +27,10 @@ struct OnlineMod {
 struct OnlineSlot {
 	int type = 0;
 	std::string name;
+	// 1 to 4; 0 without a team, or when the host's version does not tell it.
+	int team = 0;
+	// Defeated in the match under way.
+	bool out = false;
 };
 
 // The ids the room list gives the rooms of the local network: no Steam lobby has them.
@@ -93,6 +97,9 @@ struct OnlineLobby {
 	long long startedMs = 0;
 	// "irm": what a ranked or tournament room is for the league server, "ranked:<id>" or "tournament:<id>".
 	std::string leagueTag;
+	// The same for the list of rooms only, where a ranked game shows through its spectators' room ("irs"): that room has no "irm", which
+	// would have those who watch taken for its players.
+	std::string listTag;
 	// "drop" = "ai": the game is under the league's drop rules (the AI plays for whoever drops while they come back). The spectators'
 	// room copies it, so a broadcast replays the drops as the game ran them.
 	bool dropAi = false;
@@ -110,6 +117,7 @@ struct OnlineMember {
 	bool me = false;
 	int receiving = -1;
 	uint64_t receivingBytes = 0;
+	bool typing = false;
 };
 
 struct OnlineChatLine {
@@ -121,6 +129,9 @@ struct OnlineChatLine {
 	bool system = false;
 	// A system line saying that a patron joined. Join lines also carry the id and name of who joined.
 	bool patron = false;
+	// Who it is for (ChatScope of game/chatlog.h), and in the player's own private lines, the name of who it went to.
+	int scope = 0;
+	std::string to;
 };
 
 struct OnlineHostTransfer {
@@ -159,6 +170,8 @@ struct OnlineCreateSettings {
 
 void StartSteamOnline();
 bool SteamOnlineReady();
+// Steam says that this computer has no connection to it (it takes a while to notice).
+bool SteamDisconnected();
 std::string SteamOnlineStatus();
 std::string SteamOnlinePlayerName();
 std::vector<std::string> SteamSeenNames();
@@ -170,6 +183,7 @@ struct OnlineAvatar {
 	bool large = false;
 	std::vector<uint32_t> bgra;
 };
+// The one of an animated avatar changes as it moves: asked for again at every paint, never kept.
 std::shared_ptr<const OnlineAvatar> SteamAvatar(uint64_t id);
 
 void SteamRefreshLobbies();
@@ -221,6 +235,10 @@ std::vector<std::string> SteamMissingScenario();
 std::string SteamScenarioModName();
 void SteamReportDownloadProgress(uint64_t got, uint64_t total);
 void SteamSendChat(const std::string &text);
+// Only to those members of the room, straight to each of them; `scope` is kChatAllies or kChatPrivate, `toName` who a private one is for.
+void SteamSendChatTo(const std::vector<uint64_t> &to, int scope, const std::string &toName, const std::string &text);
+// Tells the others in the Steam room that this player started or stopped writing in its chat.
+void SteamSendTyping(bool on);
 void SteamInviteFriends();
 // The players whose invitation needs no answer: the others of the player's ranked match, whose room this computer enters by itself. Their
 // invitation is neither told nor sounded. Empty to stop.
@@ -282,6 +300,8 @@ void SteamPublishOptions(const std::string &text);
 void SteamPublishRules(unsigned rules);
 void SteamPublishCivSets(const std::string &value);
 void SteamPublishSlots(const std::string &text);
+// The host, during the match: the lines of the slots whose player is defeated, from 0 and with commas.
+void SteamPublishDefeated(const std::string &lines);
 void SteamPublishSaveColors(const std::string &text);
 void SteamPublishTeamColors(bool on);
 // A guest asks the host for its own colour in a slot (0 goes back to the game's); the host publishes them all.
@@ -322,4 +342,6 @@ long long SteamGameStartedAtMs();
 std::vector<uint64_t> SteamSpectatorIds();
 void SteamSpectatorSend(uint64_t peer, uint8_t type, const std::string &data);
 void SteamResetStaleSession(uint64_t peer);
+// Enters the Steam lobby of the current room again: a connection that was cut may have taken this computer out of it without saying so.
+void SteamRenewRoom();
 void SpectatorOnSteamMessage(uint64_t peer, uint8_t type, const std::string &data);

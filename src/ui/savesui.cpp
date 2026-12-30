@@ -23,6 +23,7 @@
 #include "mods/mods_campaign.h"
 #include "mods/mods.h"
 #include "net/mpsave.h"
+#include "ui/emptystate.h"
 #include "ui/mpui.h"
 #include "mods/rootrules.h"
 #include "mods/savelib.h"
@@ -1270,10 +1271,9 @@ void PaintList(Painter &p, State &st, const View &v)
 	st.hdrKeys.clear();
 	st.hdrPaths.clear();
 	if (v.rows.empty()) {
-		p.Font(0);
 		const bool filtered = !st.search.empty();
 		const std::string text = filtered ? "No games match the search." : "There are no saved games.";
-		p.Text(lx + 10, ly + 14, lw - 20, l.full ? 30 : 24, text, pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		PaintEmptyThing(p, lx, ly, lw, lh, Tr(text), "scroll");
 		st.listGeom = ListGeom();
 		return;
 	}

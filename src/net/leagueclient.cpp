@@ -58,6 +58,8 @@ struct Me {
 	// `wait`: until the next read, longer after reads that failed in a row (`fails`).
 	DWORD at = 0, wait = kMeKeepMs;
 	int fails = 0;
+	// Something changed since the read on its way was asked for: its answer is thrown away and asked again.
+	bool again = false;
 	// What LeagueMeShared gives: never changed once given, only replaced (ChangeView).
 	std::shared_ptr<const LeagueMeView> view = std::make_shared<const LeagueMeView>();
 };
@@ -248,9 +250,15 @@ void FetchMe(std::string lang)
 	LeagueMe me;
 	const bool ok = r.Ok() && Json::Parse(r.body, j) && LeagueParseMe(j, me);
 	if (!ok && r.status != 401) LogW("league", "could not read the player's standing (%s)", r.Describe().c_str());
-	std::lock_guard<std::mutex> lock(g_mx);
+	std::unique_lock<std::mutex> lock(g_mx);
 	// The account was unlinked or linked again meanwhile: this answer is of the one before, and the new one is read on its own.
 	if (g_account.token != token) return;
+	if (std::exchange(g_me.again, false) && ok) {
+		lock.unlock();
+		FetchMe(std::move(lang));
+		return;
+	}
+	if (ok && me.hidden.known) PlayerClanLook(SteamOwnId(), me.hidden.clan, !me.hidden.tag);
 	g_me.at = GetTickCount();
 	g_me.fails = ok ? 0 : g_me.fails + 1;
 	g_me.wait = RetryDelayMs(r, g_me.fails, kMeKeepMs, kMeKeepMs, kMeRestMs);
@@ -406,6 +414,9 @@ HttpReply HttpWith(const char *method, const std::string &path, const std::strin
 	HINTERNET r = c ? WinHttpOpenRequest(c, winpath::Widen(method, CP_UTF8).c_str(), object.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
 						  secure ? WINHTTP_FLAG_SECURE : 0)
 					: nullptr;
+	// Compressed answers, where Windows knows how (8.1 and later); not when the progress counts the bytes.
+	DWORD unpack = WINHTTP_DECOMPRESSION_FLAG_ALL;
+	if (r && !options.progress) WinHttpSetOption(r, WINHTTP_OPTION_DECOMPRESSION, &unpack, sizeof(unpack));
 	auto close = [&] {
 		if (r) WinHttpCloseHandle(r);
 		if (c) WinHttpCloseHandle(c);
@@ -610,12 +621,24 @@ std::shared_ptr<const LeagueMeView> LeagueMeShared()
 	return AccountValid() ? g_me.view : none;
 }
 
+void LeagueMeChange(const std::function<void(LeagueMe &)> &change)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (!AccountValid() || !g_me.view->loaded) return;
+	ChangeView(g_me.view, [&change](LeagueMeView &v) { change(v.me); });
+	g_me.again = g_me.again || g_me.view->loading;
+}
+
 void LeagueMeRefresh(bool force)
 {
 	std::string lang;
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
-		if (!AccountValid() || g_me.view->loading) return;
+		if (!AccountValid()) return;
+		if (g_me.view->loading) {
+			g_me.again = g_me.again || force;
+			return;
+		}
 		if (!force && g_me.at && (GetTickCount() - g_me.at < g_me.wait || PlayerAway())) return;
 		ChangeView(g_me.view, [](LeagueMeView &v) { v.loading = true; });
 		lang = g_lang;

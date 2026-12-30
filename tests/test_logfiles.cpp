@@ -63,6 +63,8 @@ void Unclean(const std::string &dir)
 	state = PrepareLogFiles(p);
 	CHECK(state.previousUnclean);
 	CHECK_EQ(test::ReadFile(p.crashed), "next session");
+	CHECK_EQ(test::ReadFile(p.Numbered(1)), "the bad one");
+	CHECK_EQ(test::ReadFile(p.Numbered(2)), "clean one");
 
 	RemoveSessionLock(p);
 	NewSession(p, "fine again");

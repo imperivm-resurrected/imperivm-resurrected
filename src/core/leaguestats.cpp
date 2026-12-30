@@ -75,6 +75,8 @@ bool LeagueParseMatchDetail(const Json &j, LeagueMatchDetail &out)
 	if (j.type != Json::Object || !j.Get("players")) return false;
 	out.id = j.GetInt64("id");
 	out.playedAt = j.GetInt64("playedAt");
+	out.kind = j.GetString("kind", "ranked");
+	out.cup = j.GetString("cup");
 	out.queue = j.GetString("queue");
 	out.endedBy = j.GetString("endedBy");
 	out.statsCheck = j.GetString("statsCheck", "none");
@@ -82,6 +84,9 @@ bool LeagueParseMatchDetail(const Json &j, LeagueMatchDetail &out)
 	if (const Json *map = j.Get("map"); map && map->type == Json::Object) {
 		out.mapName = map->GetString("name");
 		out.mapSize = map->GetString("size");
+	}
+	if (const Json *clans = j.Get("clans"); clans && clans->type == Json::Array) {
+		for (const Json &c : clans->arr) out.clans.push_back(ClanMarkFromJson(&c));
 	}
 	for (const Json &p : j.Get("players")->arr) {
 		if (p.type != Json::Object) continue;

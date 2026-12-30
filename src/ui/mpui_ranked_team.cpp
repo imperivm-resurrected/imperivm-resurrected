@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/clanwar.h"
 #include "core/league.h"
 #include "core/leagueseasons.h"
 #include "core/leagueplay.h"
@@ -22,7 +23,10 @@
 #include "net/leagueclient.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/clanemblemart.h"
+#include "ui/emptystate.h"
 #include "ui/leaguemapthumb.h"
+#include "ui/hovertip.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 
@@ -34,16 +38,7 @@ using namespace mpui_impl;
 namespace mpui_impl {
 namespace {
 
-const int kInviteRowH = 52, kDuoHeadH = 48, kDuoRowH = 56, kDuoInviteH = 50, kDuoMoreH = 22;
-
-// How many of the invitations got fit a panel `h` tall (two at most), leaving a line to say how many more there are.
-int InvitesShown(int count, int h)
-{
-	const int room = h - kDuoHeadH - kDuoRowH - 14;
-	int n = std::max(0, std::min({2, count, room / kDuoInviteH}));
-	if (n > 0 && n < count && room - n * kDuoInviteH < kDuoMoreH) n--;
-	return n;
-}
+const int kInviteRowH = 52;
 
 // A caption in capitals that keeps to its box: the letters close up, then the type gets smaller, before anything is cut. The text is
 // drawn as given, already translated, as CapsWidth measures it.
@@ -113,25 +108,10 @@ std::vector<SteamFriendInfo> FriendsShown(const State &st)
 	return out;
 }
 
-struct PresenceLook {
-	std::string label;
-	COLORREF dot, ink;
-};
-
-PresenceLook PresenceLookOf(FriendPresence presence)
-{
-	switch (presence) {
-	case FriendPresence::Playing: return {Tr("Playing Imperivm"), pal::ok, pal::ok};
-	case FriendPresence::Online: return {Tr("Connected"), pal::ok, pal::textDim};
-	case FriendPresence::Away: return {Tr("Away"), pal::warn, pal::caption};
-	case FriendPresence::Busy: return {Tr("Busy"), pal::warn, pal::caption};
-	default: return {Tr("Offline"), pal::disabled, pal::disabled};
-	}
-}
-
 struct InviteLayout {
 	Dialog d;
-	int listY = 0, rows = 0;
+	int listY = 0, listH = 0;
+	TablePages Pages(size_t friends) const { return TablePaged(static_cast<int>(friends), listH, kPagerUnderRows, kInviteRowH); }
 };
 
 InviteLayout InviteFor(int viewW, int viewH)
@@ -142,18 +122,8 @@ InviteLayout InviteFor(int viewW, int viewH)
 	l.d.x = (viewW - l.d.w) / 2;
 	l.d.y = (viewH - l.d.h) / 2;
 	l.listY = l.d.y + 168;
-	l.rows = std::max(3, (l.d.FooterTop() - 16 - l.listY) / kInviteRowH);
+	l.listH = l.d.FooterTop() - 16 - l.listY;
 	return l;
-}
-
-int InvitePages(size_t count, int rows)
-{
-	return std::max(1, (static_cast<int>(count) + rows - 1) / rows);
-}
-
-int InvitePageOf(int page, size_t count, int rows)
-{
-	return std::max(0, std::min(page, InvitePages(count, rows) - 1));
 }
 
 // "4:12" left of something the server ends at `until` (its clock).
@@ -196,13 +166,15 @@ void PaintTeamCard(Painter &p, const State &st, int x, int y, int w, int h, cons
 	Body(p, 20);
 	p.raw = true;
 	p.raw = false;
-	int mx = PaintPlayerName(p, st, nx, y + 12, nw - marksW, 28, IdOf(c.steamId), name) + 6;
+	const int voice = VoiceMarkRoom(st, IdOf(c.steamId), p.Hover(x, y, w, h, st.mouseX, st.mouseY));
+	int mx = PaintPlayerName(p, st, nx, y + 12, nw - marksW - voice, 28, IdOf(c.steamId), name) + 6;
 	for (const auto &m : marks) {
 		const int cw = ChipWidth(p, m.first, 44);
 		if (mx + cw > x + w - 16) break;
 		FitChip(p, mx, y + 16, cw, 20, m.first, m.second, m.second == pal::redText ? RGB(0x3a, 0x12, 0x14) : pal::hairline);
 		mx += cw + 6;
 	}
+	if (voice) PaintVoiceMark(p, st, mx, y + 27, IdOf(c.steamId));
 	p.Font(3);
 	const std::string record = c.standing ? RecordText(c) : Tr(c.tier == LeagueTier::None ? "Placement games" : "Ranked 2 vs 2");
 	RawText(p, nx, y + 40, nw, 22, record, pal::caption);
@@ -243,90 +215,71 @@ std::string RankedQueueLabel(const std::string &queue)
 	return Tr(LeagueQueueIsTeam(queue) ? "2 vs 2" : "1 vs 1");
 }
 
-int RankedDuoHeight(const LeagueDuoView &duo, int maxH)
-{
-	const int count = static_cast<int>(duo.invites.size()), shown = InvitesShown(count, maxH);
-	return kDuoHeadH + kDuoRowH + shown * kDuoInviteH + (count > shown ? kDuoMoreH : 0) + 14;
-}
-
-void PaintRankedDuo(Painter &p, const State &st, const LeagueDuoView &duo, int x, int y, int w, int h, bool inCard)
+void PaintRankedDuo(Painter &p, const State &st, const LeagueDuoView &duo, int x, int y, int w, int h)
 {
 	const int mx = st.mouseX, my = st.mouseY;
-	const LeagueRankedView &v = st.ranked.view;
-	const int ix = x + 24, iw = w - 48;
-	// A card of its own, or a part of the rank card under a line.
-	if (inCard) p.Fill(ix, y, iw, 1, pal::hairline);
-	else PaintGlassCard(p, x, y, w, h);
-	const int lineX = inCard ? ix : x + 1, lineW = inCard ? iw : w - 2;
-	// The title, and how the duo stands on the right.
-	const char *state = duo.role == LeagueDuoRole::Solo ? "Alone" : duo.role == LeagueDuoRole::Waiting ? "Invitation sent" : "Ready";
-	const COLORREF stateInk = duo.role == LeagueDuoRole::Solo ? pal::caption : duo.role == LeagueDuoRole::Waiting ? pal::warn : pal::ok;
-	const int stateW = std::min(iw / 2, CapsWidth(p, Tr(state), 2) + 4);
-	FitCaps(p, ix, y + 14, iw - stateW - 12, 22, Tr("Your duo"), pal::redText);
-	FitCaps(p, ix + iw - stateW, y + 14, stateW, 22, Tr(state), stateInk, DT_RIGHT);
-	p.Fill(lineX, y + kDuoHeadH - 4, lineW, 1, pal::hairline);
-	int ry = y + kDuoHeadH;
-	const bool searching = v.phase != LeagueRankedPhase::Idle;
-	if (duo.role == LeagueDuoRole::Solo) {
-		// Alone: what a duo is, and the button to invite a friend.
-		const std::string label = Tr("Invite a friend");
-		const int bw = std::min(iw / 2, CapsWidth(p, label, 2) + 40);
-		FitGhost(p, ix + iw - bw, ry + 8, bw, 40, label, kRkDuoInviteOpen, !duo.busy && !searching, mx, my);
-		const std::string text = duo.missing ? Tr("The league server does not have duos yet: you search alone.") : std::string();
-		const int tw = iw - bw - 16;
+	const bool idle = st.ranked.view.phase == LeagueRankedPhase::Idle, solo = duo.role == LeagueDuoRole::Solo, waiting = duo.role == LeagueDuoRole::Waiting;
+	// Who asks this player goes first, unless they have a duo already: accepting undoes the invitation they sent.
+	const LeaguePartyInvite *got = (solo || waiting) && !duo.invites.empty() ? &duo.invites.front() : nullptr;
+	const bool invites = solo && !got && !duo.missing, can = invites && !duo.busy && idle, hot = can && p.Hover(x, y, w, h, mx, my);
+	p.Well(x, y, w, h, hot);
+	const int size = h - 16, seat = x + 8 + size + 6, tx = seat + size + 14;
+	PaintPlayerAvatar(p, x + 8, y + 8, size, SteamOwnId(), st.player);
+	if (solo && !got) {
+		p.Fill(seat, y + 8, size, size, pal::bg);
+		p.Frame(seat, y + 8, size, size, hot ? pal::red : pal::lineStrong);
+		const int cx = seat + size / 2, cy = y + 8 + size / 2;
+		const COLORREF ink = hot ? pal::text : pal::caption;
+		p.Fill(cx - 8, cy - 1, 17, 3, ink);
+		p.Fill(cx - 1, cy - 8, 3, 17, ink);
+		if (invites) {
+			FitCaps(p, tx, y, x + w - 14 - tx, h, Tr("Invite a friend"), !can ? pal::disabled : hot ? pal::text : pal::textDim);
+			if (can) p.AddHit(x, y, w, h, kRankedAct, kRkDuoInviteOpen);
+			return;
+		}
 		p.Font(3);
 		p.raw = true;
-		// Two lines of the caption's type, or of a smaller one where the button leaves less room (Italian, 1600 lines wide).
-		if (p.Measure(tw, text) > 44) SelectObject(p.dc, BrandFont(BrandFace::Ui, 11, p.s));
-		p.TextWrapped(ix, ry + 6, tw, 46, text, pal::caption);
+		p.Text(tx, y + 8, x + w - 14 - tx, h - 16, Tr("The league server does not have duos yet: you search alone."), pal::caption, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 		p.raw = false;
+		return;
 	}
-	else {
-		// The friend: invited and waiting for their answer, or the other member of the duo.
-		const LeaguePartyMember &f = duo.partner;
-		const std::string name = !f.name.empty() ? f.name : Tr("Your friend");
-		PaintPlayerAvatar(p, ix, ry + 6, 44, IdOf(f.steamId), name);
-		const char *leave = duo.role == LeagueDuoRole::Waiting ? "Cancel the invitation" : "Leave the duo";
-		const int bw = std::min(iw * 2 / 5, CapsWidth(p, Tr(leave), 2) + 32);
-		// Leaving the duo stops its search: the partner who follows the leader's may, the leader cancels theirs first.
-		FitGhost(p, ix + iw - bw, ry + 10, bw, 36, Tr(leave), kRkDuoLeave, !duo.busy && (v.partnerSearch || !searching), mx, my);
-		const int tx = ix + 56, tw = iw - 56 - bw - 12;
-		Body(p, 18);
-		// Only an invitation still waiting says something under the name: who searches is the search card's.
-		const bool waiting = duo.role == LeagueDuoRole::Waiting;
-		PaintPlayerName(p, st, tx, waiting ? ry + 4 : ry + 15, tw, 26, IdOf(f.steamId), name);
-		if (waiting) {
-			p.Font(3);
-			RawText(p, tx, ry + 30, tw, 20, duo.party.expiresAt > 0 ? TrFmt("Invited  \xC2\xB7  expires in %s", {LeftText(duo.party.expiresAt)}) : Tr("Invited"), pal::warn);
-		}
+	const uint64_t id = IdOf(got ? got->fromId : duo.partner.steamId);
+	std::string name = got ? got->fromName : duo.partner.name;
+	if (name.empty()) name = Tr(got ? "A friend" : "Your friend");
+	PaintPlayerAvatar(p, seat, y + 8, size, id, name);
+	const int bw = 40, by = y + (h - bw) / 2;
+	int right = x + w - 10;
+	const auto button = [&](bool yes, int arg, bool enabled, const char *tip) {
+		right -= bw;
+		const bool over = enabled && p.Hover(right, by, bw, bw, mx, my);
+		p.Fill(right, by, bw, bw, yes && enabled ? (over ? pal::redPressed : pal::red) : over ? pal::buttonHover : pal::button);
+		if (yes) PaintStrokes(p, right, by, bw, {{12, 21, 18, 27}, {18, 27, 29, 14}}, 3, enabled ? pal::onRed : pal::disabled);
+		else PaintStrokes(p, right, by, bw, {{14, 14, 26, 26}, {26, 14, 14, 26}}, 2.4f, !enabled ? pal::disabled : over ? pal::text : pal::textDim);
+		if (enabled) p.AddHit(right, by, bw, bw, kRankedAct, arg);
+		HoverTip(p, right, by, bw, bw, mx, my, std::string(), Tr(tip));
+		right -= 6;
+	};
+	if (got) {
+		button(false, kRkDuoDecline, !duo.busy, "Decline");
+		button(true, kRkDuoAccept, !duo.busy && idle, "Accept");
 	}
-	ry += kDuoRowH;
-	// The invitations got: who sends it and how long it lasts, Accept and Decline; as many as the panel holds, and how many more.
-	const int shown = InvitesShown(static_cast<int>(duo.invites.size()), h);
-	for (size_t i = 0; i < duo.invites.size() && static_cast<int>(i) < shown; i++) {
-		const LeaguePartyInvite &inv = duo.invites[i];
-		p.Fill(lineX, ry, lineW, 1, pal::hairline);
-		const std::string from = !inv.fromName.empty() ? inv.fromName : Tr("A friend");
-		Avatar(p, ix, ry + 9, 32, IdOf(inv.fromId), from);
-		const std::string accept = Tr("Accept"), decline = Tr("Decline");
-		const int aw = std::max(84, CapsWidth(p, accept, 1) + 28), dw = std::max(84, CapsWidth(p, decline, 1) + 28);
-		// Accepting one undoes the invitation this player sent, if any; not a duo already made.
-		const bool can = !duo.busy && (duo.role == LeagueDuoRole::Solo || duo.role == LeagueDuoRole::Waiting) && !searching;
-		p.Button(ix + iw - aw - dw - 8, ry + 9, aw, 32, accept, kRankedAct, kRkDuoAccept + static_cast<int>(i), mx, my, can, true);
-		FitGhost(p, ix + iw - dw, ry + 9, dw, 32, decline, kRkDuoDecline + static_cast<int>(i), !duo.busy, mx, my);
-		const int tx = ix + 44, tw = iw - 44 - aw - dw - 20;
-		p.Font(0);
-		RawText(p, tx, ry + 4, tw, 22, from, pal::text);
-		p.Font(3);
-		RawText(p, tx, ry + 26, tw, 20, inv.expiresAt > 0 ? TrFmt("Invites you  \xC2\xB7  expires in %s", {LeftText(inv.expiresAt)}) : Tr("Invites you to their duo"),
-			pal::caption);
-		ry += kDuoInviteH;
+	// Leaving the duo stops its search: the partner who follows the leader's may, the leader cancels theirs first.
+	else button(false, kRkDuoLeave, !duo.busy && (st.ranked.view.partnerSearch || idle), waiting ? "Cancel the invitation" : "Leave the duo");
+	const int tw = right - 6 - tx;
+	Body(p, 18);
+	PaintPlayerName(p, st, tx, y + h / 2 - 24, tw, 26, id, name);
+	std::string under = Tr("Your duo");
+	COLORREF ink = pal::ok;
+	if (got || waiting) {
+		const int64_t until = got ? got->expiresAt : duo.party.expiresAt;
+		if (got) under = until > 0 ? TrFmt("Invites you  \xC2\xB7  expires in %s", {LeftText(until)}) : Tr("Invites you to their duo");
+		else under = until > 0 ? TrFmt("Invited  \xC2\xB7  expires in %s", {LeftText(until)}) : Tr("Invited");
+		ink = got ? pal::textDim : pal::warn;
+		// The next one shows once this one is answered.
+		if (const size_t more = duo.invites.size(); got && more > 1) under += "  \xC2\xB7  +" + std::to_string(more - 1);
 	}
-	const int more = static_cast<int>(duo.invites.size()) - shown;
-	if (more > 0) {
-		p.Font(3);
-		RawText(p, ix, ry, iw, kDuoMoreH, more == 1 ? Tr("1 more invitation") : TrFmt("%s more invitations", {std::to_string(more)}), pal::caption);
-	}
+	p.Font(3);
+	RawText(p, tx, y + h / 2 + 2, tw, 20, under, ink);
 }
 
 void PaintRankedInvite(Painter &p, const State &st)
@@ -338,30 +291,26 @@ void PaintRankedInvite(Painter &p, const State &st)
 	PaintEditField(p, d.BodyX(), d.y + 112, d.BodyW(), 40, st.ranked.inviteSearch, Tr("Look for a friend by name..."), st.focus == kRankedField, false, st.edit,
 		kFieldRanked);
 	const std::vector<SteamFriendInfo> friends = FriendsShown(st);
-	const int pages = InvitePages(friends.size(), l.rows);
-	const int page = InvitePageOf(st.ranked.invitePage, friends.size(), l.rows);
+	const TablePages pages = l.Pages(friends.size());
+	const int first = pages.First(st.pages[kPagesFriends]), end = pages.End(st.pages[kPagesFriends]);
 	const int ix = d.BodyX(), iw = d.BodyW();
 	if (friends.empty()) {
-		p.Font(0);
-		p.TextWrapped(ix, l.listY + 12, iw, 60,
-			!SteamOnlineReady()				  ? "Steam is not available. Open Steam and try again."
-			: st.ranked.inviteSearch.empty() ? "Reading your Steam friends..."
-											   : "None of your Steam friends has that name.",
-			pal::caption);
+		PaintEmptyState(p, ix, l.listY, iw, d.FooterTop() - 16 - l.listY,
+			Tr(!SteamOnlineReady()				  ? "Steam is not available. Open Steam and try again."
+				: st.ranked.inviteSearch.empty() ? "Reading your Steam friends..."
+												   : "None of your Steam friends has that name."));
 	}
 	const std::string invite = Tr("Invite");
 	const int bw = std::max(110, CapsWidth(p, invite, 1) + 36);
-	const size_t first = static_cast<size_t>(page * l.rows);
 	std::vector<uint64_t> visible;
-	for (size_t k = first; k < friends.size() && k < first + static_cast<size_t>(l.rows); k++) visible.push_back(friends[k].id);
+	for (int k = first; k < end; k++) visible.push_back(friends[static_cast<size_t>(k)].id);
 	PatronsWatch(visible);
 	const std::string league = Tr("League");
-	for (int i = 0; i < l.rows; i++) {
-		const size_t k = first + static_cast<size_t>(i);
-		if (k >= friends.size()) break;
-		const SteamFriendInfo &f = friends[k];
-		const int ry = l.listY + i * kInviteRowH;
-		if (p.Hover(ix, ry, iw, kInviteRowH, mx, my)) p.Fill(ix, ry, iw, kInviteRowH, pal::raised);
+	int top = l.listY;
+	for (int i = 0; i < end - first; top += pages.Tall(first + i++)) {
+		const SteamFriendInfo &f = friends[static_cast<size_t>(first + i)];
+		const int rowH = pages.Tall(first + i), ry = top + (rowH - kInviteRowH) / 2;
+		if (p.Hover(ix, top, iw, rowH, mx, my)) p.Fill(ix, top, iw, rowH, pal::raised);
 		Avatar(p, ix + 8, ry + 8, 36, f.id, f.name);
 		int chipW = 0;
 		if (PlayerLinkedOf(f.id) || PlayerBadgeOf(f.id).kind != LeagueBadgeKind::None || PlayerFrameOf(f.id).Shown()) {
@@ -376,17 +325,26 @@ void PaintRankedInvite(Painter &p, const State &st)
 		p.Font(3);
 		RawText(p, ix + 71, ry + 28, tw - 15, 20, look.label, look.ink);
 		p.Button(ix + iw - bw, ry + 8, bw, 36, invite, kRankedAct, kRkDuoFriend + i, mx, my, true, false);
-		p.Fill(ix, ry + kInviteRowH - 1, iw, 1, pal::hairline);
+		p.Fill(ix, top + rowH - 1, iw, 1, pal::hairline);
 	}
-	// The pages, at the foot on the left; the button to close on the right.
-	if (pages > 1) {
-		const int fy = d.FooterTop();
-		FitGhost(p, ix, fy, 48, kDialogBtnH, "\xE2\x80\xB9", kRkDuoFriendsPrev, page > 0, mx, my);
-		FitGhost(p, ix + 56, fy, 48, kDialogBtnH, "\xE2\x80\xBA", kRkDuoFriendsNext, page + 1 < pages, mx, my);
-		p.Font(3);
-		RawText(p, ix + 120, fy, 200, kDialogBtnH, TrFmt("Page %s of %s", {std::to_string(page + 1), std::to_string(pages)}), pal::caption);
-	}
+	PaintPages(p, st, kPagesFriends, pages, ix, l.listY, iw, l.listH);
 	DialogButtons(p, d, {{"Close", kRankedAct, kRkDuoInviteClose}}, mx, my);
+}
+
+// A player of a clan's battle: their picture, their name and their answer. No rank: it is their clan that plays.
+void PaintClanFighter(Painter &p, const State &st, int x, int y, int w, int h, const LeaguePlayerCard &c, bool you, bool good, const char *state)
+{
+	p.Fill(x, y, w, h, pal::raised);
+	p.Frame(x, y, w, h, you ? pal::edgeHot : pal::hairline);
+	const std::string name = c.name.empty() ? Tr("Player") : c.name, answer = Tr(state);
+	const int av = std::min(72, h - 16), ax = x + 16, chipW = ChipWidth(p, answer, 96), nx = ax + av + 14;
+	PaintPlayerAvatar(p, ax, y + (h - av) / 2, av, IdOf(c.steamId), name);
+	if (you) p.Frame(ax, y + (h - av) / 2, av, av, pal::red);
+	Body(p, 20);
+	const int voice = VoiceMarkRoom(st, IdOf(c.steamId), p.Hover(x, y, w, h, st.mouseX, st.mouseY));
+	const int end = PaintPlayerName(p, st, nx, y + (h - 28) / 2, x + w - 16 - chipW - 12 - voice - nx, 28, IdOf(c.steamId), name) + 6;
+	if (voice) PaintVoiceMark(p, st, end, y + h / 2 + 1, IdOf(c.steamId));
+	FitChip(p, x + w - 16 - chipW, y + (h - 26) / 2, chipW, 26, answer, good ? pal::ok : pal::textDim, good ? RGB(0x2a, 0x36, 0x24) : pal::hairline);
 }
 
 void PaintSearchTeam(Painter &p, const State &st)
@@ -399,7 +357,8 @@ void PaintSearchTeam(Painter &p, const State &st)
 	const FoundBox box = PaintFoundBox(p, st, 1240, 700);
 	const int dx = box.x, dy = box.y, dw = box.w;
 	Display(p, 54);
-	p.TextCaps(dx, dy + 18, dw, 56, "Match found", pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+	const LeagueClanBattle &clan = v.clan;
+	p.TextCaps(dx, dy + 18, dw, 56, clan.on ? "Battle found" : "Match found", pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 	if (live) Ghost(p, dx + 24, dy + 20, 120, 36, "Back", kRkHidePanel, true, mx, my);
 
 	// Both sides, this player's on the left, from the ticket once it is read (it says who accepted).
@@ -412,11 +371,25 @@ void PaintSearchTeam(Painter &p, const State &st)
 		if (t.side == mySide) mine = &t;
 		else theirs = &t;
 	}
-	const int colW = (dw - 64 - 264) / 2, cardH = 128, gap = 14, cy = dy + 132;
-	FitCaps(p, dx + 32, cy - 30, colW, 22, Tr("Your team"), pal::redText);
-	FitCaps(p, dx + dw - 32 - colW, cy - 30, colW, 22, Tr("The other team"), pal::caption, DT_RIGHT);
+	// Two cards a side; those of a clan's battle, two to four, in the same height.
+	const int colW = (dw - 64 - 264) / 2, tall = 270, each = clan.on ? std::max(2, std::min(4, clan.size)) : 2, gap = each > 2 ? 10 : 14, cardH = (tall - (each - 1) * gap) / each, cy = dy + 132;
+	if (clan.on) {
+		const int eh = 40, ew = ClanEmblemWidth(eh), ey = cy - eh - 8, rx = dx + dw - 32;
+		DrawClanEmblem(p, dx + 32, ey, eh, clan.own.emblem);
+		DrawClanEmblem(p, rx - ew, ey, eh, clan.rival.emblem);
+		Display(p, 30);
+		RawText(p, dx + 32 + ew + 12, ey, colW - ew - 12, eh, clan.own.name, pal::text);
+		RawText(p, rx - colW, ey, colW - ew - 12, eh, clan.rival.name, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Font(3);
+		const std::string score = TrFmt("Battle %s, best of %s", {std::to_string(clan.no), std::to_string(clan.bestOf)}) + (clan.no > 1 ? "  \xC2\xB7  " + std::to_string(clan.wins) + " \xE2\x80\x93 " + std::to_string(clan.losses) : std::string());
+		RawText(p, dx + 32 + colW, ey, dw - 64 - 2 * colW, eh, score, pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	}
+	else {
+		FitCaps(p, dx + 32, cy - 30, colW, 22, Tr("Your team"), pal::redText);
+		FitCaps(p, dx + dw - 32 - colW, cy - 30, colW, 22, Tr("The other team"), pal::caption, DT_RIGHT);
+	}
 	auto column = [&](const LeagueMatchTeam *t, int x) {
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < each; i++) {
 			const int y = cy + i * (cardH + gap);
 			if (!t || i >= static_cast<int>(t->players.size())) {
 				p.Fill(x, y, colW, cardH, pal::raised);
@@ -429,7 +402,11 @@ void PaintSearchTeam(Painter &p, const State &st)
 			if (v.ticketLoaded) {
 				if (const LeaguePlayerCard *tc = LeagueTicketCard(v.ticket, c.steamId)) ok = ok || tc->accepted;
 			}
-			if (live) {
+			if (clan.on) {
+				const int in = live ? RankedRoomStateOf(st, IdOf(c.steamId)) : 0;
+				PaintClanFighter(p, st, x, y, colW, cardH, c, you, live ? in > 0 : ok, !live ? ok ? "Accepted" : "Pending" : in == 2 ? "Ready" : in == 1 ? "In the room" : "Not in the room yet");
+			}
+			else if (live) {
 				const int in = RankedRoomStateOf(st, IdOf(c.steamId));
 				PaintTeamCard(p, st, x, y, colW, cardH, c, you, t == mine && !you, in > 0, in == 2 ? "Ready" : in == 1 ? "In the room" : "Not in the room yet");
 			}
@@ -440,10 +417,10 @@ void PaintSearchTeam(Painter &p, const State &st)
 	column(theirs, dx + dw - 32 - colW);
 
 	const int mid = dx + dw / 2;
-	PaintMatchClock(p, st, mid, cy, 2 * cardH + gap);
+	PaintMatchClock(p, st, mid, cy, tall);
 
 	// The map and the options of the season.
-	const int my2 = cy + 2 * cardH + gap + 20, mw = dw - 64, mh = 124;
+	const int my2 = cy + tall + 20, mw = dw - 64, mh = 124;
 	p.Fill(dx + 32, my2, mw, mh, pal::raised);
 	p.Frame(dx + 32, my2, mw, mh, pal::hairline);
 	const LeagueMapFacts &map = v.ticketLoaded && !v.ticket.map.name.empty() ? v.ticket.map : v.found.map;
@@ -454,7 +431,7 @@ void PaintSearchTeam(Painter &p, const State &st)
 	p.TextCaps(dx + 164, my2 + 34, 330, 44, map.name.empty() ? Tr("Chosen by the league") : LeagueMapText(map.name), pal::text,
 		DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, 1);
 	p.raw = false;
-	std::string mapLine = Tr("4 players");
+	std::string mapLine = clan.on && clan.province >= 0 ? Tr(WarProvinces()[static_cast<size_t>(clan.province)].name) : clan.on && clan.size > 2 ? Tr(clan.size == 3 ? "3 vs 3" : "4 vs 4") : Tr("4 players");
 	if (!map.size.empty()) mapLine += "  \xC2\xB7  " + LeagueMapText(map.size);
 	p.Font(0);
 	RawText(p, dx + 164, my2 + 80, 330, 22, mapLine, pal::caption);
@@ -488,7 +465,7 @@ void RankedTeamAction(int arg)
 	if (arg >= kRkDuoFriend && arg < kRkTeamArgEnd) {
 		const InviteLayout l = InviteFor(g_s.viewW, g_s.viewH);
 		const std::vector<SteamFriendInfo> friends = FriendsShown(g_s);
-		const size_t k = static_cast<size_t>(InvitePageOf(r.invitePage, friends.size(), l.rows) * l.rows + (arg - kRkDuoFriend));
+		const size_t k = static_cast<size_t>(l.Pages(friends.size()).First(g_s.pages[kPagesFriends]) + arg - kRkDuoFriend);
 		if (k >= friends.size()) return;
 		LeagueDuoInvite(std::to_string(friends[k].id), friends[k].name);
 		r.inviteOpen = false;
@@ -522,7 +499,7 @@ void RankedTeamAction(int arg)
 		break;
 	case kRkDuoInviteOpen:
 		r.inviteOpen = true;
-		r.invitePage = 0;
+		g_s.pages[kPagesFriends] = 0;
 		r.inviteSearch.clear();
 		FocusField(kRankedField);
 		break;
@@ -531,14 +508,6 @@ void RankedTeamAction(int arg)
 		if (g_s.focus == kRankedField) g_s.focus = kNoField;
 		break;
 	case kRkDuoLeave: LeagueDuoLeave(); break;
-	case kRkDuoFriendsPrev:
-	case kRkDuoFriendsNext: {
-		// From the page on screen: a search that shortens the list leaves invitePage past its end.
-		const InviteLayout l = InviteFor(g_s.viewW, g_s.viewH);
-		const int page = InvitePageOf(r.invitePage, FriendsShown(g_s).size(), l.rows);
-		r.invitePage = arg == kRkDuoFriendsPrev ? std::max(0, page - 1) : page + 1;
-		break;
-	}
 	default: break;
 	}
 }
@@ -547,6 +516,7 @@ void RankedTeamGameThreadTick()
 {
 	// What happened with the duo shows in whatever menu the player is: an invitation got, a friend who accepted or left.
 	for (const LeagueDuoNotice &n : LeagueDuoTakeNotices()) ModUiToast(n.text, n.bad);
+	ClansGameThreadTick();
 }
 
 }

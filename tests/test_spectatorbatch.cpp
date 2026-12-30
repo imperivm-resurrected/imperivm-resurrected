@@ -17,6 +17,7 @@ int main()
 		const std::string wire = SpectatorSnapshotBegin(2000, 2, 900, 1200, freeAttachment);
 		CHECK_EQ(wire.substr(0, 16), legacy + Word(1200));
 		CHECK(ReadSpectatorSnapshotBegin(wire, header));
+		CHECK(!header.copy);
 		CHECK_EQ(header.bytes, 2000u);
 		CHECK_EQ(header.buckets, 2u);
 		CHECK_EQ(header.visible, 900u);
@@ -30,6 +31,24 @@ int main()
 	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + "x", header));
 	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + Word(2), header));
 	CHECK(!ReadSpectatorSnapshotBegin(SpectatorSnapshotBegin(0, 0, 0, 0, false), header));
+
+	CHECK(ReadSpectatorSnapshotBegin(SpectatorSnapshotBegin(2000, 2, 900, 1200, false, true), header));
+	CHECK(header.copy);
+	CHECK(!ReadSpectatorSnapshotBegin(legacy + Word(1200) + Word(0) + Word(2), header));
+
+	SpectatorCopy copy;
+	const std::string packed = "0123456789";
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 0, 4)) && !copy.Whole());
+	CHECK(!copy.Add(SpectatorCopy::Part(600, 7, packed, 8, 4)));
+	CHECK(!copy.Add(SpectatorCopy::Part(601, 7, packed, 4, 4)));
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 4, 4)));
+	CHECK(copy.Add(SpectatorCopy::Part(600, 7, packed, 8, 4)) && copy.Whole());
+	CHECK(copy.data == packed && copy.tick == 600 && copy.buckets == 7);
+	CHECK(!copy.Add(SpectatorCopy::Part(600, 7, packed, 0, 4) + "too much more"));
+	CHECK(copy.Add(SpectatorCopy::Part(0, 0, "", 0, 4)) && copy.Whole() && !copy.bytes);
+	CHECK(!copy.Add("short"));
+	CHECK(SpectatorCopy::Starts(SpectatorCopy::Part(600, 7, packed, 0, 4)) && SpectatorCopy::Starts(SpectatorCopy::Part(0, 0, "", 0, 4)));
+	CHECK(!SpectatorCopy::Starts(SpectatorCopy::Part(600, 7, packed, 4, 4)) && !SpectatorCopy::Starts("short"));
 
 	std::vector<SpectatorRecord> records = {{0, 128, 0, 12000, {}}, {128, 128, 12100, 25000, {}}};
 	// The delay falls inside a record. Advancing to 18000 would miss its first orders.
@@ -65,6 +84,24 @@ int main()
 	CHECK_EQ(limited.clock, 5999u);
 	CHECK_EQ(PlanSpectatorBatch(records, limited.end, 10000, SpectatorBatchKind::Ticks).clock, 10000u);
 
+	// Copying five minutes of orders takes a tenth of the time of the thread, and on a very slow disk it still goes faster than the match.
+	for (double cost : {0.5, 7.0, 60.0}) {
+		SpectatorPace pace;
+		double now = 1000, busy = 0;
+		int copied = 0;
+		CHECK(pace.Ready(now));
+		for (; now < 61000; now += 4) {
+			if (!pace.Ready(now)) continue;
+			pace.Spent(now, now + cost);
+			now += cost;
+			busy += cost;
+			++copied;
+			CHECK(!pace.Ready(now));
+		}
+		CHECK(copied >= 60 * 1000 / 250);
+		if (cost < 10) CHECK(busy <= 60000 * 0.11);
+	}
+
 	size_t buckets = 5;
 	uint32_t limit = 100;
 	int calls = 0;
@@ -95,5 +132,24 @@ int main()
 	CHECK(!ApplySpectatorEnd(Word(200) + "x", buckets, false, limit));
 	CHECK(ApplySpectatorEnd(Word(220) + Word(10), buckets, true, limit));
 	CHECK_EQ(limit, 220u);
+
+	// Whoever was cut off goes on where a record begins, also after the last one.
+	const std::vector<SpectatorRecord> kept = {{40, 10, 1000, 1900, {}}, {50, 5, 2000, 2400, {}}};
+	CHECK_EQ(SpectatorRecordFrom(kept, 40), 0);
+	CHECK_EQ(SpectatorRecordFrom(kept, 50), 1);
+	CHECK_EQ(SpectatorRecordFrom(kept, 55), 2);
+	CHECK_EQ(SpectatorRecordFrom(kept, 45), -1);
+	CHECK_EQ(SpectatorRecordFrom(kept, 56), -1);
+	CHECK_EQ(SpectatorRecordFrom({}, 0), -1);
+
+	// The match loaded again: the same orders and maybe one more, fewer of them, or others.
+	const auto ticks = [](size_t i) { return i == 54 ? 2400u : 0u; };
+	CHECK(SpectatorHistoryGoesOn(kept, 55, 56, ticks));
+	CHECK(SpectatorHistoryGoesOn(kept, 55, 55, ticks));
+	CHECK(!SpectatorHistoryGoesOn(kept, 55, 54, ticks));
+	CHECK(!SpectatorHistoryGoesOn(kept, 55, 60, [](size_t) { return 2500u; }));
+	CHECK(SpectatorHistoryGoesOn({}, 0, 15445, ticks));
+	CHECK(SpectatorHistoryGoesOn({}, 40, 60, ticks));
+	CHECK(!SpectatorHistoryGoesOn({}, 40, 30, ticks));
 	return test::Summary("spectatorbatch");
 }

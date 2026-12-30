@@ -9,7 +9,7 @@
 
 // Over a ranked or a cup game: a band at the top for the players who dropped ("Livia has dropped: the AI controls them. They have 4:12
 // to come back") and, in a ranked 2v2, the partner's proposal to surrender, with Yes and No for 30 s; the game goes on under it, and
-// only the vote's buttons take the mouse.
+// only the vote's buttons take the mouse. Whoever is talking in the voice chat shows with it, at the left (ui/voiceui.h).
 void LeagueDropUiGameTick();
 bool LeagueDropUiNeedsDraw();
 void LeagueDropUiDraw(uint32_t *buf, int w, int h);

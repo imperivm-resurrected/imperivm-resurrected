@@ -15,6 +15,9 @@ struct UnitRoutePoint {
 };
 typedef std::vector<UnitRoutePoint> UnitRoute;
 
+// What shows of them (Config::unitRoutes): all the way, only where each order ends, or nothing.
+enum { kUnitRoutesWhole = 0, kUnitRoutesEnds = 1, kUnitRoutesNone = 2 };
+
 // Notes which units each click sends. Without it they are told apart by where they end.
 void InstallUnitRoutes(bool knownExe);
 

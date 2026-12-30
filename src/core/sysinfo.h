@@ -10,6 +10,8 @@ std::string DescribeWindows();
 std::string DescribeCpu();
 
 std::string DescribeMemory();
+// What the game takes now and what is left: of the memory, of what Windows can give (with its page file) and of the game's 4 GB.
+std::string DescribeMemoryNow();
 
 std::string DescribeLanguage();
 

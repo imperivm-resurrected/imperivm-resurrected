@@ -40,6 +40,8 @@ bool SpectatorControls(SpectatorState &out);
 void SpectatorControl(int id);
 void SpectatorBarPos(double &centerX, double &top, int mode);
 void SpectatorSeekFraction(double fraction);
+// On the way to the moment the bar was left at.
+bool SpectatorJumping();
 bool SpectatorHandleKey(unsigned msg, unsigned wp, long lp);
 
 // A player's camera (the centre of their view, and its zoom in thousandths or 0) at a time of the match's clock, from the player's computer: the host keeps them while

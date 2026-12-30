@@ -24,6 +24,7 @@ inline constexpr uintptr_t kScriptFnIsResearchedPlayer = 0x00433b70;
 inline constexpr uintptr_t kScriptFnIsResearching = 0x00434000;
 inline constexpr uintptr_t kScriptFnIsResearchingPlayer = 0x004343e0;
 inline constexpr uintptr_t kScriptFnSettlementCanResearch = 0x00434870;
+inline constexpr uintptr_t kScriptFnIsMultiplayer = 0x004c6500;
 // SetGlobalBloodlust(bool) (cdecl script stack): sets g_globalBloodlust, the free penetration of every blow (stonehenge_bloodlust.vs).
 inline constexpr uintptr_t kScriptFnSetGlobalBloodlust = 0x004c6610;
 // CVXAIHelper::RunHelper (__thiscall: name of the order, script in data/ai helpers, parameters and seven of them).
@@ -65,7 +66,6 @@ inline constexpr uintptr_t kScriptStringRelease = 0x00695e70;
 inline constexpr uintptr_t kRegisterFunctionBySig = 0x00699d20;
 inline constexpr uintptr_t kRegisterIntConstant = 0x0069c3a0;
 inline constexpr uintptr_t kScriptEngineInit = 0x0069c5e0;
-inline constexpr uintptr_t kGetScriptData = 0x0069f950;
 inline constexpr uintptr_t kRunScriptByName = 0x006a0360;
 inline constexpr uintptr_t kStartScriptByName = 0x006a07e0;
 inline constexpr uintptr_t kLoadScriptFile = 0x006a2110;
@@ -74,14 +74,8 @@ inline constexpr uintptr_t kScriptEngine = 0x0082a500;
 inline constexpr uintptr_t kCurScriptId = 0x0082e5d8;
 inline constexpr uintptr_t kRegistry = 0x009bdb00;
 inline constexpr uintptr_t kMutatingUnit = 0x009c0824;
-inline constexpr uintptr_t kHandleFreeList = 0x00a0a608;
-inline constexpr uintptr_t kHandleFirstFreeSync = 0x00a2a608;
-inline constexpr uintptr_t kHandleFirstFreeAsync = 0x00a2a60c;
 inline constexpr uintptr_t kHandleTable = 0x00a2a610;
-inline constexpr uintptr_t kHandleLastFreeAsync = 0x00a6a610;
-inline constexpr uintptr_t kHandleLastFreeSync = 0x00a6a614;
 inline constexpr uintptr_t kCurInterpreter = 0x00a77ea8;
-inline constexpr uintptr_t kCurScriptable = 0x00a77ebc;
 inline constexpr uintptr_t kScriptLibrary = 0x00a77ec0;
 
 }

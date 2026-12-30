@@ -14,6 +14,7 @@
 
 #include "ui/mpui_internal.h"
 #include "ui/mpui_tourney.h"
+#include "ui/tableview.h"
 
 using namespace mpui_impl;
 
@@ -56,7 +57,7 @@ std::vector<ListLine> BuildModLines(const std::vector<ModRow> &rows, const std::
 	if (!optional.empty()) {
 		lines.push_back({Tr("Optional content") + " (" + std::to_string(optional.size()) + ")", pal::textDim, true});
 		for (const ModRow *r : optional) {
-			const std::string tag = r->kind == 1 ? Tr("maps and campaigns") : Tr("cosmetic");
+			const std::string tag = r->kind == 1 ? Tr("Maps and campaigns") : Tr("Cosmetic");
 			lines.push_back({"\xE2\x80\xA2  " + r->name + "  \xC2\xB7  " + tag + (r->status.empty() ? "" : "  \xC2\xB7  " + r->status), r->color == pal::text ? pal::textDim : r->color, false});
 		}
 	}
@@ -85,14 +86,16 @@ Canvas g_canvas;
 }
 
 namespace mpui_impl {
+std::string SpectatorCount(int count)
+{
+	return count == 1 ? Tr("1 spectator") : TrFmt("%s spectators", {std::to_string(count)});
+}
+
 std::string SpectatorText(bool enabled, int delay)
 {
-	if (!enabled) return "No spectators";
-	if (delay <= 0) return "Live";
-	if (delay == 30) return "With a 30 s delay";
-	if (delay == 60) return "With a 60 s delay";
-	if (delay == 120) return "With a 120 s delay";
-	return Tr("With ") + std::to_string(delay) + Tr(" s delay");
+	// Translated here: with who is watching after it, it is no longer a text the translations know.
+	if (!enabled) return Tr("No spectators");
+	return delay <= 0 ? Tr("Live") : TrFmt("With a %s s delay", {std::to_string(delay)});
 }
 
 bool RoomHasNoSeat(const State &st)
@@ -124,6 +127,9 @@ int RoomGroup(const OnlineLobby &g)
 
 bool RoomInFilter(const OnlineLobby &g, int filter)
 {
+	// The rooms of ranked matches, cups and the war of the clans are not for anyone to join: they show once their game can be watched.
+	if (!LeagueRoomListed(g.listTag, g.playing, g.specLobby != 0)) return false;
+	if (ClanWarLobby(g) && !(g.playing && g.specLobby)) return false;
 	const bool friendly = g.friendHost || !g.friendIn.empty();
 	if (g.playing && !friendly && !g.specLobby) return false;
 	if (filter == 1 && !friendly) return false;
@@ -145,37 +151,35 @@ bool RoomShown(const State &st, const OnlineLobby &g, int filter)
 
 std::vector<int> Visible(const State &st)
 {
+	const TablePrefs order = TableOf(kTableRooms).prefs;
 	auto key = [&](const OnlineLobby &g) -> std::string {
 		char num[16];
-		switch (st.sortCol) {
+		switch (order.sort) {
 		case 1: return g.host;
 		case 2: sprintf_s(num, "%03d", g.maxPlayers - g.players); return num;
 		case 3: return LobbyMapLabel(g);
 		case 4: sprintf_s(num, "%03d", static_cast<int>(g.mods.size())); return num;
+		case 5: return g.specLobby ? "1" : "0";
 		default: return g.name;
 		}
 	};
 	// What the order compares, worked out once per room rather than on every comparison.
 	struct Row {
 		int index, group;
-		bool tourney;
+		int official;
 		std::string key;
 	};
 	std::vector<Row> rows;
 	for (size_t i = 0; i < st.lobbies.size(); i++) {
 		const OnlineLobby &g = st.lobbies[i];
-		// The rooms of ranked and cup matches are not for anyone to join: their games are watched from their tournament and the league.
-		LeagueMatchKind kind = LeagueMatchKind::Normal;
-		int64_t matchId = 0;
-		if (LeagueParseRoomTag(g.leagueTag, kind, matchId) && kind != LeagueMatchKind::Normal) continue;
-		if (RoomShown(st, g, st.filter)) rows.push_back({static_cast<int>(i), RoomGroup(g), TourneyLobby(g), key(g)});
+		if (RoomShown(st, g, st.filter)) rows.push_back({static_cast<int>(i), RoomGroup(g), TourneyLobby(g) ? 3 : ClanWarLobby(g) ? 2 : RankedLobby(g) ? 1 : 0, key(g)});
 	}
 	std::stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
-		// The groups in their order; in each, the rooms of tournament matches first, as the matches people come to watch.
+		// The groups in their order; in each, the tournament matches first, then the battles of the clans and the ranked games, as the matches people come to watch.
 		if (a.group != b.group) return a.group < b.group;
-		if (a.tourney != b.tourney) return a.tourney;
+		if (a.official != b.official) return a.official > b.official;
 		const int c = _stricmp(a.key.c_str(), b.key.c_str());
-		if (c != 0) return st.sortDesc ? c > 0 : c < 0;
+		if (c != 0) return order.desc ? c > 0 : c < 0;
 		return _stricmp(st.lobbies[a.index].name.c_str(), st.lobbies[b.index].name.c_str()) < 0;
 	});
 	std::vector<int> out;
@@ -232,9 +236,9 @@ std::vector<ModRow> OnlineModRows(const State &st, const std::vector<OnlineMod> 
 			const bool have = ExactMod(st, m) != nullptr;
 			const bool other = !have && OtherCopy(st, m);
 			const ModInfo *old = have || other ? nullptr : OlderInstalled(st, m);
-			r.status = have ? Tr("you have it")
-				: other ? Tr("you have another copy") + " \xC2\xB7 " + HumanBytes(m.bytes)
-				: old ? Tr("you have ") + old->version + " \xC2\xB7 " + HumanBytes(m.bytes)
+			r.status = have ? Tr("Installed")
+				: other ? Tr("Another copy installed") + " \xC2\xB7 " + HumanBytes(m.bytes)
+				: old ? TrFmt("Version %s installed", {old->version}) + " \xC2\xB7 " + HumanBytes(m.bytes)
 				: HumanBytes(m.bytes);
 			r.color = have ? pal::ok : pal::redText;
 		}
@@ -326,14 +330,18 @@ uint64_t LobbyPlayerId(const OnlineLobby &g, const std::string &name)
 	return 0;
 }
 
-std::vector<ListLine> OnlineLobbyLines(const State &st, const OnlineLobby &g, bool withStatus)
+std::vector<ModRow> OnlineLobbyRows(const State &st, const OnlineLobby &g, bool withStatus)
 {
 	std::vector<ModRow> rows = OnlineModRows(st, g.mods, withStatus);
 	if (g.modsRequiredOnly) {
 		for (ModRow &r : rows) r.kind = 2;
 	}
-	std::vector<ListLine> lines = BuildModLines(rows, "None: the original game");
-	return lines;
+	return rows;
+}
+
+std::vector<ListLine> OnlineLobbyLines(const State &st, const OnlineLobby &g, bool withStatus)
+{
+	return BuildModLines(OnlineLobbyRows(st, g, withStatus), "None: the original game");
 }
 
 std::vector<OnlineMod> MissingMods(const State &st, const OnlineLobby &g)

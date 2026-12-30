@@ -255,12 +255,22 @@ struct TourneySummary {
 	TourneyMode mode = TourneyMode::Solo;
 	// Teams of two drawn when the check-in closes: until then its players sign up alone, twice as many as its places.
 	bool teamDraw = false;
+	// Only for clans: both players of a team are of the same one (`clanOnly`), and the team shows its clan.
+	bool clanOnly = false;
 	bool Teams() const { return mode == TourneyMode::Teams; }
 	// Its entries are players still waiting for the draw of the teams.
 	bool DrawPending() const { return Teams() && teamDraw && (status == TourneyStatus::Signup || status == TourneyStatus::Checkin); }
 };
 bool TourneyParseSummary(const Json &j, TourneySummary &out);
 bool TourneyParseList(const Json &j, std::vector<TourneySummary> &out);
+// An official cup of the calendar whose sign-up has not opened yet.
+struct TourneyUpcoming {
+	std::string name;
+	bool teams = false, teamDraw = false;
+	int64_t startsAt = 0, opensAt = 0;
+};
+// Those of the list, the soonest first; none from a server that does not say.
+std::vector<TourneyUpcoming> TourneyParseUpcoming(const Json &j);
 // The format of `format`'s id.
 TourneyFormat TourneyFormatOf(const TourneySummary &t);
 // The rounds the tournament plays one after the other, for "Round 2 of 4": a Swiss its rounds, single elimination its bracket's; 0 for
@@ -281,6 +291,8 @@ struct TourneyCard {
 	std::string name;
 	int seed = 0;
 	std::vector<TourneyMember> members;
+	// In a cup for clans.
+	ClanMark clan;
 	bool Present() const { return entryId != 0; }
 };
 
@@ -296,6 +308,7 @@ struct TourneyEntrant {
 	// team waiting for its partner lists only its captain among its members.
 	std::string teamName;
 	TourneyMember partner;
+	ClanMark clan;
 };
 // The entry's players: its members, or the entry's own player when the league lists none.
 std::vector<TourneyMember> TourneyPlayersOf(const TourneyEntrant &e);
@@ -360,8 +373,9 @@ struct TourneyStanding {
 	int gameDiff = 0, beaten = 0, rests = 0;
 	// Groups + knockout: the group (0 the first), -1 without; `place` is then the place within it.
 	int group = -1;
-	// A team's players, from the standing or else from its entry.
+	// A team's players and clan, from the standing or else from its entry.
 	std::vector<TourneyMember> members;
+	ClanMark clan;
 };
 
 // A match of the first round of a cup paired by its organizer, as it would be drawn now: its entries, 0 for a bye.
@@ -446,6 +460,7 @@ struct TourneyNextSide {
 	int seed = 0;
 	bool inRoom = false;
 	std::vector<TourneyMember> members;
+	ClanMark clan;
 };
 
 // The player's next match, from GET /v1/me/tournaments and from the presence answer.
@@ -759,6 +774,9 @@ struct TourneyCupForm {
 	// with their partner, so "I play too" is not sent; with drawn teams (`teamDraw`) everyone signs up alone, the organizer too.
 	TourneyMode mode = TourneyMode::Solo;
 	bool teamDraw = false;
+	// The teams come made and each is of one clan; it goes with neither 1v1 nor drawn teams.
+	bool clanOnly = false;
+	bool Clans() const { return mode == TourneyMode::Teams && !teamDraw && clanOnly; }
 };
 constexpr int kTourneyCupNameMin = 3, kTourneyCupNameMax = 40, kTourneyCupDescriptionMax = 200, kTourneyCupMapsMax = 5;
 constexpr int kTourneyPoolMin = 3, kTourneyPoolMax = 5;

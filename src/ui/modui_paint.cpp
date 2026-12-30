@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "core/versioncmp.h"
+#include "ui/emptystate.h"
 #include "ui/modui_internal.h"
 #include "ui/widgets.h"
 
@@ -600,12 +601,9 @@ void PaintExplore(Painter &p, const State &st)
 	}
 	if (io.mods.empty()) {
 		PaintGlassCard(p, gx, gy, gw, gh);
-		p.Font(0);
-		std::string text = !io.error.empty() ? Tr("Could not connect to GameBanana: ") + Tr(io.error)
-			: !st.ioSearch.empty() || nFilters ? "No content matches the search."
-												: "There is no content published for Imperivm on GameBanana yet. Be the first to upload some!";
-		p.TextWrapped(gx + 28, gy + 28, gw - 56, 80, text, io.error.empty() ? pal::textDim : pal::bad);
-		if (!io.error.empty() && !io.loading) p.Button(gx + 28, gy + 110, 200, kBarH, "Retry", kIoRetry, 0, mx, my);
+		const std::string text = !io.error.empty() ? Tr("Could not connect to GameBanana: ") + Tr(io.error)
+			: Tr(!st.ioSearch.empty() || nFilters ? "No content matches the search." : "No content published yet");
+		PaintEmptyState(p, gx, gy, gw, gh, text, mx, my, !io.error.empty() && !io.loading ? EmptyButton{"Retry", kIoRetry} : EmptyButton());
 		return;
 	}
 	for (size_t i = 0; i < io.mods.size() && i < static_cast<size_t>(kIoPerPage); i++) {
@@ -774,9 +772,9 @@ int GroupOf(const Row &r, const ModInfo *m)
 const char *GroupNote(int group)
 {
 	switch (group) {
-	case kModCosmetic: return "higher up: they win when they clash";
-	case kModRules: return "everyone in the game must have it";
-	case 3: return "they don't load";
+	case kModCosmetic: return "Higher up: they win when they clash";
+	case kModRules: return "Everyone in the game must have it";
+	case 3: return "They don't load";
 	default: return "";
 	}
 }
@@ -865,7 +863,7 @@ void PaintCardConflicts(Painter &p, const State &st, const ModInfo &m, bool acti
 	const int mx = st.mouseX, my = st.mouseY;
 	if (!active || !is || (is->overlaps.empty() && is->values.empty())) {
 		p.Font(0);
-		p.Text(dx, y, dw, 26, "no conflicts", pal::textDim);
+		p.Text(dx, y, dw, 26, "No conflicts", pal::textDim);
 		return;
 	}
 	p.Font(3);
@@ -973,7 +971,7 @@ void PaintCardConflicts(Painter &p, const State &st, const ModInfo &m, bool acti
 						UseFileArg(static_cast<int>(k), pairs, static_cast<int>(fi), true), mx, my);
 				}
 				else {
-					p.Text(sx, by, segW, fileH, "inside a .pak", pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+					p.Text(sx, by, segW, fileH, "Inside a .pak", pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 				}
 				by += fileH;
 			}
@@ -1033,7 +1031,7 @@ void PaintCardFiles(Painter &p, const State &st, const ModInfo &m, const ModIssu
 	const int btnH = 36, rowH = 30, limit = bottom - btnH - 16;
 	if (!shared) {
 		p.Font(0);
-		p.Text(dx, y, dw, 26, "no conflicts", pal::textDim);
+		p.Text(dx, y, dw, 26, "No conflicts", pal::textDim);
 	}
 	else {
 		const int nameW = std::min(200, dw / 3), pathW = dw - nameW - 12;
@@ -1049,7 +1047,7 @@ void PaintCardFiles(Painter &p, const State &st, const ModInfo &m, const ModIssu
 			p.Fill(dx, y, dw, 1, pal::hairline);
 			p.Font(3);
 			p.Text(dx, y, pathW, rowH, f.path, pal::body, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-			p.Text(dx + dw - nameW, y, nameW, rowH, mine ? Tr("this pack") : f.usedName, mine ? pal::ok : pal::warn,
+			p.Text(dx + dw - nameW, y, nameW, rowH, mine ? Tr("This pack") : f.usedName, mine ? pal::ok : pal::warn,
 				DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 			y += rowH;
 		}
@@ -1124,7 +1122,7 @@ void PaintClashCell(Painter &p, const State &st, const Row &r, int x, int y, int
 	const ClashSummary c = ClashSummaryOf(st, r.folder);
 	if (c.problem || RowHasProblems(st, r)) {
 		PaintAlertIcon(p, x, cy - 8, true, 16);
-		const std::string text = c.problem ? TrFmt("clashes with %s", {c.problemWith}) : Tr("it has problems");
+		const std::string text = c.problem ? TrFmt("Clashes with %s", {c.problemWith}) : Tr("It has problems");
 		p.Text(x + 24, y, w - 24, h, text, pal::bad, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (p.Hover(x, y, w, h, st.mouseX, st.mouseY)) SetTip("Select it to see what happens", x, y + h);
 		return;
@@ -1133,15 +1131,15 @@ void PaintClashCell(Painter &p, const State &st, const Row &r, int x, int y, int
 		const COLORREF col = c.loses || c.values ? pal::warn : pal::ok;
 		PaintBolt(p, x + 2, cy - 8, 16, col);
 		std::string text;
-		if (c.wins && c.loses) text = TrFmt("wins %s · loses %s", {std::to_string(c.wins), std::to_string(c.loses)});
-		else if (c.wins) text = TrFmt("wins %s", {std::to_string(c.wins)});
-		else if (c.loses) text = TrFmt("loses %s", {std::to_string(c.loses)});
+		if (c.wins && c.loses) text = TrFmt("Wins %s · loses %s", {std::to_string(c.wins), std::to_string(c.loses)});
+		else if (c.wins) text = TrFmt("Wins %s", {std::to_string(c.wins)});
+		else if (c.loses) text = TrFmt("Loses %s", {std::to_string(c.loses)});
 		else text = TrFmt("%s shared values", {std::to_string(c.values)});
 		p.Text(x + 24, y, w - 24, h, text, col, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		if (p.Hover(x, y, w, h, st.mouseX, st.mouseY)) SetTip("Files it shares with other packs: see them in its Conflicts tab", x, y + h);
 		return;
 	}
-	p.Text(x, y, w, h, "no conflicts", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	p.Text(x, y, w, h, "No conflicts", pal::caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 void PaintGroupBand(Painter &p, int x, int y, int w, int group, int count)
@@ -1517,17 +1515,7 @@ void PaintInstalled(Painter &p, const State &st)
 	// As many rows as fit with every group's band showing, so the last page never loses a row under them.
 	const int rows = std::max(1, (listH - bands * kGroupH) / kModRowH);
 	g_installedRows = rows;
-	if (st.rows.empty()) {
-		p.Font(0);
-		p.TextWrapped(listX + 20, listY + 18, listW - 40, 140,
-			"No content installed. Find it in the Browse content tab, install a .zip with \"Install file\", or "
-			"copy each pack into its own folder inside \"mods\" (in the game folder): it appears here by itself.",
-			pal::textDim);
-	}
-	else if (view.empty()) {
-		p.Font(0);
-		p.TextWrapped(listX + 20, listY + 18, listW - 40, 80, "No content matches the search or filter.", pal::textDim);
-	}
+	if (view.empty()) PaintEmptyState(p, listX, listY, listW, listH, Tr(st.rows.empty() ? "No content installed" : "No content matches the search or filter."));
 	int y = listY, lastGroup = -1;
 	for (int v = st.list.scroll; v < static_cast<int>(view.size()) && v < st.list.scroll + rows; v++) {
 		const int i = view[v];
@@ -1606,10 +1594,10 @@ void PaintInstalled(Painter &p, const State &st)
 			if (entry && entry->reason == kOrderNeeded) sub = OrderReasonText(st, *entry);
 			else {
 				std::string rest = "  ·  " + HumanBytes(m->totalBytes);
-				if (hasUpd) rest += "  ·  " + TrFmt("version %s available", {upd.version});
+				if (hasUpd) rest += "  ·  " + TrFmt("Version %s available", {upd.version});
 				p.Font(3);
 				const std::string by = m->authors.empty() ? std::string() : AuthorsFit(p, *m, nameW, rest);
-				sub = (by.empty() ? Tr("unknown author") : by) + rest;
+				sub = (by.empty() ? Tr("Unknown author") : by) + rest;
 			}
 		}
 		p.Font(3);

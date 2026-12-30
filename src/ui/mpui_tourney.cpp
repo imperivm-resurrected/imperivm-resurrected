@@ -117,6 +117,15 @@ bool TeamsCup(int64_t tournament)
 	return next.present && next.tournamentId == tournament && next.Teams();
 }
 
+// Under g_lock: a cup only for clans.
+bool ClansCup(int64_t tournament)
+{
+	const TourneyListsView lists = LeagueTourneyLists();
+	if (const TourneySummary *t = SummaryOf(lists, tournament)) return t->clanOnly;
+	const auto page = LeagueTourneyPage(g_tourney.slug, 60000);
+	return page->loaded && page->detail.id == tournament && page->detail.clanOnly;
+}
+
 // The room and the spectators' room of a match, from the pages read for the tab.
 bool FindMatchRooms(int64_t match, uint64_t &lobby, uint64_t &spec)
 {
@@ -174,6 +183,12 @@ void Flash()
 	}, hwnd).detach();
 }
 
+// The tables of a cup's page from their first one.
+void FirstPages()
+{
+	for (const PagedTable t : {kPagesEntrants, kPagesStandings, kPagesRound, kPagesLog}) g_s.pages[t] = 0;
+}
+
 // Under g_lock: the page of a tournament, on one of its tabs.
 void OpenPage(const std::string &slug, int tab)
 {
@@ -183,6 +198,7 @@ void OpenPage(const std::string &slug, int tab)
 	u.screen = kScreenPage;
 	u.pageTab = tab;
 	u.bracketX = u.bracketY = u.sideScroll = u.pageSideScroll = 0;
+	FirstPages();
 }
 
 // The scenarios of a cup, looked for on this computer and downloaded when missing.
@@ -873,16 +889,18 @@ std::string LongWaitText(int64_t ms)
 	return TrFmt("%s d %s h", {std::to_string(hours / 24), std::to_string(hours % 24)});
 }
 
-std::string UntilText(int64_t ms)
+std::string UntilText(int64_t ms, bool alone)
 {
 	static const char *const kTemplates[4] = {"until today, %s", "until tomorrow, %s", "until %s %s", "until %s %s, %s"};
-	return DayWords(ms, kTemplates);
+	static const char *const kAlone[4] = {"Until today, %s", "Until tomorrow, %s", "Until %s %s", "Until %s %s, %s"};
+	return DayWords(ms, alone ? kAlone : kTemplates);
 }
 
-std::string FromText(int64_t ms)
+std::string FromText(int64_t ms, bool alone)
 {
 	static const char *const kTemplates[4] = {"from today, %s", "from tomorrow, %s", "from %s %s", "from %s %s, %s"};
-	return DayWords(ms, kTemplates);
+	static const char *const kAlone[4] = {"From today, %s", "From tomorrow, %s", "From %s %s", "From %s %s, %s"};
+	return DayWords(ms, alone ? kAlone : kTemplates);
 }
 
 std::string ShortWhenText(int64_t ms)
@@ -904,7 +922,7 @@ std::string FormatText(const TourneySummary &t)
 {
 	return Tr(TourneyIsGroups(t) ? "Groups + knockout" : TourneyIsRoundRobin(t) ? "Round robin" : TourneyIsSwiss(t) ? "Swiss" : TourneyIsDouble(t) ? "Double elimination" : "Single elimination") + " \xC2\xB7 " +
 		Tr(t.Teams() ? "2 vs 2" : "1 vs 1") +
-		(t.teamDraw ? " \xC2\xB7 " + Tr("drawn teams") : std::string());
+		(t.teamDraw ? " \xC2\xB7 " + Tr("Drawn teams") : t.clanOnly ? " \xC2\xB7 " + Tr("For clans") : std::string());
 }
 
 std::string ContentText(const TourneySummary &t)
@@ -943,7 +961,7 @@ std::string RoundText(const TourneySummary &t)
 	const int total = TourneyRoundCount(t);
 	std::string out = total >= t.currentRound ? TrFmt("Round %s of %s", {std::to_string(t.currentRound), std::to_string(total)})
 											  : TrFmt("Round %s", {std::to_string(t.currentRound)});
-	if (t.roundEndsAt > 0) out += " \xC2\xB7 " + UntilText(t.roundEndsAt);
+	if (t.roundEndsAt > 0) out += " \xC2\xB7 " + UntilText(t.roundEndsAt, true);
 	return out;
 }
 
@@ -992,6 +1010,7 @@ std::string ResultText(const TourneyOpResult &r)
 	}
 	const std::string &e = r.error;
 	if (e == "partner_not_linked") return Tr("Your partner has not linked the game to the league yet: they link it from Multiplayer, in the game, and then you invite them again.");
+	if (e == "same_clan") return Tr("This cup is for clans: the two of you have to be of the same one.");
 	if (e == "partner_taken") return Tr("Your partner is already in another team of this cup.");
 	if ((r.op == TourneyOp::Accept || r.op == TourneyOp::Decline) && (r.status == 404 || r.status == 410 || e == "expired" || e == "not_found")) {
 		return Tr("That invitation is no longer waiting for an answer: it expired or was cancelled.");
@@ -1102,10 +1121,15 @@ bool InviteBusy(int64_t tournament)
 
 const TourneySummary *Featured(const TourneyListsView &lists)
 {
-	for (const std::vector<TourneySummary> *list : {&lists.open, &lists.live, &lists.finished}) {
+	for (const std::vector<TourneySummary> *list : {&lists.open, &lists.live}) {
 		for (const TourneySummary &t : *list) {
 			if (t.official) return &t;
 		}
+	}
+	// The last one played, only for a day while the calendar has a next one to tell.
+	const int64_t kKeptMs = 24 * 3600000LL;
+	for (const TourneySummary &t : lists.finished) {
+		if (t.official && (lists.next.empty() || NowMs() - t.startsAt < kKeptMs)) return &t;
 	}
 	return nullptr;
 }
@@ -1309,23 +1333,62 @@ void PaintDashedFrame(Painter &p, int x, int y, int w, int h, COLORREF c)
 	}
 }
 
+int NameRoom(Painter &p, int w, int h, const std::string &name, uint64_t id)
+{
+	const int laurel = id && PatronOf(id).tier != PatronTier::None ? NameLaurelSize(h) + kNameLaurelGap : 0;
+	const int need = p.TextWidth(name) + 2 + laurel + LeagueBadgeRoom(id ? PlayerBadgeOf(id) : LeagueBadge());
+	return need + ClanTagRoom(p, w, h, id ? PlayerClanOf(id) : ClanMark(), need);
+}
+
+// A clan that plays a cup as such, not a player's: its tag always shows.
+ClanMark TeamMark(const ClanMark &clan, bool tag)
+{
+	ClanMark m = clan;
+	m.showTag = tag;
+	return m;
+}
+
+int TeamNameRoom(Painter &p, int w, int h, const std::string &name, const ClanMark &clan)
+{
+	const bool raw = p.raw;
+	p.raw = true;
+	const int need = p.TextWidth(name) + 2, room = need + ClanTagRoom(p, w, h, TeamMark(clan, true), need);
+	p.raw = raw;
+	return room;
+}
+
+int PaintTeamName(Painter &p, int x, int y, int w, int h, const std::string &name, const ClanMark &clan, COLORREF ink, int mx, int my, bool tag)
+{
+	const bool raw = p.raw;
+	p.raw = true;
+	const int nx = x + DrawClanTag(p, x, y, w, h, TeamMark(clan, tag), p.TextWidth(name) + 2, mx, my);
+	p.Text(nx, y, x + w - nx, h, name, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	p.raw = raw;
+	return nx;
+}
+
 int PaintName(Painter &p, int x, int y, int w, int h, const std::string &name, uint64_t id, COLORREF ink, int mx, int my)
 {
 	const LeagueBadge badge = id ? PlayerBadgeOf(id) : LeagueBadge();
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	p.raw = true;
+	const ClanMark clan = id ? PlayerClanOf(id) : ClanMark();
+	const int need = p.TextWidth(name) + LeagueBadgeRoom(badge);
 	if (patron.tier != PatronTier::None) {
-		const int size = std::max(12, std::min(20, h - 2)), ly = y + (h - size) / 2, nx = x + size + 4;
+		const int size = NameLaurelSize(h), ly = y + (h - size) / 2;
+		const int laurelX = x + DrawClanTag(p, x, y, w, h, clan, need + size + kNameLaurelGap, mx, my), nx = laurelX + size + kNameLaurelGap;
 		const int nameW = std::max(20, w - (nx - x) - LeagueBadgeRoom(badge));
-		DrawPatron(p, x, ly, size, nx, y, nameW, h, name, patron.tier, fmt);
-		PatronHotspot(p, x, ly, size, patron, mx, my, kPatronLink);
+		DrawPatron(p, laurelX, ly, size, nx, y, nameW, h, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, size, patron, mx, my, kPatronLink);
 		SteamProfileHotspot(p, nx, y, nameW, h, name, id, mx, my);
 		DrawBadgeAfterName(p, nx, y, nameW, h, name, badge, mx, my, id);
 		p.raw = false;
 		return nx;
 	}
-	const int nameW = std::max(20, w - LeagueBadgeRoom(badge));
+	const int tag = DrawClanTag(p, x, y, w, h, clan, need, mx, my);
+	x += tag;
+	const int nameW = std::max(20, w - tag - LeagueBadgeRoom(badge));
 	p.Text(x, y, nameW, h, name, ink, fmt);
 	SteamProfileHotspot(p, x, y, nameW, h, name, id, mx, my);
 	DrawBadgeAfterName(p, x, y, nameW, h, name, badge, mx, my, id);
@@ -1407,13 +1470,11 @@ void PaintTournaments(Painter &p, const State &st)
 		UseScreenFonts(p);
 	}
 	std::lock_guard<std::mutex> lock(g_lock);
-	g_tourney.listArea = out.listArea;
 	g_tourney.bracketArea = out.bracketArea;
 	g_tourney.pan = out.pan;
 	g_tourney.sideArea = out.sideArea;
 	g_tourney.formArea = out.formArea;
 	g_tourney.chooserArea = out.chooserArea;
-	g_tourney.teamArea = out.teamArea;
 	g_tourney.pageSideArea = out.pageSideArea;
 	g_tourney.summaryArea = out.summaryArea;
 	g_tourney.matchRulesArea = out.matchRulesArea;
@@ -1463,7 +1524,7 @@ void TourneyAction(int arg)
 		break;
 	case kSubFilter:
 		u.filter = static_cast<int>(value);
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		break;
 	case kSubListKind:
 	case kSubListFormat: {
@@ -1484,19 +1545,20 @@ void TourneyAction(int arg)
 	}
 	case kSubListPlayable:
 		u.listPlayable = !u.listPlayable;
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		break;
 	case kSubOpen: OpenPage(SlugOf(value), 0); break;
 	case kSubManage: OpenPage(SlugOf(value), 0); break;
 	case kSubPageTab:
 		u.pageTab = static_cast<int>(value);
 		u.bracketX = u.bracketY = u.sideScroll = 0;
+		FirstPages();
 		break;
 	case kSubSignUp:
 	case kSubTeamOpen:
 		if (!LeagueLinked()) Toast("Link your league account first.");
 		else if (ModsBlocked(CupMods(value))) break;
-		else if (sub == kSubTeamOpen || TeamsCup(value)) OpenTeamDialog(u, value);
+		else if (sub == kSubTeamOpen || TeamsCup(value)) OpenTeamDialog(u, value, ClansCup(value));
 		else LeagueTourneySignUp(value);
 		break;
 	case kSubTeamPick: {
@@ -1989,6 +2051,12 @@ void TourneyAction(int arg)
 	}
 }
 
+void TourneyShowPage(const std::string &slug)
+{
+	TourneyAction(kTourneyShowArg);
+	OpenPage(slug, 0);
+}
+
 bool TourneyBack()
 {
 	Ui &u = g_tourney;
@@ -2063,12 +2131,8 @@ bool TourneyWheel(int delta, bool shift, bool ctrl)
 	// A touchpad sends small deltas: each one still moves a little.
 	int step = -delta * 60 / WHEEL_DELTA;
 	if (!step && delta) step = delta > 0 ? -1 : 1;
-	if (u.teamCup) {
-		if (u.teamArea.valid && PtInRect(&u.teamArea.r, at)) u.teamScroll = std::max(0, std::min(u.teamArea.max, u.teamScroll + (delta > 0 ? -1 : 1)));
-		return true;
-	}
 	// A dialog over the screen takes the wheel, so nothing scrolls under it.
-	if (u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen || (u.screen == kScreenCreate && u.cupOptions)) return true;
+	if (u.teamCup || u.disputeMatch || u.joinOpen || !u.shownCode.empty() || u.walkoverMatch || u.colorOpen || (u.screen == kScreenCreate && u.cupOptions)) return true;
 	// Ctrl and the wheel over the bracket zoom it about the pointer.
 	if (ctrl && u.screen == kScreenPage && u.bracketArea.valid && PtInRect(&u.bracketArea.r, at) && u.pan.contentW > 0) {
 		const float scale = std::max(0.1f, g_s.uiScale);
@@ -2101,10 +2165,6 @@ bool TourneyWheel(int delta, bool shift, bool ctrl)
 	if (u.bracketArea.valid && PtInRect(&u.bracketArea.r, at)) {
 		if (shift || u.bracketArea.max <= 0) u.bracketX = std::max(0, std::min(u.bracketArea.maxX, u.bracketX + step));
 		else u.bracketY = std::max(0, std::min(u.bracketArea.max, u.bracketY + step));
-		return true;
-	}
-	if (u.listArea.valid && PtInRect(&u.listArea.r, at)) {
-		u.listScroll = std::max(0, std::min(u.listArea.max, u.listScroll + step));
 		return true;
 	}
 	if (u.sideArea.valid && PtInRect(&u.sideArea.r, at)) {
@@ -2186,12 +2246,10 @@ bool TourneyScrollTo(int bar, int pos)
 {
 	Ui &u = g_tourney;
 	switch (bar) {
-	case kBarList: u.listScroll = std::max(0, std::min(u.listArea.max, pos)); return true;
 	case kBarBracketY: u.bracketY = std::max(0, std::min(u.bracketArea.max, pos)); return true;
 	case kBarSide: u.sideScroll = std::max(0, std::min(u.sideArea.max, pos)); return true;
 	case kBarForm: u.formScroll = std::max(0, std::min(u.formArea.max, pos)); return true;
 	case kBarChooser: u.chooserScroll = std::max(0, std::min(u.chooserArea.max, pos)); return true;
-	case kBarFriends: u.teamScroll = std::max(0, std::min(u.teamArea.max, pos)); return true;
 	case kBarPageSide: u.pageSideScroll = std::max(0, std::min(u.pageSideArea.max, pos)); return true;
 	case kBarSummary: u.summaryScroll = std::max(0, std::min(u.summaryArea.max, pos)); return true;
 	case kBarMatchRules: u.matchRulesScroll = std::max(0, std::min(u.matchRulesArea.max, pos)); return true;
@@ -2252,7 +2310,7 @@ void TourneyFieldEdited(int field)
 		return;
 	}
 	if (field == kTeamSearchField) {
-		g_tourney.teamScroll = 0;
+		g_s.pages[kPagesFriends] = 0;
 		return;
 	}
 	if (field == kCupTimeField) {
@@ -2286,7 +2344,7 @@ void TourneyFieldEnter(int field)
 	}
 	if (field == kTeamSearchField) {
 		// Return picks the only friend left, or moves on to the team's name.
-		const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch);
+		const std::vector<SteamFriendInfo> friends = TeamFriends(u.teamSearch, u.teamClans);
 		if (friends.size() == 1) {
 			u.teamPartner = friends[0].id;
 			u.teamPartnerName = friends[0].name;
@@ -2345,7 +2403,7 @@ void TourneyDropPick(int index, int item)
 		Ui &u = g_tourney;
 		if (item < 0 || item >= (index == kCupMenuListKind ? 3 : 4)) return;
 		(index == kCupMenuListKind ? u.listKind : u.listFormat) = item;
-		u.listScroll = 0;
+		g_s.pages[kPagesCups] = 0;
 		return;
 	}
 	if (index == kCupMenuCiv) {
@@ -2458,7 +2516,7 @@ bool TourneyBlocksAction(int action, int arg)
 
 bool TourneyLobby(const OnlineLobby &g)
 {
-	return TourneyMatchOfTag(g.leagueTag) != 0;
+	return TourneyMatchOfTag(g.listTag) != 0;
 }
 
 bool TourneyLobbyWatchOnly(const OnlineLobby &g)

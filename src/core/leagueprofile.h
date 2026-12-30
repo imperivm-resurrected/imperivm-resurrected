@@ -27,12 +27,31 @@ struct LeagueProfileCiv {
 struct LeagueProfileGame {
 	// ms since 1970.
 	int64_t at = 0, matchId = 0;
+	// Of the last few, whose numbers the league still has: the game's own number for its page (GET /v1/league/games/:id/detail), or 0.
+	int64_t gameId = 0;
 	bool cup = false, won = false;
 	// "1v1" or "2v2" for a ranked game; the cup's name for a cup game.
 	std::string queue, cupName, civ, map;
 	uint32_t durationMs = 0, kills = 0, deaths = 0;
 	// SteamID and name of each opponent.
 	std::vector<std::pair<std::string, std::string>> opponents;
+	// The Glory it gave or took; not known of a placement game nor of a cup's.
+	bool hasDelta = false;
+	int gloryDelta = 0;
+	// Whether the reports had figures.
+	bool counted = false;
+	// Everyone who played one of the last few.
+	struct Seat {
+		std::string steamId, name, civ;
+		int team = 0;
+	};
+	std::vector<Seat> players;
+};
+
+// Who a player has met the most in their last games, with those won and lost against them.
+struct LeagueProfileRival {
+	std::string steamId, name;
+	int wins = 0, losses = 0;
 };
 
 struct LeagueProfileTrophy {
@@ -56,6 +75,9 @@ struct LeagueProfile {
 	std::vector<LeagueProfileCiv> civs;
 	// Newest first.
 	std::vector<LeagueProfileGame> recent;
+	// The one met the most first; `rivalsKnown` when the server tells them.
+	bool rivalsKnown = false;
+	std::vector<LeagueProfileRival> rivals;
 	std::vector<LeagueProfileTrophy> trophies;
 	std::vector<LeagueCupTitle> cupTitles;
 };

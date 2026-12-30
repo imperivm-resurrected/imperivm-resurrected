@@ -106,7 +106,14 @@ void Detail()
 	CHECK_EQ(s->points[1].values[2], 10);
 	CHECK_EQ(s->points[1].values[3], 0);
 	CHECK(LeagueDetailStatsOf(d, d.players[1]) == nullptr);
+	CHECK_EQ(d.kind, std::string("ranked"));
 	CHECK(!LeagueParseMatchDetail(Json(), d));
+	CHECK(Json::Parse(R"({"id":3,"kind":"clan","queue":"2v2","clans":[{"id":9,"tag":"ORD","name":"Orda","emblem":""},{"id":4,"tag":"LEG","name":"Legio","emblem":""}],"players":[],"stats":null,"statsCheck":"none"})", j));
+	CHECK(LeagueParseMatchDetail(j, d));
+	CHECK(d.kind == "clan" && d.clans.size() == 2 && d.clans[0].tag == "ORD" && d.clans[1].id == 4);
+	CHECK(Json::Parse(R"({"id":3,"kind":"cup","cup":"Copa de Roma","queue":"1v1","players":[]})", j));
+	CHECK(LeagueParseMatchDetail(j, d));
+	CHECK(d.kind == "cup" && d.cup == "Copa de Roma" && d.clans.empty());
 }
 
 }

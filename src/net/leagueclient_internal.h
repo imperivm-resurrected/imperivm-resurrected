@@ -13,7 +13,9 @@
 #include "core/json.h"
 #include "core/league.h"
 #include "core/leagueranked.h"
+#include "core/leagueteam.h"
 #include "game/gamestats.h"
+#include "net/leagueclient.h"
 
 namespace leagueclient_impl {
 
@@ -102,8 +104,39 @@ void RankedReportAnswered(const Json &report, const std::string &answer);
 void RankedGameStarted(int64_t matchId);
 // The game of a ranked match is over on this computer without a report: the match is polled again, so the queue follows the server.
 void RankedGameEnded(int64_t matchId);
-// The ticket of the ranked match being followed, when it is that one.
+// The ticket of the ranked match being followed, when it is that one; of the clan's battle for a number below zero.
 bool RankedTicketOf(int64_t matchId, LeagueMatchTicket &out);
+
+// The server said its time in an answer sent and received then: the countdowns follow its clock.
+void NoteServerClock(int64_t serverNow, int64_t sent, int64_t received);
+
+// The battles of the player's clan (leagueclient_clanfight.cpp), run from RankedTick; `searching`: they are in the ranked queue or a match.
+// While one is on and nothing ranked is, the ranked view and its actions are the battle's.
+void ClanFightTick(bool linked, bool searching);
+bool ClanFightOn();
+void ClanFightOverlay(LeagueRankedView &v);
+// The battles this player was called to, counted as the matches found are.
+unsigned ClanFightSerial();
+void ClanFightAnswer(bool accept);
+void ClanFightRoomOpened(uint64_t lobby);
+void ClanFightRetryRoom();
+void ClanFightInRoom();
+void ClanFightReady(bool ready);
+// Its game is being played on this computer, told every few seconds; and its report is on its way.
+void ClanFightPlaying(int64_t fight);
+void ClanFightReported(int64_t fight, bool won);
+bool ClanFightTicket(int64_t fight, LeagueMatchTicket &out);
+// The party's poll says this player is in that battle.
+void ClanFightKnown(int64_t fight);
+// Something of the challenges changed since the last call: the player's clan is read again.
+bool ClanFightChanged();
+// The `now` of the answer to being ready, or not any more.
+void ClanNowTake(const Json &answer);
+std::vector<LeagueDuoNotice> ClanFightNotices();
+
+// The clans, run from RankedTick; and what the duo's poll says waits for the player's answer.
+void ClansTick(bool linked);
+void ClansCounted(const ClanCounts &counts);
 
 // The duo, run from RankedTick: polled at its pace while the account is linked.
 void PartyTick(bool linked);

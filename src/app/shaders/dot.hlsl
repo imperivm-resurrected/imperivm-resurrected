@@ -6,7 +6,7 @@
 cbuffer Sprites : register(b0) { float4 cam; float4 ndc; float4 look; };
 struct VIn { float4 ends : ENDS; float4 color : COLOR; uint vid : SV_VertexID; };
 struct VOut { float4 pos : SV_Position; float2 p : TEXCOORD0; nointerpolation float2 size : TEXCOORD1; nointerpolation float3 color : COLOR0; };
-// The arrow: where its head begins and ends, half its width and half the shaft's, for a dot of radius 1 (kArrowTip, kArrowHalf).
+// The arrow: where its head begins and ends, half its width and half the shaft's, for a dot of radius 1 (game/routedots.h).
 static const float4 kArrow = float4(2.1, 3.9, 1.15, 0.4);
 VOut VS(VIn i) {
 	VOut o;

@@ -18,10 +18,14 @@
 #include "game/civs.h"
 #include "net/rejoin.h"
 #include "net/vnet.h"
+#include "net/voice.h"
 
 #include "ui/mainmenuui.h"
+#include "ui/mpui_clan_page.h"
 #include "ui/mpui_internal.h"
+#include "ui/mpui_menus.h"
 #include "ui/mpui_tourney.h"
+#include "ui/tableview.h"
 #include "ui/patronui.h"
 
 using namespace mpui_impl;
@@ -32,11 +36,21 @@ std::atomic<int> g_openSection{-1};
 // The room's chat, Steam's or the local network's.
 bool SendToRoom(const std::string &text)
 {
-	if (text.empty()) return false;
+	if (text.find_first_not_of(' ') == std::string::npos) return false;
 	const bool lan = !g_s.room.id && g_s.lan && GameRoomActive();
 	if (!g_s.room.id && !lan) return false;
 	if (lan) GameRoomSendChat(g_s.player, text);
-	else SteamSendChat(text);
+	else if (g_s.chatScope == kChatAll) SteamSendChat(text);
+	else {
+		// Whoever it was for is gone: the line stays in the field, and is never sent to everyone instead.
+		if (ChatRecipientChosen(g_s, ChatRecipients(g_s)) < 0) {
+			ModUiToast(g_s.chatScope == kChatPrivate ? TrFmt("%s is no longer in the room", {g_s.chatToName}) : Tr("You have no allies in the room"));
+			g_s.chatScope = kChatAll;
+			return false;
+		}
+		const bool one = g_s.chatScope == kChatPrivate;
+		SteamSendChatTo(one ? std::vector<uint64_t>{g_s.chatTo} : RoomAllies(g_s), g_s.chatScope, one ? g_s.chatToName : std::string(), text);
+	}
 	return true;
 }
 }
@@ -47,14 +61,29 @@ void ApplyOpenSection()
 	const int section = g_openSection.exchange(-1);
 	if (section == static_cast<int>(MpSection::Ranked)) DoAction(kRanked, 0);
 	else if (section == static_cast<int>(MpSection::Tournaments)) DoAction(kTourney, kTourneyShowArg);
+	else if (section == static_cast<int>(MpSection::Clans)) DoAction(kClanAct, kClShow);
 	else g_s.view = kViewList;
+}
+
+uint64_t PlayerOfProfile(int arg)
+{
+	if (arg >= kProfileRoomSlot) {
+		const GameRoomSlot &s = g_s.game.slots[(arg - kProfileRoomSlot) & 7];
+		return s.local ? SteamOwnId() : MemberIdByName(g_s, s.name);
+	}
+	const std::vector<int> vis = Visible(g_s);
+	if (g_s.selected < 0 || g_s.selected >= static_cast<int>(vis.size())) return 0;
+	const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];
+	const int i = arg >= kProfileLobbyName ? arg - kProfileLobbyName : arg - kProfileLobbySlot;
+	if (arg >= kProfileLobbyName) return i < static_cast<int>(g.playerNames.size()) ? LobbyPlayerId(g, g.playerNames[i]) : 0;
+	return i < static_cast<int>(g.slots.size()) ? LobbyPlayerId(g, g.slots[i].name) : 0;
 }
 
 void DoAction(int action, int arg)
 {
 	if (g_s.changingHost && action != kHostGame && !(g_s.room.transfer.retry && (action == kTransferRetry || action == kLeave))) return;
 	if (g_s.game.active && RankedRoomAction(action, arg)) {
-		ModUiToast("This is a ranked room: the league sets its options and its players.");
+		ModUiToast(g_s.room.info.mode == kClanWarRoomMode ? "This is the room of a clan battle: the league sets its options and its players." : "This is a ranked room: the league sets its options and its players.");
 		return;
 	}
 	if (g_s.game.active && RoomActionFrozen(g_s.game, action, arg)) {
@@ -70,7 +99,8 @@ void DoAction(int action, int arg)
 	if (action != kChatFocus && action != kEmojiOpen && action != kEmojiClose && action != kEmojiTab && action != kEmojiPick && action != kEmojiForget && action != kFieldName && action != kFieldPass && action != kChatSend &&
 		action != kFieldJoinPass && action != kJoin && action != kFieldSearch && action != kPassShow && action != kFieldRoomName && action != kFieldTourney &&
 		action != kFieldCupName && action != kFieldCupDescription && action != kFieldCupCode && action != kFieldRanked && action != kFieldTeamName &&
-		action != kFieldTeamSearch && action != kFieldCupTime) {
+		action != kFieldTeamSearch && action != kFieldCupTime && action != kFieldClanSearch && action != kFieldClanFriend && action != kFieldClanName &&
+		action != kFieldClanTag && action != kFieldClanHex && action != kFieldClanAbout && !(action == kClanAct && ClansKeepsField(arg))) {
 		g_s.focus = kNoField;
 	}
 	switch (action) {
@@ -106,6 +136,18 @@ void DoAction(int action, int arg)
 		FocusField(kCupTimeField);
 		break;
 	case kFieldRanked: FocusField(kRankedField); break;
+	case kQuickAct: QuickAction(arg); break;
+	case kFieldQuick: FocusField(kQuickField); break;
+	case kClanAct:
+		ClansAction(arg);
+		if (arg == kClShow) OfferLink();
+		break;
+	case kFieldClanSearch:
+	case kFieldClanFriend:
+	case kFieldClanName:
+	case kFieldClanTag:
+	case kFieldClanHex:
+	case kFieldClanAbout: FocusField(FieldOfAction(action)); break;
 	case kCreate:
 		if (g_s.nameInput.empty()) g_s.nameInput = Tr("Game of ") + g_s.player;
 		g_s.view = kViewCreate;
@@ -124,8 +166,8 @@ void DoAction(int action, int arg)
 			RankedAction(kRkDuoInviteClose);
 			break;
 		}
-		if (g_s.view == kViewRanked && g_s.ranked.detailMatch) {
-			RankedAction(kRkDetailClose);
+		if (g_s.view == kViewRanked && !g_s.ranked.masteryCiv.empty()) {
+			RankedAction(kRkMasteryClose);
 			break;
 		}
 		if (g_s.recoverAsk) {
@@ -144,6 +186,7 @@ void DoAction(int action, int arg)
 			g_s.syncConfirm = false;
 			break;
 		}
+		if (g_s.view == kViewClans && (!g_s.room.id || RoomAway(g_s)) && ClansBack()) break;
 		// Away from the room the list is the main menu's Multiplayer: back goes to the main menu, the room kept.
 		if (RoomAway(g_s)) {
 			if (g_s.view == kViewList) {
@@ -188,19 +231,9 @@ void DoAction(int action, int arg)
 		g_s.lastRefresh = GetTickCount();
 		SteamRefreshLobbies();
 		break;
-	case kSort:
-		if (g_s.sortCol == arg) g_s.sortDesc = !g_s.sortDesc;
-		else {
-			g_s.sortCol = arg;
-			g_s.sortDesc = arg == 2;
-		}
-		SelectRoom(0);
-		break;
-	case kColResize:
-		g_s.resizeCol = arg;
-		g_s.resizeStartX = g_s.mouseX;
-		g_s.resizeStartW = g_s.colW[arg & 3];
-		break;
+	case kTable: TableOrdered(TablePress(arg)); break;
+	case kMenuPick: MenuPick(arg); break;
+	case kMenuClose: g_s.menu.open = false; break;
 	case kSelect:
 		SelectRoom(arg);
 		g_s.detail.scroll = 0;
@@ -309,8 +342,15 @@ void DoAction(int action, int arg)
 		g_s.scrolls.pos.erase(kPaneEmojis);
 		if (g_s.focus != kChatField) FocusField(kChatField);
 		break;
-	case kEmojiClose: g_s.emojis.open = false; break;
+	case kEmojiClose:
+		g_s.emojis.open = false;
+		g_s.clans.draft.panel = ClanPanel::None;
+		break;
 	case kEmojiPick:
+		if (ClansEmojis(g_s)) {
+			ClanWriteEmoji(arg);
+			break;
+		}
 		if (g_s.focus != kChatField) FocusField(kChatField);
 		EmojiPanelPick(g_s.emojis, arg, g_s.chatInput, g_s.edit, kRoomChatBytes);
 		break;
@@ -371,6 +411,7 @@ void DoAction(int action, int arg)
 		g_autoJoin.clicks = 0;
 		g_autoJoin.items = nullptr;
 		g_autoJoin.itemCount = 0;
+		g_autoJoin.saidOutside = false;
 		g_flow.nameSwapPending = true;
 		break;
 	case kGDropOpen:
@@ -390,6 +431,16 @@ void DoAction(int action, int arg)
 		if (g_s.dropKind == kDropPickSort) {
 			g_s.pickSort = std::max(0, std::min(2, arg));
 			g_s.pick.scroll = 0;
+		}
+		else if (g_s.dropKind == kDropChatTo) {
+			const std::vector<ChatRecipient> all = ChatRecipients(g_s);
+			if (arg >= 0 && arg < static_cast<int>(all.size())) {
+				const ChatRecipient &to = all[static_cast<size_t>(arg)];
+				g_s.chatScope = to.scope;
+				g_s.chatTo = to.id;
+				g_s.chatToName = to.name;
+			}
+			if (g_s.focus != kChatField) FocusField(kChatField);
 		}
 		else if (g_s.dropKind == kDropSaveGame) {
 			g_s.createSave = arg - 1;
@@ -450,9 +501,10 @@ void DoAction(int action, int arg)
 			g_s.game.slots[idx & 7].bonus = arg;
 			GameRoomSetBonus(idx & 7, arg);
 		}
-		else if (g_s.dropKind == kDropRace) {
+		else if (g_s.dropKind == kDropRace || g_s.dropKind == kDropMod) {
 			GameRoomSlot &s = g_s.game.slots[idx & 7];
-			const int real = RaceRealIndex(s.raceNames, arg);
+			const int real = g_s.dropKind == kDropMod ? ModPickedItem(s, arg) : RacePickedItem(s, arg);
+			if (real == s.race) break;
 			s.race = real;
 			Predict(kPredRace, idx & 7, real);
 			GameRoomSetRace(idx & 7, real);
@@ -603,12 +655,15 @@ void DoAction(int action, int arg)
 		g_s.filter = arg;
 		SelectRoom(0);
 		g_s.detail.scroll = 0;
-		g_s.scrolls.pos.erase(kPaneLobbyRooms);
+		g_s.pages[kPagesRooms] = 0;
 		break;
-	case kGTeamColors:
-		g_s.teamColors = !g_s.teamColors;
-		LogI("room", "team colours %s", g_s.teamColors ? "on" : "off");
+	case kTurnPage: {
+		const int table = arg >> 16, page = arg & 0xffff;
+		if (table == kPagesBoard) RankedBoardAsk(page * RankedBoardRows(), false);
+		else if (table == kPagesHistory) RankedHistoryTurn(page);
+		else if (table >= 0 && table < kPagedTables) g_s.pages[table] = page;
 		break;
+	}
 	case kGRuleToggle:
 		g_s.game.rules ^= static_cast<unsigned>(arg);
 		GameRoomSetRules(g_s.game.rules);
@@ -724,24 +779,13 @@ void DoAction(int action, int arg)
 	case kPatronLink:
 		OpenPatronPage();
 		break;
-	case kProfile: {
-		uint64_t who = 0;
-		if (arg >= kProfileRoomSlot) {
-			const GameRoomSlot &s = g_s.game.slots[(arg - kProfileRoomSlot) & 7];
-			who = s.local ? SteamOwnId() : MemberIdByName(g_s, s.name);
+	case kProfile: SteamOpenProfile(PlayerOfProfile(arg)); break;
+	case kVoiceMute:
+		// Its argument is the account's number, the low half of the SteamID.
+		for (const OnlineMember &m : g_s.room.members) {
+			if (static_cast<uint32_t>(m.id) == static_cast<uint32_t>(arg)) VoiceSetMuted(m.id, !VoiceMuted(m.id));
 		}
-		else {
-			const std::vector<int> vis = Visible(g_s);
-			if (g_s.selected >= 0 && g_s.selected < static_cast<int>(vis.size())) {
-				const OnlineLobby &g = g_s.lobbies[vis[g_s.selected]];
-				const int i = arg >= kProfileLobbyName ? arg - kProfileLobbyName : arg - kProfileLobbySlot;
-				if (arg >= kProfileLobbyName && i < static_cast<int>(g.playerNames.size())) who = LobbyPlayerId(g, g.playerNames[i]);
-				else if (arg < kProfileLobbyName && i < static_cast<int>(g.slots.size())) who = LobbyPlayerId(g, g.slots[i].name);
-			}
-		}
-		SteamOpenProfile(who);
 		break;
-	}
 	case kGKick: {
 		const std::string name = g_s.game.slots[arg & 7].name;
 		const uint64_t victim = MemberIdByName(g_s, name, true);
@@ -785,7 +829,9 @@ void DoAction(int action, int arg)
 				r.start = UnixNow();
 				r.hostId = g.owner;
 				r.hostName = g.host;
+				r.room = g.leagueTag.empty() ? g.mode : g.leagueTag;
 				g_s.recover = r;
+				g_s.recoverAt = GetTickCount() | 1;
 				LogI("lobby", "returning to the game of %s from the list", g.host.c_str());
 				DoAction(kRecoverYes, 0);
 			}
@@ -796,6 +842,11 @@ void DoAction(int action, int arg)
 		RejoinCancel();
 		break;
 	case kRejoinClose:
+		// Nobody has it any more: it is not offered again the next time either.
+		if (RejoinClientOver()) {
+			g_s.recoverAt = 0;
+			ClearOnlineGame();
+		}
 		RejoinClientDismiss();
 		break;
 	case kRecoverNo:
@@ -1091,6 +1142,7 @@ std::string &FocusedText()
 	case kPickSearchField: return g_s.pickSearch;
 	case kRoomNameField: return g_s.roomNameInput;
 	case kSetupNameField: return g_s.setupInput;
+	case kQuickField: return g_s.quick.text;
 	case kTourneyField:
 	case kCupNameField:
 	case kCupDescriptionField:
@@ -1099,6 +1151,12 @@ std::string &FocusedText()
 	case kTeamSearchField:
 	case kCupTimeField: return TourneyFieldText(g_s.focus);
 	case kRankedField: return RankedFieldText();
+	case kClanSearchField:
+	case kClanFriendField:
+	case kClanNameField:
+	case kClanTagField:
+	case kClanHexField:
+	case kClanAboutField: return ClansFieldText(g_s.focus);
 	default: return g_s.passInput;
 	}
 }
@@ -1110,7 +1168,8 @@ int FieldOfAction(int action)
 		: action == kFieldPickSearch ? kPickSearchField : action == kFieldRoomName ? kRoomNameField : action == kFieldTourney ? kTourneyField : action == kFieldCupName ? kCupNameField
 		: action == kFieldCupDescription ? kCupDescriptionField : action == kFieldCupCode ? kCupCodeField : action == kFieldRanked ? kRankedField
 		: action == kFieldTeamName ? kTeamNameField : action == kFieldTeamSearch ? kTeamSearchField : action == kFieldCupTime ? kCupTimeField
-		: action == kFieldSetupName ? kSetupNameField : kNoField;
+		: action == kFieldClanSearch ? kClanSearchField : action == kFieldClanFriend ? kClanFriendField : action == kFieldClanName ? kClanNameField
+		: action == kFieldClanTag ? kClanTagField : action == kFieldClanHex ? kClanHexField : action == kFieldClanAbout ? kClanAboutField : action == kFieldSetupName ? kSetupNameField : action == kFieldQuick ? kQuickField : kNoField;
 }
 
 int ActionOfField(int field)
@@ -1120,13 +1179,20 @@ int ActionOfField(int field)
 		: field == kPickSearchField ? kFieldPickSearch : field == kRoomNameField ? kFieldRoomName : field == kTourneyField ? kFieldTourney : field == kCupNameField ? kFieldCupName
 		: field == kCupDescriptionField ? kFieldCupDescription : field == kCupCodeField ? kFieldCupCode : field == kRankedField ? kFieldRanked
 		: field == kTeamNameField ? kFieldTeamName : field == kTeamSearchField ? kFieldTeamSearch : field == kCupTimeField ? kFieldCupTime
-		: field == kSetupNameField ? kFieldSetupName : -1;
+		: field == kClanSearchField ? kFieldClanSearch : field == kClanFriendField ? kFieldClanFriend : field == kClanNameField ? kFieldClanName
+		: field == kClanTagField ? kFieldClanTag : field == kClanHexField ? kFieldClanHex : field == kClanAboutField ? kFieldClanAbout : field == kSetupNameField ? kFieldSetupName : field == kQuickField ? kFieldQuick : -1;
 }
 
 void FocusField(int field)
 {
 	g_s.focus = field;
 	g_s.tabAction = -1;
+	if (field == kClanHexField) {
+		// Whole, to type or paste another over it.
+		g_s.clans.hex = ClanHexText(ClansColorOf(g_s.clans, g_s.clans.wheel));
+		EditSelectAll(g_s.clans.hex, g_s.edit);
+		return;
+	}
 	if (field != kNoField) EditToEnd(FocusedText(), g_s.edit);
 }
 }
@@ -1138,12 +1204,13 @@ void SearchChanged()
 {
 	SelectRoom(0);
 	g_s.detail.scroll = 0;
+	g_s.pages[kPagesRooms] = 0;
 }
 
 bool TabSkip(int a)
 {
-	return a == kNone || a == kSelect || a == kPickRow || a == kColResize ||
-		a == kGDropClose || a == kEmojiClose || a == kSort;
+	return a == kNone || a == kSelect || a == kPickRow || a == kTable ||
+		a == kGDropClose || a == kEmojiClose || a == kMenuClose;
 }
 }
 }
@@ -1169,12 +1236,15 @@ void FieldKey(UINT msg, WPARAM wp)
 {
 	std::string &text = FocusedText();
 	const int field = g_s.focus;
-	const size_t limit = TourneyOwnsField(field) ? TourneyFieldBytes(field) : field == kSetupNameField ? 48 : 200;
+	const size_t limit = TourneyOwnsField(field) ? TourneyFieldBytes(field) : field == kSetupNameField ? 48 : ClansOwnField(field) ? ClansFieldBytes(field) : 200;
+	if (field == kClanAboutField && ClanWriteKey(msg, wp)) return;
 	if (msg == WM_CHAR) {
 		const bool typed = EditChar(text, g_s.edit, wp, limit);
 		if (typed && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
 		if (typed && g_s.focus == kSearchField) SearchChanged();
+		if (typed && field == kQuickField) QuickEdited();
 		if (typed && TourneyOwnsField(field)) TourneyFieldEdited(field);
+		if (typed && ClansOwnField(field)) ClansFieldEdited(field);
 	}
 	else if (g_s.focus == kPickSearchField && (wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR || wp == VK_NEXT)) {
 		// The cup's map chooser shares the field: the room selector's list is not on screen.
@@ -1188,6 +1258,7 @@ void FieldKey(UINT msg, WPARAM wp)
 		else if (g_s.focus == kSetupNameField) DoAction(kSetupSave, 0);
 		else if (TourneyOwnsField(g_s.focus)) TourneyFieldEnter(g_s.focus);
 		else if (g_s.focus == kRankedField) RankedFieldEnter();
+		else if (ClansOwnField(g_s.focus)) ClansFieldEnter(g_s.focus);
 		else if (g_s.focus == kRoomNameField) {
 			if (!g_s.roomNameInput.empty() && g_s.roomNameInput != g_s.room.info.name) RenameRoom(g_s.roomNameInput);
 			g_s.focus = kNoField;
@@ -1208,7 +1279,9 @@ void FieldKey(UINT msg, WPARAM wp)
 		const int edited = EditKey(text, g_s.edit, wp, limit);
 		if (edited == 2 && g_s.focus == kPickSearchField) g_s.pick.scroll = 0;
 		if (edited == 2 && g_s.focus == kSearchField) SearchChanged();
+		if (edited == 2 && field == kQuickField) QuickEdited();
 		if (edited == 2 && TourneyOwnsField(field)) TourneyFieldEdited(field);
+		if (edited == 2 && ClansOwnField(field)) ClansFieldEdited(field);
 	}
 }
 
@@ -1240,6 +1313,7 @@ void OpenMpMenu(bool checkRecover)
 	g_s.createSave = -1;
 	g_s.createSpec = std::max(0, std::min(5, GameRoomLoadSetting("Spectators", g_s.createSpec)));
 	if (checkRecover) CheckRecover();
+	else LoadRecover();
 	g_s.ownKey = SteamOwnGameplayKey();
 	g_s.lastRefresh = 0;
 	LogI("lobby", "new menu open");

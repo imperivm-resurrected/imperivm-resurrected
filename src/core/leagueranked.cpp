@@ -431,7 +431,7 @@ uint64_t LeagueTicketLobby(const LeagueMatchTicket &t)
 
 std::string LeagueRankedRoomTag(int64_t matchId)
 {
-	return "ranked:" + std::to_string(static_cast<long long>(matchId));
+	return (matchId < 0 ? "clan:" : "ranked:") + std::to_string(static_cast<long long>(matchId < 0 ? -matchId : matchId));
 }
 
 bool LeagueTicketAbandonable(const LeagueMatchTicket &t)
@@ -464,10 +464,6 @@ bool LeagueParseBoard(const Json &j, LeagueBoard &out)
 		row.hasDelta7 = delta7 && delta7->type == Json::Number;
 		row.delta7 = row.hasDelta7 ? static_cast<int>(delta7->num) : 0;
 		row.streak = r.GetInt("streak");
-		if (const LeagueMasteryChange top = LeagueMasteryChangeFromJson(r.Get("mastery")); top.present) {
-			row.masteryCiv = top.civ;
-			row.mastery = top.mastery;
-		}
 		if (row.position > 0) out.rows.push_back(row);
 	}
 	return true;

@@ -31,6 +31,7 @@ std::string RoomOptionText(const State &st, int id, const char *published)
 	if (g.host || !g.online) {
 		for (const GameRoomOption &o : g.options) {
 			if (o.id != id) continue;
+			if (id == 0x1000 && st.mapTypeHover >= 0 && st.mapTypeHover < static_cast<int>(o.items.size())) return o.items[st.mapTypeHover];
 			if (o.checkbox) return o.value ? "yes" : "no";
 			if (o.sel >= 0 && o.sel < static_cast<int>(o.items.size()) && !o.items[o.sel].empty()) return o.items[o.sel];
 		}
@@ -45,7 +46,7 @@ std::string RoomMapLabel(const State &st)
 {
 	const GameRoomSnapshot &g = st.game;
 	if (!g.host && g.online) return st.room.id ? LobbyMapLabel(st.room.info) : std::string();
-	if (!g.scenario.empty()) {
+	if (!g.scenario.empty() && st.mapTypeHover < 0) {
 		std::string name = g.scenario.substr(g.scenario.find_last_of("/\\") + 1);
 		if (name.size() > 5 && _stricmp(name.c_str() + name.size() - 5, ".bfhp") == 0) name.resize(name.size() - 5);
 		return name;
@@ -53,12 +54,34 @@ std::string RoomMapLabel(const State &st)
 	return MapTypeLabel(RoomOptionText(st, 0x1000, "Map type"));
 }
 
+const GameRoomOption *OpenMapTypes(const State &st)
+{
+	const std::vector<GameRoomOption> &options = st.game.options;
+	if (!st.game.active || !st.dropOpen || st.dropKind != kDropOption || st.dropIndex < 0 || st.dropIndex >= static_cast<int>(options.size())) return nullptr;
+	return options[st.dropIndex].id == 0x1000 ? &options[st.dropIndex] : nullptr;
+}
+
+std::string MapTypeOfItem(const GameRoomOption &o, int item)
+{
+	if (item < 0) return "";
+	if (item < static_cast<int>(o.keys.size()) && !o.keys[item].empty()) return o.keys[item];
+	return item < static_cast<int>(o.items.size()) ? LeagueMapTypeOfText(o.items[item]) : std::string();
+}
+
+int HoveredMapType(const Painter &p, const State &st)
+{
+	const GameRoomOption *o = OpenMapTypes(st);
+	if (!o) return -1;
+	const int item = DropMenuItemAt(p, DropMenuLayout(g_dropAnchor, static_cast<int>(o->items.size()), st.dropScroll, st.viewW, st.viewH), st.mouseX, st.mouseY);
+	return MapTypeOfItem(*o, item).empty() ? -1 : item;
+}
+
 std::string RoomRandomMapType(const State &st)
 {
 	const GameRoomSnapshot &g = st.game;
 	if (g.host || !g.online) {
 		for (const GameRoomOption &o : g.options) {
-			if (o.id == 0x1000 && o.sel >= 0 && o.sel < static_cast<int>(o.keys.size()) && !o.keys[o.sel].empty()) return o.keys[o.sel];
+			if (o.id == 0x1000) return MapTypeOfItem(o, st.mapTypeHover >= 0 ? st.mapTypeHover : o.sel);
 		}
 	}
 	return LeagueMapTypeOfText(RoomOptionText(st, 0x1000, "Map type"));
@@ -73,10 +96,10 @@ const char *RoomOptionHelp(const char *label)
 	} kHelp[] = {
 		{"Preset", "Classic: like the original game. Competitive: 5000 gold, normal population, no bonuses, unexplored map with fog and diplomacy locked. Various: 10000 gold, high population, with bonuses, explored map and no fog. Competitive and Various also turn on shared control."},
 		{"Map type", "The terrain the random map is made with, or a scenario already drawn."},
-		{"Size", "How big the random map is. Some types of map do not exist in every size."},
+		{"Size", "The size of the random map. Some types of map do not exist in every size."},
 		{"Remove from map", "Neutral sites that are not generated on the random map: ruins, caves, item locations and strongholds (these only appear on large maps)."},
-		{"Mode", "What has to be done to win the game."},
-		{"Game type", "What has to be done to win the game."},
+		{"Mode", "The goal that wins the game."},
+		{"Game type", "The goal that wins the game."},
 		{"Limit", "The time or the points that end the game, in the modes that have them. Elimination has none."},
 		{"Population", "How many people each player can have: the more, the bigger the armies."},
 		{"Starting gold", "The gold each player begins with."},
@@ -86,13 +109,12 @@ const char *RoomOptionHelp(const char *label)
 		{"Explored map", "The terrain of the whole map is visible from the start."},
 		{"Shared control", "Allies can give orders to each other's troops."},
 		{"Bonuses", "At the start, each player picks a boost: gold or a level 12 hero."},
-		{"Hide civilizations", "In the room nobody sees the others' civilization, only their own."},
+		{"Hide civilizations", "In the room nobody sees the civilization of the rivals, only their own and those of their team."},
 		{"Free unit attachment", "Troops of another civilization can be placed under a hero's command (as in Alternative mode)."},
 		{"Lock diplomacy", "The ceasefire can't be changed during the game."},
 		{"Allow cheats", "Players can open the cheats panel during the game."},
 		{"Fixed game speed", "Nobody can change the game speed during the game: it is played at the room's."},
 		{"Respawn timers", "Each player may see on the map when the mushrooms, healing water and ruins they have seen have their item again."},
-		{"Team colors", "Each team gets a family of colors: team 1 reds, team 2 blues, team 3 greens and team 4 yellows. While it is on, the colors follow the teams."},
 	};
 	for (const auto &h : kHelp) {
 		if (strcmp(h.label, label) == 0) return h.text;
@@ -259,7 +281,7 @@ void PaintMapCard(Painter &p, const State &st, int x, int y, int w, int h)
 		p.Fill(tx, ty + 26, tw, 1, pal::hairline);
 		ty += 30;
 	};
-	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() ? nullptr : MapPreviewGet(g.scenario);
+	const std::shared_ptr<const MapPreviewData> d = g.scenario.empty() || st.mapTypeHover >= 0 ? nullptr : MapPreviewGet(g.scenario);
 	if (d && !d->failed) {
 		if (d->humans > 0) line(Tr("Players"), std::to_string(d->humans), pal::text);
 		if (d->info.units > 0) line(Tr("Size"), Tr(MapSizeName(d->info.units)), pal::text);
@@ -438,9 +460,6 @@ void PaintOptionsCard(Painter &p, const State &st, int x, int y, int w, int h)
 		ruleRow(kRuleFixedSpeed, "Fixed game speed", true);
 		// Stored the other way round, so that rooms and saves of older builds allow them.
 		grid.Toggle("Respawn timers", (g.rules & kRuleNoTimers) == 0, canEdit, kGRuleToggle, static_cast<int>(kRuleNoTimers), nullptr);
-		if (!load && (!g.online || st.room.id)) {
-			grid.Toggle("Team colors", TeamColorsOn(st, g), canEdit, kGTeamColors, 0, nullptr);
-		}
 		{
 			const std::vector<ModOption> &mods = ModOptions();
 			for (size_t oi = 0; oi < mods.size(); oi++) {

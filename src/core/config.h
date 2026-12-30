@@ -64,6 +64,14 @@ struct Config {
 	bool onlineAlerts = true;
 	// [Sound] AlertVolume: how loud the online alerts are (the horn, the chat's and the rooms' tones), 1 to 100.
 	int alertVolume = 50;
+	// [Sound] VoiceVolume: how loud the players of the voice chat are, 0 (not heard) to 100.
+	int voiceVolume = 50;
+	// [Sound] VoiceMode: 0 no voice chat, 1 the microphone is on while its key is held, 2 whenever the player talks. VoiceSensitivity: for the
+	// last one, 0 (only when loud) to 100 (with any sound).
+	int voiceMode = 1;
+	int voiceSensitivity = 65;
+	// [Sound] VoiceEnemies: in a match the player also talks with the enemies who have it on too.
+	bool voiceEnemies = false;
 
 	float scrollSpeed = 1.0f;
 	bool autosave = true;
@@ -90,6 +98,16 @@ struct Config {
 	int zoomSpeed = 100;
 	// [Map] OwnerOutlines: from afar, the outline of each settlement and army in its player's colour.
 	bool ownerOutlines = true;
+	// [Map] Minimap: the whole map, small, in the corner of the view (game/minimap.h).
+	bool minimap = true;
+	// [Map] MinimapSize, MinimapX and MinimapY: which of its sizes it has and its place (MinimapSpot).
+	int minimapSize = 0, minimapX = 10000, minimapY = 10000;
+	// [Map] LiveMap: with the classic way of playing, the strategic map is the match itself drawn whole, not the game's own picture.
+	bool liveMap = true;
+	// [Map] MinimapRoutes: the supply routes and the route of what is selected show on the minimap too.
+	bool minimapRoutes = true;
+	// [Map] UnitRoutes: the route of what is selected (kUnitRoutesWhole and the others of game/unitroutes.h).
+	int unitRoutes = 0;
 
 	bool modOverrides = true;
 	// [Mods] LayerIndex: an open asks the scan of each mounted pack's folder before it asks the disk (mods/layerindex.h). 0 goes back to asking the disk.
@@ -105,7 +123,6 @@ struct Config {
 	bool rejoinTrace = false;
 	// [Debug] MemoryTrace=1: walk the heaps at every step of a game and follow the large blocks (see game/memcensus.h). Slows the loads; for finding leaks.
 	bool memoryTrace = false;
-	bool rejoinReload = true;
 	std::string dumpFiles;
 	std::string dumpAtStartup;
 
@@ -113,11 +130,15 @@ struct Config {
 	int natureVolume = -1;
 	int conversationVolume = 50;
 	std::string outputDevice;
+	// [Sound] Microphone: the voice chat's; empty, the default one of Windows.
+	std::string microphone;
 
 	// [League]: the server's address (empty: the public one) and the account linked to this computer. The token is kept encrypted
 	// for this Windows user; here it is plain. Only the league client touches these, under its own lock.
 	std::string leagueUrl;
 	std::string leagueToken, leagueSteamId, leagueName;
+	// [Tables]: how the player left the columns of each (core/tablelayout.h); empty while they are as they come.
+	std::string tableRooms, tableClans, tableCups, tableLeague, tableMembers, tableBoard;
 	// [League] OfferLink: Ranked and Tournaments offer to link the account until the player says "Not now".
 	bool leagueOfferLink = true;
 	// [League] ChatBadges: the league badge after each name in the chat; MatchFoundSound: the horn when a ranked match is found or a cup
@@ -136,9 +157,9 @@ SavedSize ConfigSavedSize(const Config &c, bool windowed);
 void ConfigSetSavedSize(Config &c, bool windowed, const SavedSize &s);
 Config &MutableConfig();
 void SaveConfig();
-// The player chose a way of the wheel and Space on the screen shown once, or closed it: [Controls] WheelAsked of imperivm-mod.ini.
-bool ConfigWheelAsked();
-void ConfigSetWheelAsked();
+// The player chose a way of playing (ControlsModern) on the screen shown once, or closed it: [Controls] WayAsked of imperivm-mod.ini.
+bool ConfigWayAsked();
+void ConfigSetWayAsked();
 void SaveWindowClient(int width, int height);
 void LoadConfig();
 // Writes only the league account ([League] Token, SteamId and Name), or removes it when the token is empty.

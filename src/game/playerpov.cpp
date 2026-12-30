@@ -18,6 +18,7 @@
 #include "game/playerpov_capture.h"
 #include "game/playerpov_sample.h"
 #include "game/worldcam.h"
+#include "game/zoomview.h"
 #include "hooks/displaymode.h"
 #include "hooks/selectionguard.h"
 
@@ -72,7 +73,8 @@ bool GameplayInput()
 PovPoint CapturePoint(int x, int y)
 {
 	if (x < 0 || x >= g.width || y < 0 || y >= g.height) return {};
-	int px = 0, py = 0;
+	int px = 0, py = 0, onMap[2] = {};
+	if (ZoomViewScreenPoint(x, y, onMap)) return {PovSpace::Map, onMap[0], onMap[1]};
 	Rect pixels, map;
 	if (BarRect(pixels) && Project(pixels, kFraction, x, y, px, py)) return {PovSpace::Bar, px, py, ControlsPovCommandAt(x, y)};
 	if (MapRects(pixels, map) && Project(pixels, map, x, y, px, py) && GameMapWindowAt(x, y)) return {PovSpace::Map, px, py};
@@ -93,8 +95,9 @@ bool MatchClock(uint32_t &clock)
 	}
 }
 
-// CSelectionManager's effective selection is also updated by control groups, the command bar and keyboard shortcuts.
-unsigned ReadSelection(uint16_t *handles)
+}
+
+unsigned PlayerPovSelection(uint16_t *handles)
 {
 	__try {
 		const char *manager = *reinterpret_cast<const char **>(addr::kSelectionManager);
@@ -117,6 +120,7 @@ unsigned ReadSelection(uint16_t *handles)
 	}
 }
 
+namespace {
 bool UnitPoint(uint16_t handle, PovPoint &point)
 {
 	__try {
@@ -166,7 +170,7 @@ void PlayerPovMouse(unsigned msg, int x, int y)
 		g.down = frame.cursor;
 		g.downX = x;
 		g.downY = y;
-		g.leftDown = g.down.space == PovSpace::Map && !frame.strategicMap;
+		g.leftDown = g.down.space == PovSpace::Map && (!frame.strategicMap || ZoomViewBoxHeld());
 		g.dragging = false;
 	}
 	if (g.dragging) frame.dragStart = g.down;
@@ -190,7 +194,7 @@ void PlayerPovCollect(uint32_t clock, int width, int height, std::vector<PlayerP
 	} else if (g.allowMouse && DisplayGameCursor(x, y)) frame.cursor = CapturePoint(x, y);
 	if (g.dragging && frame.cursor.space == PovSpace::Map) frame.dragStart = g.down;
 	uint16_t handles[kPovMaxSelection];
-	const unsigned n = ReadSelection(handles);
+	const unsigned n = PlayerPovSelection(handles);
 	g.samples.Observe(std::move(frame), handles, n, out);
 }
 
@@ -199,7 +203,10 @@ bool PlayerPovScreenPoint(const PovPoint &point, int width, int height, int &x, 
 	Rect pixels, map;
 	switch (point.space) {
 	case PovSpace::Map:
-		if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
+		if (BigMapShown()) {
+			if (!ZoomViewPointOnScreen(point.x, point.y, &x, &y)) return false;
+		}
+		else if (!MapRects(pixels, map) || !Project(map, pixels, point.x, point.y, x, y) || !GameMapWindowAt(x, y)) return false;
 		break;
 	case PovSpace::Bar:
 		if (!BarRect(pixels) || !Project(kFraction, pixels, point.x, point.y, x, y)) return false;

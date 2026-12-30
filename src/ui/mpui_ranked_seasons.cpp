@@ -141,8 +141,9 @@ void OpenPlayerRow(uint64_t id)
 
 int RankedBoardRowsFor(const State &st)
 {
-	// Under the tool bar: the heading and the rows, with room for the Imperator line when the first ten have an Imperator and for the
-	// player's own row pinned at the bottom when they have a place on the season's board (both kept until the hub's board says).
+	// Under the tool bar: the heading, the rows and the numbers of the pages, with room for the Imperator line when the first ten have an
+	// Imperator and for the player's own row pinned under the others when they have a place on the season's board (both kept until the
+	// hub's board says).
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH, false);
 	const int h = l.h - l.margin - (l.top + 72 + RankedBoardFrameFor(st.viewW, st.viewH).secondRow);
 	const LeagueRankedView &v = st.ranked.view;
@@ -150,7 +151,7 @@ int RankedBoardRowsFor(const State &st)
 	for (const LeagueBoardRow &r : v.top.rows) imperator = imperator || r.tier == LeagueTier::Imperator;
 	const bool seasonBoard = st.ranked.boardSeason < 0 && !st.ranked.boardFriends && st.ranked.boardAsked.empty();
 	const bool pinned = seasonBoard && (!v.boardLoaded || v.around.me > 0);
-	return std::max(5, std::min(kRankedBoardRows, (h - 44 - (imperator ? 28 : 0) - (pinned ? 53 : 0)) / 46));
+	return std::max(5, std::min(kRankedBoardRows, (h - 44 - (imperator ? 28 : 0) - (pinned ? 53 : 0) - kPagerH) / 46));
 }
 
 int RankedBoardRows()
@@ -186,7 +187,7 @@ std::vector<std::string> RankedSeasonItems(const State &st, int &sel)
 		const LeagueSeasonInfo &s = list[i];
 		std::string label = TrFmt("Season %s", {LeagueRoman(s.id)});
 		if (!s.name.empty()) label += "  \xC2\xB7  " + s.name;
-		label += "  \xC2\xB7  " + Tr(s.closed ? "closed" : "in progress");
+		label += "  \xC2\xB7  " + Tr(s.closed ? "Season closed" : "In progress");
 		items.push_back(label);
 		if (s.id == season) sel = static_cast<int>(i);
 	}

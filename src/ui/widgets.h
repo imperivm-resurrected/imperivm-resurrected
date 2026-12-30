@@ -32,6 +32,7 @@ struct PanelRender {
 	int w, h;
 	float s = 1.0f;
 	int ox = 0, oy = 0, pw = 0, ph = 0;
+	int designW = 0, designH = 0;
 	std::vector<Hit> hits;
 	std::vector<PaneArea> panes;
 	Painter p{};
@@ -48,6 +49,8 @@ struct PanelRender {
 		ph = static_cast<int>(designH * s + 0.5f);
 		ox = (w - pw) / 2;
 		oy = (h - ph) / 2;
+		this->designW = designW;
+		this->designH = designH;
 		if (!canvas.Ensure(pw, ph)) return false;
 		EnsureFonts(s);
 		FieldsBeginFrame();
@@ -232,7 +235,7 @@ inline void PaintTipBox(Painter &p, int x, int y, int over, const std::string &t
 	p.Frame(x, y, w, h, ink);
 	if (!title.empty()) {
 		p.Font(1);
-		p.Text(x + 12, y + 8, w - 20, 20, title, ink, DT_LEFT | DT_TOP | DT_SINGLELINE);
+		p.Text(x + 12, y + 5, w - 20, 26, title, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	}
 	p.Font(3);
 	int ly = y + (title.empty() ? 9 : 31);
@@ -279,6 +282,15 @@ inline DropLayout DropMenuLayout(const RECT &anchor, int count, int scroll, int 
 	if (d.y + d.h > canvasH - 8) d.y = std::max<int>(8, anchor.top - 2 - d.h);
 	d.scroll = std::max(0, std::min(scroll, DropMaxScroll(count, d.rows)));
 	return d;
+}
+
+// The item of the menu under the mouse, or -1.
+inline int DropMenuItemAt(const Painter &p, const DropLayout &d, int mx, int my)
+{
+	for (int r = 0; r < d.rows; r++) {
+		if (p.Hover(d.x + 2, d.y + 2 + r * kMenuRowH, d.w - 4, kMenuRowH, mx, my)) return d.scroll + r;
+	}
+	return -1;
 }
 
 // The bar of a long menu goes into the hits with this id.
@@ -339,6 +351,8 @@ struct TabSpec {
 	int arg = 0;
 	bool active = false;
 	bool enabled = true;
+	// A red dot after its name: something in it waits for an answer.
+	bool dot = false;
 };
 
 constexpr int kTabH = 46;
@@ -352,6 +366,7 @@ inline void PaintTabs(Painter &p, int x, int y, const std::vector<TabSpec> &tabs
 		p.Font(font);
 		p.TextCaps(x, y, tabW, h - 3, t.label, !t.enabled ? pal::disabled : t.active || hov ? pal::text : pal::caption,
 			DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+		if (t.dot) p.Ellipse(std::min(x + tabW - 9, x + (tabW + p.CapsWidth(t.label, 1)) / 2 + 5), y + h / 2 - 14, 8, 8, pal::red);
 		if (t.active) p.Fill(x, y + h - 3, tabW, 3, pal::red);
 		if (t.enabled && !t.active) p.AddHit(x, y, tabW, h, t.action, t.arg);
 		x += tabW + 6;

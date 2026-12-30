@@ -12,6 +12,7 @@ struct NetLink {
 	bool (*sendRoomCountdown)(unsigned seq, int ms) = nullptr;
 	std::string (*roomName)() = nullptr;
 	bool (*renameRoom)(const std::string &name) = nullptr;
+	void (*fixSeatAddresses)(char *settings) = nullptr;
 };
 
 void NetLinkSet(const NetLink &link);
@@ -27,3 +28,5 @@ bool NetSendRoomCountdown(unsigned seq, int ms);
 std::string NetRoomName();
 // The owner of a Steam room renames it for the room list and its players. False when this PC owns no Steam room.
 bool NetRenameRoom(const std::string &name);
+// The settings of an online match about to start: the players of a Steam room are reached through Steam, whatever way they came in.
+void NetFixSeatAddresses(char *settings);

@@ -20,6 +20,8 @@ struct TourneyListsView {
 	bool loaded = false, loading = false, failed = false;
 	// Sign-up or check-in open, being played, over. The official ones go first in the first two.
 	std::vector<TourneySummary> open, live, finished;
+	// The official cups to come, the soonest first.
+	std::vector<TourneyUpcoming> next;
 };
 TourneyListsView LeagueTourneyLists();
 // The list in the background, at most every 30 s unless forced.

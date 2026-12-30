@@ -34,6 +34,9 @@ enum ModKey {
 	kModKeyAllyColors,
 	kModKeyPerfCapture,
 	kModKeySpecFollow,
+	kModKeyMinimapSize,
+	kModKeyVoice,
+	kModKeyCount
 };
 bool ControlsModKeyPressed(int id, unsigned vk);
 // The wheel turned, as two keys Windows has no use for; the buttons have their own.
@@ -49,7 +52,8 @@ MouseUse ControlsMouseUse(unsigned short vk);
 void ControlsMouseCamera(unsigned short vk, int &dx, int &dy);
 // A button of the mouse pressed or let go that has an action: true when it is to reach the game as the key `vk`.
 bool ControlsMouseButton(unsigned msg, unsigned wp, unsigned &vk, bool &down);
-bool ControlsEatChar(unsigned msg, unsigned wp);
+// `held`: the message is a repetition of a key that was already down.
+bool ControlsEatChar(unsigned msg, unsigned wp, bool held = false);
 bool ControlsMapHasFocus();
 // The command bar of the match on screen, in game pixels; false when it is not shown.
 bool ControlsCmdBarRect(int &left, int &top, int &right, int &bottom);
@@ -66,6 +70,8 @@ struct ControlKey {
 	bool operator!=(const ControlKey &o) const { return !(*this == o); }
 };
 ControlKey ControlsModKey(int id);
+// Its main key (0) or the second one (1), whichever there are.
+ControlKey ControlsModKeyAt(int id, int slot);
 
 enum KeyRule {
 	kRuleAny,
@@ -106,10 +112,12 @@ std::vector<ControlInfo> ControlsList();
 void ControlsSetKey(const std::string &id, bool order, int slot, ControlKey key);
 void ControlsResetRow(const std::string &id, bool order);
 void ControlsResetAll();
-// What the wheel and Space do: true, the wheel zooms and Space goes through the heroes; false, as in the original game (the wheel goes
-// through the heroes, Space opens the whole map) and the wheel zooms with Ctrl.
-bool ControlsWheelZoom();
-void ControlsSetWheelZoom(bool on);
+// The way of playing. Modern: the continuous zoom (game/worldzoom.h) on the wheel, and Space goes through the heroes. Classic: the game's own
+// view, its big map (game/zoomview.h) and its own keys (Space opens that map, the wheel goes through the heroes).
+bool ControlsModern();
+// The mod's camera draws the match (game/worldzoom.h): always in the modern way, in the classic one unless its strategic map is the game's own.
+bool ControlsLiveMap();
+void ControlsSetModern(bool on);
 bool ControlsGridMode();
 std::string ControlsSetGridMode(bool on);
 std::string ControlsGridKeys();

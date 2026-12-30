@@ -79,8 +79,10 @@ bool LeagueParseHeadToHead(const Json &j, LeagueHeadToHead &out);
 std::string LeagueRoman(int n);
 // The plate of a season's frame, "T · I": the initial of the rank's name (already translated) and the season.
 std::string LeagueFramePlate(const std::string &tierName, int season);
+// "Imperator no. 1": the rank, already in the player's language, with the place of who has one that goes by it.
+std::string LeagueTierPlaced(LeagueTier t, int place);
 // The title a season gives, in the game's language: "Tribune of Trial of Arms", or "Tribune of Season I" when the season has no name.
-std::string LeagueSeasonTitle(LeagueTier tier, bool founder, const std::string &seasonName, int season);
+std::string LeagueSeasonTitle(LeagueTier tier, bool founder, const std::string &seasonName, int season, int place = 0);
 // "W3" for three wins in a row, "L2" for two losses ("V3" and "D2" in Spanish); a dash without a streak.
 std::string LeagueStreakText(int streak);
 

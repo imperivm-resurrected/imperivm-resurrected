@@ -3,10 +3,9 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 
-// The game's own big map (CVXZoomMap), which opens only where the continuous zoom (game/worldzoom.h) is off. The mod adds nothing to it:
-// only two faults of the game are avoided, centring the view before that map exists and its fog on screens wider than 2048 pixels.
+// The game's own big map (CVXZoomMap): the map of the classic way of playing (ControlsModern), and of any game where the continuous zoom
+// (game/worldzoom.h) cannot be on. What the mod adds to it is in mapfog, zoomview, zoomoutlines, zoomheroes and zoomsharp.
 
-void InstallBigMap(bool knownExe);
 // Game thread: the game shows it now.
 bool BigMapShown();
 // Game thread: a native menu or modal dialog of the game is open (the pause notice aside).

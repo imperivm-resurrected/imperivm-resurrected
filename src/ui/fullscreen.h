@@ -3,10 +3,13 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ui/brandart.h"
+#include "ui/loading.h"
 #include "ui/screenscale.h"
 #include "ui/widgets.h"
 
@@ -15,6 +18,8 @@ namespace ui {
 // What the full screens stand on (ui/backdropsource.h): the theme's backdrop, else the engraved map of the brand, cover-scaled to the canvas; false when
 // neither reads. `screen` names the caller in the debug log (`ui: backdrop source=<theme|brand|flat> screen=<name>`, once per change). The render thread only.
 bool PaintBackdrop(Canvas &canvas, const char *screen);
+// The brand's engraved map as it is on disk, whatever the theme; nullptr when it is missing. The full screens paint on one thread, which is the one for this.
+const Picture *BackdropPicture();
 
 // The theme's own backdrop (ui/theme.h), cover-scaled to w x h as 0x00RRGGBB, kept until the size or the theme changes; null when the theme in use has
 // none or it is unreadable. The render thread only. For the screens that paint over the game's frame and not over a canvas of their own (the main menu).
@@ -25,13 +30,14 @@ bool ThemeBackdropSize(int &w, int &h);
 // Starts a frame on the whole screen, in the units of `view`, with the backdrop (or the page colour without it) under everything. `screen` as in PaintBackdrop.
 bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen);
 
+// A premultiplied picture over the canvas at a canvas pixel, without a bitmap made for it. False where only GDI can keep to the clipping.
+bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h);
+
 // A card of the full screens: the panel colour over the backdrop, a little see-through, with a hairline.
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity = 224);
+// A colour over what is painted there, for something that is not to be had yet.
+void PaintVeil(ui::Painter &p, int x, int y, int w, int h, COLORREF c, BYTE opacity);
 
-// A block of something still on its way from the league, Steam or GameBanana: a dark fill with a lighter band that sweeps across the
-// whole screen, so every block on it shimmers together. The screens draw the shape of what will come with these, never a loading text.
-// The screen must keep drawing frames while they show.
-void PaintSkeleton(Painter &p, int x, int y, int w, int h);
 // `rows` rows `rowH` tall from (x, y), `w` wide, like the table that will fill them: a bar in each column, given as where its text
 // starts and how wide the column is.
 void PaintSkeletonRows(Painter &p, int x, int y, int w, int rowH, int rows, const std::vector<std::pair<int, int>> &columns);
@@ -52,6 +58,8 @@ struct GhostButton {
 	int action = 0;
 	bool arrow = false;
 	bool enabled = true;
+	// The one the screen asks for: filled.
+	bool strong = false;
 };
 
 // The arrow of the buttons that go back, with its gap before the label: kBackArrowW wide, centred on `cy`.
@@ -73,6 +81,10 @@ void PaintScreenInfo(Painter &p, const ScreenLayout &l, const std::string &text,
 // The windows over a running game keep their size and the map around them, with the look of the full screens but no backdrop.
 // BeginWindow copies the current game frame into the canvas before the window is painted.
 bool BeginWindow(PanelRender &r, int designW, int designH, int margin = 24, float forceScale = 0.0f, bool dimBackdrop = true);
+// Its end, in place of End, over a frame that has nothing in `cleared` because the map goes under it on the card: `paint` paints it again
+// over white, which tells how much of each pixel is the window's, and the map shows through the rest. `shape`
+// tells one look of the window from another.
+void EndWindowThrough(PanelRender &r, const RECT &cleared, uint32_t shape, const std::function<void(PanelRender &)> &paint);
 // The whole window as one solid card, which hides the game's own dialog under it.
 void PaintWindowCard(Painter &p, int w, int h);
 // A window's title: League Gothic, uppercase, `size` pixels, at the left of its box; returns how wide it came out.

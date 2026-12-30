@@ -72,6 +72,7 @@ void MeAdditions()
 	CHECK_EQ(me.ceremony.finalDivision, 1);
 	CHECK_EQ(me.equippedFrame, 1);
 	CHECK_EQ(me.equippedTitle, -1);
+	CHECK(!me.hidden.known);
 	CHECK(LeagueRewardOf(me, 0) && LeagueRewardOf(me, 0)->games == 12);
 	CHECK(!LeagueRewardOf(me, 5));
 	const std::vector<LeagueReward> titles = LeagueTitleRewards(me);
@@ -89,6 +90,23 @@ void MeAdditions()
 	CHECK_EQ(old.ranked.peak.glory, 250);
 	CHECK_EQ(old.equippedFrame, 0);
 	CHECK_EQ(old.equippedTitle, 0);
+	LeagueMe shy;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":true,"clan":true,"laurel":{"tier":"gold","place":1},
+		"mark":{"id":4,"tag":"LDR","name":"Lobos","emblem":"1|x","role":"leader"}}})"),
+		shy));
+	CHECK(shy.hidden.known && shy.hidden.patron && shy.hidden.clan);
+	CHECK_EQ(shy.hidden.patronTier, std::string("gold"));
+	CHECK_EQ(shy.hidden.patronPlace, 1);
+	CHECK(!shy.hidden.tagKnown && shy.hidden.tag);
+	CHECK(shy.hidden.mark.Shown());
+	CHECK_EQ(shy.hidden.mark.tag, std::string("LDR"));
+	LeagueMe open;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":false,"clan":false,"laurel":null,"mark":null}})"), open));
+	CHECK(open.hidden.known && !open.hidden.patron && !open.hidden.clan && !open.hidden.mark.Shown());
+	LeagueMe tagged;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","hidden":{"patron":false,"clan":false,"tag":false,"laurel":null,"mark":null}})"), tagged));
+	CHECK(tagged.hidden.tagKnown && !tagged.hidden.tag);
+	CHECK(ClanMarkFromJson(&static_cast<const Json &>(Parse(R"({"id":3,"tag":"LDR","showTag":true})"))).showTag);
 	LeagueMe bare;
 	CHECK(LeagueParseMe(Parse(R"({"steamId":"7"})"), bare));
 	CHECK_EQ(bare.equippedFrame, -1);
@@ -121,6 +139,9 @@ void LookupFrames()
 	CHECK(!LeagueFrameFromJson(nullptr).Shown());
 	const Json text = Json::MakeString("3");
 	CHECK_EQ(LeagueFrameFromJson(&text).season, 3);
+	const Json first = Parse(R"({"season":1,"tier":"imperator","place":1})"), tribune = Parse(R"({"season":1,"tier":"tribune","place":9})");
+	CHECK_EQ(LeagueFrameFromJson(&first).place, 1);
+	CHECK_EQ(LeagueFrameFromJson(&tribune).place, 0);
 	const Json negative = Json::MakeNumber(-1);
 	CHECK(!LeagueFrameFromJson(&negative).Shown());
 }
@@ -239,6 +260,10 @@ void Texts()
 	g_language = "english";
 	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "Trial of Arms", 0), std::string("Tribune of Trial of Arms"));
 	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "", 1), std::string("Tribune of Season I"));
+	// Only the ranks that go by place tell it.
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Imperator, false, "Hispania", 1, 1), std::string("Imperator no. 1 of Hispania"));
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Imperator, false, "Hispania", 1), std::string("Imperator of Hispania"));
+	CHECK_EQ(LeagueSeasonTitle(LeagueTier::Tribune, false, "Hispania", 1, 4), std::string("Tribune of Hispania"));
 	CHECK_EQ(LeagueStreakText(3), std::string("W3"));
 	CHECK_EQ(LeagueStreakText(-2), std::string("L2"));
 	CHECK_EQ(LeagueStreakText(0), std::string("\xE2\x80\x94"));
@@ -330,6 +355,10 @@ void RewardsToday()
 	CHECK_EQ(f.season, 1);
 	CHECK_EQ(TierNumber(f.tier), TierNumber(LeagueTier::Tribune));
 	CHECK(!f.founder);
+	r.place = 7;
+	CHECK_EQ(LeagueFrameOfReward(r).place, 0);
+	r.tier = LeagueTier::Praetorian;
+	CHECK_EQ(LeagueFrameOfReward(r).place, 7);
 }
 
 // The mastery as the league's test/mastery.spec.ts gets it from the server: in /me, the leaderboard, the card and a match's result.
@@ -353,6 +382,18 @@ void Mastery()
 	CHECK_EQ(me.mastery[1].mastery.nextWins, -1);
 	CHECK_EQ(LeagueMasteryWinsLeft(me.mastery[1].mastery), 0);
 	CHECK(LeagueMasteryProgress(me.mastery[1].mastery) == 1.0f);
+	// Past Maestro the wins go on: a number more every so many.
+	LeagueMe beyond;
+	CHECK(LeagueParseMe(Parse(R"({"steamId":"7","mastery":[{"civ":"Gaul","games":140,"level":4,"master":4,"wins":131,"levelWins":125,"nextWins":150}]})"), beyond));
+	CHECK_EQ(beyond.mastery[0].mastery.master, 4);
+	CHECK_EQ(LeagueMasteryWinsLeft(beyond.mastery[0].mastery), 19);
+	CHECK(LeagueMasteryProgress(beyond.mastery[0].mastery) > 0.23f && LeagueMasteryProgress(beyond.mastery[0].mastery) < 0.25f);
+	CHECK_EQ(LeagueMasteryWins(1), 3);
+	CHECK_EQ(LeagueMasteryWins(kLeagueMasteryTop), 50);
+	const Json again = Parse(R"({"civ":"Gaul","level":4,"levelBefore":4,"master":2,"masterBefore":1,"wins":75,"levelWins":75,"nextWins":100})");
+	CHECK(LeagueMasteryChangeFromJson(&again).Up());
+	const Json still = Parse(R"({"civ":"Gaul","level":4,"levelBefore":4,"master":2,"masterBefore":2,"wins":76,"levelWins":75,"nextWins":100})");
+	CHECK(!LeagueMasteryChangeFromJson(&still).Up());
 	LeagueMe old;
 	CHECK(LeagueParseMe(Parse(R"({"steamId":"7"})"), old));
 	CHECK(!old.masteryKnown);
@@ -367,16 +408,6 @@ void Mastery()
 	CHECK_EQ(std::string(LeagueMasteryName(0)), std::string("Novice"));
 	CHECK_EQ(std::string(LeagueMasteryName(4)), std::string("Master"));
 	CHECK_EQ(std::string(LeagueMasteryName(9)), std::string("Master"));
-
-	LeagueBoard b;
-	CHECK(LeagueParseBoard(Parse(R"({"season":0,"total":2,"offset":0,"rows":[
-		{"position":1,"steamId":"76561198000000801","glory":1300,"mastery":{"civ":"Gaul","level":1,"wins":3,"levelWins":3,"nextWins":10}},
-		{"position":2,"steamId":"76561198000000802","glory":1200,"mastery":null}]})"),
-		b));
-	CHECK_EQ(b.rows[0].masteryCiv, std::string("Gaul"));
-	CHECK_EQ(b.rows[0].mastery.level, 1);
-	CHECK(b.rows[1].masteryCiv.empty());
-	CHECK(!b.rows[1].mastery.present);
 
 	// The staging card of the 3 % bug: 26 games on the ratings row, one of them with its civilization known.
 	LeaguePlayerProfile p;

@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "game/battlelist.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
 #include "ui/hovertip.h"
 #include "ui/medal.h"
@@ -273,7 +274,7 @@ void PaintSegment(Painter &p, int x, int y, int w, const BattlesSnapshot &s, boo
 
 void PaintDifficulty(Painter &p, int x, int y, int w, const View &v)
 {
-	HoverTip(p, x, y, w, 22 + kSegmentH, v.mouseX, v.mouseY, "Difficulty", "How hard the enemy plays. The medal marks the ones you have already won.");
+	HoverTip(p, x, y, w, 22 + kSegmentH, v.mouseX, v.mouseY, "Difficulty", "The difficulty of the enemy. The medal marks the ones you have already won.");
 	p.Font(4);
 	SetTextCharacterExtra(p.dc, p.S(1));
 	p.Text(x, y, w, 18, Upper("Difficulty"), pal::caption);
@@ -486,12 +487,11 @@ void PaintDetail(Painter &p, int x, int y, int w, int h, const View &v, PaintOut
 		for (const Line &l : BuildLines(s)) empty = empty && l.header;
 		if (!s.open || !empty) return;
 		if (!v.packs[s.tab].installed) {
-			p.Font(0);
 			const bool offer = Offers(v, s.tab);
-			p.Text(x, y + h / 2 - (offer ? 44 : 20), w, 40, EmptyText(s.tab), pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+			PaintEmptyThing(p, x, y, w, offer ? h - kButtonH - 48 : h, Tr(EmptyText(s.tab)), "campaign");
 			if (offer) {
 				const int bw = std::min(w - 2 * kPad, 360);
-				PaintOffer(p, x + (w - bw) / 2, y + h / 2 + 4, bw, kButtonH, s.tab, v, !s.starting && !v.loading, out);
+				PaintOffer(p, x + (w - bw) / 2, y + h - kButtonH - 40, bw, kButtonH, s.tab, v, !s.starting && !v.loading, out);
 			}
 			return;
 		}
@@ -683,12 +683,7 @@ void PaintContinue(Painter &p, int x, int y, int w, int h, const View &v)
 	const bool ready = s.open && !s.starting && !s.switching && !v.loading;
 	const int bw = 210, by = y + h - 20 - kButtonH;
 	if (!v.hasLatest) {
-		// The same empty state as the league's cards, the mark, one line and the button centred together in the card.
-		const int mark = 48, groupH = mark + 10 + 26 + 14 + kButtonH, top = y + (h - groupH) / 2;
-		PaintIsotype(p, x + w / 2, top + mark / 2, mark, 46);
-		p.Font(0);
-		p.Text(x + 24, top + mark + 10, w - 48, 26, "No adventure in progress", pal::caption, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Button(x + (w - bw) / 2, top + groupH - kButtonH, bw, kButtonH, "All saved games", kActAllSaves, 0, v.mouseX, v.mouseY, ready);
+		PaintEmptyState(p, x, y, w, h, Tr("No adventure in progress"), v.mouseX, v.mouseY, {"All saved games", kActAllSaves, 0, ready});
 		return;
 	}
 	const SaveInfo &g = v.latest;

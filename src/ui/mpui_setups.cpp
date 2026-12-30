@@ -146,7 +146,6 @@ Json SetupJson(const RoomSetup &s)
 	j.Set("rules", Json::MakeNumber(s.rules));
 	j.Set("sites", Json::MakeNumber(s.sites));
 	j.Set("speed", Json::MakeNumber(s.speed));
-	j.Set("teamColors", Json::MakeBool(s.teamColors));
 	Json opts = Json::MakeArray();
 	for (const RoomSetupOption &so : s.options) {
 		Json o = Json::MakeObject();
@@ -174,7 +173,6 @@ RoomSetup ParseRoomSetup(const Json &j)
 	s.sites = static_cast<unsigned>(j.GetInt64("sites"));
 	const int speed = j.GetInt("speed", kRoomSpeedProfile);
 	s.speed = speed == -1 || (speed >= kRoomSpeedMin && speed <= kRoomSpeedMax) ? speed : kRoomSpeedProfile;
-	s.teamColors = j.GetBool("teamColors");
 	const Json *opts = j.Get("options");
 	for (size_t i = 0; opts && opts->type == Json::Array && i < opts->arr.size(); i++) {
 		const Json &o = opts->arr[i];
@@ -233,7 +231,7 @@ int MatchRoomSetup(const State &st)
 	for (size_t i = 0; i < st.setups.size(); i++) {
 		const RoomSetup &s = st.setups[i];
 		if ((g.rules & kRuleMask) != (s.rules & kRuleMask) || (g.siteFlags & kSiteMask) != (s.sites & kSiteMask)) continue;
-		if ((s.speed != kRoomSpeedProfile && s.speed != g.gameSpeed) || s.teamColors != st.teamColors) continue;
+		if (s.speed != kRoomSpeedProfile && s.speed != g.gameSpeed) continue;
 		if (s.random && !g.scenario.empty()) continue;
 		if (!s.scenario.empty() && (g.scenario.empty() || MapKey(g.scenario) != MapKey(s.scenario))) continue;
 		bool same = true;
@@ -271,7 +269,6 @@ static RoomSetup CurrentSetup(const State &st, const std::string &name)
 	s.rules = g.rules & kRuleMask;
 	s.sites = g.siteFlags & kSiteMask;
 	s.speed = g.gameSpeed;
-	s.teamColors = st.teamColors;
 	return s;
 }
 
@@ -325,7 +322,6 @@ void StartRoomSetup(State &st, const RoomSetup &s)
 		st.game.gameSpeed = s.speed;
 		GameRoomSetSpeed(s.speed);
 	}
-	st.teamColors = s.teamColors;
 	LogI("room", "setup \"%s\"", s.name.c_str());
 }
 

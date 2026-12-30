@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 THIONG
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
+#define NOMINMAX
 #include "ui/profileui_view.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <initializer_list>
@@ -17,11 +19,18 @@
 #include "core/leagueranked.h"
 #include "core/leagueseasons.h"
 #include "net/leagueclient.h"
+#include "ui/emptystate.h"
 #include "ui/fullscreen.h"
+#include "ui/gameart.h"
+#include "ui/hovertip.h"
+#include "ui/leaguemastery.h"
 #include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
+#include "ui/loading.h"
+#include "ui/pager.h"
 #include "ui/patronui.h"
 #include "ui/scrollpane.h"
+#include "ui/tableview.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -31,32 +40,16 @@ namespace {
 
 constexpr int kListW = 340, kListHead = 56, kListHint = 48, kRowH = 64, kRowGap = 8;
 constexpr int kIdentityH = 128, kAvatar = 96, kTileGap = 12;
-constexpr int kCardPad = 20, kCardHead = 40, kGap = 16;
-// At full width: the summary in two columns over the evolution, and the history beside them.
-constexpr int kWideLeftW = 520, kWideSummaryH = 190;
-// Beside the list: the summary in three columns over the evolution and the history.
-constexpr int kStripH = 140, kNarrowChartW = 470;
-constexpr int kSegH = 28, kSegPad = 10, kDetailCellH = 44;
+constexpr int kCardPad = 20, kCardHead = 48, kGap = 16;
+constexpr int kSegH = 28, kSegPad = 10;
 
 const COLORREF kWonColor = RGB(126, 170, 92);
 const COLORREF &kLostColor = pal::redText, &kAbandonedColor = pal::disabled, &kMuted = pal::caption;
-const COLORREF &kSelectedTop = pal::selected, &kRowBody = pal::panel, &kRowHot = pal::hairline, &kCardBody = pal::panel;
-const COLORREF &kHead = pal::edgeHot, &kRule = pal::hairline;
+const COLORREF &kRowBody = pal::panel, &kRowHot = pal::hairline;
 const char kDash[] = "\xE2\x80\x94";
 
 struct Box {
 	int x = 0, y = 0, w = 0, h = 0;
-};
-
-struct Lower {
-	Box summary, chart, history;
-	int summaryColumns = 2;
-};
-
-// What a hovered element explains, drawn over everything at the end.
-struct Tip {
-	std::vector<std::pair<std::string, COLORREF>> lines;
-	int x = 0, y = 0;
 };
 
 struct Area {
@@ -257,7 +250,7 @@ void PaintFrameLink(Painter &p, const View &v, int right, int y, int maxW)
 	p.AddHit(lx, y - 6, lw, 32, kActLeague, 0);
 }
 
-// The league's showcase at the right of the identity card: the vexilla and phalerae won, one click to wear one next to the name.
+// The league's showcase at the right of the identity card: what the player can show beside their name, one click to wear it or take it off.
 void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 {
 	p.Fill(x - 20, y + 16, 1, kIdentityH - 32, pal::hairline);
@@ -269,11 +262,16 @@ void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 		return;
 	}
 	// Another player's showcase is only looked at.
-	const int shown = PaintLeagueShowcase(p, x, y + 44, w, 56, v.me, v.pub.on ? -1 : kActLeagueBadge, v.mouseX, v.mouseY);
+	const int shown = PaintLeagueShowcase(p, x, y + 44, w, 56, v.me, v.marks, v.pub.on ? -1 : kActLeagueBadge, kActLeagueMark, v.mouseX, v.mouseY);
 	p.Font(3);
 	if (!shown && !v.pub.on) {
-		const char *text = "No rewards yet.";
-		p.TextWrapped(x, y + 46, w, 58, text, kMuted);
+		// The kinds of reward there are, to be won.
+		const char *const kinds[] = {"medal", "standard", "cup", "victory"};
+		for (int k = 0; k < 4 && k * 66 + 56 <= w; k++) {
+			p.Frame(x + k * 66, y + 44, 56, 56, pal::hairline);
+			DrawGameArtAt(p, x + k * 66 + 28, y + 72, 46, kinds[k], GameArtLook::Faded);
+		}
+		p.Text(x, y + 102, w, 20, "No rewards yet.", kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		return;
 	}
 	// The titles of calendar cups held now (the Crown of the month, Champion of a season) take the hint's line, in gold.
@@ -285,7 +283,7 @@ void PaintShowcase(Painter &p, const View &v, int x, int y, int w)
 		p.raw = false;
 		return;
 	}
-	if (!v.pub.on) p.Text(x, y + 104, w, 18, "Click one to wear it next to your name.", kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	if (!v.pub.on) p.Text(x, y + 104, w, 18, "Click one to wear it next to your name or to take it off.", kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 bool PublicShowcase(const View &v)
@@ -302,7 +300,7 @@ void PaintPublicStanding(Painter &p, const View &v, int x, int rankY, int w, int
 	p.Font(1);
 	for (const LeagueRanked *rk : {&v.me.ranked, &v.me.ranked2v2}) {
 		if (!rk->present || rk->tier == LeagueTier::None || rk->placementLeft > 0) continue;
-		std::string text = LeagueRankLabel(rk->tier, rk->division);
+		std::string text = LeagueTierHasDivisions(rk->tier) ? LeagueRankLabel(rk->tier, rk->division) : LeagueTierPlaced(rk->tier, rk->position);
 		const std::string queue = Tr(rk->queue == "2v2" ? "2 vs 2" : "1 vs 1");
 		if (cx > x) {
 			const std::string dot = "  \xC2\xB7  ";
@@ -326,6 +324,9 @@ void PaintIdentity(Painter &p, const View &v, const Card &c, const Area &a, cons
 {
 	const int x = a.x, y = f.top, w = a.w;
 	PaintGlassCard(p, x, y, w, kIdentityH);
+	DrawCivLandscape(p, x + 1, y + 1, w - 2, kIdentityH - 2, c.favoriteCivId, LandscapeLook::Faces);
+	// Darker, for the names over it.
+	PaintTint(p, x + 1, y + 1, w - 2, kIdentityH - 2, pal::bg, 90);
 	const int ax = x + 16, ay = y + 14;
 	// The Steam user's picture, laurel and badge: on the player in use, or on the player the public profile is of.
 	const bool pub = v.pub.on, own = c.active || pub;
@@ -365,20 +366,23 @@ void PaintIdentity(Painter &p, const View &v, const Card &c, const Area &a, cons
 	p.Font(2);
 	const PatronTier tier = own ? v.patron.tier : PatronTier::None;
 	const LeagueBadge badge = own ? v.badge : LeagueBadge();
-	const int laurelW = tier != PatronTier::None ? PatronLaurelSize(tier) + 8 : 0;
-	const int nameW = right - tx - laurelW - LeagueBadgeRoom(badge);
+	const int laurel = NameLaurelSize(nameH), laurelRoom = tier != PatronTier::None ? laurel + 6 : 0;
+	p.raw = true;
+	const int laurelX = tx + (own ? DrawClanTag(p, tx, nameY, right - tx, nameH, v.clan, p.TextWidth(c.name) + laurelRoom + LeagueBadgeRoom(badge), v.mouseX, v.mouseY) : 0);
+	const int nameX = laurelX + laurelRoom;
+	p.raw = false;
+	const int nameW = right - nameX - LeagueBadgeRoom(badge);
 	if (tier != PatronTier::None) {
-		const int laurel = PatronLaurelSize(tier);
 		p.raw = true;
-		DrawPatron(p, tx, nameY + 2 + (40 - laurel) / 2, laurel, tx + laurelW, nameY, nameW, nameH, c.name, tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		DrawPatron(p, laurelX, nameY + (nameH - laurel) / 2, laurel, nameX, nameY, nameW, nameH, c.name, tier, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.raw = false;
-		PatronHotspot(p, tx, nameY + 2 + (40 - laurel) / 2, laurel, v.patron, v.mouseX, v.mouseY, kActPatron);
+		PatronHotspot(p, laurelX, nameY + (nameH - laurel) / 2, laurel, v.patron, v.mouseX, v.mouseY, kActPatron);
 	}
 	else {
-		TextAsIs(p, tx, nameY, nameW, nameH, c.name, pal::text);
+		TextAsIs(p, nameX, nameY, nameW, nameH, c.name, pal::text);
 	}
 	p.raw = true;
-	DrawBadgeAfterName(p, tx + laurelW, nameY, nameW, nameH, c.name, badge, v.mouseX, v.mouseY);
+	DrawBadgeAfterName(p, nameX, nameY, nameW, nameH, c.name, badge, v.mouseX, v.mouseY);
 	p.raw = false;
 	if (titled) {
 		p.Font(4);
@@ -433,26 +437,46 @@ void PaintIdentity(Painter &p, const View &v, const Card &c, const Area &a, cons
 	TextAsIs(p, tx, labelY, right - tx, 22, label, pal::textDim);
 }
 
-void PaintTiles(Painter &p, const Card &c, const Area &a, const Frame &f)
+// What is told of a player at a glance: a painted picture, the figure and what it is.
+struct Tile {
+	const char *art;
+	bool hero;
+	std::string value;
+	const char *label;
+};
+
+std::string OneDecimal(double value);
+MatchCivRecord RecordOf(const View &v, const std::vector<MatchFacts> &facts, int race);
+std::vector<MatchFacts> FactsOfCard(const Card &c);
+
+void PaintTiles(Painter &p, const View &v, const Card &c, const Area &a, const Frame &f)
 {
 	const ProfileSummary &s = c.summary;
-	const int tileW = (a.w - 3 * kTileGap) / 4;
 	const bool any = c.readable && s.games > 0;
-	std::string hours = kDash;
-	if (any) {
-		const uint64_t h = s.playedMs / 3600000;
-		hours = h == 0 ? "<1" : Grouped(h);
-	}
-	const std::string values[4] = {c.readable ? Grouped(s.games) : std::string(kDash), any ? Percent(PercentOf(s.singleWins + s.multiWins, s.games)) : std::string(kDash),
-		hours, any ? Grouped(s.kills) : std::string(kDash)};
-	const char *labels[4] = {"Games", "Wins", "Hours played", "Kills"};
-	for (int i = 0; i < 4; i++) {
-		const int x = a.x + i * (tileW + kTileGap), w = i == 3 ? a.x + a.w - x : tileW;
-		PaintGlassCard(p, x, f.tilesY, w, f.tileH);
-		p.Font(5);
-		TextAsIs(p, x, f.tilesY + 6, w, f.tileH - 38, values[i], pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	const uint64_t h = s.playedMs / 3600000;
+	const MatchCivRecord all = RecordOf(v, FactsOfCard(c), kCivAll);
+	std::vector<Tile> tiles = {
+		{"battle", false, c.readable ? Grouped(s.games) : std::string(kDash), "Games"},
+		{"victory", false, any ? Percent(PercentOf(s.singleWins + s.multiWins, s.games)) : std::string(kDash), "Wins"},
+		{"days", false, any ? (h ? Grouped(h) : std::string("<1")) : std::string(kDash), "Hours played"},
+		{"skull", false, any ? Grouped(s.kills) : std::string(kDash), "Kills"},
+		{"assault", false, all.kills || all.deaths ? OneDecimal(all.killRatio) : std::string(kDash), "Kills per loss"},
+	};
+	if (!c.favoriteCivId.empty()) tiles.push_back({CivPortrait(c.favoriteCivId), true, LeagueCivName(c.favoriteCivId), "Favourite civilization"});
+	if (a.w < 1200) tiles.erase(tiles.begin() + 2, tiles.begin() + 3);
+	const int n = static_cast<int>(tiles.size()), tileW = (a.w - (n - 1) * kTileGap) / n;
+	for (int i = 0; i < n; i++) {
+		const Tile &t = tiles[i];
+		const int x = a.x + i * (tileW + kTileGap), w = i == n - 1 ? a.x + a.w - x : tileW, y = f.tilesY;
+		PaintGlassCard(p, x, y, w, f.tileH);
+		const int art = f.tileH - 28, aw = GameArtWidth(art, t.hero ? GameArtLook::Tile : GameArtLook::Coin), tx = x + 14 + aw + 14, tw = x + w - 10 - tx;
+		DrawGameArt(p, x + 14, y + 14, art, t.art, t.hero ? GameArtLook::Tile : GameArtLook::Coin);
+		int size = f.head.roomy ? 42 : 36;
+		SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
+		while (size > 20 && RawWidth(p, t.value) > tw) SelectObject(p.dc, BrandFont(BrandFace::Display, size -= 2, p.s));
+		TextAsIs(p, tx, y + 10, tw, f.tileH - 46, t.value, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		p.Font(3);
-		p.Text(x + 6, f.tilesY + f.tileH - 32, w - 12, 22, labels[i], pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Text(tx, y + f.tileH - 36, tw, 22, t.label, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 }
 
@@ -537,12 +561,7 @@ void PaintLeagueRank(Painter &p, const View &v, const char *title, const LeagueR
 		if (blockH >= 96) PaintSkeleton(p, tx, by + 82, tw, 10);
 		return;
 	}
-	if (placed) DrawLeagueEmblem(p, ix, ey, emblem, rk.tier);
-	else {
-		p.Frame(ix, ey, emblem, emblem, pal::edge);
-		p.Font(1);
-		p.Text(ix, ey, emblem, emblem, "?", loaded && played ? pal::textDim : pal::disabled, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
+	DrawLeagueEmblem(p, ix, ey, emblem, placed ? rk.tier : LeagueTier::None, played ? 255 : 110);
 	const int tx = ix + emblem + 28, tw = ix + iw - tx;
 	// The text block: the rank, a line under it and the bar with its labels, as much of it as the card's height lets in.
 	const int blockH = std::min(zoneBottom - zoneTop, 128), by = zoneTop + (zoneBottom - zoneTop - blockH) / 2;
@@ -633,21 +652,42 @@ void PaintLeagueRank(Painter &p, const View &v, const char *title, const LeagueR
 	for (int i = 1; i < 4; i++) p.Fill(ix + i * cellW, stripY + 14, 1, stripH - 22, pal::hairline);
 }
 
-// The rows of a league list card, from listY to the card's bottom: they scroll when there are more than fit.
-PaneSpec LeagueListPane(const View &v, int id, int x, int listY, int w, int bottom, int count)
+// What an empty list says, under a picture of the game.
+void PaintNothing(Painter &p, int x, int y, int w, int h, const char *art, const char *text)
 {
-	PaneSpec spec;
-	spec.id = id;
-	spec.x = x + kLeaguePad;
-	spec.y = listY;
-	spec.w = w - kLeaguePad - 8;
-	spec.h = std::max(0, bottom - listY);
-	spec.contentH = count * kLeagueRowH;
-	spec.barX = x + w - 14;
-	spec.drag = &v.bar;
-	spec.mx = v.mouseX;
-	spec.my = v.mouseY;
-	return spec;
+	PaintEmptyThing(p, x, y, w, h, Tr(text), art);
+}
+
+// The page shown of a list of `count` rows with `room` for them: the pager takes its own from it only when they don't all fit.
+struct ListPage {
+	int first = 0, last = 0;
+	Pager pager;
+};
+
+ListPage PageOf(const View &v, PagedList list, int count, int room, int rowH)
+{
+	ListPage l;
+	int rows = std::max(1, room / rowH);
+	if (count > rows) rows = std::max(1, (room - kPagerH) / rowH);
+	l.pager.pages = std::max(1, (count + rows - 1) / rows);
+	l.pager.page = std::max(0, std::min(v.pages[list], l.pager.pages - 1));
+	l.first = l.pager.page * rows;
+	l.last = std::min(count, l.first + rows);
+	return l;
+}
+
+// The places a short list leaves, every other one a little lighter: the table goes on to the foot of its card.
+void PaintFreeRows(Painter &p, int x, int top, int w, int bottom, int rowH, int used, int pages)
+{
+	for (int i = used; pages < 2 && top + (i + 1) * rowH <= bottom; i++) {
+		if (i % 2) PaintTint(p, x, top + i * rowH, w, rowH, pal::text, 6);
+	}
+}
+
+// The pages at the foot of the card (x, y, w, h).
+void PaintListPager(Painter &p, const View &v, PagedList list, const ListPage &l, int x, int y, int w, int h)
+{
+	PaintPager(p, x, y + h - kPagerH, w, l.pager, kActPage, [list](int page) { return list * kPagesOf + page; }, v.mouseX, v.mouseY, h - kPagerH);
 }
 
 const char *MetalText(LeagueMetal m)
@@ -702,23 +742,19 @@ void PaintLeagueTrophies(Painter &p, const View &v, int x, int y, int w, int h)
 	const int listY = y + 52;
 	const int count = v.me.cupsKnown ? static_cast<int>(v.me.cups.size()) : static_cast<int>(trophies.size());
 	if (!count && v.pub.on) {
-		p.Font(3);
-		p.TextWrapped(ix, listY + 6, iw, 64, "No podium in an official cup yet.", kMuted);
+		PaintNothing(p, x, listY, w, y + h - listY, "cup", "No podium in an official cup yet.");
 		return;
 	}
 	if (!count) {
-		p.Font(3);
-		p.TextWrapped(ix, listY + 6, iw, 64,
-			"You have not played any cup yet. The podium of the official cups wins gold, silver and bronze phalerae; anyone can make a community cup in "
-			"Multiplayer, Tournaments.",
-			kMuted);
+		PaintNothing(p, x, listY, w, y + h - listY, "cup", "No cups played yet.");
 		return;
 	}
-	ScrollPane pane(p, LeagueListPane(v, kPaneTrophies, x, listY, w, y + h - 12, count), v.panes.Of(kPaneTrophies));
-	for (int i = 0; i < count; i++) {
-		const int ry = pane.Top() + i * kLeagueRowH;
-		if (!pane.Shows(ry, kLeagueRowH)) continue;
-		if (i) p.Fill(ix, ry, iw, 1, pal::hairline);
+	const ListPage page = PageOf(v, kListCups, count, y + h - listY, kLeagueRowH);
+	PaintFreeRows(p, x + 1, listY, w - 2, y + h - 4, kLeagueRowH, page.last - page.first, page.pager.pages);
+	PaintListPager(p, v, kListCups, page, x, y, w, h);
+	for (int i = page.first; i < page.last; i++) {
+		const int ry = listY + (i - page.first) * kLeagueRowH;
+		if (i > page.first) p.Fill(ix, ry, iw, 1, pal::hairline);
 		if (!v.me.cupsKnown) {
 			const LeagueBadge &b = *trophies[i];
 			DrawLeaguePhalera(p, ix, ry + 10, 32, b.metal == LeagueMetal::None ? LeagueMetal::Gold : b.metal);
@@ -739,7 +775,7 @@ void PaintLeagueTrophies(Painter &p, const View &v, int x, int y, int w, int h)
 			TextAsIs(p, ix, ry + 10, 32, 32, cup.placement > 0 ? std::to_string(cup.placement) : std::string(kDash), metal != LeagueMetal::None ? LeagueMetalInk(metal) : pal::textDim,
 				DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		}
-		const std::string place = cup.placement > 0 ? TrFmt("place %s of %s", {std::to_string(cup.placement), std::to_string(std::max(cup.placement, cup.entries))})
+		const std::string place = cup.placement > 0 ? TrFmt("Place %s of %s", {std::to_string(cup.placement), std::to_string(std::max(cup.placement, cup.entries))})
 													: std::string(kDash);
 		p.Font(4);
 		const int placeW = std::min(iw / 3, RawWidth(p, place) + 4);
@@ -771,17 +807,17 @@ void PaintLeagueSeasons(Painter &p, const View &v, int x, int y, int w, int h)
 		return;
 	}
 	if (v.me.rewards.empty()) {
-		p.Font(3);
-		p.TextWrapped(ix, listY + 6, iw, 64, "No rewards yet.", kMuted);
+		PaintNothing(p, x, listY, w, y + h - listY, "standard", "No rewards yet.");
 		return;
 	}
 	const int count = static_cast<int>(v.me.rewards.size());
-	ScrollPane pane(p, LeagueListPane(v, kPaneSeasons, x, listY, w, y + h - 12, count), v.panes.Of(kPaneSeasons));
-	for (int i = 0; i < count; i++) {
+	const ListPage page = PageOf(v, kListSeasons, count, y + h - listY, kLeagueRowH);
+	PaintFreeRows(p, x + 1, listY, w - 2, y + h - 4, kLeagueRowH, page.last - page.first, page.pager.pages);
+	PaintListPager(p, v, kListSeasons, page, x, y, w, h);
+	for (int i = page.first; i < page.last; i++) {
 		const LeagueReward &r = v.me.rewards[i];
-		const int ry = pane.Top() + i * kLeagueRowH;
-		if (!pane.Shows(ry, kLeagueRowH)) continue;
-		if (i) p.Fill(ix, ry, iw, 1, pal::hairline);
+		const int ry = listY + (i - page.first) * kLeagueRowH;
+		if (i > page.first) p.Fill(ix, ry, iw, 1, pal::hairline);
 		DrawLeagueBadge(p, ix, ry + 10, 32, LeagueVexillumBadge(r.tier, r.founder, r.season));
 		const std::string rank = r.founder ? Tr("Founder") : Tr(LeagueTierName(r.tier));
 		p.Font(4);
@@ -796,9 +832,47 @@ void PaintLeagueSeasons(Painter &p, const View &v, int x, int y, int w, int h)
 	}
 }
 
-void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h, Tip &tip);
+// Who another player has met the most, and how it goes between them. A row opens the profile of that rival.
+void PaintRivals(Painter &p, const View &v, int x, int y, int w, int h)
+{
+	PaintGlassCard(p, x, y, w, h);
+	const int ix = x + kLeaguePad, iw = w - 2 * kLeaguePad, listY = y + 52, count = static_cast<int>(v.rivals.size());
+	PaintSectionLabel(p, ix, y + 16, iw, 22, "Rivals");
+	if (!count) {
+		PaintNothing(p, x, listY, w, y + h - listY, "battle", v.pub.on ? "They have not met anybody yet." : "No rivals yet.");
+		return;
+	}
+	const ListPage page = PageOf(v, kListRivals, count, y + h - listY, kLeagueRowH);
+	PaintFreeRows(p, x + 1, listY, w - 2, y + h - 4, kLeagueRowH, page.last - page.first, page.pager.pages);
+	PaintListPager(p, v, kListRivals, page, x, y, w, h);
+	for (int i = page.first; i < page.last; i++) {
+		const LeagueProfileRival &r = v.rivals[static_cast<size_t>(i)];
+		const int ry = listY + (i - page.first) * kLeagueRowH, games = r.wins + r.losses;
+		const bool me = v.rivalMe && !i;
+		if (me) p.Fill(x + 1, ry, w - 2, kLeagueRowH, pal::selected);
+		if (p.Hover(x + 1, ry, w - 2, kLeagueRowH, v.mouseX, v.mouseY)) p.Fill(x + 1, ry, w - 2, kLeagueRowH, pal::raised);
+		if (me) p.Fill(x + 1, ry, 3, kLeagueRowH, pal::red);
+		if (i > page.first) p.Fill(ix, ry, iw, 1, pal::hairline);
+		p.AddHit(x + 1, ry, w - 2, kLeagueRowH, kActRival, i);
+		const std::string name = me ? Tr("Against you") : r.name.empty() ? Tr("Player") : r.name, score = std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.losses);
+		p.Font(1);
+		const int sw = RawWidth(p, score) + 4;
+		TextAsIs(p, ix + iw - sw, ry + 6, sw, 24, score, r.wins > r.losses ? pal::ok : r.wins < r.losses ? pal::redText : pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		p.Font(4);
+		const uint64_t id = _strtoui64(r.steamId.c_str(), nullptr, 10);
+		PaintFramedAvatar(p, ix, ry + 8, 36, id, r.name, PlayerFrameOf(id));
+		const int nx = ix + 48, nw = iw - 48;
+		TextAsIs(p, nx, ry + 6, nw - sw - 12, 24, name, pal::text);
+		const int bw = games ? std::max(r.wins ? 3 : 0, nw * r.wins / games) : 0;
+		p.Fill(nx, ry + 36, nw, 5, pal::red);
+		p.Fill(nx, ry + 36, bw, 5, pal::ok);
+		if (bw && bw < nw) p.Fill(nx + bw - 1, ry + 36, 2, 5, pal::panel);
+	}
+}
 
-void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f, Tip &tip)
+void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h);
+
+void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f)
 {
 	const int top = f.tilesY, bottom = f.bottom;
 	if (!v.linked && !v.pub.on) {
@@ -823,84 +897,134 @@ void PaintLeagueTab(Painter &p, const View &v, const Area &a, const Frame &f, Ti
 	PaintLeagueRank(p, v, "Ranked 2 vs 2", v.me.ranked2v2, plays2, rightX, top, rightW, rankH);
 	// Under the ranks, the season's Glory beside the tournaments and the seasons.
 	const int lowY = top + rankH + kGap, lowH = bottom - lowY;
-	// The league keeps another player's seasons for themselves: their tournaments take that room.
-	if (v.pub.on) {
-		const int chartW = (a.w - kGap) * 55 / 100, trophiesX = a.x + chartW + kGap;
-		PaintGloryChart(p, v, a.x, lowY, chartW, lowH, tip);
-		PaintLeagueTrophies(p, v, trophiesX, lowY, a.x + a.w - trophiesX, lowH);
-		return;
+	// The Glory, who they meet, the cups and, of the player's own, the seasons: those there is room for, side by side.
+	const bool rivals = v.rivalsKnown && (v.pub.on || a.w >= 1500), seasons = !v.pub.on;
+	const int lists = 1 + rivals + seasons, chartW = (a.w - lists * kGap) * (lists == 1 ? 60 : lists == 2 ? 42 : 34) / 100, listW = (a.w - lists * kGap - chartW) / lists;
+	PaintGloryChart(p, v, a.x, lowY, chartW, lowH);
+	int x = a.x + chartW + kGap;
+	if (rivals) {
+		PaintRivals(p, v, x, lowY, listW, lowH);
+		x += listW + kGap;
 	}
-	const int chartW = (a.w - 2 * kGap) * 40 / 100, listW = (a.w - 2 * kGap - chartW) / 2;
-	const int trophiesX = a.x + chartW + kGap, seasonsX = trophiesX + listW + kGap;
-	PaintGloryChart(p, v, a.x, lowY, chartW, lowH, tip);
-	PaintLeagueTrophies(p, v, trophiesX, lowY, listW, lowH);
-	PaintLeagueSeasons(p, v, seasonsX, lowY, a.x + a.w - seasonsX, lowH);
+	PaintLeagueTrophies(p, v, x, lowY, seasons ? listW : a.x + a.w - x, lowH);
+	x += listW + kGap;
+	if (seasons) PaintLeagueSeasons(p, v, x, lowY, a.x + a.w - x, lowH);
 }
 
-void PaintCardTitle(Painter &p, int x, int y, int w, const std::string &title)
-{
-	p.Font(4);
-	p.Text(x + kCardPad, y + 11, w - kCardPad * 2, 22, title, pal::redText);
-}
+void PaintCardTitle(Painter &p, int x, int y, int w, const std::string &title) { PaintSectionLabel(p, x + kCardPad, y + 14, w - kCardPad * 2, 22, title); }
 
 using SummaryRows = std::vector<std::pair<const char *, std::string>>;
 SummaryRows PublicSummaryRows(const View &v);
 
-// Two columns over the evolution at full width, three in a strip beside the list.
-void PaintSummary(Painter &p, const View &v, const Card &c, int x, int y, int w, int h, int columns)
+// A label and its value in each row, as many as there is room for.
+void PaintRows(Painter &p, const SummaryRows &rows, int x, int y, int w, int h, int most = 40)
+{
+	const int n = static_cast<int>(rows.size());
+	if (!n) return;
+	const int rowH = std::max(26, std::min(most, h / n)), shown = std::min(n, h / rowH);
+	for (int i = 0; i < shown; i++) {
+		const int ry = y + i * rowH;
+		if (i) p.Fill(x, ry, w, 1, pal::hairline);
+		p.Font(4);
+		const int vw = std::min(w * 3 / 5, RawWidth(p, rows[i].second) + 2);
+		TextAsIs(p, x + w - vw, ry, vw, rowH, rows[i].second, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Font(3);
+		p.Text(x, ry, w - vw - 10, rowH, rows[i].first, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	}
+}
+
+void PaintSummary(Painter &p, const View &v, const Card &c, int x, int y, int w, int h)
 {
 	PaintGlassCard(p, x, y, w, h);
 	PaintCardTitle(p, x, y, w, "Summary");
 	const ProfileSummary &s = c.summary;
 	const bool ok = c.readable;
-	std::string civ = kDash;
-	if (ok && s.favoriteRace >= 0) civ = (c.favoriteCiv.empty() ? Tr("Unknown") : c.favoriteCiv) + " \xC2\xB7 " + Percent(s.favoriteRacePercent);
 	const std::string best = ok && !c.bestUnit.empty() ? TrFmt("%s \xC2\xB7 level %s", {c.bestUnit, std::to_string(s.bestLevel)}) : std::string(kDash);
 	const std::string army = ok && s.largestArmy ? TrFmt("%s units", {Grouped(s.largestArmy)}) : std::string(kDash);
 	const SummaryRows rows = v.pub.on ? PublicSummaryRows(v)
 									  : SummaryRows{
 											{"Single player", ok ? GamesAndWins(s.singleGames, s.singleWins) : std::string(kDash)},
 											{"Multiplayer", ok ? GamesAndWins(s.multiGames, s.multiWins) : std::string(kDash)},
-											{"Favourite civilization", civ},
-											{"Favourite unit", ok && !c.favoriteUnit.empty() ? c.favoriteUnit : std::string(kDash)},
 											{"Best unit", best},
+											{"Favourite unit", ok && !c.favoriteUnit.empty() ? c.favoriteUnit : std::string(kDash)},
 											{"Largest army", army},
 										};
-	const int count = static_cast<int>(rows.size()), colGap = 20;
-	if (!count) {
-		p.Font(3);
-		p.Text(x, y + kCardHead, w, h - kCardHead - 8, "No games yet", kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	if (rows.empty()) PaintNothing(p, x, y + kCardHead, w, h - kCardHead, "scroll", "No games yet");
+	PaintRows(p, rows, x + kCardPad, y + kCardHead, w - 2 * kCardPad, h - kCardHead - 10);
+}
+
+// One queue of the season in a few words: the emblem, the rank, the Glory with the place, and the record.
+void PaintRankShort(Painter &p, const View &v, const char *title, const LeagueRanked &rk, int x, int y, int w, int h)
+{
+	PaintGlassCard(p, x, y, w, h);
+	const int emblem = std::min(96, h - 28), ex = x + kCardPad, ey = y + (h - emblem) / 2, tx = ex + emblem + 20, tw = x + w - kCardPad - tx;
+	const bool placed = v.meLoaded && rk.present && rk.placementLeft <= 0 && rk.tier != LeagueTier::None;
+	if (!v.meLoaded) {
+		PaintSkeleton(p, ex, ey, emblem, emblem);
+		PaintSkeleton(p, tx, y + 20, tw / 2, 14);
+		PaintSkeleton(p, tx, y + h / 2 - 10, tw * 2 / 3, 22);
 		return;
 	}
-	const int rowH = columns > 1 ? 46 : std::min(54, (h - kCardHead - 10) / std::max(1, count)), inner = w - kCardPad * 2,
-			  colW = (inner - (columns - 1) * colGap) / columns;
-	for (int i = 0; i < count; i++) {
-		const int cx = x + kCardPad + (i % columns) * (colW + colGap), ry = y + kCardHead + (i / columns) * rowH;
-		if (i >= columns) p.Fill(cx, ry, colW, 1, pal::hairline);
-		p.Font(3);
-		p.Text(cx, ry + 3, colW, 21, rows[i].first, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Font(4);
-		TextAsIs(p, cx, ry + 24, colW, 20, rows[i].second, pal::text);
+	DrawLeagueEmblem(p, ex, ey, emblem, placed ? rk.tier : LeagueTier::None);
+	const int top = y + (h - 98) / 2;
+	PaintSectionLabel(p, tx, top, tw, 22, title);
+	const std::string name = placed ? (LeagueTierHasDivisions(rk.tier) ? LeagueRankLabel(rk.tier, rk.division) : LeagueTierPlaced(rk.tier, rk.position)) : Tr(rk.present ? "Placement" : "Not played");
+	int size = 28;
+	SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
+	while (size > 20 && RawWidth(p, name) > tw) SelectObject(p.dc, BrandFont(BrandFace::Display, size -= 2, p.s));
+	TextAsIs(p, tx, top + 24, tw, 34, name, placed ? LeagueTierInk(rk.tier) : pal::textDim);
+	p.Font(3);
+	std::string line;
+	if (placed) line = TrFmt("%s Glory", {Grouped(static_cast<uint64_t>(std::max(0, rk.glory)))}) + (rk.position > 0 ? "  \xC2\xB7  #" + std::to_string(rk.position) : "");
+	else if (rk.present) line = rk.placementLeft == 1 ? Tr("1 placement game left") : TrFmt("%s placement games left", {std::to_string(std::max(1, rk.placementLeft))});
+	TextAsIs(p, tx, top + 58, tw, 20, line, pal::text);
+	if (rk.present && rk.wins + rk.losses > 0) {
+		TextAsIs(p, tx, top + 78, tw, 20, std::to_string(rk.wins) + "\xE2\x80\x93" + std::to_string(rk.losses) + "  \xC2\xB7  " + Percent(LeagueWinRate(rk.wins, rk.losses)), pal::textDim);
 	}
 }
 
-Lower LowerLayout(const Area &a, const Frame &f)
+// The last games, one line each: a click opens its page with every number of it.
+constexpr int kLineGap = 8, kLinesPad = 12, kLineLeast = 62;
+
+void PaintLastGames(Painter &p, const View &v, const Card &c, int x, int y, int w, int h)
 {
-	Lower l;
-	const int top = f.lowerY, bottom = f.bottom, h = bottom - top;
-	if (a.wide) {
-		l.summary = {a.x, top, kWideLeftW, kWideSummaryH};
-		l.chart = {a.x, top + kWideSummaryH + kGap, kWideLeftW, h - kWideSummaryH - kGap};
-		l.history = {a.x + kWideLeftW + kGap, top, a.w - kWideLeftW - kGap, h};
-		l.summaryColumns = 2;
-		return l;
+	PaintGlassCard(p, x, y, w, h);
+	PaintCardTitle(p, x, y, w, "Last games");
+	const int top = y + kCardHead, room = h - kCardHead - kLinesPad;
+	if (v.recent.empty()) {
+		PaintNothing(p, x, top, w, room, "battle", c.readable ? "No games recorded yet." : kDash);
+		return;
 	}
-	const int y = top + kStripH + kGap;
-	l.summary = {a.x, top, a.w, kStripH};
-	l.chart = {a.x, y, kNarrowChartW, bottom - y};
-	l.history = {a.x + kNarrowChartW + kGap, y, a.w - kNarrowChartW - kGap, bottom - y};
-	l.summaryColumns = 3;
-	return l;
+	const int all = static_cast<int>(kGamesKept);
+	int gap = kLineGap, lineH = std::min(kGameLineH, (room - (all - 1) * gap) / all);
+	if (lineH < kLineLeast) {
+		gap = 4;
+		lineH = std::max(kLineLeast, (room - (all - 1) * gap) / all);
+	}
+	const int rows = std::min(static_cast<int>(v.recent.size()), (room + gap) / (lineH + gap));
+	for (int i = rows; i < all && (i + 1) * (lineH + gap) - gap <= room; i++) PaintTint(p, x + kLinesPad, top + i * (lineH + gap), w - 2 * kLinesPad, lineH, pal::text, 6);
+	for (int i = 0; i < rows; i++) PaintGameLine(p, x + kLinesPad, top + i * (lineH + gap), w - 2 * kLinesPad, lineH, v.recent[i].line, kActGame, v.recent[i].row, v.mouseX, v.mouseY);
+}
+
+// The tiles leave their room to the last games on a short screen.
+constexpr int kLinesLeast = kCardHead + kLinesPad + static_cast<int>(kGamesKept) * (kGameLineMinH + 4);
+
+void PaintGeneralTab(Painter &p, const View &v, const Card &c, const Area &a, const Frame &f)
+{
+	const bool tiles = f.bottom - f.lowerY >= kLinesLeast;
+	if (tiles) PaintTiles(p, v, c, a, f);
+	const int y = tiles ? f.lowerY : f.tilesY, h = f.bottom - y, side = a.wide ? std::max(340, std::min(480, a.w * 27 / 100)) : 0;
+	PaintLastGames(p, v, c, a.x, y, side ? a.w - side - kGap : a.w, h);
+	if (!side) return;
+	const int x = a.x + a.w - side;
+	int top = y;
+	if (v.linked || v.pub.on) {
+		const int rankH = std::min(140, (h - kGap) / 2);
+		PaintRankShort(p, v, "Ranked 1 vs 1", v.me.ranked, x, top, side, rankH);
+		PaintRankShort(p, v, "Ranked 2 vs 2", v.me.ranked2v2, x, top + rankH + kGap, side, rankH);
+		top += 2 * (rankH + kGap);
+	}
+	if (y + h - top >= 130) PaintSummary(p, v, c, x, top, side, y + h - top);
 }
 
 std::string DateText(const GameRow &g)
@@ -913,16 +1037,7 @@ std::string DateText(const GameRow &g)
 std::string AgeText(const View &v, const GameRow &g)
 {
 	if (!v.todayYear) return DateText(g).substr(0, 10);
-	const MatchAge age = MatchAgeOf(g.year, g.month, g.day, v.todayYear, v.todayMonth, v.todayDay);
-	const std::string n = std::to_string(age.count);
-	switch (age.unit) {
-	case kAgeToday: return Tr("Today");
-	case kAgeYesterday: return Tr("Yesterday");
-	case kAgeDays: return TrFmt("%s days ago", {n});
-	case kAgeWeeks: return age.count == 1 ? Tr("1 week ago") : TrFmt("%s weeks ago", {n});
-	case kAgeMonths: return age.count == 1 ? Tr("1 month ago") : TrFmt("%s months ago", {n});
-	default: return age.count == 1 ? Tr("1 year ago") : TrFmt("%s years ago", {n});
-	}
+	return MatchAgeText(MatchAgeOf(g.year, g.month, g.day, v.todayYear, v.todayMonth, v.todayDay));
 }
 
 std::string OneDecimal(double value)
@@ -948,12 +1063,7 @@ COLORREF ResultColor(MatchResult r) { return r == kMatchWon ? kWonColor : r == k
 const char *ResultText(MatchResult r) { return r == kMatchWon ? "Victory" : r == kMatchLost ? "Defeat" : "Abandoned"; }
 
 std::string CivText(const GameRow &g) { return g.civ.empty() ? Tr("Unknown") : g.civ; }
-std::string ModeText(const GameRow &g)
-{
-	if (g.league == kMatchLeague) return Tr("Ranked");
-	if (g.league == kMatchCup) return Tr("Tournament");
-	return Tr(g.multi ? "Multiplayer" : "Single player");
-}
+std::string ModeText(const GameRow &g) { return GameModeText(g); }
 
 std::vector<MatchFacts> FactsOfCard(const Card &c)
 {
@@ -1012,35 +1122,25 @@ std::vector<std::string> Translated(std::initializer_list<const char *> keys)
 	return out;
 }
 
-void DashedH(Painter &p, int x, int y, int w, COLORREF c, int dash = 5, int gap = 4)
+// The games of the evolution, newest first, and its limits: their order, the oldest at 0.
+std::vector<size_t> EvolutionGames(const View &v, const std::vector<MatchFacts> &facts)
 {
-	for (int dx = 0; dx < w; dx += dash + gap) p.Fill(x + dx, y, std::min(dash, w - dx), 1, c);
+	const size_t limit = v.chartRange == kRange20 ? 20 : v.chartRange == kRange50 ? 50 : 0;
+	const std::vector<int> modes = ChartModes(v);
+	const bool known = std::find(modes.begin(), modes.end(), v.chartMode) != modes.end();
+	return MatchSelect(facts, known ? static_cast<MatchMode>(v.chartMode) : kModeAll, kOutcomeAll, limit, ShownCiv(v));
 }
 
-void PaintTip(Painter &p, const View &v, const Tip &tip)
-{
-	if (tip.lines.empty()) return;
-	std::vector<TipLine> lines;
-	for (size_t i = 1; i < tip.lines.size(); i++) lines.push_back({tip.lines[i].first, tip.lines[i].second});
-	p.raw = true;
-	PaintTipBox(p, tip.x, tip.y, 40, tip.lines[0].first, tip.lines[0].second, lines, v.screenW, v.screenH);
-	p.raw = false;
-}
-
-int MouseX(const Painter &p, const View &v) { return static_cast<int>((v.mouseX - p.ox) / p.s); }
-int MouseY(const Painter &p, const View &v) { return static_cast<int>((v.mouseY - p.oy) / p.s); }
-
-void PaintEvolution(Painter &p, const View &v, const Card &c, const Box &b, Tip &tip)
+void PaintEvolution(Painter &p, const View &v, const Card &c, const Box &b)
 {
 	PaintGlassCard(p, b.x, b.y, b.w, b.h);
-	PaintCardTitle(p, b.x, b.y, b.w, "Evolution");
 	const int x0 = b.x + kCardPad, inner = b.w - kCardPad * 2, right = x0 + inner;
 	if (c.games.empty()) {
-		p.Font(3);
-		p.Text(b.x, b.y + kCardHead, b.w, b.h - kCardHead - 8, c.readable ? "No games yet" : kDash, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		PaintCardTitle(p, b.x, b.y, b.w, "Evolution");
+		PaintNothing(p, b.x, b.y + kCardHead, b.w, b.h - kCardHead, "scroll", c.readable ? "No games yet" : kDash);
 		return;
 	}
-	// The mode follows the title, the metrics take the row under it and the range goes under the plot.
+	// The mode follows the title, and the metrics and how many games take the row under it.
 	static const char *const kModeLabels[] = {"All games", "Single player", "Multiplayer", "Ranked", "Tournament"};
 	const std::vector<int> modeArgs = ChartModes(v), metricArgs = ChartMetrics(v);
 	std::vector<std::string> modes, metrics;
@@ -1050,179 +1150,71 @@ void PaintEvolution(Painter &p, const View &v, const Card &c, const Box &b, Tip 
 		const auto it = std::find(list.begin(), list.end(), value);
 		return it == list.end() ? 0 : static_cast<int>(it - list.begin());
 	};
-	const int modeAt = at(modeArgs, v.chartMode), metricAt = at(metricArgs, v.metric);
-	const int modeW = SegmentsWidth(p, modes);
-	PaintSegments(p, right - modeW, b.y + 8, modeW, modes, modeAt, kActChartMode, v.mouseX, v.mouseY, &modeArgs);
-	const int cy = b.y + kCardHead + 2;
-	PaintSegments(p, x0, cy, inner, metrics, metricAt, kActMetric, v.mouseX, v.mouseY, &metricArgs);
+	const int metricAt = at(metricArgs, v.metric), modeW = std::min(inner, SegmentsWidth(p, modes));
+	if (modeW + 130 <= inner) PaintCardTitle(p, b.x, b.y, b.w - modeW - 10, "Evolution");
+	PaintSegments(p, right - modeW, b.y + 11, modeW, modes, at(modeArgs, v.chartMode), kActChartMode, v.mouseX, v.mouseY, &modeArgs);
 	const std::vector<std::string> ranges = Translated({"Last 20", "Last 50", "All games"});
-	const int rangeW = SegmentsWidth(p, ranges);
-	const int footY = b.y + b.h - kSegH - 10;
-	PaintSegments(p, x0, footY, rangeW, ranges, v.chartRange, kActChartRange, v.mouseX, v.mouseY);
+	const int rangeW = SegmentsWidth(p, ranges), metricsW = SegmentsWidth(p, metrics), segY = b.y + kCardHead;
+	const bool oneRow = metricsW + rangeW + 20 <= inner;
+	PaintSegments(p, x0, segY, oneRow ? metricsW : inner, metrics, metricAt, kActMetric, v.mouseX, v.mouseY, &metricArgs);
+	const int rangeY = oneRow ? segY : segY + kSegH + 6;
+	PaintSegments(p, right - rangeW, rangeY, rangeW, ranges, v.evolution.zoom.Set() ? -1 : v.chartRange, kActChartRange, v.mouseX, v.mouseY);
 
 	const std::vector<MatchFacts> facts = FactsOfCard(c);
-	const size_t limit = v.chartRange == kRange20 ? 20 : v.chartRange == kRange50 ? 50 : 0;
-	const std::vector<size_t> shown = MatchSelect(facts, static_cast<MatchMode>(modeArgs[modeAt]), kOutcomeAll, limit, ShownCiv(v));
-	const int plotTop = cy + kSegH + 30, bottom = footY - 10, plotH = bottom - plotTop;
-	if (shown.empty() || plotH < 20) {
-		p.Font(3);
-		p.Text(x0, plotTop, inner, std::max(20, plotH), "No games in this filter.", kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		return;
-	}
-	const MatchMetric metric = static_cast<MatchMetric>(metricArgs[metricAt]);
-	std::vector<double> values;
-	for (size_t i : shown) values.push_back(MatchMetricValue(facts[i], metric));
-	const double top = MatchChartTop(values, metric == kMetricKillsPerLoss ? 0.5 : 1);
-	const double average = MatchAverage(values);
+	const std::vector<size_t> shown = EvolutionGames(v, facts);
 	const int n = static_cast<int>(shown.size());
-	const double slot = static_cast<double>(inner) / n;
-	const int barW = std::max(1, std::min(32, static_cast<int>(slot * 0.72)));
-	const int mx = MouseX(p, v), my = MouseY(p, v);
-	p.Fill(x0, bottom, inner, 1, pal::lineStrong);
-	DashedH(p, x0, plotTop, inner, kRule);
-	p.Font(3);
-	TextAsIs(p, x0, plotTop - 22, 90, 20, MetricText(metric, top), pal::edgeHot);
-	int hovered = -1;
-	for (int k = 0; k < n; k++) {
-		const size_t game = shown[n - 1 - k];
-		const double value = values[n - 1 - k];
-		const int sx = x0 + static_cast<int>(k * slot), sw = std::max(1, static_cast<int>((k + 1) * slot) - static_cast<int>(k * slot));
-		const bool hot = mx >= sx && mx < sx + sw && my >= plotTop - 4 && my <= bottom;
-		const int bh = std::min(plotH, std::max(value > 0 ? 2 : 1, static_cast<int>(plotH * value / top + 0.5)));
-		const int bx = x0 + static_cast<int>(k * slot + (slot - barW) / 2);
-		const MatchResult r = MatchResultOf(facts[game]);
-		const COLORREF color = ResultColor(r);
-		const COLORREF lit = hot ? Mix(color, RGB(255, 255, 255), 0.3f) : color;
-		p.Fill(bx, bottom - bh, barW, bh, lit);
-		if (static_cast<int>(game) == v.expanded) p.Frame(bx - 1, bottom - bh - 1, barW + 2, bh + 2, pal::text);
-		p.AddHit(sx, plotTop - 4, sw, bottom - plotTop + 4, kActBar, static_cast<int>(game));
-		if (hot) hovered = k;
+	const MatchMetric metric = static_cast<MatchMetric>(metricArgs[metricAt]);
+	// Whole numbers for the axis: the ratio by hundredths, the duration by minutes.
+	const double scale = metric == kMetricKillsPerLoss ? 100 : 1;
+	ChartSeries line;
+	line.color = RGB(0xe8, 0xa4, 0x5c);
+	line.thick = true;
+	std::vector<double> values;
+	const auto gameAt = [&](int64_t i) { return shown[static_cast<size_t>(std::max<int64_t>(0, std::min<int64_t>(n - 1, n - 1 - i)))]; };
+	for (int i = 0; i < n; i++) {
+		const size_t game = gameAt(i);
+		values.push_back(MatchMetricValue(facts[game], metric));
+		line.points.push_back({i, static_cast<int>(values.back() * scale + 0.5)});
 	}
-	const int avgY = bottom - std::min(plotH, static_cast<int>(plotH * average / top + 0.5));
-	DashedH(p, x0, avgY, inner, pal::text, 6, 4);
-	const std::string avgText = TrFmt("Average %s", {MetricText(metric, average)});
-	p.Font(3);
-	const int avgW = RawWidth(p, avgText) + 10;
-	const int avgLabelY = avgY - 21 < plotTop - 2 ? avgY + 3 : avgY - 21;
-	p.Fill(right - avgW, avgLabelY, avgW, 20, kCardBody);
-	TextAsIs(p, right - avgW + 5, avgLabelY, avgW - 5, 20, avgText, pal::text);
-
-	TextAsIs(p, x0 + rangeW + 10, footY, inner - rangeW - 10, kSegH, n == 1 ? Tr("1 game") : TrFmt("%s games", {Grouped(n)}), kMuted,
-		DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	int lx = right;
-	for (MatchResult r : {kMatchAbandoned, kMatchLost, kMatchWon}) {
-		const int tw = p.TextWidth(Tr(ResultText(r)));
-		lx -= tw;
-		p.Text(lx, plotTop - 23, tw + 2, 20, ResultText(r), pal::textDim);
-		lx -= 15;
-		p.Fill(lx, plotTop - 18, 10, 10, ResultColor(r));
-		lx -= 12;
-	}
-
-	if (hovered >= 0) {
-		const size_t game = shown[n - 1 - hovered];
-		const GameRow &g = c.games[game];
-		const MatchResult r = MatchResultOf(facts[game]);
-		tip.lines.push_back({DateText(g) + "  \xC2\xB7  " + Tr(ResultText(r)), ResultColor(r) == kAbandonedColor ? pal::textDim : Mix(ResultColor(r), RGB(255, 255, 255), 0.35f)});
-		tip.lines.push_back({CivText(g) + " \xC2\xB7 " + ModeText(g), pal::text});
-		tip.lines.push_back({Tr(kMetricLong[metric]) + ": " + MetricText(metric, values[n - 1 - hovered]), pal::text});
-		tip.lines.push_back({TrFmt("Kills %s \xC2\xB7 Losses %s", {Grouped(g.kills), Grouped(g.losses)}) + " \xC2\xB7 " + Duration(g.durationMs), pal::textDim});
-		tip.x = x0 + static_cast<int>(hovered * slot + slot) + 10;
-		tip.y = plotTop;
-	}
-}
-
-struct HistoryGeom {
-	int x0 = 0, inner = 0, listTop = 0, listBottom = 0, rowH = 28, columns = 4;
-	bool wide = true;
-};
-
-HistoryGeom GeomOf(const Box &b)
-{
-	HistoryGeom g;
-	g.x0 = b.x + kCardPad;
-	g.inner = b.w - kCardPad * 2;
-	// The wide row's fixed columns (result, mode, date, duration, kills) take about 580 units with the bar: below this the civilization
-	// would be a few letters, and the two-line rows read better.
-	g.wide = g.inner >= 740;
-	g.rowH = g.wide ? 36 : 50;
-	g.columns = g.wide ? 4 : 3;
-	g.listTop = b.y + kCardHead + (g.wide ? 26 : kSegH + 10);
-	g.listBottom = b.y + b.h - 10;
-	return g;
-}
-
-struct DetailCell {
-	std::string label, value;
-	// 1 above the average, -1 below; good tells the colour.
-	int trend = 0;
-	bool good = false;
-};
-
-// The duration is in the row already. Narrow, the ratio takes its short name.
-std::vector<DetailCell> DetailCells(const GameRow &g, const std::vector<MatchFacts> &facts, bool narrow)
-{
-	const MatchFacts f = FactsOf(g);
-	auto trend = [&](MatchMetric m, bool higherIsBetter, DetailCell &cell) {
-		const double avg = MatchMetricAverage(facts, m), value = MatchMetricValue(f, m);
-		if (avg <= 0 || std::fabs(value - avg) < avg * 0.05) return;
-		cell.trend = value > avg ? 1 : -1;
-		cell.good = (value > avg) == higherIsBetter;
-	};
-	std::vector<DetailCell> cells;
-	if (g.remote) {
-		// What the league keeps of a game.
-		if (!g.opponents.empty()) cells.push_back({Tr(g.opponents.find(", ") == std::string::npos ? "Opponent" : "Opponents"), g.opponents});
-		if (!g.cupName.empty()) cells.push_back({Tr("Tournament"), g.cupName});
-		else if (!g.queue.empty()) cells.push_back({Tr("Queue"), Tr(g.queue == "2v2" ? "2 vs 2" : "1 vs 1")});
-		if (!g.map.empty()) cells.push_back({Tr("Map"), LeagueMapText(g.map)});
-		cells.push_back({Tr("Kills"), Grouped(g.kills)});
-		trend(kMetricKills, true, cells.back());
-		cells.push_back({Tr("Losses"), Grouped(g.losses)});
-		trend(kMetricLosses, false, cells.back());
-		cells.push_back({Tr(narrow ? "K/L ratio" : "Kills per loss"), OneDecimal(MatchMetricValue(f, kMetricKillsPerLoss))});
-		trend(kMetricKillsPerLoss, true, cells.back());
-		return cells;
-	}
-	cells.push_back({Tr("Units produced"), Grouped(g.produced)});
-	cells.push_back({Tr("Kills"), Grouped(g.kills)});
-	trend(kMetricKills, true, cells.back());
-	cells.push_back({Tr("Losses"), Grouped(g.losses)});
-	trend(kMetricLosses, false, cells.back());
-	cells.push_back({Tr(narrow ? "K/L ratio" : "Kills per loss"), OneDecimal(MatchMetricValue(f, kMetricKillsPerLoss))});
-	trend(kMetricKillsPerLoss, true, cells.back());
-	cells.push_back({Tr("Gold"), Grouped(g.gold)});
-	trend(kMetricGold, true, cells.back());
-	cells.push_back({Tr("Food"), Grouped(g.food)});
-	cells.push_back({Tr("Largest army"), Grouped(g.armyMax)});
-	if (g.damageDealt) cells.push_back({Tr("Damage dealt"), Grouped(g.damageDealt)});
-	if (g.damageTaken) cells.push_back({Tr("Damage taken"), Grouped(g.damageTaken)});
-	if (g.goldSpent >= 0) cells.push_back({Tr("Gold spent"), Grouped(static_cast<uint64_t>(g.goldSpent))});
-	if (!g.bestUnit.empty()) cells.push_back({Tr("Best unit"), TrFmt("%s \xC2\xB7 level %s", {g.bestUnit, std::to_string(g.bestLevel)})});
-	return cells;
-}
-
-int DetailHeight(size_t cells, int columns) { return static_cast<int>((cells + columns - 1) / columns) * kDetailCellH + 10; }
-
-void PaintDetailCells(Painter &p, const std::vector<DetailCell> &cells, int x, int y, int w, int columns)
-{
-	const int colW = w / columns;
-	for (size_t i = 0; i < cells.size(); i++) {
-		const int cx = x + static_cast<int>(i % columns) * colW, cy = y + static_cast<int>(i / columns) * kDetailCellH;
-		const DetailCell &cell = cells[i];
-		// The last cell has the rest of its row.
-		const int cw = i + 1 == cells.size() ? x + w - cx : colW;
-		p.Font(3);
-		TextAsIs(p, cx, cy, cw - 8, 20, cell.label, pal::textDim);
-		p.Font(4);
-		const int vw = std::min(cw - (cell.trend ? 24 : 8), RawWidth(p, cell.value));
-		TextAsIs(p, cx, cy + 20, vw, 20, cell.value, pal::text);
-		if (cell.trend) {
-			const COLORREF c = cell.good ? pal::ok : pal::bad;
-			if (cell.trend > 0) p.ArrowUp(cx + vw + 5, cy + 26, 9, 7, c);
-			else p.ArrowDown(cx + vw + 5, cy + 26, 9, 7, c);
+	const ChartSpan limits = EvolutionLimits(v), part = ChartShown(v.evolution, limits);
+	// The victories, while there are few enough games to tell them apart.
+	if (part.to - part.from < 60) {
+		for (int i = 0; i < n; i++) {
+			if (MatchResultOf(facts[gameAt(i)]) == kMatchWon) line.marks.push_back(line.points[i]);
 		}
 	}
+	ChartSpec spec;
+	spec.x = b.x + 6;
+	spec.y = rangeY + kSegH + 4;
+	spec.w = b.w - 12;
+	spec.h = b.y + b.h - 6 - spec.y;
+	spec.limits = limits;
+	spec.minSpan = 2;
+	spec.view = &v.evolution;
+	spec.action = kActPlot;
+	spec.atText = [&](int64_t i) { return n ? DateText(c.games[gameAt(i)]).substr(0, 10) : std::string(); };
+	spec.valueText = [&](int value) { return MetricText(metric, value / scale); };
+	spec.holds = false;
+	spec.ruled = n > 0;
+	spec.rule = static_cast<int>(MatchAverage(values) * scale + 0.5);
+	spec.markName = Tr("Victories") + "  \xC2\xB7  " + TrFmt("Average %s", {MetricText(metric, spec.rule / scale)});
+	spec.empty = Tr(n == 1 ? "One more game and your evolution shows here." : "No games in this filter.");
+	spec.emptyArt = "standard";
+	spec.tip = [&](int64_t i) {
+		std::vector<std::pair<std::string, COLORREF>> told;
+		if (!n) return told;
+		const size_t game = gameAt(i);
+		const GameRow &g = c.games[game];
+		const MatchResult r = MatchResultOf(facts[game]);
+		told.push_back({DateText(g) + "  \xC2\xB7  " + Tr(ResultText(r)), r == kMatchAbandoned ? pal::textDim : Mix(ResultColor(r), RGB(255, 255, 255), 0.35f)});
+		told.push_back({CivText(g) + " \xC2\xB7 " + ModeText(g), pal::text});
+		told.push_back({Tr(kMetricLong[metric]) + ": " + MetricText(metric, MatchMetricValue(facts[game], metric)), pal::text});
+		told.push_back({TrFmt("Kills %s \xC2\xB7 Losses %s", {Grouped(g.kills), Grouped(g.losses)}) + " \xC2\xB7 " + Duration(g.durationMs), pal::textDim});
+		return told;
+	};
+	spec.mx = v.mouseX;
+	spec.my = v.mouseY;
+	PaintLineChart(p, spec, {line});
 }
 
 int ChipWidth(Painter &p)
@@ -1240,143 +1232,100 @@ void PaintChip(Painter &p, int x, int y, int w, int h, MatchResult r)
 	PaintBadge(p, x, y, w, h, ResultText(r), bg, fg);
 }
 
-void PaintHistory(Painter &p, const View &v, const Card &c, const Box &b, Tip &tip)
+// The columns of a table of the statistics, from (x, w): the first with what the rest leave, the numbers at the right of theirs.
+constexpr int kTableHeadH = 40, kTableRowH = 48;
+
+struct Column {
+	const char *title;
+	int w;
+	bool number;
+	// Which of the row's values it shows, for a table that leaves columns out.
+	int value = 0;
+};
+
+std::vector<TableTitle> ColumnsOf(const std::vector<Column> &columns, size_t first, int x, int w)
+{
+	int taken = 0;
+	for (const Column &c : columns) taken += c.w + kTableGap;
+	std::vector<TableTitle> out;
+	for (size_t i = 0; i < columns.size(); i++) {
+		const int cw = i == first ? std::max(60, w - taken + kTableGap + columns[i].w) : columns[i].w;
+		out.push_back({Tr(columns[i].title), x, cw, columns[i].number});
+		x += cw + kTableGap;
+	}
+	return out;
+}
+
+void PaintHero(Painter &p, const std::string &civ, int x, int y, int rowH) { DrawGameArt(p, x, y + 4, rowH - 8, CivPortrait(civ)); }
+
+// Every game of the player, by pages.
+void PaintHistory(Painter &p, const View &v, const Card &c, const Box &b)
 {
 	PaintGlassCard(p, b.x, b.y, b.w, b.h);
-	p.AddHit(b.x, b.y, b.w, b.h, kActHistory, 0);
 	PaintCardTitle(p, b.x, b.y, b.w, "Match history");
-	const HistoryGeom gm = GeomOf(b);
-	const int x0 = gm.x0, right = gm.x0 + gm.inner;
+	const int x0 = b.x + kCardPad, inner = b.w - kCardPad * 2;
 	if (c.games.empty()) {
-		const int ty = b.y + b.h / 2 - 34;
-		p.Font(0);
-		p.Text(x0, ty, gm.inner, 26, c.readable ? "No games recorded yet." : kDash, pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		if (v.pub.on) return;
+		PaintNothing(p, b.x, b.y + kCardHead, b.w, b.h - kCardHead, "battle", c.readable ? "No games recorded yet." : kDash);
 		return;
 	}
 	const std::vector<std::string> outcomes = Translated({"All games", "Victories", "Defeats"});
-	// Beside the title when there is room, under it otherwise.
-	const int segW = gm.wide ? SegmentsWidth(p, outcomes) : gm.inner;
-	PaintSegments(p, gm.wide ? right - segW : x0, gm.wide ? b.y + 8 : b.y + kCardHead, segW, outcomes, v.outcome, kActOutcome, v.mouseX, v.mouseY);
-	const std::vector<size_t> rows = HistoryGames(v);
-	p.Font(4);
-	const int titleW = p.TextWidth(Tr("Match history"));
-	p.Font(3);
-	TextAsIs(p, x0 + titleW + 10, b.y + 11, std::max(0, (gm.wide ? right - segW : right) - x0 - titleW - 20), 22, Grouped(rows.size()), pal::textDim);
+	const int segW = SegmentsWidth(p, outcomes);
+	PaintSegments(p, x0 + inner - segW, b.y + 11, segW, outcomes, v.outcome, kActOutcome, v.mouseX, v.mouseY);
 	const std::vector<MatchFacts> facts = FactsOfCard(c);
-	const int maxScroll = HistoryMaxScroll(v);
-	const int scroll = std::max(0, std::min(v.historyScroll, maxScroll));
-	const int listRight = maxScroll > 0 ? right - 12 : right;
+	const std::vector<size_t> rows = MatchSelect(facts, kModeAll, static_cast<MatchOutcome>(v.outcome), 0, kCivAll);
+	const int headY = b.y + kCardHead, listY = headY + kTableHeadH;
+	const ListPage page = PageOf(v, kListHistory, static_cast<int>(rows.size()), b.y + b.h - listY, kTableRowH);
 	const int chipW = ChipWidth(p);
-	// Columns of the wide history, from the right.
-	const int klW = 110, timeW = 76, dateW = 120, modeW = 110;
-	const int klX = listRight - klW, timeX = klX - timeW - 8, dateX = timeX - dateW - 8, modeX = dateX - modeW - 8, civX = x0 + chipW + 10;
-	if (gm.wide) {
-		p.Font(3);
-		const int hy = b.y + kCardHead;
-		p.Text(x0, hy, chipW, 22, "Result", kHead);
-		p.Text(civX, hy, modeX - civX - 8, 22, "Civilization", kHead);
-		p.Text(modeX, hy, modeW, 22, "Mode", kHead);
-		p.Text(dateX, hy, dateW, 22, "Date", kHead);
-		p.Text(timeX, hy, timeW, 22, "Duration", kHead, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-		p.Text(klX, hy, klW, 22, "Kills / losses", kHead, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const int wordW = inner < 760 ? 100 : 130;
+	std::vector<Column> columns = {{"Result", chipW, false}, {"Civilization", 0, false}, {"Mode", wordW, false, 0}, {"Date", wordW, false, 1}, {"Duration", 80, true, 2}, {"Kills", 70, true, 3}, {"Losses", 70, true, 4}, {"Largest army", 120, true, 5}, {"Gold", 90, true, 6}};
+	// The civilization keeps room for its name: these leave the table first.
+	for (const char *less : {"Gold", "Largest army", "Losses", "Mode"}) {
+		if (ColumnsOf(columns, 1, x0, inner)[1].w >= 170) break;
+		columns.erase(std::find_if(columns.begin(), columns.end(), [&](const Column &c) { return !std::strcmp(c.title, less); }));
 	}
-	if (rows.empty()) {
-		p.Font(3);
-		p.Text(x0, gm.listTop + 20, gm.inner, 26, "No games in this filter.", kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		return;
-	}
-	const int mx = MouseX(p, v), my = MouseY(p, v);
-	p.Clip(x0, gm.listTop, gm.inner, gm.listBottom - gm.listTop);
-	int y = gm.listTop;
-	for (size_t r = scroll; r < rows.size() && y < gm.listBottom; r++) {
-		const int game = static_cast<int>(rows[r]);
+	const std::vector<TableTitle> cells = ColumnsOf(columns, 1, x0, inner);
+	PaintTableTitles(p, cells, b.x, headY, b.w, kTableHeadH);
+	if (rows.empty()) PaintNothing(p, b.x, listY, b.w, b.y + b.h - listY, "battle", "No games in this filter.");
+	for (int i = page.first; i < page.last; i++) {
+		const int game = static_cast<int>(rows[i]), y = listY + (i - page.first) * kTableRowH;
 		const GameRow &g = c.games[game];
-		const MatchResult result = MatchResultOf(facts[game]);
-		const bool open = game == v.expanded;
-		const int rh = gm.rowH, w = listRight - x0;
-		const bool hot = my >= gm.listTop && my < gm.listBottom && p.Hover(x0, y, w, rh, v.mouseX, v.mouseY);
-		if (open) {
-			p.Fill(x0, y, w, rh, kSelectedTop);
-			p.Fill(x0, y, 3, rh, pal::red);
-		}
-		else if (hot) {
-			p.Fill(x0, y, w, rh, kRowHot);
-		}
-		else {
-			p.Fill(x0, y, w, 1, kRule);
-		}
-		const bool known = !g.civ.empty();
-		const std::string kl = Grouped(g.kills), losses = " / " + Grouped(g.losses);
+		if (p.Hover(b.x + 1, y, b.w - 2, kTableRowH, v.mouseX, v.mouseY)) p.Fill(b.x + 1, y, b.w - 2, kTableRowH, pal::raised);
+		if (i > page.first) p.Fill(x0, y, inner, 1, pal::hairline);
+		PaintChip(p, cells[0].x, y + 11, chipW, kTableRowH - 22, MatchResultOf(facts[game]));
+		PaintHero(p, g.civId, cells[1].x, y, kTableRowH);
+		const int heroW = GameArtWidth(kTableRowH - 8) + 12;
+		p.Font(1);
+		TextAsIs(p, cells[1].x + heroW, y, cells[1].w - heroW, kTableRowH, CivText(g), g.civ.empty() ? kMuted : pal::text);
 		p.Font(3);
-		const int lossesW = RawWidth(p, losses);
-		if (gm.wide) {
-			PaintChip(p, x0 + 6, y + 6, chipW - 6, rh - 12, result);
-			p.Font(known ? 4 : 3);
-			TextAsIs(p, civX, y, modeX - civX - 8, rh, CivText(g), known ? pal::text : kMuted);
-			p.Font(3);
-			TextAsIs(p, modeX, y, modeW, rh, ModeText(g), pal::textDim);
-			TextAsIs(p, dateX, y, dateW, rh, AgeText(v, g), pal::textDim);
-			if (mx >= dateX && mx < dateX + dateW && my >= y && my < y + rh && my < gm.listBottom) {
-				tip.lines = {{DateText(g), pal::text}};
-				tip.x = dateX;
-				tip.y = y + rh + 2;
-			}
-			TextAsIs(p, timeX, y, timeW, rh, Duration(g.durationMs), pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			TextAsIs(p, listRight - lossesW, y, lossesW, rh, losses, pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			p.Font(4);
-			TextAsIs(p, klX, y, klW - lossesW, rh, kl, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		const std::string values[] = {ModeText(g), AgeText(v, g), Duration(g.durationMs), Grouped(g.kills), Grouped(g.losses), Grouped(g.armyMax), Grouped(g.gold)};
+		for (size_t k = 2; k < cells.size(); k++) {
+			TextAsIs(p, cells[k].x, y, cells[k].w, kTableRowH, values[columns[k].value], columns[k].value == 3 ? pal::text : pal::textDim, (cells[k].right ? DT_RIGHT : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
-		else {
-			PaintChip(p, x0 + 6, y + 6, chipW - 6, 20, result);
-			TextAsIs(p, listRight - lossesW, y + 4, lossesW, 22, losses, pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			p.Font(4);
-			const int killsW = RawWidth(p, kl);
-			TextAsIs(p, listRight - lossesW - killsW, y + 4, killsW, 22, kl, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-			p.Font(known ? 4 : 3);
-			TextAsIs(p, civX, y + 4, listRight - lossesW - killsW - civX - 8, 22, CivText(g), known ? pal::text : kMuted);
-			p.Font(3);
-			const std::string age = AgeText(v, g);
-			const std::string line = ModeText(g) + "  \xC2\xB7  " + age + "  \xC2\xB7  " + Duration(g.durationMs);
-			TextAsIs(p, civX, y + 27, listRight - civX, 20, line, pal::textDim);
-			if (mx >= civX && mx < listRight && my >= y + 26 && my < y + rh && my < gm.listBottom) {
-				tip.lines = {{DateText(g), pal::text}};
-				tip.x = civX;
-				tip.y = y + rh + 2;
-			}
-		}
-		if (y + rh > gm.listTop) p.AddHit(x0, std::max(y, gm.listTop), w, std::min(y + rh, gm.listBottom) - std::max(y, gm.listTop), kActGame, game);
-		y += rh;
-		if (open) {
-			const std::vector<DetailCell> cells = DetailCells(g, facts, !gm.wide);
-			const int dh = DetailHeight(cells.size(), gm.columns);
-			p.Fill(x0, y, w, dh, pal::raised);
-			p.Fill(x0, y, 3, dh, pal::red);
-			PaintDetailCells(p, cells, x0 + 16, y + 6, w - 24, gm.columns);
-			y += dh;
-		}
+		const size_t date = columns[2].value == 1 ? 2 : 3;
+		HoverTip(p, cells[date].x, y, cells[date].w, kTableRowH, v.mouseX, v.mouseY, DateText(g), "");
+		p.AddHit(b.x + 1, y, b.w - 2, kTableRowH, kActGame, game);
 	}
-	p.Unclip();
-	if (maxScroll > 0) {
-		const int trackH = gm.listBottom - gm.listTop;
-		ScrollbarLook look;
-		look.minThumb = 24;
-		PaintScrollbar(p, kBarHistory, right - 6, gm.listTop, trackH, {scroll, maxScroll, std::max(1, trackH / gm.rowH)}, v.bar, v.mouseX, v.mouseY,
-			look);
-	}
+	PaintFreeRows(p, b.x + 1, listY, b.w - 2, b.y + b.h - 4, kTableRowH, page.last - page.first, page.pager.pages);
+	PaintListPager(p, v, kListHistory, page, b.x, b.y, b.w, b.h);
 }
 
-// The civilizations tab: the player's games with one civilization, or with all of them, so that a hard one does not hide how the
-// others go. The chips choose it and the table compares them all; the chart and the history are those of the general tab, of its
-// games alone.
-constexpr int kCivRowH = 36, kCivTableHead = 28, kChipGap = 6, kChipArrowW = 30;
-// Under this the tiles leave their room to the chart and the history: the table's row of the civilization has their figures.
-constexpr int kCivsMinLowH = 480;
-// The chart's controls take about 150 units: under this its plot would be too short to read.
-constexpr int kCivMinChartH = 230;
-// The figures sit in rows of label and value, two to a row; the last one alone has a row of its own.
-constexpr int kCivFigureRowH = 26, kCivFigureMinRowH = 22, kCivFigurePad = 14;
+void PaintHistoryTab(Painter &p, const View &v, const Card &c, const Area &a, const Frame &f)
+{
+	const int top = f.tilesY, h = f.bottom - top;
+	if (a.w >= 1500 || h < 560) {
+		// Side by side, for more rows on a wide or a short screen.
+		const int chart = a.w * 40 / 100;
+		PaintEvolution(p, v, c, {a.x, top, chart, h});
+		PaintHistory(p, v, c, {a.x + chart + kGap, top, a.w - chart - kGap, h});
+		return;
+	}
+	const int chart = std::max(236, h * 42 / 100);
+	PaintEvolution(p, v, c, {a.x, top, a.w, chart});
+	PaintHistory(p, v, c, {a.x, top + chart + kGap, a.w, h - chart - kGap});
+}
 
+// The civilizations tab: every one played side by side, and at the right the one chosen, or all of them: what a game with it averages and
+// how those games have gone.
 std::string CivNameOf(const View &v, const Card &c, int race)
 {
 	if (race == kCivAll) return Tr("All civilizations");
@@ -1387,6 +1336,18 @@ std::string CivNameOf(const View &v, const Card &c, int race)
 		if (g.race == race && !g.civ.empty()) return g.civ;
 	}
 	return Tr("Unknown");
+}
+
+// The league's id of one, for its picture.
+std::string CivIdOf(const View &v, const Card &c, int race)
+{
+	for (const PublicCiv &pc : v.pub.civs) {
+		if (pc.race == race) return pc.id;
+	}
+	for (const GameRow &g : c.games) {
+		if (g.race == race) return g.civId;
+	}
+	return std::string();
 }
 
 // The civilizations of the tab: those of the player's own games, or those the league has figures of.
@@ -1414,127 +1375,13 @@ SummaryRows PublicSummaryRows(const View &v)
 {
 	const MatchCivRecord &all = v.pub.all;
 	SummaryRows rows;
-	if (!v.pub.civs.empty() && v.pub.civs.front().race >= 0 && all.games > 0) {
-		const PublicCiv &fav = v.pub.civs.front();
-		rows.push_back({"Favourite civilization", fav.name + " \xC2\xB7 " + Percent(PercentOf(fav.record.games, all.games))});
-	}
 	if (all.games > 0) rows.push_back({"Average duration", Duration(static_cast<uint32_t>(all.minutes * 60000 + 0.5))});
 	if (all.ran > 0) {
-		rows.push_back({"K/D", OneDecimal(all.killRatio)});
 		rows.push_back({"Kills per game", Rounded(all.kills1)});
 		rows.push_back({"Average damage", Rounded(all.damageDealt)});
 		rows.push_back({"Gold per game", Rounded(all.gold)});
 	}
 	return rows;
-}
-
-// On the left the figures over the chart; on the right the table, as tall as its rows up to a few, over the history.
-struct CivsLayout {
-	int chipsY = 0, tilesY = 0;
-	bool tiles = true;
-	Box left, table, history;
-};
-
-CivsLayout CivsLayoutOf(const Area &a, const Frame &f, int civCount)
-{
-	CivsLayout l;
-	l.chipsY = f.tilesY;
-	l.tilesY = f.tilesY + kSegH + 12;
-	int lowY = l.tilesY + f.tileH + kGap;
-	l.tiles = f.bottom - lowY >= kCivsMinLowH;
-	if (!l.tiles) lowY = l.tilesY;
-	const int leftW = a.wide ? kWideLeftW : kNarrowChartW, rightX = a.x + leftW + kGap, rightW = a.w - leftW - kGap;
-	const int rows = civCount ? std::min(civCount, f.head.roomy ? 4 : 3) : 2;
-	const int tableH = kCardHead + kCivTableHead + rows * kCivRowH + 12;
-	l.left = {a.x, lowY, leftW, f.bottom - lowY};
-	l.table = {rightX, lowY, rightW, tableH};
-	l.history = {rightX, lowY + tableH + kGap, rightW, f.bottom - lowY - tableH - kGap};
-	return l;
-}
-
-// "All" first and then every civilization played, each chip as wide as its name. When they don't all fit, the row scrolls sideways
-// between two arrows.
-struct ChipStrip {
-	std::vector<int> races;
-	std::vector<std::string> labels;
-	// Along the row, from its start.
-	std::vector<int> lefts, widths;
-	int contentW = 0;
-	int x = 0, y = 0, w = 0, viewX = 0, viewW = 0;
-	bool scrolls = false;
-};
-
-ChipStrip ChipStripOf(Painter &p, const View &v, const Card &c, const std::vector<int> &civs, int x, int y, int w)
-{
-	ChipStrip s;
-	s.races = {kCivAll};
-	s.races.insert(s.races.end(), civs.begin(), civs.end());
-	p.Font(3);
-	int at = 0;
-	for (int race : s.races) {
-		s.labels.push_back(CivNameOf(v, c, race));
-		s.lefts.push_back(at);
-		s.widths.push_back(RawWidth(p, s.labels.back()) + 2 * kSegPad);
-		at += s.widths.back() + kChipGap;
-	}
-	s.contentW = at - kChipGap;
-	s.x = x;
-	s.y = y;
-	s.w = w;
-	s.scrolls = s.contentW > w;
-	s.viewX = s.scrolls ? x + kChipArrowW + kChipGap : x;
-	s.viewW = s.scrolls ? w - 2 * (kChipArrowW + kChipGap) : w;
-	return s;
-}
-
-void PaintChipArrow(Painter &p, const View &v, int x, int y, int dir, bool enabled)
-{
-	const bool hot = enabled && p.Hover(x, y, kChipArrowW, kSegH, v.mouseX, v.mouseY);
-	p.Well(x, y, kChipArrowW, kSegH, hot);
-	const COLORREF ink = enabled ? pal::text : pal::disabled;
-	const int ax = x + (kChipArrowW - 7) / 2, ay = y + (kSegH - 11) / 2;
-	if (dir < 0) p.ArrowLeft(ax, ay, 7, 11, ink);
-	else p.ArrowRight(ax, ay, 7, 11, ink);
-	if (enabled) p.AddHit(x, y, kChipArrowW, kSegH, kActCivScroll, dir);
-}
-
-void PaintCivChips(Painter &p, const View &v, const ChipStrip &s, int shown)
-{
-	const int max = std::max(0, s.contentW - s.viewW), pos = ScrollClamp(v.panes.Of(kPaneCivChips), max);
-	if (s.scrolls) {
-		PaintChipArrow(p, v, s.x, s.y, -1, pos > 0);
-		PaintChipArrow(p, v, s.x + s.w - kChipArrowW, s.y, 1, pos < max);
-	}
-	ClipArea clip(p, s.viewX, s.y, s.viewW, kSegH);
-	// Published as a pane, the row takes the wheel; the controller drags it.
-	if (p.panes && max > 0) p.panes->push_back({clip.OnScreen(), kPaneCivChips, max, s.viewW});
-	p.Font(3);
-	for (size_t i = 0; i < s.races.size(); i++) {
-		const int bx = s.viewX - pos + s.lefts[i], bw = s.widths[i];
-		if (bx + bw <= s.viewX || bx >= s.viewX + s.viewW) continue;
-		const bool on = s.races[i] == shown;
-		const bool hot = !on && p.Hover(bx, s.y, bw, kSegH, v.mouseX, v.mouseY);
-		p.WellSegment(bx, s.y, bw, kSegH, on, hot);
-		TextAsIs(p, bx + 4, s.y, bw - 8, kSegH, s.labels[i], on || hot ? pal::text : pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		if (!on) p.AddHit(bx, s.y, bw, kSegH, kActCiv, s.races[i]);
-	}
-}
-
-// The league counts the kills only of the games with figures (when figured).
-void PaintCivTiles(Painter &p, const MatchCivRecord &r, const Area &a, int y, int h, bool figured)
-{
-	const int tileW = (a.w - 3 * kTileGap) / 4;
-	const std::string values[4] = {r.games ? Grouped(r.games) : std::string(kDash), r.games ? Percent(r.winPercent) : std::string(kDash),
-		r.games && (!figured || r.ran) ? OneDecimal(r.killRatio) : std::string(kDash), r.ran ? Rounded(r.damageDealt) : std::string(kDash)};
-	const char *labels[4] = {"Games", "Wins", "K/D", "Average damage"};
-	for (int i = 0; i < 4; i++) {
-		const int x = a.x + i * (tileW + kTileGap), w = i == 3 ? a.x + a.w - x : tileW;
-		PaintGlassCard(p, x, y, w, h);
-		p.Font(5);
-		TextAsIs(p, x, y + 6, w, h - 38, values[i], pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		p.Font(3);
-		p.Text(x + 6, y + h - 32, w - 12, 22, labels[i], pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	}
 }
 
 std::string CivFiguresNote(const View &v, const MatchCivRecord &r)
@@ -1553,17 +1400,6 @@ std::string CivFiguresNote(const View &v, const MatchCivRecord &r)
 	return note;
 }
 
-int CivFiguresNoteHeight(Painter &p, const View &v, const MatchCivRecord &r, int w)
-{
-	const std::string note = CivFiguresNote(v, r);
-	if (note.empty()) return 0;
-	p.Font(3);
-	p.raw = true;
-	const int h = p.Measure(w - kCardPad * 2, note);
-	p.raw = false;
-	return h;
-}
-
 // The figures of a game with the civilization. The league keeps neither the food nor the gold spent nor the best unit, and another
 // player's figures that it has none of are left out.
 SummaryRows CivFigureRows(const View &v, const Card &c, const MatchCivRecord &r)
@@ -1579,13 +1415,6 @@ SummaryRows CivFigureRows(const View &v, const Card &c, const MatchCivRecord &r)
 		if (r.games) rows.push_back({"Duration", Duration(static_cast<uint32_t>(r.minutes * 60000 + 0.5))});
 		return rows;
 	}
-	std::string spent = kDash;
-	if (r.goldSpentGames) {
-		spent = Rounded(r.goldSpent);
-		if (r.goldSpentGames < r.ran) {
-			spent += " \xC2\xB7 " + (r.goldSpentGames == 1 ? Tr("in 1 game") : TrFmt("in %s games", {Grouped(r.goldSpentGames)}));
-		}
-	}
 	std::string best = kDash;
 	if (r.bestGame >= 0 && !c.games[r.bestGame].bestUnit.empty()) {
 		best = TrFmt("%s \xC2\xB7 level %s", {c.games[r.bestGame].bestUnit, std::to_string(r.bestLevel)});
@@ -1596,7 +1425,6 @@ SummaryRows CivFigureRows(const View &v, const Card &c, const MatchCivRecord &r)
 		{"Damage dealt", average(r.damageDealt)},
 		{"Damage taken", average(r.damageTaken)},
 		{"Gold gathered", average(r.gold)},
-		{"Gold spent", spent},
 		{"Food", average(r.food)},
 		{"Units produced", average(r.produced)},
 		{"Largest army", average(r.army)},
@@ -1605,122 +1433,95 @@ SummaryRows CivFigureRows(const View &v, const Card &c, const MatchCivRecord &r)
 	};
 }
 
-int FigureRowCount(const SummaryRows &rows) { return std::max(1, static_cast<int>(rows.size() + 1) / 2); }
-
-// What a game with the civilization averages, as tall as its rows, and under them what the averages leave out when there is room.
-void PaintCivFigures(Painter &p, const View &v, const SummaryRows &rows, const MatchCivRecord &r, const Box &b, int rowH, int noteH)
+// The one chosen: its hero over its land, how many games it has won, and what one of them averages.
+void PaintCivCard(Painter &p, const View &v, const Card &c, const MatchCivRecord &r, int shown, const Box &b)
 {
 	PaintGlassCard(p, b.x, b.y, b.w, b.h);
-	PaintCardTitle(p, b.x, b.y, b.w, "Per game");
-	constexpr int columns = 2, colGap = 24;
-	const int count = static_cast<int>(rows.size());
-	const int inner = b.w - kCardPad * 2, colW = (inner - colGap) / columns;
-	if (!count) {
-		p.Font(3);
-		p.Text(b.x, b.y + kCardHead, b.w, b.h - kCardHead - 8, kDash, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	const std::string id = shown == kCivAll ? c.favoriteCivId : CivIdOf(v, c, shown);
+	const int heroH = std::min(170, b.h * 42 / 100), art = heroH - 32, aw = GameArtWidth(art), tx = b.x + kCardPad + aw + 22, tw = b.x + b.w - kCardPad - tx;
+	DrawCivLandscape(p, b.x + 1, b.y + 1, b.w - 2, heroH, id, LandscapeLook::Hall);
+	DrawGameArt(p, b.x + kCardPad, b.y + 16, art, shown == kCivAll ? "standard" : CivPortrait(id));
+	const int ty = b.y + (heroH - 92) / 2;
+	int size = 34;
+	const std::string name = CivNameOf(v, c, shown);
+	SelectObject(p.dc, BrandFont(BrandFace::Display, size, p.s));
+	while (size > 22 && RawWidth(p, name) > tw) SelectObject(p.dc, BrandFont(BrandFace::Display, size -= 2, p.s));
+	TextAsIs(p, tx, ty, tw, 42, name, pal::text);
+	p.Font(1);
+	const std::string score = r.games ? std::to_string(r.wins) + "\xE2\x80\x93" + std::to_string(r.games - r.wins) + "  \xC2\xB7  " + Percent(r.winPercent) : std::string(kDash);
+	TextAsIs(p, tx, ty + 44, tw, 26, score, pal::text);
+	if (r.games) {
+		const int bw = tw * r.wins / r.games;
+		p.Fill(tx, ty + 78, tw, 7, pal::red);
+		p.Fill(tx, ty + 78, bw, 7, pal::ok);
 	}
-	for (int i = 0; i < count; i++) {
-		const int cx = b.x + kCardPad + (i % columns) * (colW + colGap), ry = b.y + kCardHead + (i / columns) * rowH;
-		// The last one alone in its row has the whole width.
-		const int cw = i == count - 1 && i % columns == 0 ? inner : colW;
-		if (i >= columns) p.Fill(cx, ry, cw, 1, pal::hairline);
-		p.Font(4);
-		const int vw = std::min(cw * 2 / 3, RawWidth(p, rows[i].second));
-		TextAsIs(p, cx + cw - vw, ry, vw, rowH, rows[i].second, pal::text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		p.Font(3);
-		p.Text(cx, ry, cw - vw - 10, rowH, rows[i].first, pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	const std::string note = CivFiguresNote(v, r);
+	if (!note.empty()) HoverTip(p, b.x, b.y, b.w, b.h, v.mouseX, v.mouseY, Tr("Per game"), note);
+	const SummaryRows rows = CivFigureRows(v, c, r);
+	const int top = b.y + heroH + 10, h = b.y + b.h - 8 - top, x0 = b.x + kCardPad, inner = b.w - 2 * kCardPad, half = static_cast<int>(rows.size() + 1) / 2;
+	if (inner < 480) {
+		PaintRows(p, rows, x0, top, inner, h);
+		return;
 	}
-	if (noteH <= 0) return;
-	const int noteY = b.y + kCardHead + FigureRowCount(rows) * rowH + 4;
-	p.Font(3);
-	p.raw = true;
-	p.TextWrapped(b.x + kCardPad, noteY, inner, std::max(0, b.y + b.h - 6 - noteY), CivFiguresNote(v, r), kMuted);
-	p.raw = false;
+	const int colW = (inner - 30) / 2, rowH = std::min(40, h / std::max(1, half));
+	PaintRows(p, {rows.begin(), rows.begin() + half}, x0, top, colW, half * rowH);
+	PaintRows(p, {rows.begin() + half, rows.end()}, x0 + colW + 30, top, colW, static_cast<int>(rows.size() - half) * rowH);
 }
 
-// Every civilization played side by side; a row chooses it.
+// Every civilization played, under all of them together; a row chooses it.
 void PaintCivTable(Painter &p, const View &v, const Card &c, const std::vector<MatchFacts> &facts, const std::vector<int> &civs, int shown, const Box &b)
 {
 	PaintGlassCard(p, b.x, b.y, b.w, b.h);
 	PaintCardTitle(p, b.x, b.y, b.w, "By civilization");
-	const int x0 = b.x + kCardPad, inner = b.w - kCardPad * 2, right = x0 + inner;
 	if (civs.empty()) {
-		p.Font(3);
-		p.Text(x0, b.y + kCardHead, inner, b.h - kCardHead - 12, c.readable ? "No games recorded yet." : kDash, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		PaintNothing(p, b.x, b.y + kCardHead, b.w, b.h - kCardHead, "standard", c.readable ? "No games recorded yet." : kDash);
 		return;
 	}
-	const int count = static_cast<int>(civs.size());
-	const int listTop = b.y + kCardHead + kCivTableHead, listBottom = b.y + b.h - 12;
-	const bool scrolls = count * kCivRowH > listBottom - listTop;
-	const int listRight = scrolls ? right - 12 : right;
-	const int colW = std::max(70, std::min(140, (listRight - x0 - 180) / 5));
-	const char *heads[5] = {"Games", "Wins", "K/D", "Average damage", "Average duration"};
-	p.Font(3);
-	p.Text(x0, b.y + kCardHead, listRight - 5 * colW - x0 - 8, 22, "Civilization", kHead);
-	for (int k = 0; k < 5; k++) {
-		p.Text(listRight - (5 - k) * colW, b.y + kCardHead, colW, 22, heads[k], kHead, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-	}
-	PaneSpec spec;
-	spec.id = kPaneCivs;
-	spec.x = x0;
-	spec.y = listTop;
-	spec.w = inner + 8;
-	spec.h = std::max(0, listBottom - listTop);
-	spec.contentH = count * kCivRowH;
-	spec.barX = right - 6;
-	spec.drag = &v.bar;
-	spec.mx = v.mouseX;
-	spec.my = v.mouseY;
-	ScrollPane pane(p, spec, v.panes.Of(kPaneCivs));
-	for (int i = 0; i < count; i++) {
-		const int ry = pane.Top() + i * kCivRowH, rw = listRight - x0;
-		if (!pane.Shows(ry, kCivRowH)) continue;
-		const int race = civs[i];
+	std::vector<int> rows = {kCivAll};
+	rows.insert(rows.end(), civs.begin(), civs.end());
+	const int x0 = b.x + kCardPad, inner = b.w - kCardPad * 2, headY = b.y + kCardHead, listY = headY + kTableHeadH;
+	const ListPage page = PageOf(v, kListCivs, static_cast<int>(rows.size()), b.y + b.h - listY, kTableRowH);
+	std::vector<Column> columns = {{"Civilization", 0, false}, {"Games", 80, true}, {"Wins", 70, true}, {"K/D", 60, true}};
+	if (inner >= 700) columns.push_back({"Average damage", 140, true});
+	if (inner >= 860) columns.push_back({"Average duration", 140, true});
+	const std::vector<TableTitle> cells = ColumnsOf(columns, 0, x0, inner);
+	PaintTableTitles(p, cells, b.x, headY, b.w, kTableHeadH);
+	for (int i = page.first; i < page.last; i++) {
+		const int race = rows[i], y = listY + (i - page.first) * kTableRowH;
 		const MatchCivRecord r = RecordOf(v, facts, race);
 		const bool on = race == shown;
-		const bool hot = !on && p.Hover(x0, ry, rw, kCivRowH, v.mouseX, v.mouseY);
-		if (on) {
-			p.Fill(x0, ry, rw, kCivRowH, kSelectedTop);
-			p.Fill(x0, ry, 3, kCivRowH, pal::red);
-		}
-		else if (hot) p.Fill(x0, ry, rw, kCivRowH, kRowHot);
-		else if (i) p.Fill(x0, ry, rw, 1, kRule);
-		p.Font(4);
-		TextAsIs(p, x0 + 12, ry, listRight - 5 * colW - x0 - 20, kCivRowH, CivNameOf(v, c, race), race >= 0 ? pal::text : kMuted);
+		if (on) p.Fill(b.x + 1, y, b.w - 2, kTableRowH, pal::selected);
+		else if (p.Hover(b.x + 1, y, b.w - 2, kTableRowH, v.mouseX, v.mouseY)) p.Fill(b.x + 1, y, b.w - 2, kTableRowH, pal::raised);
+		if (on) p.Fill(b.x + 1, y, 3, kTableRowH, pal::red);
+		if (i > page.first) p.Fill(x0, y, inner, 1, pal::hairline);
+		const int heroW = GameArtWidth(kTableRowH - 8) + 12;
+		if (race == kCivAll) DrawGameArt(p, cells[0].x, y + 4, kTableRowH - 8, "standard");
+		else PaintHero(p, CivIdOf(v, c, race), cells[0].x, y, kTableRowH);
+		p.Font(1);
+		TextAsIs(p, cells[0].x + heroW, y, cells[0].w - heroW, kTableRowH, CivNameOf(v, c, race), race == kCivUnknown ? kMuted : pal::text);
 		// The league has the duration of every game, and the kills of those with figures.
 		const bool timed = v.pub.on ? r.games > 0 : r.ran > 0;
-		const std::string cells[5] = {Grouped(r.games), Percent(r.winPercent), !v.pub.on || r.ran ? OneDecimal(r.killRatio) : std::string(kDash),
+		const std::string values[5] = {Grouped(r.games), Percent(r.winPercent), !v.pub.on || r.ran ? OneDecimal(r.killRatio) : std::string(kDash),
 			r.ran ? Rounded(r.damageDealt) : std::string(kDash), timed ? Duration(static_cast<uint32_t>(r.minutes * 60000 + 0.5)) : std::string(kDash)};
-		for (int k = 0; k < 5; k++) {
-			p.Font(k == 2 ? 4 : 3);
-			TextAsIs(p, listRight - (5 - k) * colW, ry, colW, kCivRowH, cells[k], k == 2 ? pal::text : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		p.Font(3);
+		for (size_t k = 1; k < cells.size(); k++) {
+			TextAsIs(p, cells[k].x, y, cells[k].w, kTableRowH, values[k - 1], k == 2 ? pal::text : pal::textDim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 		}
-		p.AddHit(x0, ry, rw, kCivRowH, kActCiv, race);
+		p.AddHit(b.x + 1, y, b.w - 2, kTableRowH, kActCiv, race);
 	}
+	PaintFreeRows(p, b.x + 1, listY, b.w - 2, b.y + b.h - 4, kTableRowH, page.last - page.first, page.pager.pages);
+	PaintListPager(p, v, kListCivs, page, b.x, b.y, b.w, b.h);
 }
 
-void PaintCivsTab(Painter &p, const View &v, const Card &c, const Area &a, const Frame &f, Tip &tip)
+void PaintCivsTab(Painter &p, const View &v, const Card &c, const Area &a, const Frame &f)
 {
 	const std::vector<MatchFacts> facts = FactsOfCard(c);
 	const std::vector<int> civs = CivsOf(v, facts);
-	const int shown = ShownCiv(v);
-	const MatchCivRecord r = RecordOf(v, facts, shown);
-	const CivsLayout l = CivsLayoutOf(a, f, static_cast<int>(civs.size()));
-	PaintCivChips(p, v, ChipStripOf(p, v, c, civs, a.x, l.chipsY, a.w), shown);
-	if (l.tiles) PaintCivTiles(p, r, a, l.tilesY, f.tileH, v.pub.on);
-	// The figures line up with the table when they come out close to it, and never leave the chart too short.
-	const SummaryRows figures = CivFigureRows(v, c, r);
-	const int figRows = FigureRowCount(figures);
-	int noteH = CivFiguresNoteHeight(p, v, r, l.left.w);
-	int figH = kCardHead + figRows * kCivFigureRowH + noteH + kCivFigurePad;
-	if (std::abs(figH - l.table.h) <= 30 && l.table.h - kCardHead - kCivFigurePad - noteH >= figRows * (kCivFigureRowH - 2)) figH = l.table.h;
-	figH = std::max(kCardHead + figRows * kCivFigureMinRowH + kCivFigurePad, std::min(figH, l.left.h - kGap - kCivMinChartH));
-	if (figH - kCardHead - kCivFigurePad - noteH < figRows * kCivFigureMinRowH) noteH = 0;
-	const int rowH = std::min(30, (figH - kCardHead - kCivFigurePad - noteH) / figRows);
-	PaintCivFigures(p, v, figures, r, {l.left.x, l.left.y, l.left.w, figH}, rowH, noteH);
-	PaintEvolution(p, v, c, {l.left.x, l.left.y + figH + kGap, l.left.w, l.left.h - figH - kGap}, tip);
-	PaintCivTable(p, v, c, facts, civs, shown, l.table);
-	PaintHistory(p, v, c, l.history, tip);
+	const int shown = ShownCiv(v), top = f.tilesY, h = f.bottom - top, left = (a.w - kGap) * 54 / 100, x = a.x + left + kGap, w = a.w - left - kGap;
+	PaintCivTable(p, v, c, facts, civs, shown, {a.x, top, left, h});
+	const int chart = std::max(230, h * 46 / 100), card = h - chart - kGap;
+	PaintCivCard(p, v, c, RecordOf(v, facts, shown), shown, {x, top, w, card});
+	PaintEvolution(p, v, c, {x, top + card + kGap, w, chart});
 }
 
 std::string DayText(int64_t atMs)
@@ -1735,232 +1536,139 @@ std::string DayText(int64_t atMs)
 
 std::string SignedText(int value) { return (value > 0 ? "+" : value < 0 ? "\xE2\x88\x92" : "") + Grouped(static_cast<uint64_t>(value < 0 ? -value : value)); }
 
-// The Glory after each game of the season once placed, as a line over round steps of Glory; the queue is chosen when both were played.
-// The duel in the orange of the match statistics' own line, the pairs in the league's red.
+// The Glory after each game of the season once placed, each queue a line of its own.
 const COLORREF kGloryInk[2] = {RGB(0xe8, 0xa4, 0x5c), RGB(0xd9, 0x4a, 0x4a)};
 
-struct GloryDot {
-	float x = 0;
-	int y = 0, glory = 0, game = 0;
-	int64_t at = 0;
-	// The Glory the player came into the window with, from a game before it: the line starts there, the dot is not a game.
-	bool carried = false;
+struct GloryLines {
+	bool has[2] = {}, shown[2] = {};
+	// By their day, so that both queues share the line of time; a server that sent no days leaves only their order.
+	bool dated = true;
+	ChartSpan limits;
+	// Those in the limits, from the one the player came into them with.
+	std::vector<ChartPoint> points[2];
 };
 
-void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h, Tip &tip)
+GloryLines GloryLinesOf(const View &v)
+{
+	GloryLines g;
+	const LeagueRanked *ranks[2] = {&v.me.ranked, &v.me.ranked2v2};
+	for (int q = 0; q < 2; q++) {
+		g.has[q] = !ranks[q]->gloryHistory.empty();
+		g.shown[q] = g.has[q] && !(v.gloryHidden & (1 << q));
+	}
+	// A queue stays hidden only while the other one shows.
+	if (!g.shown[0] && !g.shown[1]) g.shown[g.has[0] ? 0 : 1] = g.has[0] || g.has[1];
+	int64_t first = INT64_MAX, last = 0;
+	size_t most = 0;
+	for (int q = 0; q < 2; q++) {
+		if (!g.shown[q]) continue;
+		for (const LeagueGloryPoint &pt : ranks[q]->gloryHistory) g.dated = g.dated && pt.at > 0;
+		first = std::min(first, ranks[q]->gloryHistory.front().at);
+		last = std::max(last, ranks[q]->gloryHistory.back().at);
+		most = std::max(most, ranks[q]->gloryHistory.size());
+	}
+	if (!most) return g;
+	if (!g.dated) g.limits = {0, static_cast<int64_t>(most) - 1};
+	else {
+		g.limits = {first, last};
+		if (v.gloryRange < 2) {
+			g.limits.to = std::max(last, static_cast<int64_t>(std::time(nullptr)) * 1000);
+			g.limits.from = std::max(first, g.limits.to - (v.gloryRange == 0 ? 7 : 30) * int64_t{86400000});
+		}
+	}
+	for (int q = 0; q < 2; q++) {
+		if (!g.shown[q]) continue;
+		const std::vector<LeagueGloryPoint> &all = ranks[q]->gloryHistory;
+		for (size_t i = 0; i < all.size(); i++) {
+			const int64_t at = g.dated ? all[i].at : static_cast<int64_t>(i);
+			if (at >= g.limits.from) g.points[q].push_back({at, all[i].glory});
+			else if (i + 1 < all.size() && all[i + 1].at >= g.limits.from) g.points[q].push_back({g.limits.from, all[i].glory});
+		}
+	}
+	return g;
+}
+
+void PaintGloryChart(Painter &p, const View &v, int x, int y, int w, int h)
 {
 	PaintGlassCard(p, x, y, w, h);
 	const int ix = x + kLeaguePad, iw = w - 2 * kLeaguePad;
-	PaintSectionLabel(p, ix, y + 16, iw * 3 / 5, 22, "Glory over time");
 	if (!v.meLoaded) {
+		PaintSectionLabel(p, ix, y + 16, iw, 22, "Glory over time");
 		PaintSkeleton(p, ix, y + 64, iw, std::max(0, h - 110));
 		return;
 	}
-	const LeagueRanked *ranks[2] = {&v.me.ranked, &v.me.ranked2v2};
 	static const char *const kQueueNames[2] = {"1 vs 1", "2 vs 2"};
-	const bool has[2] = {!ranks[0]->gloryHistory.empty(), !ranks[1]->gloryHistory.empty()};
-	if (!has[0] && !has[1]) {
-		const LeagueRanked &rk = *ranks[0];
+	const GloryLines g = GloryLinesOf(v);
+	if (!g.has[0] && !g.has[1]) {
 		// A server before the history sends nothing to tell.
-		if (!rk.gloryKnown) {
-			p.Font(1);
-			p.Text(ix, y + 52, iw, std::max(0, h - 76), kDash, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-			return;
-		}
-		const bool placing = !rk.present || rk.placementLeft > 0;
-		p.Font(3);
-		p.TextWrapped(ix, y + 60, iw, std::max(0, h - 76),
-			"No ranked games this season yet.", kMuted);
+		PaintSectionLabel(p, ix, y + 16, iw, 22, "Glory over time");
+		PaintNothing(p, x, y + 52, w, h - 52, "medal", v.me.ranked.gloryKnown ? "No ranked games this season yet." : kDash);
 		return;
 	}
-	// A queue stays hidden only while the other one shows.
-	bool shown[2] = {has[0] && !(v.gloryHidden & 1), has[1] && !(v.gloryHidden & 2)};
-	if (!shown[0] && !shown[1]) shown[has[0] ? 0 : 1] = true;
-
-	// The games are placed by their day, so that both queues share the line of time; a server that sent no days spreads them evenly.
-	bool dated = true;
-	int64_t first = INT64_MAX, last = 0;
-	for (int q = 0; q < 2; q++) {
-		if (!shown[q]) continue;
-		for (const LeagueGloryPoint &pt : ranks[q]->gloryHistory) dated = dated && pt.at > 0;
-		first = std::min(first, ranks[q]->gloryHistory.front().at);
-		last = std::max(last, ranks[q]->gloryHistory.back().at);
-	}
-	constexpr int64_t kDayMs = 86400000;
-	int64_t from = first, to = last;
-	if (dated && v.gloryRange < 2) {
-		to = std::max(last, static_cast<int64_t>(std::time(nullptr)) * 1000);
-		from = std::max(first, to - (v.gloryRange == 0 ? 7 : 30) * kDayMs);
-	}
-	if (dated) {
+	int titleW = iw;
+	if (g.dated) {
 		const std::vector<std::string> ranges = Translated({"7 days", "30 days", "Whole season"});
 		const int segW = SegmentsWidth(p, ranges);
-		PaintSegments(p, ix + iw - segW, y + 12, segW, ranges, v.gloryRange, kActGloryRange, v.mouseX, v.mouseY);
+		titleW = iw - segW - 10;
+		PaintSegments(p, ix + iw - segW, y + 12, segW, ranges, v.glory.zoom.Set() ? -1 : v.gloryRange, kActGloryRange, v.mouseX, v.mouseY);
 	}
-
-	std::vector<GloryDot> series[2];
-	std::vector<LeagueGloryPoint> inWindow;
-	for (int q = 0; q < 2; q++) {
-		if (!shown[q]) continue;
-		const std::vector<LeagueGloryPoint> &all = ranks[q]->gloryHistory;
-		for (int i = 0; i < static_cast<int>(all.size()); i++) {
-			if (dated && all[i].at < from) {
-				if (i + 1 < static_cast<int>(all.size()) && all[i + 1].at >= from) {
-					GloryDot d;
-					d.glory = all[i].glory;
-					d.at = from;
-					d.game = i;
-					d.carried = true;
-					series[q].push_back(d);
-					inWindow.push_back({from, all[i].glory});
-				}
-				continue;
-			}
-			GloryDot d;
-			d.glory = all[i].glory;
-			d.at = all[i].at;
-			d.game = i;
-			series[q].push_back(d);
-			inWindow.push_back(all[i]);
-		}
-	}
-
-	// The legend says which line is which queue and what each won or lost in the window; a click hides or shows one.
+	PaintSectionLabel(p, ix, y + 16, titleW, 22, titleW >= 220 ? "Glory over time" : "Glory");
+	// Which line is which queue and what each won or lost; a click hides or shows one.
 	p.Font(3);
 	int lx = ix;
-	const int legendY = y + 42;
-	const int mx = MouseX(p, v), my = MouseY(p, v);
+	const int legendY = y + 46;
+	std::vector<ChartSeries> series;
 	for (int q = 0; q < 2; q++) {
-		if (!has[q]) continue;
+		if (!g.has[q]) continue;
 		const std::string name = Tr(kQueueNames[q]);
-		std::string change;
-		int delta = 0;
-		if (series[q].size() > 1) {
-			delta = series[q].back().glory - series[q].front().glory;
-			change = SignedText(delta);
-		}
-		const int nameW = p.TextWidth(name), changeW = change.empty() ? 0 : RawWidth(p, change) + 8;
-		const int itemW = 22 + nameW + changeW;
-		const bool toggles = has[0] && has[1];
-		const bool hot = toggles && p.Hover(lx - 4, legendY - 2, itemW + 8, 22, v.mouseX, v.mouseY);
-		if (shown[q]) p.Fill(lx, legendY + 8, 14, 3, kGloryInk[q]);
+		const int delta = g.points[q].size() > 1 ? g.points[q].back().value - g.points[q].front().value : 0;
+		const std::string change = g.points[q].size() > 1 ? SignedText(delta) : std::string();
+		const int nameW = p.TextWidth(name), changeW = change.empty() ? 0 : RawWidth(p, change) + 8, itemW = 22 + nameW + changeW;
+		const bool toggles = g.has[0] && g.has[1], hot = toggles && p.Hover(lx - 4, legendY - 2, itemW + 8, 22, v.mouseX, v.mouseY);
+		if (g.shown[q]) p.Fill(lx, legendY + 8, 14, 3, kGloryInk[q]);
 		else p.Frame(lx, legendY + 7, 14, 5, kGloryInk[q]);
-		p.Text(lx + 22, legendY - 2, nameW + 2, 22, kQueueNames[q], shown[q] || hot ? pal::text : kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		if (!change.empty() && shown[q]) {
-			TextAsIs(p, lx + 22 + nameW + 8, legendY - 2, changeW, 22, change, delta > 0 ? pal::ok : delta < 0 ? pal::bad : kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		}
+		p.Text(lx + 22, legendY - 2, nameW + 2, 22, kQueueNames[q], g.shown[q] || hot ? pal::text : kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		if (changeW) TextAsIs(p, lx + 22 + nameW + 8, legendY - 2, changeW, 22, change, delta > 0 ? pal::ok : delta < 0 ? pal::bad : kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 		if (toggles) p.AddHit(lx - 4, legendY - 2, itemW + 8, 22, kActGloryQueue, q);
 		lx += itemW + 24;
+		if (!g.shown[q]) continue;
+		ChartSeries line;
+		line.name = name;
+		line.color = kGloryInk[q];
+		line.thick = true;
+		line.points = g.points[q];
+		series.push_back(line);
 	}
-
-	if (inWindow.empty()) {
-		p.Font(1);
-		p.Text(ix, y + 70, iw, std::max(0, h - 110), kDash, kMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		return;
-	}
-	const LeagueGloryAxis axis = LeagueGloryAxisOf(inWindow);
-	p.Font(3);
-	const int labelW = RawWidth(p, Grouped(static_cast<uint64_t>(axis.high))) + 12;
-	const int px = ix + labelW, pw = ix + iw - px - 6, py = y + 76, ph = y + h - 40 - py;
-	if (ph < 40 || pw < 40) return;
-	const int span = std::max(1, axis.high - axis.low);
-	for (int g = axis.low; g <= axis.high; g += std::max(1, axis.step)) {
-		const int gy = py + ph - static_cast<int>(static_cast<int64_t>(ph) * (g - axis.low) / span);
-		p.Fill(px, gy, pw, 1, g == axis.low ? pal::lineStrong : kRule);
-		TextAsIs(p, ix, gy - 10, labelW - 10, 20, Grouped(static_cast<uint64_t>(g)), pal::caption, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	}
-	for (int q = 0; q < 2; q++) {
-		const int n = static_cast<int>(series[q].size());
-		for (int i = 0; i < n; i++) {
-			GloryDot &d = series[q][i];
-			if (!dated) d.x = n == 1 ? px + pw / 2.0f : px + static_cast<float>(pw) * i / (n - 1);
-			else d.x = to > from ? px + static_cast<float>(pw) * static_cast<float>(d.at - from) / static_cast<float>(to - from) : px + pw / 2.0f;
-			const int value = std::max(axis.low, std::min(axis.high, d.glory));
-			d.y = py + ph - static_cast<int>(static_cast<int64_t>(ph) * (value - axis.low) / span);
-		}
-	}
-
-	int hoveredQ = -1, hovered = -1;
-	if (!p.noHover && mx >= px - 10 && mx <= px + pw + 10 && my >= py - 10 && my <= py + ph + 10) {
-		float best = 0;
-		for (int q = 0; q < 2; q++) {
-			for (int i = 0; i < static_cast<int>(series[q].size()); i++) {
-				const GloryDot &d = series[q][i];
-				if (d.carried) continue;
-				const float dx = d.x - mx, dy = static_cast<float>(d.y - my) / 3;
-				const float dist = dx * dx + dy * dy;
-				if (hovered < 0 || dist < best) {
-					best = dist;
-					hoveredQ = q;
-					hovered = i;
-				}
-			}
-		}
-	}
-	if (hovered >= 0) p.Fill(static_cast<int>(series[hoveredQ][hovered].x), py, 1, ph, pal::hairline);
-
-	// Drawn as the match statistics draw theirs: one smooth line per queue, and a dot only where the player stands now.
-	Surface surface;
-	if (surface.Open(p.dc)) {
-		const float width = 2.6f * p.s;
-		for (int q = 0; q < 2; q++) {
-			const std::vector<GloryDot> &s = series[q];
-			for (size_t i = 1; i < s.size(); i++) surface.Segment(s[i - 1].x * p.s, s[i - 1].y * p.s, s[i].x * p.s, s[i].y * p.s, width, kGloryInk[q]);
-			if (!s.empty() && !s.back().carried) surface.Segment(s.back().x * p.s, s.back().y * p.s, s.back().x * p.s, s.back().y * p.s, width * 2.2f, kGloryInk[q]);
-		}
-	}
-	if (hovered >= 0) {
-		const GloryDot &d = series[hoveredQ][hovered];
-		const int cx = static_cast<int>(d.x + 0.5f);
-		p.Ellipse(cx - 7, d.y - 7, 15, 15, pal::text);
-		p.Ellipse(cx - 5, d.y - 5, 11, 11, kGloryInk[hoveredQ]);
-	}
-
-	p.Font(3);
-	const int footY = y + h - 34;
-	if (dated) {
-		TextAsIs(p, px, footY, pw / 2, 22, DayText(from), kMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		if (to > from) TextAsIs(p, px + pw / 2, footY, pw - pw / 2, 22, DayText(to), kMuted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	}
-
-	if (hovered >= 0) {
-		const GloryDot &d = series[hoveredQ][hovered];
-		const std::vector<LeagueGloryPoint> &all = ranks[hoveredQ]->gloryHistory;
-		std::string head = TrFmt("Game %s", {std::to_string(d.game + 1)});
-		if (shown[0] && shown[1]) head = Tr(kQueueNames[hoveredQ]) + "  \xC2\xB7  " + head;
-		const std::string day = DayText(d.at);
-		if (!day.empty()) head += "  \xC2\xB7  " + day;
-		tip.lines.push_back({head, pal::text});
-		std::string line = TrFmt("%s Glory", {Grouped(static_cast<uint64_t>(d.glory))});
-		COLORREF lineInk = pal::text;
-		if (d.game > 0) {
-			const int delta = d.glory - all[d.game - 1].glory;
-			line += "  (" + SignedText(delta) + ")";
-			lineInk = delta > 0 ? pal::ok : delta < 0 ? pal::bad : pal::text;
-		}
-		tip.lines.push_back({line, lineInk});
-		tip.x = static_cast<int>(d.x) + 14;
-		tip.y = d.y - 30;
-	}
+	ChartSpec spec;
+	spec.x = x + 6;
+	spec.y = y + 70;
+	spec.w = w - 12;
+	spec.h = y + h - 6 - spec.y;
+	spec.limits = g.limits;
+	spec.minSpan = g.dated ? kGloryMinSpan : 2;
+	spec.view = &v.glory;
+	spec.action = kActPlot;
+	spec.arg = 1;
+	spec.atText = [&](int64_t at) { return g.dated ? DayText(at) : TrFmt("Game %s", {std::to_string(at + 1)}); };
+	spec.valueText = [](int value) { return Grouped(static_cast<uint64_t>(std::max(0, value))); };
+	spec.holds = false;
+	spec.fromZero = false;
+	spec.empty = kDash;
+	spec.mx = v.mouseX;
+	spec.my = v.mouseY;
+	PaintLineChart(p, spec, series);
 }
 
-void PaintDetail(Painter &p, const View &v, const Card &c, const Frame &f, Tip &tip)
+void PaintDetail(Painter &p, const View &v, const Card &c, const Frame &f)
 {
 	const Area a = DetailArea(v);
 	PaintIdentity(p, v, c, a, f);
-	if (ShownTab(v) == kTabLeague) {
-		PaintLeagueTab(p, v, a, f, tip);
-		return;
+	switch (ShownTab(v)) {
+	case kTabLeague: PaintLeagueTab(p, v, a, f); break;
+	case kTabCivs: PaintCivsTab(p, v, c, a, f); break;
+	case kTabHistory: PaintHistoryTab(p, v, c, a, f); break;
+	default: PaintGeneralTab(p, v, c, a, f); break;
 	}
-	if (ShownTab(v) == kTabCivs) {
-		PaintCivsTab(p, v, c, a, f, tip);
-		return;
-	}
-	PaintTiles(p, c, a, f);
-	const Lower l = LowerLayout(a, f);
-	PaintSummary(p, v, c, l.summary.x, l.summary.y, l.summary.w, l.summary.h, l.summaryColumns);
-	PaintEvolution(p, v, c, l.chart, tip);
-	PaintHistory(p, v, c, l.history, tip);
 }
 
 // Another player's profile while the league answers, or when it has nothing of them.
@@ -1970,15 +1678,12 @@ void PaintPublicPending(Painter &p, const View &v, const Card &c, const Frame &f
 	PaintIdentity(p, v, c, a, f);
 	const LeagueProfileState state = v.pub.state;
 	if (state == LeagueProfileState::Loading || state == LeagueProfileState::None) {
-		const int tileW = (a.w - 3 * kTileGap) / 4;
-		for (int i = 0; i < 4; i++) {
-			const int x = a.x + i * (tileW + kTileGap);
-			PaintSkeleton(p, x, f.tilesY, i == 3 ? a.x + a.w - x : tileW, f.tileH);
-		}
-		const Lower l = LowerLayout(a, f);
-		PaintSkeleton(p, l.summary.x, l.summary.y, l.summary.w, l.summary.h);
-		PaintSkeleton(p, l.chart.x, l.chart.y, l.chart.w, l.chart.h);
-		PaintSkeleton(p, l.history.x, l.history.y, l.history.w, l.history.h);
+		const bool tiles = f.bottom - f.lowerY >= kLinesLeast;
+		const int tileW = (a.w - 5 * kTileGap) / 6, y = tiles ? f.lowerY : f.tilesY, side = std::max(340, std::min(480, a.w * 27 / 100));
+		for (int i = 0; tiles && i < 6; i++) PaintSkeleton(p, a.x + i * (tileW + kTileGap), f.tilesY, tileW, f.tileH);
+		PaintGlassCard(p, a.x, y, a.w - side - kGap, f.bottom - y);
+		PaintGameLineBones(p, a.x + kLinesPad, y + kCardHead, a.w - side - kGap - 2 * kLinesPad, std::min(kGameLineH, (f.bottom - y - kCardHead - kLinesPad - 32) / 5), 5);
+		for (int i = 0; i < 2; i++) PaintSkeleton(p, a.x + a.w - side, y + i * (140 + kGap), side, 140);
 		return;
 	}
 	const int h = std::min(f.bottom - f.tilesY, 160);
@@ -2000,7 +1705,7 @@ void PaintHeader(Painter &p, const View &v, const Frame &f)
 		const int tab = ShownTab(v);
 		p.raw = true;
 		PaintScreenTitle(p, f.head, TrFmt("Profile of %s", {c && !c->name.empty() ? c->name : Tr("Player")}),
-			{{Tr("General"), kActTab, kTabGeneral, tab == kTabGeneral, ready}, {Tr("Civilizations"), kActTab, kTabCivs, tab == kTabCivs, ready},
+			{{Tr("Summary"), kActTab, kTabGeneral, tab == kTabGeneral, ready}, {Tr("Civilizations"), kActTab, kTabCivs, tab == kTabCivs, ready},
 				{Tr("League"), kActTab, kTabLeague, tab == kTabLeague, ready}},
 			right, v.mouseX, v.mouseY);
 		p.raw = false;
@@ -2017,7 +1722,8 @@ void PaintHeader(Painter &p, const View &v, const Frame &f)
 	}
 	const int tab = ShownTab(v);
 	PaintScreenTitle(p, f.head, "STATISTICS",
-		{{"General", kActTab, kTabGeneral, tab == kTabGeneral, true}, {"Civilizations", kActTab, kTabCivs, tab == kTabCivs, true},
+		{{"Summary", kActTab, kTabGeneral, tab == kTabGeneral, true}, {"Games", kActTab, kTabHistory, tab == kTabHistory, true},
+			{"Civilizations", kActTab, kTabCivs, tab == kTabCivs, true},
 			{"League", kActTab, kTabLeague, tab == kTabLeague, SelectedIsActive(v)}},
 		right, v.mouseX, v.mouseY);
 }
@@ -2055,74 +1761,38 @@ const Card *SelectedCard(const View &v)
 	return v.selected >= 0 && v.selected < static_cast<int>(v.cards.size()) ? &v.cards[v.selected] : nullptr;
 }
 
-std::vector<size_t> HistoryGames(const View &v)
+ChartSpan EvolutionLimits(const View &v)
 {
 	const Card *c = SelectedCard(v);
-	if (!c) return {};
-	return MatchSelect(FactsOfCard(*c), kModeAll, static_cast<MatchOutcome>(v.outcome), 0, ShownCiv(v));
+	const int64_t n = c ? static_cast<int64_t>(EvolutionGames(v, FactsOfCard(*c)).size()) : 0;
+	return {0, std::max<int64_t>(1, n - 1)};
 }
 
-namespace {
+ChartSpan GloryLimits(const View &v) { return GloryLinesOf(v).limits; }
 
-Box HistoryBox(const View &v)
+std::string GameModeText(const GameRow &g)
 {
-	const Area a = DetailArea(v);
-	const Frame f = FrameOf(v);
-	if (ShownTab(v) != kTabCivs) return LowerLayout(a, f).history;
-	const Card *c = SelectedCard(v);
-	return CivsLayoutOf(a, f, c ? static_cast<int>(CivsOf(v, FactsOfCard(*c)).size()) : 0).history;
+	if (g.league == kMatchLeague) return Tr("Ranked");
+	if (g.league == kMatchCup) return Tr("Tournament");
+	return Tr(g.multi ? "Multiplayer" : "Single player");
 }
 
-}
-
-int HistoryMaxScroll(const View &v)
+std::vector<GameSheet::Fact> GameFacts(const GameRow &g)
 {
-	const Card *c = SelectedCard(v);
-	if (!c) return 0;
-	const HistoryGeom gm = GeomOf(HistoryBox(v));
-	const std::vector<size_t> rows = HistoryGames(v);
-	int extra = 0;
-	if (v.expanded >= 0 && std::find(rows.begin(), rows.end(), static_cast<size_t>(v.expanded)) != rows.end()) {
-		const int dh = DetailHeight(DetailCells(c->games[v.expanded], FactsOfCard(*c), !gm.wide).size(), gm.columns);
-		extra = (dh + gm.rowH - 1) / gm.rowH;
-	}
-	const int page = (gm.listBottom - gm.listTop) / gm.rowH;
-	return std::max(0, static_cast<int>(rows.size()) + extra - page);
-}
-
-void HistoryReveal(View &v, int game)
-{
-	const Card *c = SelectedCard(v);
-	if (!c || game < 0 || game >= static_cast<int>(c->games.size())) return;
-	v.expanded = game;
-	std::vector<size_t> rows = HistoryGames(v);
-	auto it = std::find(rows.begin(), rows.end(), static_cast<size_t>(game));
-	if (it == rows.end()) {
-		v.outcome = kOutcomeAll;
-		rows = HistoryGames(v);
-		it = std::find(rows.begin(), rows.end(), static_cast<size_t>(game));
-	}
-	const int at = it == rows.end() ? 0 : static_cast<int>(it - rows.begin());
-	// The game before it stays in sight when the detail leaves room for it.
-	const HistoryGeom gm = GeomOf(HistoryBox(v));
-	const int needed = gm.rowH * 2 + DetailHeight(DetailCells(c->games[game], FactsOfCard(*c), !gm.wide).size(), gm.columns);
-	const int first = needed <= gm.listBottom - gm.listTop ? at - 1 : at;
-	v.historyScroll = std::max(0, std::min(first, HistoryMaxScroll(v)));
-}
-
-bool CivChipSpan(Painter &p, const View &v, int &left, int &width)
-{
-	const Card *c = SelectedCard(v);
-	if (!c || ShownTab(v) != kTabCivs) return false;
-	const Area a = DetailArea(v);
-	const Frame f = FrameOf(v);
-	const std::vector<int> civs = CivsOf(v, FactsOfCard(*c));
-	const ChipStrip s = ChipStripOf(p, v, *c, civs, a.x, CivsLayoutOf(a, f, static_cast<int>(civs.size())).chipsY, a.w);
-	const auto it = std::find(s.races.begin(), s.races.end(), ShownCiv(v));
-	const size_t i = it == s.races.end() ? 0 : static_cast<size_t>(it - s.races.begin());
-	left = s.lefts[i];
-	width = s.widths[i];
-	return true;
+	std::vector<GameSheet::Fact> out;
+	const auto add = [&](const char *art, const char *label, const std::string &value) { out.push_back({art, Tr(label), value}); };
+	add("skull", "Kills", Grouped(g.kills));
+	add("gladiator", "Losses", Grouped(g.losses));
+	add("assault", "Kills per loss", OneDecimal(MatchMetricValue(FactsOf(g), kMetricKillsPerLoss)));
+	if (g.remote) return out;
+	add("barracks", "Units produced", Grouped(g.produced));
+	add("standard", "Largest army", Grouped(g.armyMax));
+	if (g.damageDealt) add("trident", "Damage dealt", Grouped(g.damageDealt));
+	if (g.damageTaken) add("defence", "Damage taken", Grouped(g.damageTaken));
+	add("townhall", "Gold", Grouped(g.gold));
+	add("tavern", "Food", Grouped(g.food));
+	if (!g.bestUnit.empty()) add("praetorian", "Best unit", TrFmt("%s \xC2\xB7 level %s", {g.bestUnit, std::to_string(g.bestLevel)}));
+	return out;
 }
 
 int ListRows(const View &v)
@@ -2159,22 +1829,21 @@ void PaintProfileScreen(Painter &p, const View &v)
 	PaintHeader(p, v, f);
 	const bool list = ShowsList(v);
 	if (list) PaintList(p, v, f);
-	Tip tip;
 	const Card *c = SelectedCard(v);
 	if (c && v.pub.on && v.pub.state != LeagueProfileState::Ready) {
 		PaintPublicPending(p, v, *c, f);
 	}
 	else if (c) {
-		PaintDetail(p, v, *c, f, tip);
+		PaintDetail(p, v, *c, f);
 	}
 	else if (list) {
 		const Area a = DetailArea(v);
 		p.Font(0);
 		p.Text(a.x, f.top + 120, a.w, 26, "Choose a player.", pal::textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
-	PaintTip(p, v, tip);
 	PaintPatronTip(p, v.screenW, v.screenH);
 	PaintLeagueBadgeTip(p, v.screenW, v.screenH);
+	PaintHoverTip(p, v.screenW, v.screenH);
 	if (!v.leagueOpen) return;
 	// Linked, the account and the badge on the left and the season's frame and title on the right.
 	const bool linked = LeagueLinked();
@@ -2184,7 +1853,10 @@ void PaintProfileScreen(Painter &p, const View &v)
 	const LeagueLinkActions actions{kActLeagueLink, kActLeagueOpen, kActLeagueCancel, kActLeagueUnlink, kActLeagueBadge};
 	auto left = [&](int y) { return PaintLeagueAccount(p, d.BodyX(), y, leftW, actions, v.mouseX, v.mouseY); };
 	auto right = [&](int y) {
-		if (v.meLoaded) return PaintLeagueCosmeticChoices(p, rx, y, rw, v.me, kActLeagueFrame, kActLeagueTitle, v.mouseX, v.mouseY);
+		if (v.meLoaded) {
+			const int h = PaintLeagueMarkChoices(p, rx, y, rw, v.marks, kActLeagueMark, v.mouseX, v.mouseY);
+			return h + PaintLeagueCosmeticChoices(p, rx, y + h, rw, v.me, kActLeagueFrame, kActLeagueTitle, v.mouseX, v.mouseY);
+		}
 		p.Font(3);
 		p.Text(rx, y, rw, 24, "Reading your season rewards...", pal::caption);
 		return 24;

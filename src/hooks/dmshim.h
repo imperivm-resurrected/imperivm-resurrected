@@ -18,6 +18,9 @@ void UiSoundPlay(int kind);
 // The sample `key` (0 to 5), the bytes of a .wav that stay the same for it, heard at `volume` (0 to 1): a sound already playing only
 // changes its volume. Cut, fading, after `maxMs` when above 0.
 void SoundSamplePlay(int key, const std::vector<uint8_t> &wav, float volume, int maxMs);
+// A sound of one channel that goes on for as long as the game runs: `read` fills each stretch on the audio thread, where it may not wait
+// for anything. Only one. False while there is no output to play it on.
+bool SoundStreamStart(unsigned rate, void (*read)(void *ctx, float *out, unsigned frames), void *ctx);
 bool DmShimPausePath(void *path, bool pause);
 // Whether the game's sound goes through miniaudio (the modern audio).
 bool DmShimReady();

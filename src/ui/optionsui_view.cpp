@@ -9,8 +9,12 @@
 #include <string>
 #include <vector>
 
+#include "core/config.h"
 #include "core/logcore.h"
 #include "core/version.h"
+#include "game/controls.h"
+#include "game/options.h"
+#include "net/voice.h"
 #include "ui/colorwheel.h"
 #include "ui/fullscreen.h"
 #include "ui/optionpreview.h"
@@ -141,7 +145,7 @@ const char *TipOf(const Row &r)
 	case kMonitor: return "The screen the game opens on, if you have more than one.";
 	case kWindowed: return "Full screen fills the whole monitor. In a window you can move the game and see your other programs.";
 	case kResolution: return "How many pixels the game is drawn with. Your monitor's own looks the sharpest; a lower one makes everything bigger.";
-	case kTrapMouse: return "The cursor can't leave the game, so moving the map from the edge never ends up on another screen. Alt+Tab still lets you out.";
+	case kTrapMouse: return "The cursor can't leave the game, so moving the map from the edge never ends up on another screen.";
 	case kBrightness: return "Lightens or darkens the picture of the game. 100 % is the original.";
 	case kVSync: return "The picture waits for the monitor, so it never shows cut in two. Without it the mouse may answer a little sooner.";
 	case kFpsLimit: return "The most pictures a second the game draws. A limit saves work, heat and noise.";
@@ -149,7 +153,7 @@ const char *TipOf(const Row &r)
 	case kShowNet: return "Adds to the panel the delay with the other players of an online game.";
 	case kPanelCompact: return "Leaves only the main numbers of the panel, without graphs.";
 	case kPanelCorner: return "The corner of the screen the panel sits in. You can also drag it with the mouse.";
-	case kPanelScale: return "How big the panel and its letters are.";
+	case kPanelScale: return "The size of the panel and its text.";
 	case kPanelOpacity: return "With less, the map shows through the panel.";
 	case kPerfWindow: return "How many of the last seconds the panel's graphs cover.";
 	case kMasterVolume: return "Turns all the sound of the game up or down at once.";
@@ -160,12 +164,19 @@ const char *TipOf(const Row &r)
 	case kConversationVolume: return "The dialogues of the adventures and the campaigns.";
 	case kMovieVolume: return "The videos of the campaigns.";
 	case kAlertVolume: return "The online alerts: chat messages, invitations and the horn of a match found.";
+	case kVoiceVolume: return "How loud you hear the players who talk. At 0 you do not hear them.";
+	case kVoiceMode: return "In the room everybody hears you. The key to talk is changed in Controls; with the microphone always on, it turns it off and on.";
+	case kVoiceEnemies: return "With the enemies too, you talk with those who have chosen it as well. Whoever has lost only talks with others who have lost.";
+	case kVoiceSensitivity: return "With more, you are heard talking lower, and so is the noise around you.";
+	case kVoiceMicrophone: return "The microphone the others hear you with.";
+	case kVoiceTest: return "You hear yourself as the others will. If the bars do not move, choose another microphone.";
 	case kOutputDevice: return "The speakers or headphones the game sounds through.";
 	case kMuteBackground: return "The game goes silent while you are in another program.";
 	case kMatchFoundSound: return "A horn sounds when a ranked match is found or your cup match is ready, even if you are in another program.";
-	case kGameSpeed: return "How fast the game goes. 100 % is the normal pace.";
-	case kScrollSpeed: return "How fast the map moves with the arrow keys or with the cursor at the edge of the screen.";
-	case kZoomSpeed: return "How far each step of the mouse wheel takes the view in or out. 100 % is the normal one.";
+	case kGameSpeed: return "The speed of the game. 100 % is the normal one.";
+	case kScrollSpeed: return "The speed the map moves at with the arrow keys or with the cursor at the edge of the screen.";
+	case kZoomSpeed: return ControlsModern() ? "How far each step of the mouse wheel takes the view in or out. 100 % is the normal one." :
+		"Hold Ctrl and turn the mouse wheel to zoom between 50 % and 200 %. This is how far each step takes the view in or out.";
 	case kPauseInBackground: return "Playing alone, the game pauses when you go to another program. Online games never stop.";
 	case kLanguage: return "The language of the game and of the mod. It changes when the game restarts.";
 	case kHealthBars: return "Which units always show their health over them, without selecting them.";
@@ -174,7 +185,7 @@ const char *TipOf(const Row &r)
 	case kAllyPalette: return "The three colors of the sides. There is a set for colour blindness, and you can choose your own.";
 	case kAllySelf: return "The color of each side. With the custom palette, click one to change it.";
 	case kResetChatPlace: return "The chat can be dragged to any place. This puts it back in its own.";
-	case kAutosave: return "The game saves itself every so often, in case something happens. Online, only the host saves.";
+	case kAutosave: return "The game saves itself every so often so that no progress is lost. Online, only the host saves.";
 	case kAutosaveEvery: return "The time between one autosave and the next.";
 	case kAutosaveCopies: return "How many autosaves are kept. When there are no more places, the newest replaces the oldest.";
 	case kSaveOnExit: return "Saves the game when you leave it, so you can go on later from there. Autosave has to be on.";
@@ -182,11 +193,15 @@ const char *TipOf(const Row &r)
 	case kAlertFront: return "When a match is found, or the countdown of your room starts, the game comes over the other windows.";
 	case kRespawnTimers: return "Marks on the map how long until the mushrooms, healing water and ruins you have seen have their item again.";
 	case kOwnerOutlines: return "From afar, each settlement and each army on the map carries an outline in its player's color, so you see whose it is.";
+	case kMinimap: return "The whole map, small, in the corner. Click it, or drag over it, to look somewhere else; the right button sends the troops there. Drag it with Ctrl to put it in another place; the key that makes it larger is in Controls.";
+	case kLiveMap: return "Space shows the match itself, whole, and Ctrl with the wheel zooms in and out. Without it, the strategic map is the original game's.";
+	case kMinimapRoutes: return "On the minimap too, the way of what you have selected and the routes your settlements send their supplies by.";
+	case kUnitRoutes: return "What shows of the way the units you have selected will take: all of it, only where they are going, or nothing.";
 	case kModVersion: return "The version of Imperivm Resurrected you have installed.";
 	case kUpdates: return "What the mod does when a new version comes out.";
 	case kCheckUpdates: return "Looks right now for a newer version of the mod.";
-	case kLogLevel: return "How much the mod writes down of what happens. The detailed one helps to find a problem; the normal one is enough to play.";
-	case kOpenLogs: return "Opens the folder with the files where the mod writes down what happens.";
+	case kLogLevel: return "How detailed the mod's log is. The detailed one helps to find a problem; the normal one is enough to play.";
+	case kOpenLogs: return "Opens the folder with the mod's logs.";
 	case kCreateReport: return "Puts everything needed to look into a problem in one file, for you to send to us.";
 	default: return "";
 	}
@@ -389,6 +404,12 @@ void PaintInfo(Painter &p, const Metrics &m, const Page &page, const Values &v, 
 			p.Font(0);
 			p.TextWrapped(ix, iy, iw, y + h - m.infoPad - iy, TipOf(r), pal::body);
 			iy += p.Measure(iw, TipOf(r)) + gap;
+			if (v.voiceTest && (g_infoRow == kVoiceTest || g_infoRow == kVoiceSensitivity || g_infoRow == kVoiceMicrophone) && VoiceMicrophoneFailed()) {
+				const std::string why = Tr("The microphone cannot be opened. Check that it is connected and that Windows lets apps use it.");
+				const int whyH = p.Measure(iw, why);
+				p.TextWrapped(ix, iy, iw, whyH, why, pal::redText);
+				iy += whyH + gap;
+			}
 			const int room = y + h - m.infoPad - iy, tall = HasPreview(g_infoRow) ? std::min(room, iw * 2 / 3) : 0;
 			if (tall >= 80) {
 				PaintPreview(p, ix, iy, iw, tall, g_infoRow, v);
@@ -483,7 +504,18 @@ void PaintPage(Painter &p, const Metrics &base, const Page &page, int number, co
 		g_colorAnchor.top = std::max<LONG>(g_colorAnchor.top, top);
 		g_colorAnchor.bottom = std::max(g_colorAnchor.top, std::min<LONG>(g_colorAnchor.bottom, top + h));
 	}
-	PaintInfo(p, m, page, v.values, x + listW + m.gap, top, m.infoW, h);
+	// With a menu open, the preview shows the item under the mouse as if it were chosen.
+	int over = -1;
+	if (v.dropId && v.dropBar.id < 0 && !dropItems.empty()) {
+		const DropLayout menu = DropMenuLayout(dropAnchor, static_cast<int>(dropItems.size()), v.dropScroll, v.fullScreen ? v.screenW : kScreenW, v.fullScreen ? v.screenH : kScreenH, m.ControlW());
+		over = DropMenuItemAt(p, menu, v.mouseX, v.mouseY);
+	}
+	Values shown;
+	if (over >= 0) {
+		shown = v.values;
+		ChooseItem(shown, v.dropId, over);
+	}
+	PaintInfo(p, m, page, over >= 0 ? shown : v.values, x + listW + m.gap, top, m.infoW, h);
 }
 
 // Rows that only matter with the one over them, which are on show only then.
@@ -495,6 +527,9 @@ void AddSub(std::vector<Row> &rows, std::vector<Row> subs)
 	}
 }
 
+// The mod's camera draws the match: always in the modern way of playing (ControlsLiveMap).
+bool LiveMap(const Values &v) { return v.modern || Check(v, kLiveMap); }
+
 Page GamePage(const Values &v)
 {
 	Page page;
@@ -502,8 +537,10 @@ Page GamePage(const Values &v)
 	Row speed = Slider(v, "Game speed", kGameSpeed, 1, 100);
 	speed.shown = GameSpeedPercent(speed.value);
 	page.cards.push_back({"Pace", {speed, Toggle(v, "Pause in the background", kPauseInBackground)}});
-	page.cards.push_back({"Camera and mouse", {Slider(v, "Scroll speed", kScrollSpeed, 1, 100), Slider(v, "Zoom speed", kZoomSpeed, 50, 200),
-		Toggle(v, "Trap the mouse", kTrapMouse)}});
+	std::vector<Row> camera = {Slider(v, "Scroll speed", kScrollSpeed, 1, 100)};
+	if (LiveMap(v)) camera.push_back(Slider(v, "Zoom speed", kZoomSpeed, 50, 200));
+	camera.push_back(Toggle(v, "Trap the mouse", kTrapMouse));
+	page.cards.push_back({"Camera and mouse", camera});
 	std::vector<Row> saves = {Toggle(v, "Autosave", kAutosave)};
 	if (Check(v, kAutosave)) AddSub(saves, {Combo(v, "Every", kAutosaveEvery), Combo(v, "Copies", kAutosaveCopies)});
 	saves.push_back(Toggle(v, "Save when leaving the game", kSaveOnExit));
@@ -527,7 +564,18 @@ Page InterfacePage(const Values &v)
 		AddSub(units, {palette, Colors(v, "Colors", {{kAllySelf, "You"}, {kAllyAllies, "Allies"}, {kAllyEnemies, "Enemies"}})});
 	}
 	page.cards.push_back({"Units", units});
-	page.cards.push_back({"Map", {Toggle(v, "Settlement and army outlines", kOwnerOutlines), Toggle(v, "Respawn timers", kRespawnTimers)}});
+	std::vector<Row> map;
+	if (v.modern) {
+		map = {Toggle(v, "Minimap", kMinimap)};
+		if (Check(v, kMinimap)) AddSub(map, {Toggle(v, "Routes on the minimap", kMinimapRoutes)});
+	}
+	else map = {Toggle(v, "Animated strategic map", kLiveMap)};
+	if (LiveMap(v)) map.push_back(Toggle(v, "Settlement and army outlines", kOwnerOutlines));
+	Row routes = Combo(v, "Route of the selected units", kUnitRoutes);
+	routes.items = {"The whole way", "Only the destination", "Hidden"};
+	map.push_back(routes);
+	map.push_back(Toggle(v, "Respawn timers", kRespawnTimers));
+	page.cards.push_back({"Map", map});
 	Row chat = ActionRow("Chat position", kResetChatPlace, "Reset");
 	chat.enabled = !Disabled(v, kResetChatPlace);
 	std::vector<Row> language = {Combo(v, "Language", kLanguage)};
@@ -553,7 +601,7 @@ Page DisplayPage(const Values &v)
 	mode.items = {"Full screen", "Window"};
 	mode.selected = Check(v, kWindowed) ? 1 : 0;
 	page.cards.push_back({"Size and mode", {Combo(v, "Monitor", kMonitor), mode, Combo(v, "Resolution", kResolution)}});
-	std::vector<Row> image = {Slider(v, "Brightness", kBrightness, 80, 130), Toggle(v, "Vertical sync", kVSync)};
+	std::vector<Row> image = {Slider(v, "Brightness", kBrightness, kBrightMin, kBrightMax), Toggle(v, "Vertical sync", kVSync)};
 	if (!Check(v, kVSync)) AddSub(image, {Combo(v, "FPS limit", kFpsLimit)});
 	page.cards.push_back({"Image", image});
 	std::vector<Row> panel = {Toggle(v, "Show FPS and memory", kShowPerf), Toggle(v, "Network statistics", kShowNet)};
@@ -579,6 +627,19 @@ Page SoundPage(const Values &v)
 		ToggleSlider(v, "Alerts", kAlerts, kAlertVolume, 1, 100)};
 	if (Check(v, kAlerts)) AddSub(volume, {Toggle(v, "Sound when a match is found", kMatchFoundSound)});
 	page.cards.push_back({"Volume", volume});
+	Row mode = Combo(v, "Mode", kVoiceMode);
+	mode.items = {"Turned off", "Hold a key to talk", "Microphone always on"};
+	std::vector<Row> voices = {mode};
+	if (mode.selected != 0) {
+		if (mode.selected == 2) AddSub(voices, {Slider(v, "Microphone sensitivity", kVoiceSensitivity, 0, 100)});
+		Row match = Combo(v, "In a match", kVoiceEnemies);
+		match.items = {"Only my team", "The enemies too"};
+		voices.push_back(match);
+		Row test = ActionRow("Test the microphone", kVoiceTest, v.voiceTest ? "Stop" : "Hear yourself");
+		test.enabled = !Disabled(v, kVoiceTest);
+		voices.insert(voices.end(), {Slider(v, "Volume", kVoiceVolume, 0, 100), Combo(v, "Microphone", kVoiceMicrophone), test});
+	}
+	page.cards.push_back({"Voice chat", voices});
 	page.cards.push_back({"Output", {Combo(v, "Device", kOutputDevice), Toggle(v, "Mute in the background", kMuteBackground)}});
 	return page;
 }
@@ -598,6 +659,14 @@ Page SystemPage(const Values &v)
 	return page;
 }
 
+}
+
+void ChooseItem(Values &v, int id, int item)
+{
+	v.combos[id] = item;
+	if (id != kAllyPalette || item < 0 || item > 1) return;
+	const int ids[3] = {kAllySelf, kAllyAllies, kAllyEnemies};
+	for (int i = 0; i < 3; i++) v.combos[ids[i]] = static_cast<int>(kAllyPresets[item][i]);
 }
 
 std::vector<Page> BuildPages(const Values &v)

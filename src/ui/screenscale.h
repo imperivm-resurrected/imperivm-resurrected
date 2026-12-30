@@ -31,12 +31,12 @@ inline float FitScale(int w, int h, int designW, int designH, int margin = 24)
 	return std::max(kMinScale, std::min(MaxWindowScale(w, h), fit));
 }
 
-inline int StatisticsViewportHeight(int screenW, int screenH, int panelW, int players)
+// The scale of the board of the end of a game and of its statistics: always whole on the screen, with the map around them.
+inline float BoardScale(int screenW, int screenH, int designW, int designH)
 {
-	// The native scoreboard spans 360 pixels at the bottom right, with a Tahoma16b line per player and a heading.
-	if ((screenW - panelW) / 2 >= 360) return screenH;
-	const int rows = players > 0 ? std::min(players, 8) : 8;
-	return std::max(0, screenH - (10 + 19 * (rows + 1)));
+	constexpr float kEase = 1.15f, kLeast = 0.3f;
+	constexpr int kAround = 32;
+	return std::max(kLeast, std::min({kEase * ResolutionFactor(screenW, screenH), (screenW - kAround) / static_cast<float>(designW), (screenH - kAround) / static_cast<float>(designH)}));
 }
 
 // The screens that fill the whole screen are laid out in pixels of a 1920x1080 one: the scale follows the height, so a 4K screen shows

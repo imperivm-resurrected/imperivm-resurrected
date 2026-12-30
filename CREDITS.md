@@ -14,3 +14,6 @@
   Their analysis of the voices (paths missing from the language packs, including English) was used to check and
   complete the voices fix in `src/mods/vfs.cpp`: it matches 100 % in Spanish and Italian, and English was added.
 - **ImperivmVoicesPatch** — Upercat. https://github.com/Upercat/ImperivmVoicesPatch (reference on the voices).
+- **game-icons.net** — the animals and most figures of the clans' emblems (`tools/clan-emblems/icons.js`): icons made by Lorc, Delapouite,
+  Caro Asercion, Skoll, Cathelineau, Carl Olsen and HeavenlyDog, under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). Turned, resized
+  and without their background. https://game-icons.net

@@ -19,11 +19,22 @@
 
 #include "core/log.h"
 #include "core/winpath.h"
+#include "game/chatlog.h"
 #include "game/controls.h"
+#include "game/minimap.h"
+#include "game/routedots.h"
 #include "game/viewprefs.h"
+#include "game/worldzoom.h"
+#include "hooks/displaymode.h"
+#include "net/voice.h"
+#include "net/voicelogic.h"
+#include "ui/chatui_view.h"
+#include "ui/desktopart.h"
 #include "ui/gamesprites.h"
 #include "ui/keycaps.h"
 #include "ui/leagueui.h"
+#include "ui/loading.h"
+#include "ui/voiceui.h"
 
 using namespace ui;
 
@@ -32,8 +43,8 @@ namespace {
 
 enum ArtId {
 	kMyHero, kMySoldier, kAllyHero, kAllySoldier, kEnemyHero, kEnemySoldier,
-	kTown, kHouse, kCottage, kOak, kElm, kMaple, kBush, kShrub, kRock, kSpring, kMyWalker, kTree3, kTree4, kTree5, kBush1, kBush4,
-	kMushrooms, kTomb, kMossWall, kOldTree, kPond, kDeer, kDeerLeft, kStones, kPebbles, kStoneWall, kStumps, kLogs, kMessage, kArtCount
+	kFort, kVillage, kTheirFort, kWheat, kCorn, kStubble, kOak, kElm, kMaple, kBush, kShrub, kRock, kSpring, kMyWalker, kTree3, kTree4, kTree5, kBush1, kBush4,
+	kMushrooms, kTomb, kMossWall, kOldTree, kPond, kDeer, kDeerLeft, kStones, kPebbles, kStoneWall, kStumps, kLogs, kMyRider, kHay, kMessage, kArtCount
 };
 
 struct ArtFile {
@@ -51,9 +62,12 @@ const ArtFile kArtFiles[kArtCount] = {
 	{"Units", {"GSwordsman\\GSwordsman_idle"}, "GSwordsman\\GSwordsman_idle_shadow", 1},
 	{"Units", {"CHero1\\idle"}, "CHero1\\idle_shadow", 1},
 	{"Units", {"CMaceman\\idle"}, "CMaceman\\idle_shadow", 1},
-	{"Buildings", {"RTownhall\\RTownhall_as", "RTownhall\\RTownhall_pod_as"}, "RTownhall\\RTownhall_shadow", 0, -260, -347},
-	{"Buildings", {"RHouse01\\RHouse01_as"}, "RHouse01\\RHouse01_shadow", 0, -240, -285},
-	{"Buildings", {"RHouse04\\RHouse04_as"}, "RHouse04\\RHouse04_shadow", 0, -209, -216},
+	{"Buildings", {"ROutpost\\ROutpost_as", "ROutpost\\ROutpost_n_as"}, "ROutpost\\ROutpost_shadow", 0, -379, -412},
+	{"Buildings", {"RVillage\\as", "RVillage\\door_as"}, "RVillage\\shadow", 0, -260, -295},
+	{"Buildings", {"GOutpost\\GOutpost_as", "GOutpost\\GOutpost_door_as"}, "GOutpost\\GOutpost_shadow", 0, -422, -434},
+	{"MapObjects", {"Nivi\\niva_04_a", "Nivi\\niva_04_b"}, nullptr, 0, -160, -123},
+	{"MapObjects", {"Nivi\\niva_03_a", "Nivi\\niva_03_b"}, nullptr, 0, -160, -123},
+	{"MapObjects", {"Nivi\\niva_05_a", "Nivi\\niva_05_b"}, nullptr, 0, -160, -123},
 	{"MapObjects", {"Tr1\\S\\Tr1_st_s", "Tr1\\S\\Tr1_k_s"}, "Tr1\\S\\Tr1_shadow", 0, -150, -277},
 	{"MapObjects", {"Tr2\\S\\Tr2_st_s", "Tr2\\S\\Tr2_k_s"}, "Tr2\\S\\Tr2_shadow", 0, -130, -223},
 	{"MapObjects", {"Tr7\\S\\Tr7_st_s", "Tr7\\S\\Tr7_k_s"}, "Tr7\\S\\Tr7_shadow", 0, -103, -230},
@@ -80,6 +94,8 @@ const ArtFile kArtFiles[kArtCount] = {
 	{"MapObjects", {"WallRuin\\layer1"}},
 	{"MapObjects", {"Patches\\Patch07"}},
 	{"MapObjects", {"Patches\\Patch02"}},
+	{"Units", {"RHero1\\walk"}, "RHero1\\walk_shadow", -1},
+	{"MapObjects", {"Haystack Big\\layer1"}, "Haystack Big\\shadow", 0, -64, -79},
 	// The mark of a point on the map.
 	{"UI", {"Icons\\Notifications\\message"}},
 };
@@ -103,14 +119,25 @@ struct Ground {
 	int w = 0, h = 0;
 	uint32_t At(int x, int y) const { return px[static_cast<size_t>(y % h) * w + x % w]; }
 };
+// The land seen from afar, at 1:1.
+const int kLandW = 1680, kLandH = 1120;
+struct Level {
+	std::vector<uint32_t> px;
+	int w = 0, h = 0;
+};
 struct Arts {
 	Art art[kArtCount];
 	Ground grass, earth;
+	// The land's ground, and the whole land with what stands on it, each level half the size of the one before.
+	std::vector<uint32_t> field;
+	std::vector<Level> land;
 };
 
 std::mutex g_lock;
 std::shared_ptr<const Arts> g_arts;
-std::atomic<bool> g_asked{false};
+std::atomic<bool> g_asked{false}, g_failed{false};
+// When a moving preview was last drawn, for the screen to be painted at its own pace meanwhile.
+std::atomic<DWORD> g_movedAt{0};
 
 bool ReadFrames(const PakEntry *entry, int direction, GameFile &pak, GameFile &pixels, SpriteSheet &sheet, std::vector<Frame> &out)
 {
@@ -183,6 +210,8 @@ bool ReadArt(const ArtFile &f, const std::vector<PakEntry> &entries, GameFile &p
 	return true;
 }
 
+void MakeLand(Arts &arts);
+
 void LoadArts()
 {
 	const std::string packs = winpath::GameDir() + "\\Packs\\";
@@ -202,9 +231,11 @@ void LoadArts()
 		}
 		if (failed) {
 			LogW("ui", "options: no previews, %s of %s.pak cannot be read", failed, name);
+			g_failed = true;
 			return;
 		}
 	}
+	MakeLand(*arts);
 	LogI("ui", "options: the pictures of the previews are ready");
 	std::lock_guard<std::mutex> lock(g_lock);
 	g_arts = std::move(arts);
@@ -215,6 +246,14 @@ std::shared_ptr<const Arts> TakeArts()
 	if (!g_asked.exchange(true)) std::thread(LoadArts).detach();
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_arts;
+}
+
+// In the place of a preview while its pictures are read, which goes on by itself until they are.
+void PaintWaiting(Painter &p, int x, int y, int w, int h)
+{
+	if (g_failed) return;
+	g_movedAt = GetTickCount();
+	PaintLoading(p, x, y, w, h);
 }
 
 uint32_t Mix(uint32_t a, uint32_t b, float t)
@@ -252,8 +291,9 @@ struct Scene {
 	const Arts &arts;
 	int w, h;
 	std::vector<uint32_t> px;
-	// What the last objects drawn since ClearMask cover, for their outline.
-	std::vector<uint8_t> mask;
+	// Where the objects drawn meanwhile leave their shape, whole and in `shapeColor`, for the line round them.
+	std::vector<uint32_t> *shape = nullptr;
+	uint32_t shapeColor = 0;
 
 	Scene(const Arts &a, int width, int height) : arts(a), w(width), h(height), px(static_cast<size_t>(width) * height) {}
 	uint32_t *At(int x, int y) { return x < 0 || y < 0 || x >= w || y >= h ? nullptr : &px[static_cast<size_t>(y) * w + x]; }
@@ -310,7 +350,7 @@ struct Scene {
 		for (const Piece &p : a.pieces) {
 			Each(p.frames[step % p.frames.size()], ox, oy, [&](uint32_t &c, int index, size_t where) {
 				c = SpriteColor(p.sheet, index, player);
-				if (!mask.empty()) mask[where] = 1;
+				if (shape) (*shape)[where] = 0xff000000u | shapeColor;
 			});
 		}
 	}
@@ -319,22 +359,6 @@ struct Scene {
 	{
 		const int rows = static_cast<int>(arts.art[id].pieces.back().frames.size()), turn = std::max(1, rows * 2 - 2), at = (frame / 2 + x) % turn;
 		Stand(id, x, y, 0, at < rows ? at : turn - at);
-	}
-	void StartMask() { mask.assign(px.size(), 0); }
-	void Outline(int width, uint32_t color)
-	{
-		const auto covered = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && mask[static_cast<size_t>(y) * w + x]; };
-		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) {
-				if (!covered(x, y) || (covered(x - 1, y) && covered(x + 1, y) && covered(x, y - 1) && covered(x, y + 1))) continue;
-				for (int dy = -width; dy <= width; dy++) {
-					for (int dx = -width; dx <= width; dx++) {
-						if (dx * dx + dy * dy <= width * width && !covered(x + dx, y + dy)) Fill(x + dx, y + dy, x + dx, y + dy, color);
-					}
-				}
-			}
-		}
-		mask.clear();
 	}
 	// As the game's, over the object with its feet at (x, y).
 	void Bar(ArtId id, int x, int y, int percent)
@@ -422,40 +446,109 @@ void Armies(Scene &s, const Values &v, const std::vector<Group> &groups, bool ba
 	}
 }
 
-// A settlement of the player's, its army and an enemy's, from afar.
-void Land(Scene &s, const Values &v, bool outlines)
+struct Spot {
+	float x, y;
+};
+
+// How far a point is from a road through `spots`.
+template <size_t N> float FromRoad(const Spot (&spots)[N], float x, float y)
 {
-	const auto x = [&](int percent) { return s.w * percent / 100; };
-	const auto y = [&](int percent) { return s.h * percent / 100; };
-	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3);
-	const auto army = [&](ArtId id, int left, int top, uint32_t color) {
-		if (outlines) s.StartMask();
-		for (int row = 0; row < 4; row++) {
-			for (int col = 0; col < 6; col++) s.Stand(id, left + col * 34 + row * 10, top + row * 26, color, col * 5 + row * 3);
-		}
-		if (outlines) s.Outline(4, color);
-	};
-	s.Land([&](float px, float py) {
-		const float along = px / s.w, middle = s.h * (0.80f - 0.42f * Smooth(0.35f, 1.0f, along)) + 22 * std::sin(px / 90);
-		return std::abs(py - middle) / 52;
+	float best = 1e9f;
+	for (size_t i = 0; i + 1 < N; i++) {
+		const float dx = spots[i + 1].x - spots[i].x, dy = spots[i + 1].y - spots[i].y;
+		const float t = std::clamp(((x - spots[i].x) * dx + (y - spots[i].y) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+		const float ex = x - spots[i].x - dx * t, ey = y - spots[i].y - dy * t;
+		best = std::min(best, ex * ex + ey * ey);
+	}
+	return std::sqrt(best);
+}
+
+const Spot kRoad[] = {{620, 560}, {760, 655}, {900, 725}, {1080, 745}, {1260, 705}, {1390, 610}, {1440, 520}, {1400, 420}};
+const Spot kLane[] = {{800, 680}, {690, 770}, {610, 850}, {480, 930}, {300, 1010}, {-60, 1090}};
+
+// The ground of the land: the road from one fort to the other, the lane to the village and the trodden earth around them.
+void Field(Scene &s)
+{
+	s.Land([](float x, float y) {
+		const auto yard = [&](float cx, float cy, float across) { return std::hypot(x - cx, (y - cy) * 1.5f) / across; };
+		return std::min({FromRoad(kRoad, x, y) / 34, FromRoad(kLane, x, y) / 24, yard(400, 460, 340), yard(1300, 330, 300), yard(320, 930, 230)});
 	});
-	s.Grow(kOak, x(62), y(20), 0);
-	s.Grow(kElm, x(50), y(17), 3);
-	s.Grow(kOak, x(2), y(40), 5);
-	s.Grow(kElm, x(74), y(16), 7);
-	s.Grow(kMaple, x(98), y(22), 2);
-	army(kEnemySoldier, x(69), y(36), hostile);
-	if (outlines) s.StartMask();
-	s.Stand(kHouse, x(45), y(45), mine);
-	s.Stand(kCottage, x(8), y(62), mine);
-	s.Stand(kTown, x(27), y(66), mine);
-	if (outlines) s.Outline(4, mine);
-	army(kMySoldier, x(47), y(76), mine);
-	s.Grow(kBush, x(84), y(72), 0);
-	s.Stand(kRock, x(93), y(70));
-	s.Grow(kElm, x(96), y(99), 4);
-	s.Grow(kShrub, x(4), y(96), 1);
-	s.Light(0.45f);
+}
+
+// The shapes of what is somebody's, in their owner's colour.
+struct Shapes {
+	std::vector<uint32_t> buildings, soldiers;
+};
+
+// A troop, four abreast and as many deep, a little out of line as men on the march are: `stand` gets where each man is and his step.
+struct Troop {
+	int x, y, deep;
+	template <class F> void Each(F &&stand) const
+	{
+		for (int row = 0; row < 4; row++) {
+			for (int col = 0; col < deep; col++) {
+				const int k = col * 7 + row * 5;
+				stand(x + col * 36 + row * 13 + k % 5 - 2, y + row * 24 + k % 3 - 1, k);
+			}
+		}
+	}
+};
+const Troop kMyTroop = {880, 680, 7}, kTheirTroop = {1420, 610, 5};
+const Spot kRider = {1190, 725};
+
+// A valley with a fort of the player's, the village and the fields that feed it, and their column on the road to an enemy's fort.
+void Land(Scene &s, const Values &v, Shapes *shapes = nullptr, bool guarded = true, bool men = true)
+{
+	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3);
+	if (shapes) {
+		shapes->buildings.assign(s.px.size(), 0);
+		shapes->soldiers.assign(s.px.size(), 0);
+	}
+	const auto own = [&](std::vector<uint32_t> Shapes::*kind, uint32_t color, auto &&paint) {
+		s.shape = shapes ? &(shapes->*kind) : nullptr;
+		s.shapeColor = color;
+		paint();
+		s.shape = nullptr;
+	};
+	const auto troop = [&](ArtId id, const Troop &t, uint32_t color) {
+		t.Each([&](int x, int y, int step) { s.Stand(id, x, y, color, step); });
+	};
+	struct Tree {
+		ArtId id;
+		int x, y;
+	};
+	static const Tree kBehind[] = {
+		{kElm, 30, 90}, {kOak, 120, 60}, {kMaple, 700, 70}, {kOak, 790, 110}, {kElm, 880, 70}, {kTree5, 960, 120}, {kOak, 850, 190}, {kMaple, 940, 230},
+		{kTree3, 770, 220}, {kBush4, 880, 260}, {kElm, 1010, 40}, {kOak, 1660, 130}, {kElm, 20, 330}, {kTree4, 1670, 330}, {kBush1, 800, 300},
+	};
+	static const Tree kBefore[] = {
+		{kTree3, 1190, 960}, {kOak, 1290, 930}, {kElm, 1400, 900}, {kMaple, 1510, 960}, {kTree5, 1640, 960}, {kBush4, 1150, 1010}, {kOak, 1230, 1050},
+		{kElm, 1350, 1030}, {kTree4, 1450, 1060}, {kOak, 1570, 1040}, {kMaple, 1670, 1080}, {kBush, 1090, 1090}, {kElm, 1310, 1130}, {kTree3, 1500, 1150},
+		{kOak, 20, 1130}, {kElm, 30, 800},
+	};
+	for (const Tree &t : kBehind) s.Grow(t.id, t.x, t.y, t.x / 9);
+	s.Stand(kRock, 900, 330);
+	own(&Shapes::buildings, hostile, [&] { s.Stand(kTheirFort, 1300, 330, hostile); });
+	own(&Shapes::buildings, mine, [&] { s.Stand(kFort, 400, 430, mine); });
+	if (men) own(&Shapes::soldiers, mine, [&] {
+		s.Stand(kMySoldier, 402, 352, mine, 4);
+		s.Stand(kMySoldier, 474, 372, mine, 9);
+		s.Stand(kMyHero, 436, 378, mine);
+	});
+	s.Grow(kShrub, 850, 560, 4);
+	s.Stand(kStones, 1130, 610);
+	if (guarded && men) own(&Shapes::soldiers, hostile, [&] { troop(kEnemySoldier, kTheirTroop, hostile); });
+	if (men) own(&Shapes::soldiers, mine, [&] {
+		troop(kMyWalker, kMyTroop, mine);
+		s.Stand(kMyRider, static_cast<int>(kRider.x), static_cast<int>(kRider.y), mine, 3);
+	});
+	s.Stand(kStubble, 790, 875);
+	s.Stand(kWheat, 640, 975);
+	s.Stand(kCorn, 940, 975);
+	s.Stand(kWheat, 790, 1075);
+	s.Stand(kHay, 1040, 900);
+	own(&Shapes::buildings, mine, [&] { s.Stand(kVillage, 310, 890, mine); });
+	for (const Tree &t : kBefore) s.Grow(t.id, t.x, t.y, t.x / 9);
 }
 
 // Where each thing with a timer stands, in percent of the scene.
@@ -544,38 +637,6 @@ void Names(Painter &p, const Box &b, const std::vector<Group> &groups, const Val
 	}
 }
 
-void Chat(Painter &p, const Box &b, bool badges)
-{
-	const struct { const char *name, *text; COLORREF color; LeagueTier tier; } kLines[] = {
-		{"Maximus", "gg", RGB(0x7a, 0xa8, 0xff), LeagueTier::Centurion},
-		{"Hannibal", "gg wp", RGB(0xf0, 0xd0, 0x50), LeagueTier::Imperator},
-	};
-	const int lineH = 30, x = b.x + 16;
-	int y = b.y + b.h - 14 - 2 * lineH;
-	PaintTint(p, b.x + 8, y - 4, b.w * 2 / 3, 2 * lineH + 8, pal::bg, 190);
-	p.Font(1);
-	const bool raw = p.raw;
-	p.raw = true;
-	for (const auto &line : kLines) {
-		int cx = x;
-		const int nameW = p.TextWidth(line.name);
-		p.Text(cx, y, nameW + 4, lineH, line.name, line.color, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		cx += nameW;
-		if (badges) {
-			LeagueBadge badge;
-			badge.kind = LeagueBadgeKind::Rank;
-			badge.tier = line.tier;
-			badge.division = 1;
-			DrawLeagueBadge(p, cx + kLeagueBadgeGap, y + (lineH - kLeagueBadgeSize) / 2, kLeagueBadgeSize, badge);
-			cx += kLeagueBadgeGap + kLeagueBadgeSize;
-		}
-		const std::string said = std::string(": ") + line.text;
-		p.Text(cx + 1, y, p.TextWidth(said) + 4, lineH, said, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-		y += lineH;
-	}
-	p.raw = raw;
-}
-
 // The screen in small, with the panel where and how it is set.
 void PerfPanel(Painter &p, const Box &b, const Values &v)
 {
@@ -614,7 +675,8 @@ void PerfPanel(Painter &p, const Box &b, const Values &v)
 	p.raw = raw;
 }
 
-enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kSpeed, kScroll, kZoomSteps, kTrap };
+// From kSpeed on, those drawn anew each time as they move (PaintPreview); the others are a picture (PictureOf).
+enum Kind { kNone, kBars, kColors, kOutlines, kTimers, kBadges, kLight, kPanel, kCorner, kWay, kWhole, kScreens, kSpeed, kScroll, kZoomSteps, kTrap, kAway, kCalled, kTalk, kWho, kLoud, kSense, kMicro };
 
 Kind KindOf(int id)
 {
@@ -622,6 +684,9 @@ Kind KindOf(int id)
 	case kHealthBars: case kHealthBarHeroes: return kBars;
 	case kAllyColors: case kAllyPalette: case kAllySelf: case kAllyAllies: case kAllyEnemies: return kColors;
 	case kOwnerOutlines: return kOutlines;
+	case kMinimap: case kMinimapRoutes: return kCorner;
+	case kUnitRoutes: return kWay;
+	case kLiveMap: return kWhole;
 	case kRespawnTimers: return kTimers;
 	case kChatBadges: return kBadges;
 	case kBrightness: return kLight;
@@ -629,20 +694,28 @@ Kind KindOf(int id)
 	case kScrollSpeed: return kScroll;
 	case kZoomSpeed: return kZoomSteps;
 	case kTrapMouse: return kTrap;
+	case kPauseInBackground: return kAway;
+	case kAlertFront: return kCalled;
+	case kVoiceMode: return kTalk;
+	case kVoiceEnemies: return kWho;
+	case kVoiceVolume: return kLoud;
+	case kVoiceSensitivity: return kSense;
+	case kVoiceMicrophone: case kVoiceTest: return kMicro;
+	case kMonitor: case kWindowed: return kScreens;
 	case kShowPerf: case kShowNet: case kPanelCompact: case kPanelCorner: case kPanelScale: case kPanelOpacity: case kPerfWindow: return kPanel;
 	default: return kNone;
 	}
 }
 
 // How many of the game's pixels a box of `dots` pixels of the screen shows across: one each, two for each on large screens, and enough of
-// them in a small box. The land from afar takes in more.
+// them in a small box.
 int SceneWidth(Kind kind, int dots)
 {
 	int near1 = dots;
 	while (near1 >= 800) near1 /= 2;
 	near1 = std::max(near1, 430);
 	if (kind == kTimers) return near1 * 8 / 5;
-	return kind == kOutlines || kind == kPanel || kind == kBadges ? std::max(near1 * 5 / 2, 1100) : near1;
+	return near1;
 }
 
 const std::vector<Group> kThree = {{kMine, 0, 85}, {kAllied, 1, 60}, {kHostile, 3, 45}};
@@ -656,20 +729,316 @@ std::vector<uint32_t> Shrink(const std::vector<uint32_t> &px, int w, int h, int 
 		const int y0 = y * h / toH, y1 = std::max(y0 + 1, (y + 1) * h / toH);
 		for (int x = 0; x < toW; x++) {
 			const int x0 = x * w / toW, x1 = std::max(x0 + 1, (x + 1) * w / toW);
-			uint32_t r = 0, g = 0, b = 0;
+			uint32_t a = 0, r = 0, g = 0, b = 0;
 			for (int sy = y0; sy < y1; sy++) {
 				for (int sx = x0; sx < x1; sx++) {
 					const uint32_t c = px[static_cast<size_t>(sy) * w + sx];
+					a += c >> 24;
 					r += c >> 16 & 255;
 					g += c >> 8 & 255;
 					b += c & 255;
 				}
 			}
 			const uint32_t n = static_cast<uint32_t>((y1 - y0) * (x1 - x0));
-			out[static_cast<size_t>(y) * toW + x] = (r / n) << 16 | (g / n) << 8 | b / n;
+			out[static_cast<size_t>(y) * toW + x] = (a / n) << 24 | (r / n) << 16 | (g / n) << 8 | b / n;
 		}
 	}
 	return out;
+}
+
+// Its middle in the shape of a box of `dotsW` by `dotsH`, as wide and tall as it goes.
+std::vector<uint32_t> Middle(const std::vector<uint32_t> &px, int &w, int &h, int dotsW, int dotsH)
+{
+	const int cw = std::min(w, std::max(1, h * dotsW / dotsH)), ch = std::min(h, std::max(1, w * dotsH / dotsW)), left = (w - cw) / 2, top = (h - ch) / 2;
+	std::vector<uint32_t> out(static_cast<size_t>(cw) * ch);
+	for (int y = 0; y < ch; y++) std::copy_n(px.data() + static_cast<size_t>(top + y) * w + left, cw, out.data() + static_cast<size_t>(y) * cw);
+	w = cw;
+	h = ch;
+	return out;
+}
+
+// What of the land shows with the minimap in its corner: the player's column with the enemy before it, both clear of the minimap.
+const RECT kCornerView = {740, 400, 1580, 960};
+// And for the route: the same column and the gate of the fort it goes to.
+const RECT kWayView = {780, 270, 1620, 830};
+// The map that land is a part of, in the same pixels: what the minimap shows.
+const float kMapX = -1000, kMapY = -680, kMapW = 3600, kMapH = 2400;
+
+// Where the rider goes, by the road: to the gate of the fort, or past it to the village in the north for the way to be seen on the minimap.
+UnitRoute RiderWay(bool far_)
+{
+	UnitRoute way;
+	const auto add = [&](float x, float y) {
+		UnitRoutePoint at;
+		at.x = x;
+		at.y = y;
+		way.push_back(at);
+	};
+	add(1225, 712);
+	add(1270, 698);
+	add(1375, 620);
+	add(1425, 535);
+	if (far_) {
+		add(1530, 440);
+		add(1640, 230);
+		add(1690, 110);
+	}
+	else add(1428, 440);
+	way.back().stop = true;
+	return way;
+}
+
+// The dots of a route over a picture, as the match draws them.
+void PutWay(std::vector<uint32_t> &px, int w, int h, const UnitRoute &way, RouteDotView view, const Values &v)
+{
+	const int shows = Number(v.combos, kUnitRoutes, kUnitRoutesWhole);
+	if (shows == kUnitRoutesNone) return;
+	view.endsOnly = shows == kUnitRoutesEnds;
+	const float rim = RouteDotRim(view);
+	for (const RouteDot &d : LayRouteDots({way}, view)) {
+		const float m = RouteDotReach(d, rim);
+		const int left = std::max(0, static_cast<int>(std::floor(d.x - m))), right = std::min(w - 1, static_cast<int>(std::ceil(d.x + m)));
+		const int top = std::max(0, static_cast<int>(std::floor(d.y - m))), bottom = std::min(h - 1, static_cast<int>(std::ceil(d.y + m)));
+		for (int y = top; y <= bottom; y++) {
+			for (int x = left; x <= right; x++) {
+				float body = 0, dark = 0;
+				RouteDotCover(d, rim, x + 0.5f - d.x, y + 0.5f - d.y, body, dark);
+				uint32_t &p = px[static_cast<size_t>(y) * w + x];
+				if (body + dark > 0) p = Mix(Mix(p, 0, dark / std::max(0.001f, 1 - body)), kRouteDotRgb, body);
+			}
+		}
+	}
+}
+
+// The map's land alone, as the minimap has it: an island, with the roads of the land in it.
+uint32_t MapLand(float x, float y)
+{
+	const float coast = std::pow(std::abs(x - 820) / 1640, 3.0f) + std::pow(std::abs(y - 520) / 1060, 3.0f) + 0.55f * (Noise(x / 420 + 40, y / 420 + 40) - 0.5f) + 0.2f * (Noise(x / 130 + 9, y / 130 + 9) - 0.5f);
+	const uint32_t sea = Mix(0x2f7f70, 0x1f5f55, Smooth(1.0f, 1.12f, coast));
+	uint32_t c = Mix(0x6b8a30, 0x456a20, Smooth(0.35f, 0.75f, Noise(x / 260 + 5, y / 200 + 5)));
+	c = Mix(c, 0xa8965a, 0.75f * Smooth(0.5f, 0.85f, Noise(x / 330 + 70, y / 210 + 30)));
+	c = Mix(c, 0x2c4214, 0.4f * Noise(x / 55, y / 45));
+	const float road = std::min(FromRoad(kRoad, x, y), FromRoad(kLane, x, y));
+	c = Mix(c, 0xc0aa72, 0.8f * (1 - Smooth(20, 46, road)));
+	c = Mix(c, 0xb09a62, Smooth(0.9f, 0.96f, coast));
+	return Mix(c, sea, Smooth(0.96f, 1.0f, coast));
+}
+
+// The minimap over a picture of w x h: the whole map with its marks, as in the game, and the frame of what the picture shows of it.
+void PutMinimap(std::vector<uint32_t> &px, int w, int h, const Values &v)
+{
+	const int mw = w * 36 / 100, mh = static_cast<int>(static_cast<float>(mw) * kMapH / kMapW), gap = std::max(4, w / 60), x0 = w - gap - mw, y0 = h - gap - mh;
+	if (mw < 40 || x0 < 4 || y0 < 4) return;
+	const auto fill = [&](int l, int t, int r, int b, uint32_t color) {
+		for (int y = std::max(t, 0); y < std::min(b, h); y++) std::fill_n(px.begin() + static_cast<ptrdiff_t>(y) * w + std::max(l, 0), std::max(0, std::min(r, w) - std::max(l, 0)), color);
+	};
+	fill(x0 - 4, y0 - 4, x0 + mw + 4, y0 + mh + 4, 0);
+	fill(x0 - 3, y0 - 3, x0 + mw + 3, y0 + mh + 3, 0xa4804a);
+	fill(x0 - 1, y0 - 1, x0 + mw + 1, y0 + mh + 1, 0);
+	const float each = kMapW / static_cast<float>(mw), unit = std::max(1.0f, static_cast<float>(mw) / 190);
+	for (int y = 0; y < mh; y++) {
+		for (int x = 0; x < mw; x++) px[static_cast<size_t>(y0 + y) * w + x0 + x] = MapLand(kMapX + (static_cast<float>(x) + 0.5f) * each, kMapY + (static_cast<float>(y) + 0.5f) * each);
+	}
+	const uint32_t mine = ColorOf(v, kMine, 0), hostile = ColorOf(v, kHostile, 3), nobodys = 0xb4b4b4;
+	const auto atX = [&](float x) { return std::round((x - kMapX) / each); };
+	const auto atY = [&](float y) { return std::round((y - kMapY) / each); };
+	std::vector<uint32_t> places(static_cast<size_t>(mw) * mh);
+	const auto lay = [&] {
+		for (int y = 0; y < mh; y++) {
+			for (int x = 0; x < mw; x++) {
+				uint32_t &c = places[static_cast<size_t>(y) * mw + x];
+				if (!c) continue;
+				uint32_t &p = px[static_cast<size_t>(y0 + y) * w + x0 + x];
+				uint32_t out = 0;
+				for (int k = 0; k < 24; k += 8) out |= std::min(255u, (c >> k & 255) + (p >> k & 255) * (255 - (c >> 24)) / 255) << k;
+				p = out;
+				c = 0;
+			}
+		}
+	};
+	static const struct {
+		float x, y;
+		uint8_t kind;
+		int whose;
+	} kPlaces[] = {
+		{-140, 40, kDotVillage, 0}, {860, -180, kDotFort, 0}, {1500, 1230, kDotVillage, 0}, {700, 1290, kDotFort, 0}, {1900, 420, kDotVillage, 0},
+		{310, 880, kDotVillage, 1}, {400, 420, kDotFort, 1}, {-420, 640, kDotCity, 1}, {1300, 320, kDotFort, 2}, {2060, 860, kDotCity, 2}, {1760, -60, kDotVillage, 2},
+	};
+	const auto route = [&](int from, int to, uint32_t color) {
+		PutMinimapRoute(places, mw, mh, atX(kPlaces[from].x), atY(kPlaces[from].y), atX(kPlaces[to].x), atY(kPlaces[to].y), unit, color);
+	};
+	const bool routes = On(v, kMinimapRoutes);
+	if (routes) {
+		route(5, 6, mine);
+		route(6, 7, mine);
+	}
+	for (const auto &p : kPlaces) PutMinimapMark(places, mw, mh, atX(p.x), atY(p.y), p.kind, unit, p.whose == 1 ? mine : p.whose == 2 ? hostile : nobodys, !p.whose);
+	lay();
+	// The men: all their rims under all of them.
+	const int side = std::max(1, static_cast<int>(std::lround(1.6f * unit)));
+	for (int rim = 1; rim >= 0; rim--) {
+		const auto man = [&](uint32_t color) {
+			return [&, color](int x, int y, int) {
+				const int l = x0 + static_cast<int>(atX(static_cast<float>(x))), t = y0 + static_cast<int>(atY(static_cast<float>(y)));
+				fill(l - rim, t - rim, l + side + rim, t + side + rim, rim ? 0 : color);
+			};
+		};
+		kMyTroop.Each(man(mine));
+		kTheirTroop.Each(man(hostile));
+	}
+	PutMinimapMark(places, mw, mh, atX(kRider.x), atY(kRider.y), kDotHero, unit, mine);
+	lay();
+	if (routes) {
+		RouteDotView view;
+		view.scaleX = view.scaleY = 1 / each;
+		view.left = static_cast<float>(x0) - kMapX / each;
+		view.top = static_cast<float>(y0) - kMapY / each;
+		view.px = kMinimapRoutePx * unit;
+		PutWay(px, w, h, RiderWay(true), view, v);
+	}
+	const auto sides = [&](int out, uint32_t color) {
+		const int l = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.left))) - out, t = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.top))) - out;
+		const int r = x0 + static_cast<int>(atX(static_cast<float>(kCornerView.right))) + out, b = y0 + static_cast<int>(atY(static_cast<float>(kCornerView.bottom))) + out;
+		fill(l, t, r, t + 1, color);
+		fill(l, b - 1, r, b, color);
+		fill(l, t, l + 1, b, color);
+		fill(r - 1, t, r, b, color);
+	};
+	sides(1, 0);
+	sides(-1, 0);
+	sides(0, 0xffffff);
+}
+
+// `shapes` with their gaps closed, up to twice `reach` wide: grown and shrunk again, as app/shaders/close.hlsl does it in the match.
+std::vector<uint32_t> Closed(const std::vector<uint32_t> &shapes, int w, int h, float reach)
+{
+	const auto at = [w](int x, int y) { return static_cast<size_t>(y) * w + x; };
+	std::vector<uint32_t> grown(shapes.size(), 0), out = shapes;
+	for (size_t i = 0; i < shapes.size(); i++) grown[i] = shapes[i] >> 24 >= 128 ? 0xff000000u | shapes[i] : 0;
+	// `put` over what is within `far` of the edge of the pixels of `from` that are set (or not).
+	const auto spread = [&](const std::vector<uint32_t> &from, bool set, float far_, auto &&put) {
+		const int n = static_cast<int>(far_);
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				const auto is = [&](int ox, int oy) { return ox < 0 || oy < 0 || ox >= w || oy >= h || (from[at(ox, oy)] != 0) == set; };
+				if (!is(x, y) || (is(x - 1, y) && is(x + 1, y) && is(x, y - 1) && is(x, y + 1))) continue;
+				for (int dy = -n; dy <= n; dy++) {
+					for (int dx = -n; dx <= n; dx++) {
+						if (static_cast<float>(dx * dx + dy * dy) <= far_ * far_ && x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) put(at(x + dx, y + dy), from[at(x, y)]);
+					}
+				}
+			}
+		}
+	};
+	const std::vector<uint32_t> first = grown;
+	spread(first, true, reach, [&](size_t i, uint32_t color) { if (!grown[i]) grown[i] = color; });
+	std::vector<uint32_t> whole = grown;
+	spread(grown, false, reach + 0.5f, [&](size_t i, uint32_t) { whole[i] = 0; });
+	for (size_t i = 0; i < out.size(); i++) {
+		if (whole[i]) out[i] = whole[i];
+	}
+	return out;
+}
+
+// The line round `shapes` and so much of their colour inside, as app/shaders/army.hlsl draws them in the match: `line` in dots.
+void PutShapes(std::vector<uint32_t> &px, int w, int h, const std::vector<uint32_t> &shapes, float line, float tint)
+{
+	struct Dot {
+		float c[3], a;
+	};
+	const auto sample = [&](float x, float y) {
+		const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+		const float fx = x - x0, fy = y - y0;
+		Dot d = {};
+		for (int k = 0; k < 4; k++) {
+			const int sx = std::clamp(x0 + (k & 1), 0, w - 1), sy = std::clamp(y0 + (k >> 1), 0, h - 1);
+			const float share = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy) / 255;
+			const uint32_t c = shapes[static_cast<size_t>(sy) * w + sx];
+			if (!c) continue;
+			for (int i = 0; i < 3; i++) d.c[i] += (c >> (16 - 8 * i) & 255) * share;
+			d.a += (c >> 24) * share;
+		}
+		return d;
+	};
+	const auto over = [](float (&d)[4], const float (&c)[3], float a) {
+		for (int i = 0; i < 3; i++) d[i] = c[i] * a + d[i] * (1 - a);
+		d[3] = a + d[3] * (1 - a);
+	};
+	// Only the dots a shape can reach are worked out.
+	const int reach = static_cast<int>(std::ceil(line * 1.9f)) + 1;
+	std::vector<uint8_t> across(shapes.size(), 0), close(shapes.size(), 0);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (shapes[static_cast<size_t>(y) * w + x]) std::fill_n(&across[static_cast<size_t>(y) * w + std::max(0, x - reach)], std::min(w - 1, x + reach) - std::max(0, x - reach) + 1, uint8_t{1});
+		}
+	}
+	for (int y = 0; y < h; y++) {
+		for (int from = std::max(0, y - reach); from <= std::min(h - 1, y + reach); from++) {
+			for (int x = 0; x < w; x++) close[static_cast<size_t>(y) * w + x] |= across[static_cast<size_t>(from) * w + x];
+		}
+	}
+	float way[8][2];
+	for (int i = 0; i < 8; i++) {
+		way[i][0] = std::cos(i * 0.7853982f) * line;
+		way[i][1] = std::sin(i * 0.7853982f) * line;
+	}
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (!close[static_cast<size_t>(y) * w + x]) continue;
+			const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+			const Dot here = sample(fx, fy);
+			Dot sum = here;
+			float by = here.a, beyond = 0;
+			for (int i = 0; i < 8; i++) {
+				const float wayX = way[i][0], wayY = way[i][1];
+				const Dot a = sample(fx + wayX, fy + wayY);
+				for (int k = 0; k < 3; k++) sum.c[k] += a.c[k];
+				sum.a += a.a;
+				by = std::max(by, a.a);
+				beyond = std::max(beyond, sample(fx + wayX * 1.9f, fy + wayY * 1.9f).a);
+			}
+			if (by <= 0 && beyond <= 0) continue;
+			const float whole = std::max(sum.a, 0.001f), color[3] = {sum.c[0] / whole, sum.c[1] / whole, sum.c[2] / whole}, black[3] = {};
+			float d[4] = {};
+			over(d, black, 0.3f * std::min(1.0f, beyond * 1.5f) * (1 - by));
+			over(d, color, std::min(1.0f, by * 1.5f) * (1 - here.a));
+			over(d, color, here.a * tint);
+			uint32_t &to = px[static_cast<size_t>(y) * w + x], out = 0;
+			for (int i = 0; i < 3; i++) out |= static_cast<uint32_t>(std::clamp(d[i] * 255 + (to >> (16 - 8 * i) & 255) * (1 - d[3]), 0.0f, 255.0f)) << (16 - 8 * i);
+			to = out;
+		}
+	}
+}
+
+// The match's chat, by the hand that draws it there: the lines just said, over the land.
+void PutChat(std::vector<uint32_t> &px, int w, int h, float scale, const Values &v)
+{
+	const struct { uint32_t atMs; const char *name, *text; uint32_t color; LeagueTier tier; } kSaid[] = {
+		{4000, "Maximus", "gl hf", ColorOf(v, kMine, 0), LeagueTier::Centurion},
+		{7000, "Hannibal", "gl hf", ColorOf(v, kHostile, 3), LeagueTier::Imperator},
+		{1874000, "Hannibal", "gg", ColorOf(v, kHostile, 3), LeagueTier::Imperator},
+		{1876000, "Maximus", "gg wp", ColorOf(v, kMine, 0), LeagueTier::Centurion},
+	};
+	chatui::View chat;
+	for (const auto &said : kSaid) {
+		chatui::Line l;
+		l.clock = ChatClock(said.atMs);
+		l.name = said.name;
+		l.text = said.text;
+		l.color = RGB(said.color >> 16 & 255, said.color >> 8 & 255, said.color & 255);
+		if (On(v, kChatBadges)) {
+			l.badge.kind = LeagueBadgeKind::Rank;
+			l.badge.tier = said.tier;
+			l.badge.division = 1;
+		}
+		chat.lines.push_back(l);
+	}
+	chat.scale = scale;
+	chat.left = static_cast<int>(6 * scale);
+	// The room it leaves for the bar to type in falls outside.
+	chat.bottom = h + static_cast<int>((chatui::IdleRoom() - 10) * scale);
+	chatui::Painted painted;
+	chatui::PaintChat(px.data(), w, h, chat, painted);
 }
 
 struct Picture {
@@ -680,22 +1049,68 @@ struct Picture {
 	std::vector<uint32_t> px;
 };
 
+// The land as the original game's strategic map has it: a coarse picture with a dot of its player's colour for each man.
+void AsOldMap(std::vector<uint32_t> &px, const Values &v)
+{
+	const int each = 4, sw = kLandW / each, sh = kLandH / each;
+	const std::vector<uint32_t> coarse = Shrink(px, kLandW, kLandH, sw, sh);
+	for (int y = 0; y < kLandH; y++) {
+		for (int x = 0; x < kLandW; x++) px[static_cast<size_t>(y) * kLandW + x] = coarse[static_cast<size_t>(y / each) * sw + x / each];
+	}
+	const auto dots = [&](uint32_t color) {
+		return [&, color](int x, int y, int) {
+			for (int k = 0; k < 14 * 14; k++) {
+				const int at = x + k % 14, down = y + k / 14;
+				if (at >= 0 && at < kLandW && down >= 0 && down < kLandH) px[static_cast<size_t>(down) * kLandW + at] = color;
+			}
+		};
+	};
+	kMyTroop.Each(dots(ColorOf(v, kMine, 0)));
+	kTheirTroop.Each(dots(ColorOf(v, kHostile, 3)));
+}
+
 // The scene of that kind, drawn again only when an option of it or the step of its units changes: the screen is painted every frame.
-const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, const Values &v)
+const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, float scale, const Values &v)
 {
 	static Picture last;
-	const int w = SceneWidth(kind, dotsW), h = std::max(1, w * dotsH / dotsW);
+	const bool afar = kind == kOutlines || kind == kPanel || kind == kBadges || kind == kCorner || kind == kWay || kind == kWhole;
+	int w = afar ? kLandW : SceneWidth(kind, dotsW), h = afar ? kLandH : std::max(1, w * dotsH / dotsW);
 	const bool moving = kind == kBars || kind == kLight || kind == kColors || kind == kTimers;
 	const int frame = moving ? static_cast<int>(GetTickCount() / 110) : 0;
-	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kAllyColors),
+	const std::vector<int> made = {kind, dotsW, dotsH, frame, Number(v.combos, kHealthBars, 0), On(v, kHealthBarHeroes), On(v, kOwnerOutlines), On(v, kMinimap), On(v, kMinimapRoutes), On(v, kLiveMap), Number(v.combos, kUnitRoutes, 0), On(v, kChatBadges), On(v, kAllyColors),
 		Number(v.combos, kAllySelf, 0), Number(v.combos, kAllyAllies, 0), Number(v.combos, kAllyEnemies, 0)};
 	if (last.made == made) return last;
 	Scene s(arts, w, h);
 	const int foot = std::max(40, 40 * w / dotsW);
+	std::vector<uint32_t> whole;
+	Shapes shapes;
+	const bool outlined = kind == kOutlines && On(v, kOwnerOutlines);
+	const int wholeW = w, wholeH = h;
+	const RECT &view = kind == kWay ? kWayView : kCornerView;
 	switch (kind) {
 	case kBars: case kLight: Armies(s, v, kThree, kind == kBars, foot, frame); break;
 	case kColors: Armies(s, v, kFour, false, foot, frame); break;
-	case kOutlines: case kPanel: case kBadges: Land(s, v, kind == kOutlines && On(v, kOwnerOutlines)); break;
+	case kOutlines: case kPanel: case kBadges:
+		s.px = arts.field;
+		Land(s, v, outlined ? &shapes : nullptr);
+		s.px = Middle(s.px, w, h, dotsW, dotsH);
+		break;
+	case kCorner: case kWay:
+		s.px = arts.field;
+		Land(s, v, nullptr, kind == kCorner);
+		whole = s.px;
+		w = view.right - view.left;
+		h = view.bottom - view.top;
+		s.px.resize(static_cast<size_t>(w) * h);
+		for (int y = 0; y < h; y++) std::copy_n(whole.data() + static_cast<size_t>(view.top + y) * kLandW + view.left, w, s.px.data() + static_cast<size_t>(y) * w);
+		s.px = Middle(s.px, w, h, dotsW, dotsH);
+		break;
+	case kWhole:
+		// All of it, stretched to the box.
+		s.px = arts.field;
+		Land(s, v, nullptr, true, On(v, kLiveMap));
+		if (!On(v, kLiveMap)) AsOldMap(s.px, v);
+		break;
 	case kTimers: Glade(s, frame); break;
 	default: break;
 	}
@@ -705,11 +1120,31 @@ const Picture &PictureOf(const Arts &arts, Kind kind, int dotsW, int dotsH, cons
 	last.w = shrink ? dotsW : w;
 	last.h = shrink ? dotsH : h;
 	last.px = shrink ? Shrink(s.px, w, h, dotsW, dotsH) : std::move(s.px);
+	const float dots = scale * last.w / dotsW;
+	const auto put = [&](const std::vector<uint32_t> &of, float line, float tint) {
+		int cw = wholeW, ch = wholeH;
+		std::vector<uint32_t> cut = Middle(of, cw, ch, dotsW, dotsH);
+		if (shrink) cut = Shrink(cut, cw, ch, dotsW, dotsH);
+		// Only the buildings have none of their colour inside.
+		if (tint <= 0) cut = Closed(cut, last.w, last.h, std::max(1.5f, kWorldCloseGaps * last.w / w));
+		PutShapes(last.px, last.w, last.h, cut, line * std::max(dots, 0.75f), tint);
+	};
+	if (outlined) {
+		put(shapes.buildings, kWorldBuildingLine, 0);
+		put(shapes.soldiers, kWorldArmyLine, kWorldArmyTint);
+	}
+	if (kind == kBadges) PutChat(last.px, last.w, last.h, dots, v);
+	if (kind == kCorner || kind == kWay) {
+		RouteDotView at;
+		at.scaleX = at.scaleY = static_cast<float>(last.w) / w;
+		at.left = -static_cast<float>(view.left + (view.right - view.left - w) / 2) * at.scaleX;
+		at.top = -static_cast<float>(view.top + (view.bottom - view.top - h) / 2) * at.scaleY;
+		at.px = std::max(dots, 0.75f);
+		PutWay(last.px, last.w, last.h, RiderWay(kind == kCorner), at, v);
+	}
+	if (kind == kCorner && On(v, kMinimap)) PutMinimap(last.px, last.w, last.h, v);
 	return last;
 }
-
-// When a moving preview was last drawn, for the screen to be painted at its own pace meanwhile.
-std::atomic<DWORD> g_movedAt{0};
 
 // Seconds since the first call. The system's tick count goes in steps of 16 ms, which would show.
 double Seconds()
@@ -718,79 +1153,94 @@ double Seconds()
 	return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-// The land of the moving previews, drawn once: only the camera moves on it.
-const int kLandW = 1280, kLandH = 720;
-
-const std::vector<uint32_t> &BigLand(const Arts &arts)
+void MakeLand(Arts &arts)
 {
-	static std::vector<uint32_t> land;
-	if (land.empty()) {
-		Scene s(arts, kLandW, kLandH);
-		Land(s, Values(), false);
-		land = std::move(s.px);
+	Scene s(arts, kLandW, kLandH);
+	Field(s);
+	arts.field = s.px;
+	Land(s, Values());
+	arts.land.push_back({std::move(s.px), kLandW, kLandH});
+	while (arts.land.back().w > 400) {
+		const Level &last = arts.land.back();
+		Level half;
+		half.w = last.w / 2;
+		half.h = last.h / 2;
+		half.px = Shrink(last.px, last.w, last.h, half.w, half.h);
+		arts.land.push_back(std::move(half));
 	}
-	return land;
 }
 
-// What the camera shows of the land in the box: around (cx, cy), in shares of the land, `share` of it across.
-void PaintCrop(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, float cx, float cy, float share)
+// What the camera shows of the land in the box: around (cx, cy), in shares of the land, `share` of it across. Between its pixels too, so
+// that a slow camera glides.
+void PaintCrop(Painter &p, int x, int y, int w, int h, const Arts &arts, float cx, float cy, float share)
 {
-	const int cw = std::clamp(static_cast<int>(kLandW * share), 16, kLandW), ch = std::clamp(cw * h / std::max(1, w), 9, kLandH);
-	const int left = std::clamp(static_cast<int>(cx * kLandW) - cw / 2, 0, kLandW - cw), top = std::clamp(static_cast<int>(cy * kLandH) - ch / 2, 0, kLandH - ch);
-	static std::vector<uint32_t> crop;
-	crop.resize(static_cast<size_t>(cw) * ch);
-	for (int row = 0; row < ch; row++) {
-		const uint32_t *from = land.data() + static_cast<size_t>(top + row) * kLandW + left;
-		std::copy(from, from + cw, crop.data() + static_cast<size_t>(row) * cw);
+	const RECT dots = p.R(x, y, w, h);
+	const int dw = std::max(1, static_cast<int>(dots.right - dots.left)), dh = std::max(1, static_cast<int>(dots.bottom - dots.top));
+	const float ratio = static_cast<float>(dh) / dw, high = static_cast<float>(kLandH) / kLandW;
+	share = std::clamp(share, 0.05f, std::min(1.0f, high / ratio));
+	const float tall = share * ratio / high;
+	const float left = std::clamp(cx - share / 2, 0.0f, 1 - share), top = std::clamp(cy - tall / 2, 0.0f, 1 - tall);
+	// The smallest one with a pixel for each dot.
+	size_t at = 0;
+	while (at + 1 < arts.land.size() && arts.land[at + 1].w * share >= dw) at++;
+	const Level &l = arts.land[at];
+	const float step = l.w * share / dw;
+	static std::vector<uint32_t> out;
+	out.resize(static_cast<size_t>(dw) * dh);
+	for (int row = 0; row < dh; row++) {
+		const float sy = std::clamp(top * l.h + (row + 0.5f) * step - 0.5f, 0.0f, static_cast<float>(l.h - 1));
+		const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, l.h - 1);
+		const uint32_t fy = static_cast<uint32_t>((sy - y0) * 256);
+		const uint32_t *a = l.px.data() + static_cast<size_t>(y0) * l.w, *b = l.px.data() + static_cast<size_t>(y1) * l.w;
+		for (int col = 0; col < dw; col++) {
+			const float sx = std::clamp(left * l.w + (col + 0.5f) * step - 0.5f, 0.0f, static_cast<float>(l.w - 1));
+			const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, l.w - 1);
+			const uint32_t fx = static_cast<uint32_t>((sx - x0) * 256);
+			// Red and blue at once, and green.
+			const auto between = [](uint32_t c, uint32_t d, uint32_t f) {
+				const uint32_t rb = ((c & 0xff00ff) * (256 - f) + (d & 0xff00ff) * f) >> 8 & 0xff00ff, g = ((c & 0xff00) * (256 - f) + (d & 0xff00) * f) >> 8 & 0xff00;
+				return rb | g;
+			};
+			out[static_cast<size_t>(row) * dw + col] = between(between(a[x0], a[x1], fx), between(b[x0], b[x1], fx), fy);
+		}
 	}
-	p.Image(x, y, w, h, crop.data(), cw, ch);
+	p.Image(x, y, w, h, out.data(), dw, dh);
 }
 
-// What is pressed and what it does, if said, on a plate at the bottom left: the mouse's wheel (`vk` up or down), Space or Alt and click.
-void ActionPlate(Painter &p, int x, int y, int h, unsigned short vk, const std::string &action, bool pressed)
+// What is pressed and what it does, if said, in a line under the scene, which it does not cover: the mouse's wheel (`vk` up or down),
+// Space or Alt and click.
+const int kActionH = 30;
+
+void ActionLine(Painter &p, int x, int y, int w, int h, unsigned short vk, const std::string &action, bool pressed)
 {
 	const bool mouse = vk == kVkWheelUp || vk == kVkWheelDown;
 	const std::string cap = mouse ? ControlsKeyLabel({vk, 0}) : Tr(vk == VK_MENU ? "Alt + click" : "Space"), text = action.empty() ? action : Tr(action);
 	const bool raw = p.raw;
 	p.raw = true;
+	const int top = y + h - kActionH, capH = 24;
+	p.Fill(x, top, w, kActionH, pal::bg);
 	p.Font(4);
-	const int capH = 28, capW = mouse ? 40 : std::max(66, CapWidth(p, cap));
-	p.Font(3);
-	const int textW = p.TextWidth(text), plateH = capH + 10, plateW = 6 + capW + (text.empty() ? 6 : 10 + textW + 12), plateY = y + h - plateH - 8;
-	p.RoundBox(x + 8, plateY, plateW, plateH, 8, pal::edge, pal::bg);
-	p.Font(4);
-	DrawCap(p, x + 14, plateY + 5 + (pressed ? 1 : 0), capW, capH, cap, vk, pressed ? pal::redText : pal::edgeHot, pressed ? pal::redText : pal::text);
-	p.Font(3);
-	if (!text.empty()) p.Text(x + 14 + capW + 10, plateY, textW + 4, plateH, text, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	const int capW = mouse ? 36 : std::max(60, CapWidth(p, cap));
+	DrawCap(p, x + 6, top + 3 + (pressed ? 1 : 0), capW, capH, cap, vk, pressed ? pal::redText : pal::edgeHot, pressed ? pal::redText : pal::text);
+	if (!text.empty()) p.Text(x + 6 + capW + 10, top, w - capW - 22, kActionH, text, pal::text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = raw;
 }
 
-// The mouse's arrow with its tip at (x, y), pointing up and to the left as Windows draws it.
-void Cursor(Painter &p, int x, int y)
+// The game's own arrow with its tip at (x, y), as large as the game shows it beside the rest of the screen; or the system's, out of the game.
+void Cursor(Painter &p, int x, int y, bool outside = false)
 {
-	const POINT shape[] = {{0, 0}, {0, 17}, {4, 13}, {7, 20}, {10, 19}, {7, 12}, {12, 12}};
-	POINT at[std::size(shape)];
-	for (size_t i = 0; i < std::size(shape); i++) {
-		const RECT r = p.R(x + shape[i].x, y + shape[i].y, 1, 1);
-		at[i] = {r.left, r.top};
-	}
-	HPEN pen = CreatePen(PS_SOLID, std::max(1, static_cast<int>(p.s)), RGB(0, 0, 0));
-	HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
-	HGDIOBJ oldPen = SelectObject(p.dc, pen), oldBrush = SelectObject(p.dc, brush);
-	Polygon(p.dc, at, static_cast<int>(std::size(at)));
-	SelectObject(p.dc, oldPen);
-	SelectObject(p.dc, oldBrush);
-	DeleteObject(pen);
-	DeleteObject(brush);
+	static const HCURSOR system = LoadCursor(nullptr, IDC_ARROW), own = LoadCursorA(GetModuleHandleA(nullptr), "IDC_DEFAULT");
+	const HCURSOR arrow = own && !outside ? own : system;
+	const RECT r = p.R(x, y, 32, 32);
+	DrawIconEx(p.dc, r.left, r.top, arrow, r.right - r.left, r.bottom - r.top, 0, nullptr, DI_NORMAL);
 }
 
-// Where the camera looks at the two heroes of the land: the town and the army.
-const float kTownX = 0.27f, kTownY = 0.56f, kArmyX = 0.55f, kArmyY = 0.82f;
+// Where the camera looks at the two heroes of the land: in the fort and with the column.
+const float kFortX = 0.25f, kFortY = 0.39f, kArmyX = 0.61f, kArmyY = 0.64f;
 
-// The game's pace: soldiers walking along a road, as fast as the slider makes the game.
-void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+// Soldiers walking along a road, after `t` seconds of a game at its normal pace.
+void PaintWalkers(Painter &p, int x, int y, int w, int h, const Arts &arts, double t)
 {
-	const int value = Number(v.scrolls, kGameSpeed, 50), percent = (value * 0x8fd / 100 + 700) / 10;
 	const int sw = 480, sh = std::max(120, sw * h / std::max(1, w));
 	static std::vector<uint32_t> ground;
 	static int groundH = 0;
@@ -806,14 +1256,9 @@ void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const 
 	Scene s(arts, sw, sh);
 	s.px = ground;
 	// As a hastatus walks in a game at its normal pace: 60 pixels a second (its class), the 15 pictures of its walk for each 42 (its entity).
-	// The time goes on from where it was when the slider moves, so the soldiers only change pace.
-	static double t = 0;
-	static double last = Seconds();
-	const double now = Seconds();
-	t += std::min(now - last, 0.1) * percent / 100;
-	last = now;
 	const int frames = static_cast<int>(arts.art[kMyWalker].pieces[0].frames.size()), step = static_cast<int>(t * 60 * 15 / 42);
-	const int span = sw + 260, shift = static_cast<int>(std::fmod(t * 60, span));
+	// They start inside the picture: from outside, its first seconds would be an empty road.
+	const int span = sw + 260, shift = static_cast<int>(std::fmod(t * 60 + 150, span));
 	for (int row = 0; row < 3; row++) {
 		for (int col = 0; col < 5; col++) {
 			const int ux = (shift + col * 34 + row * 12) % span - 200, uy = sh * 62 / 100 - 10 + row * 20;
@@ -825,8 +1270,21 @@ void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const 
 	p.Image(x, y, w, h, s.px.data(), sw, sh);
 }
 
+// The game's pace, as fast as the slider makes it.
+void PaintSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const int value = Number(v.scrolls, kGameSpeed, 50), percent = (value * 0x8fd / 100 + 700) / 10;
+	// The time goes on from where it was when the slider moves, so the soldiers only change pace.
+	static double t = 0;
+	static double last = Seconds();
+	const double now = Seconds();
+	t += std::min(now - last, 0.1) * percent / 100;
+	last = now;
+	PaintWalkers(p, x, y, w, h, arts, t);
+}
+
 // The map moving under the cursor at the edge, as fast as the slider says, to one side and back.
-void PaintScroll(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+void PaintScroll(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
 {
 	const int value = Number(v.scrolls, kScrollSpeed, 50);
 	const float share = 0.5f, room = 1 - share, speed = 0.03f + 0.0012f * value;
@@ -840,12 +1298,16 @@ void PaintScroll(Painter &p, int x, int y, int w, int h, const std::vector<uint3
 	if (along >= room) along = room, right = false;
 	if (along <= 0) along = 0, right = true;
 	const float cx = share / 2 + along;
-	PaintCrop(p, x, y, w, h, land, cx, 0.6f, share);
-	Cursor(p, right ? x + w - 13 : x + 1, y + h / 2 - 10);
+	PaintCrop(p, x, y, w, h, arts, cx, 0.5f, share);
+	const RECT box = p.R(x, y, w, h);
+	const int kept = SaveDC(p.dc);
+	IntersectClipRect(p.dc, box.left, box.top, box.right, box.bottom);
+	Cursor(p, right ? x + w - 22 : x + 2, y + h / 2 - 10);
+	RestoreDC(p.dc, kept);
 }
 
 // Steps of the wheel, as far each as the slider says: three in and three out.
-void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
 {
 	const float factor = 1 + 0.25f * Number(v.scrolls, kZoomSpeed, 100) / 100.0f;
 	const float t = static_cast<float>(std::fmod(Seconds(), 4.8) / 0.8);
@@ -853,45 +1315,385 @@ void PaintZoomSpeed(Painter &p, int x, int y, int w, int h, const std::vector<ui
 	const float within = Smooth(0, 0.35f, t - stepNo);
 	const auto shareAt = [&](float steps) { return std::pow(factor, -steps); };
 	const float from = stepNo < 3 ? static_cast<float>(stepNo) : static_cast<float>(6 - stepNo), to = stepNo < 3 ? from + 1 : from - 1;
-	PaintCrop(p, x, y, w, h, land, kTownX, kTownY, 0.9f * shareAt(from + (to - from) * within));
-	ActionPlate(p, x, y, h, stepNo < 3 ? kVkWheelUp : kVkWheelDown, stepNo < 3 ? "Zoom in" : "Zoom out", within < 1);
+	PaintCrop(p, x, y, w, h - kActionH, arts, kFortX, kFortY, 0.9f * shareAt(from + (to - from) * within));
+	ActionLine(p, x, y, w, h, stepNo < 3 ? kVkWheelUp : kVkWheelDown, stepNo < 3 ? "Zoom in" : "Zoom out", within < 1);
 }
 
-// The game's screen and another beside it, the cursor going to the edge: kept in the game, or gone to the other.
-void PaintTrap(Painter &p, int x, int y, int w, int h, const std::vector<uint32_t> &land, const Values &v)
+// A picture made for the box it goes in, kept for the next frame.
+void PaintMade(Painter &p, int x, int y, int w, int h, std::vector<uint32_t> (*make)(int, int))
+{
+	struct Made {
+		std::vector<uint32_t> (*make)(int, int);
+		int w, h;
+		std::vector<uint32_t> px;
+	};
+	static std::vector<Made> kept;
+	const RECT dots = p.R(x, y, w, h);
+	const int dw = std::max(1, static_cast<int>(dots.right - dots.left)), dh = std::max(1, static_cast<int>(dots.bottom - dots.top));
+	auto it = std::find_if(kept.begin(), kept.end(), [&](const Made &m) { return m.make == make && m.w == dw && m.h == dh; });
+	if (it == kept.end()) {
+		if (kept.size() >= 12) kept.erase(kept.begin());
+		kept.push_back({make, dw, dh, make(dw, dh)});
+		it = kept.end() - 1;
+	}
+	p.Image(x, y, w, h, it->px.data(), dw, dh);
+}
+
+const int kScreenRim = 3, kScreenStand = 16;
+
+// A monitor on its stand around the box of its picture.
+void ScreenBody(Painter &p, int x, int y, int w, int h)
+{
+	const COLORREF body = RGB(58, 54, 50);
+	p.Fill(x - kScreenRim, y - kScreenRim, w + 2 * kScreenRim, h + 2 * kScreenRim, body);
+	p.Fill(x + w / 2 - 7, y + h + kScreenRim, 14, kScreenStand - kScreenRim - 3, body);
+	p.Fill(x + w / 2 - 26, y + h + kScreenStand - 3, 52, 3, body);
+}
+
+// The largest screen of 16:9 that fits in the box, in its middle.
+Box OneScreen(int x, int y, int w, int h)
+{
+	const int sw = std::min(w - 32, (h - 20 - kScreenStand) * 16 / 9), sh = sw * 9 / 16;
+	return {x + (w - sw) / 2, y + (h - sh - kScreenStand) / 2, sw, sh};
+}
+
+// Each monitor where it stands on the desktop, with its number of the list, and the game on the chosen one: filling it or in a window.
+void PaintScreens(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	static std::vector<RECT> screens;
+	static DWORD readAt = 0;
+	if (screens.empty() || GetTickCount() - readAt > 1000) {
+		screens = DisplayMonitorRects();
+		readAt = GetTickCount();
+	}
+	if (screens.empty()) return;
+	const int count = static_cast<int>(screens.size()), picked = Number(v.combos, kMonitor, 0), chosen = picked >= 0 && picked < count ? picked : 0;
+	RECT all = screens[0];
+	for (const RECT &r : screens) UnionRect(&all, &all, &r);
+	const float acrossAll = static_cast<float>(all.right - all.left), downAll = static_cast<float>(all.bottom - all.top);
+	// Room between them for their stands when one is above another.
+	bool stacked = false;
+	for (const RECT &a : screens) stacked = stacked || std::any_of(screens.begin(), screens.end(), [&a](const RECT &b) { return b.top >= a.bottom; });
+	const int margin = 12, inset = stacked ? 20 : 8;
+	const float each = std::min((w - 2 * margin) / acrossAll, (h - 2 * margin - kScreenStand) / downAll);
+	const float left = x + (w - acrossAll * each) / 2, top = y + (h - kScreenStand - downAll * each) / 2;
+	for (int i = 0; i < count; i++) {
+		const RECT &r = screens[i];
+		const float across = (r.right - r.left) * each, down = (r.bottom - r.top) * each, share = std::max(0.3f, 1 - 2 * inset / std::max(1.0f, across));
+		Box b = {static_cast<int>(left + (r.left - all.left) * each + across * (1 - share) / 2), static_cast<int>(top + (r.top - all.top) * each + down * (1 - share) / 2),
+			static_cast<int>(across * share), static_cast<int>(down * share)};
+		if (count == 1) b = OneScreen(x, y, w, h);
+		if (b.w < 8 || b.h < 8) continue;
+		ScreenBody(p, b.x, b.y, b.w, b.h);
+		if (count > 1 && i == chosen) p.Fill(b.x - kScreenRim, b.y - kScreenRim, b.w + 2 * kScreenRim, b.h + 2 * kScreenRim, pal::red);
+		const bool windowed = On(v, kWindowed);
+		if (i != chosen || windowed) PaintMade(p, b.x, b.y, b.w, b.h, &DesktopPicture);
+		if (i == chosen && !windowed) PaintCrop(p, b.x, b.y, b.w, b.h, arts, kFortX + 0.1f, kFortY, 0.6f);
+		else if (i == chosen) {
+			const int bar = std::max(5, b.h / 16), gw = b.w * 62 / 100, gh = b.h * 62 / 100, gx = b.x + (b.w - gw) / 2, gy = b.y + (b.h * 89 / 100 - gh - bar) / 2 + bar;
+			p.Fill(gx - 1, gy - bar - 1, gw + 2, gh + bar + 2, RGB(40, 40, 44));
+			p.Fill(gx, gy - bar, gw, bar, RGB(0xe9, 0xee, 0xf5));
+			p.Fill(gx + gw - bar, gy - bar + bar / 4, bar / 2 + 1, bar / 2 + 1, RGB(0xd9, 0x53, 0x4f));
+			PaintCrop(p, gx, gy, gw, gh, arts, kFortX + 0.1f, kFortY, 0.6f);
+		}
+		if (count == 1) continue;
+		// On a plate: over the pictures alone the number is hard to read.
+		const int plate = std::min(38, b.h / 2);
+		p.Fill(b.x + (b.w - plate) / 2, b.y + (b.h - plate) / 2, plate, plate, i == chosen ? pal::red : RGB(0x12, 0x11, 0x10));
+		p.Font(1);
+		p.Text(b.x + (b.w - plate) / 2, b.y + (b.h - plate) / 2, plate, plate, std::to_string(i + 1), pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	}
+}
+
+// Another program comes over the game for a while: the game stops until it goes, or plays on behind it.
+void PaintAway(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const Box b = OneScreen(x, y, w, h);
+	const float at = static_cast<float>(std::fmod(Seconds(), 6.0));
+	const float over = Smooth(1.6f, 2.0f, at) - Smooth(5.2f, 5.6f, at);
+	const bool stopped = On(v, kPauseInBackground) && at > 1.6f && at < 5.6f;
+	static double t = 0;
+	static double last = Seconds();
+	const double now = Seconds();
+	if (!stopped) t += std::min(now - last, 0.1);
+	last = now;
+	ScreenBody(p, b.x, b.y, b.w, b.h);
+	PaintWalkers(p, b.x, b.y, b.w, b.h, arts, t);
+	const RECT box = p.R(b.x, b.y, b.w, b.h);
+	const int kept = SaveDC(p.dc);
+	IntersectClipRect(p.dc, box.left, box.top, box.right, box.bottom);
+	if (over > 0) {
+		const int pw = b.w * 52 / 100, ph = b.h * 52 / 100, px = b.x + b.w - pw - b.w * 5 / 100, up = b.y + b.h * 6 / 100;
+		const int py = up + static_cast<int>((b.y + b.h - up) * (1 - over));
+		p.Fill(px - 1, py - 1, pw + 2, ph + 2, RGB(40, 40, 44));
+		PaintMade(p, px, py, pw, ph, &ProgramPicture);
+	}
+	if (stopped) {
+		const int high = std::max(14, b.h / 6), wide = high / 3, bx = b.x + b.w * 8 / 100, by = b.y + b.h * 8 / 100;
+		p.Fill(bx - 7, by - 7, wide * 3 + 14, high + 14, RGB(0x12, 0x11, 0x10));
+		for (int i = 0; i < 2; i++) p.Fill(bx + i * wide * 2, by, wide, high, pal::text);
+	}
+	RestoreDC(p.dc, kept);
+}
+
+// A match is found while the player is in another program: the game opens over it, or only blinks in the bar.
+void PaintCalled(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
+{
+	const Box b = OneScreen(x, y, w, h);
+	const float at = static_cast<float>(std::fmod(Seconds(), 5.0));
+	const bool found = at > 1.4f;
+	ScreenBody(p, b.x, b.y, b.w, b.h);
+	PaintMade(p, b.x, b.y, b.w, b.h, &DesktopPicture);
+	// Its button in the bar, after those of the other programs.
+	const int bar = b.h / 9, side = std::max(5, b.w * 11 / 320), bx = b.x + b.w * 210 / 320, by = b.y + b.h - bar + (bar - side) / 2;
+	if (found && !On(v, kAlertFront) && static_cast<int>(at * 2.5f) % 2) p.Fill(bx - 3, b.y + b.h - bar, side + 6, bar, RGB(0xf2, 0xa3, 0x3c));
+	p.Fill(bx, by, side, side, pal::red);
+	const float open = On(v, kAlertFront) ? Smooth(1.4f, 1.75f, at) : 0;
+	if (open <= 0) return;
+	const float grown = 0.35f + 0.65f * open;
+	const int gw = static_cast<int>(b.w * grown), gh = static_cast<int>(b.h * grown), gx = b.x + (b.w - gw) / 2, gy = b.y + (b.h - gh) / 2;
+	PaintCrop(p, gx, gy, gw, gh, arts, kFortX + 0.1f, kFortY, 0.6f);
+	if (open < 1) return;
+	p.Font(1);
+	Label(p, b.x, b.y + b.h / 8, b.w, 26, Tr("Match found"));
+}
+
+// The game's screen and another beside it with the desktop, the cursor going to the edge: kept in the game, or gone to the other.
+void PaintTrap(Painter &p, int x, int y, int w, int h, const Arts &arts, const Values &v)
 {
 	const bool trap = On(v, kTrapMouse);
-	const int gap = 14, screenW = (w - gap - 24) * 3 / 5, otherW = w - gap - 24 - screenW, screenH = std::min(h - 24, screenW * 9 / 16);
-	const int sy = y + (h - screenH) / 2, sx = x + 12, ox = sx + screenW + gap;
+	const int gap = 14, screenW = (w - gap - 24) / 2, screenH = std::min(h - 24 - kScreenStand, screenW * 9 / 16);
+	const int sy = y + (h - screenH - kScreenStand) / 2, sx = x + 12, ox = sx + screenW + gap;
 	p.Fill(x, y, w, h, pal::bg);
-	PaintCrop(p, sx, sy, screenW, screenH, land, kTownX + 0.1f, kTownY, 0.6f);
-	p.Frame(sx - 1, sy - 1, screenW + 2, screenH + 2, pal::edgeHot);
-	p.Fill(ox, sy, otherW, screenH, pal::panel);
-	p.Frame(ox - 1, sy - 1, otherW + 2, screenH + 2, pal::edge);
+	for (const int left : {sx, ox}) ScreenBody(p, left, sy, screenW, screenH);
+	PaintCrop(p, sx, sy, screenW, screenH, arts, kFortX + 0.1f, kFortY, 0.6f);
+	PaintMade(p, ox, sy, screenW, screenH, &DesktopPicture);
 	const float t = static_cast<float>(std::fmod(Seconds(), 3.0) / 3), go = Smooth(0, 0.7f, t);
-	const int from = sx + screenW / 3, edge = sx + screenW - 13, other = ox + otherW / 2;
+	const int from = sx + screenW / 3, edge = sx + screenW - 22, other = ox + screenW * 2 / 5;
 	const int cx = trap ? from + static_cast<int>((edge - from) * go) : from + static_cast<int>((other - from) * go);
-	Cursor(p, cx, sy + screenH / 2 - 10);
+	Cursor(p, cx, sy + screenH / 2 - 10, cx >= sx + screenW);
+}
+
+// A voice, 0 to 100, going up and down with its words; `loud` is how high they reach.
+int VoiceAt(double t, int loud)
+{
+	const double word = std::fabs(std::sin(t * 5.3)) * 0.65 + std::fabs(std::sin(t * 13.7 + 1)) * 0.35;
+	return static_cast<int>(loud * (0.35 + 0.65 * word));
+}
+
+const int kHeardMs = 60;
+
+// How loud the player has been while trying the microphone, the newest first, one each kHeardMs.
+const std::vector<int> &Heard(const Values &v)
+{
+	static std::vector<int> heard(160);
+	static double at = 0;
+	const double now = Seconds();
+	if (now - at > 1) std::fill(heard.begin(), heard.end(), 0);
+	if (now - at >= kHeardMs / 1000.0) {
+		std::copy_backward(heard.begin(), heard.end() - 1, heard.end());
+		heard[0] = v.voiceTest && !VoiceMicrophoneFailed() ? std::clamp(VoiceTestLoudness(), 0, 100) : 0;
+		at = now;
+	}
+	return heard;
+}
+
+// What the microphone hears going by, with the line it has to reach to be sent, and in red what goes out: the player's own voice while
+// they try it, else the noise around and somebody talking low and then loud.
+void PaintSense(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int threshold = voice::Threshold(Number(v.scrolls, kVoiceSensitivity, 50)), each = 6, count = (w - 20) / each;
+	// Before the first one shown, those that may still be keeping it open.
+	const int lead = static_cast<int>(voice::Gate::kHangMs) / kHeardMs + 2;
+	const int64_t last = static_cast<int64_t>(Seconds() * 1000 / kHeardMs) + count + lead;
+	const int top = y + 52, tall = h - 52 - 12;
+	const std::vector<int> &own = Heard(v);
+	const auto heard = [&](int ago) {
+		if (v.voiceTest) return ago < static_cast<int>(own.size()) ? own[ago] : 0;
+		const int64_t i = last - ago;
+		const double t = i * kHeardMs / 1000.0, at = std::fmod(t, 7.0);
+		const int noise = 8 + static_cast<int>(9 * Noise(static_cast<float>(i % 4096) * 0.9f, 3));
+		return std::max(noise, at < 2 ? VoiceAt(t, 48) : at > 3.4 && at < 5.6 ? VoiceAt(t, 88) : 0);
+	};
+	voice::Gate gate;
+	bool sent = false;
+	for (int ago = count + lead - 1; ago >= 0; ago--) {
+		const int loudness = heard(ago), k = count - 1 - ago, high = std::max(2, tall * loudness / 100);
+		sent = gate.Step(loudness, threshold, static_cast<uint32_t>((count + lead - ago) * kHeardMs));
+		if (k >= 0) p.Fill(x + 10 + k * each, top + tall - high, each - 2, high, sent ? pal::red : pal::textDim);
+	}
+	p.Fill(x + 6, top + tall - tall * threshold / 100, w - 12, 2, pal::text);
+	if (!sent) return;
+	const VoiceSpeaker you = {Tr("You"), ColorOf(v, kMine, 0), false, false, heard(0)};
+	PaintVoiceRow(p, x + 8, y + 8, VoiceRowWidth(p, you), you);
+}
+
+bool InMicrophone(double x, double y)
+{
+	const double dx = std::fabs(x - 0.5);
+	// The head, round at both ends.
+	const double end = y < 0.23 ? 0.23 - y : y > 0.45 ? y - 0.45 : 0;
+	if (dx * dx + end * end <= 0.15 * 0.15) return true;
+	// The arm under it, the foot and the base.
+	const double r = std::sqrt(dx * dx + (y - 0.45) * (y - 0.45));
+	if (y >= 0.45 && r >= 0.21 && r <= 0.27) return true;
+	return (dx <= 0.03 && y >= 0.7 && y <= 0.9) || (dx <= 0.17 && y >= 0.87 && y <= 0.93);
+}
+
+// The microphone and the loudspeaker, and between them what it hears, which only moves while the player is trying it: in red what the others
+// would hear.
+void PaintMicro(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int count = 18, lead = static_cast<int>(voice::Gate::kHangMs) / kHeardMs + 2;
+	const bool failed = v.voiceTest && VoiceMicrophoneFailed();
+	const std::vector<int> &heard = Heard(v);
+	const int size = std::min({h * 50 / 100, w * 26 / 100, 110}), cy = y + h / 2, gap = 14;
+	const int left = x + w * 6 / 100, right = x + w - w * 6 / 100 - size, from = left + size + gap, room = right - gap - from;
+	const int threshold = Number(v.combos, kVoiceMode, 1) == 2 ? voice::Threshold(Number(v.scrolls, kVoiceSensitivity, 50)) : 1;
+	voice::Gate gate;
+	int out = 0;
+	for (int i = count + lead - 1; i >= 0; i--) {
+		const bool sent = gate.Step(heard[i], threshold, static_cast<uint32_t>((count + lead - i) * kHeardMs));
+		if (i == count - 1) out = sent ? heard[i] : 0;
+		if (i >= count) continue;
+		const int tall = std::max(3, h * 45 / 100 * heard[i] / 100);
+		p.Fill(from + room * i / count, cy - tall / 2, std::max(2, room / count - 2), tall, sent && heard[i] ? pal::red : pal::textDim);
+	}
+	const COLORREF ink = failed ? pal::redText : v.voiceTest ? pal::text : pal::textDim;
+	p.Shape(left, cy - size / 2, size, size, InMicrophone, ink);
+	PaintVoiceIcon(p, right, cy, failed ? VoiceMark::Muted : v.voiceTest ? VoiceMark::Talking : VoiceMark::Idle, ink, out, size);
+}
+
+// A line across what is turned off.
+bool InSlash(double x, double y) { return x + y >= 0.3 && x + y <= 1.7 && std::fabs(x - y) <= 0.05; }
+bool AroundSlash(double x, double y) { return std::fabs(x - y) <= 0.12; }
+
+// One of the `N` waves of a voice, which goes out from the middle of the left side, or of the right one.
+template <int I, int N, bool Left> bool InWave(double x, double y)
+{
+	const double dx = Left ? 1 - x : x, dy = (y - 0.5) * 0.85, radius = (I + 1) / (N + 0.5);
+	return std::fabs(std::sqrt(dx * dx + dy * dy) - radius) <= 0.16 / N && std::fabs(dy) <= dx * 0.47;
+}
+
+COLORREF Mix(COLORREF a, COLORREF b, double k)
+{
+	const auto one = [&](int from, int to) { return static_cast<int>(from + (to - from) * k); };
+	return RGB(one(GetRValue(a), GetRValue(b)), one(GetGValue(a), GetGValue(b)), one(GetBValue(a), GetBValue(b)));
+}
+
+void PaintMicrophone(Painter &p, int cx, int cy, int size, bool on, COLORREF ink)
+{
+	p.Shape(cx - size / 2, cy - size / 2, size, size, InMicrophone, ink);
+	if (on) return;
+	p.Shape(cx - size / 2, cy - size / 2, size, size, AroundSlash, pal::bg);
+	p.Shape(cx - size / 2, cy - size / 2, size, size, InSlash, pal::redText);
+}
+
+// Three waves out of (x, cy), to `reach` from it.
+template <bool Left> void PaintWaves(Painter &p, int x, int cy, int reach, double t, COLORREF ink)
+{
+	bool (*const kWaves[])(double, double) = {InWave<0, 3, Left>, InWave<1, 3, Left>, InWave<2, 3, Left>};
+	const int h = reach * 85 / 100;
+	for (int i = 0; i < 3; i++) p.Shape(Left ? x - reach : x, cy - h / 2, reach, h, kWaves[i], Mix(pal::bg, ink, VoiceAt(t - i * 0.12, 100) / 100.0));
+}
+
+// When the player is heard: while the key is held, or always until the key turns the microphone off.
+void PaintTalk(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const int mode = Number(v.combos, kVoiceMode, 1), size = std::min(h * 50 / 100, 130), cy = y + h / 2;
+	const ControlKey key = ControlsModKey(kModKeyVoice);
+	const double t = Seconds(), at = std::fmod(t, 6.0);
+	const bool held = mode == 1, keyed = mode != 0 && key.vk;
+	const bool pressed = keyed && (held ? at > 1.2 && at < 4.8 : (at > 3 && at < 3.3) || (at > 5.6 && at < 5.9));
+	const bool on = mode != 0 && (held ? pressed || !key.vk : at < 3.1 || at > 5.7);
+	int cx = x + w / 2;
+	if (keyed) {
+		const std::string label = ControlsKeyLabel(key);
+		const int capH = std::min(h * 26 / 100, 64), room = w * 38 / 100;
+		p.Font(2);
+		if (p.TextWidth(label) + 28 > room) p.Font(4);
+		const int capW = std::clamp(p.TextWidth(label) + 28, capH, room), left = x + w * 27 / 100 - capW / 2, top = cy - capH / 2, lip = 5;
+		p.RoundRect(left, top + lip, capW, capH, 9, pal::hairline);
+		const int down = pressed ? lip - 1 : 0;
+		p.RoundBox(left, top + down, capW, capH, 9, pressed ? pal::redText : pal::edgeHot, pal::raised);
+		p.Text(left + 4, top + down, capW - 8, capH, label, pressed ? pal::redText : pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		cx = x + w * 70 / 100;
+	}
+	PaintMicrophone(p, cx, cy, size, on, on ? pal::red : pal::textDim);
+	if (!on) return;
+	const int reach = std::min(size * 78 / 100, x + w - cx - 8), from = size * 20 / 100;
+	PaintWaves<false>(p, cx + from, cy - size * 16 / 100, reach - from, t, pal::red);
+	PaintWaves<true>(p, cx - from, cy - size * 16 / 100, reach - from, t, pal::red);
+}
+
+bool InPerson(double x, double y)
+{
+	const double dx = x - 0.5, head = y - 0.27, body = (y - 0.95) / 0.42;
+	return dx * dx + head * head <= 0.2 * 0.2 || (y <= 0.95 && dx * dx / (0.38 * 0.38) + body * body <= 1);
+}
+
+// Who hears the player in a match: their team, and the enemies only if so chosen.
+void PaintWho(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	const double t = Seconds();
+	const int size = std::min(h * 46 / 100, 120), cy = y + h / 2, mic = x + w * 15 / 100;
+	PaintMicrophone(p, mic, cy, size, true, pal::red);
+	const int left = x + w * 40 / 100, right = x + w - w * 5 / 100, from = mic + size * 20 / 100;
+	PaintWaves<false>(p, from, cy - size * 16 / 100, left - 10 - from, t, pal::red);
+	const int rowH = std::min(h * 32 / 100, 72), gap = 12, person = std::min(rowH * 48 / 100, (right - left) / 7);
+	const struct { Side side; int player; const char *name; bool hears; } rows[] = {
+		{kAllied, 1, "Allies", true}, {kHostile, 3, "Enemies", Number(v.combos, kVoiceEnemies, 0) == 1}};
+	int top = cy - gap / 2 - rowH;
+	for (const auto &row : rows) {
+		const uint32_t c = ColorOf(v, row.side, row.player);
+		const COLORREF own = RGB(c >> 16 & 255, c >> 8 & 255, c & 255);
+		p.Fill(left, top, right - left, rowH, pal::panel);
+		p.Frame(left, top, right - left, rowH, row.hears ? pal::edgeHot : pal::hairline);
+		p.Fill(left, top, 4, rowH, own);
+		for (int i = 0; i < 3; i++) p.Shape(left + 14 + i * (person + 2), top + rowH * 10 / 100, person, person, InPerson, own);
+		p.Font(4);
+		p.Text(left + 14, top + rowH * 60 / 100, right - left - 24, rowH * 34 / 100, row.name, row.hears ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		const int icon = rowH * 58 / 100;
+		PaintVoiceIcon(p, right - icon - 10, top + rowH / 2, row.hears ? VoiceMark::Talking : VoiceMark::Muted, row.hears ? pal::text : pal::redText, VoiceAt(t, 90), icon);
+		top += rowH + gap;
+	}
+}
+
+// How far the voices of the others reach the player.
+void PaintLoud(Painter &p, int x, int y, int w, int h, const Values &v)
+{
+	constexpr int kCount = 7;
+	static bool (*const kWaves[kCount])(double, double) = {InWave<0, kCount, false>, InWave<1, kCount, false>, InWave<2, kCount, false>,
+		InWave<3, kCount, false>, InWave<4, kCount, false>, InWave<5, kCount, false>, InWave<6, kCount, false>};
+	const int volume = std::clamp(Number(v.scrolls, kVoiceVolume, 50), 0, 100), size = std::min(h * 52 / 100, 140), cy = y + h / 2;
+	const int left = x + w * 7 / 100, from = left + size * 42 / 100, reach = x + w - w * 6 / 100 - from, tall = std::min(reach * 85 / 100, h * 92 / 100);
+	PaintVoiceIcon(p, left, cy, volume ? VoiceMark::Talking : VoiceMark::Muted, volume ? pal::text : pal::redText, 0, size);
+	if (!volume) return;
+	const double t = Seconds(), heard = volume * kCount / 100.0;
+	for (int i = 0; i < kCount; i++) {
+		const double share = std::clamp(heard - i, 0.0, 1.0);
+		p.Shape(from, cy - tall / 2, reach, tall, kWaves[i], Mix(pal::hairline, pal::text, share * (0.3 + 0.7 * VoiceAt(t - i * 0.09, 100) / 100)));
+	}
 }
 
 // What the wheel and Space do in each way of the controls, on the land: six seconds, the wheel the first three and Space the rest.
-// `zoom`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space shows the whole map.
-void PaintWheelPreviewOn(Painter &p, int x, int y, int w, int h, bool zoom, const std::vector<uint32_t> &land)
+// `modern`: the wheel zooms and Space goes to the next hero; else the wheel goes from hero to hero and Space opens the strategic map.
+void PaintWayPreviewOn(Painter &p, int x, int y, int w, int h, bool modern, const Arts &arts)
 {
 	const float t = static_cast<float>(std::fmod(Seconds(), 6.0));
 	const bool wheel = t < 3;
-	float cx = kTownX, cy = kTownY, share = 0.5f;
+	float cx = kFortX, cy = kFortY, share = 0.5f;
 	const char *action = nullptr;
 	unsigned short vk = VK_SPACE;
-	if (zoom && wheel) {
+	if (modern && wheel) {
 		share = 0.95f - 0.45f * std::sin(t / 3 * 3.14159265f);
 		vk = t < 1.5f ? kVkWheelUp : kVkWheelDown;
 		action = t < 1.5f ? "Zoom in" : "Zoom out";
 	}
-	else if (zoom) {
+	else if (modern) {
 		const float k = Smooth(3.2f, 3.9f, t);
-		cx = kTownX + (kArmyX - kTownX) * k;
-		cy = kTownY + (kArmyY - kTownY) * k;
+		cx = kFortX + (kArmyX - kFortX) * k;
+		cy = kFortY + (kArmyY - kFortY) * k;
 		action = "Next hero";
 	}
 	else if (wheel) {
@@ -907,18 +1709,19 @@ void PaintWheelPreviewOn(Painter &p, int x, int y, int w, int h, bool zoom, cons
 		cx = 0.5f;
 		cy = 0.5f;
 		if (t < 3.3f) {
-			cx = kTownX;
-			cy = kTownY;
+			cx = kFortX;
+			cy = kFortY;
 		}
-		action = "Whole map";
+		action = "Strategic map";
 	}
-	PaintCrop(p, x, y, w, h, land, cx, cy, share);
-	ActionPlate(p, x, y, h, vk, action, wheel ? std::fmod(t, 1.5f) < 0.4f : t < 3.45f);
+	PaintCrop(p, x, y, w, h - kActionH, arts, cx, cy, share);
+	ActionLine(p, x, y, w, h, vk, action, wheel ? std::fmod(t, 1.5f) < 0.4f : t < 3.45f);
 }
 
 // Alt and a click on a point of the land: the game's own mark for the allies, with who sent it. Nothing comes out when it is off.
-void PaintPingPreviewOn(Painter &p, int x, int y, int w, int h, bool off, const Arts &arts)
+void PaintPingPreviewOn(Painter &p, int x, int y, int w, int full, bool off, const Arts &arts)
 {
+	const int h = full - kActionH;
 	const int sw = 300, sh = std::max(100, sw * h / std::max(1, w)), px = sw * 58 / 100, py = sh * 56 / 100;
 	static std::vector<uint32_t> ground;
 	static int groundH = 0;
@@ -946,7 +1749,7 @@ void PaintPingPreviewOn(Painter &p, int x, int y, int w, int h, bool off, const 
 	}
 	const float go = Smooth(0.2f, 1.1f, t);
 	Cursor(p, x + w * 40 / 100 + static_cast<int>((w * px / sw - w * 40 / 100) * go), y + h * 86 / 100 + static_cast<int>((h * py / sh - h * 86 / 100) * go));
-	ActionPlate(p, x, y, h, VK_MENU, {}, t > click - 0.15f && t < click + 0.3f);
+	ActionLine(p, x, y, w, full, VK_MENU, {}, t > click - 0.15f && t < click + 0.3f);
 }
 }
 
@@ -956,15 +1759,17 @@ void PaintPingPreview(Painter &p, int x, int y, int w, int h, bool off)
 	g_movedAt = GetTickCount();
 	p.Fill(x, y, w, h, pal::bg);
 	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintPingPreviewOn(p, x, y, w, h, off, *arts);
+	else PaintWaiting(p, x, y, w, h);
 	p.Frame(x, y, w, h, pal::edge);
 }
 
-void PaintWheelPreview(Painter &p, int x, int y, int w, int h, bool zoom)
+void PaintWayPreview(Painter &p, int x, int y, int w, int h, bool modern)
 {
 	if (w <= 0 || h <= 0) return;
 	g_movedAt = GetTickCount();
 	p.Fill(x, y, w, h, pal::bg);
-	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWheelPreviewOn(p, x, y, w, h, zoom, BigLand(*arts));
+	if (const std::shared_ptr<const Arts> arts = TakeArts()) PaintWayPreviewOn(p, x, y, w, h, modern, *arts);
+	else PaintWaiting(p, x, y, w, h);
 	p.Frame(x, y, w, h, pal::edge);
 }
 
@@ -980,23 +1785,35 @@ void PaintPreview(Painter &p, int x, int y, int w, int h, int id, const Values &
 	const Kind kind = KindOf(id);
 	if (kind == kNone || w <= 0 || h <= 0) return;
 	p.Fill(x, y, w, h, pal::bg);
-	const std::shared_ptr<const Arts> arts = TakeArts();
+	// Those of the voice chat need none of the game's pictures.
+	const bool drawn = kind >= kTalk;
+	const std::shared_ptr<const Arts> arts = drawn ? nullptr : TakeArts();
 	const Box box = {x, y, w, h};
-	if (arts && kind >= kSpeed) {
+	if (drawn) {
 		g_movedAt = GetTickCount();
-		const std::vector<uint32_t> &land = BigLand(*arts);
-		if (kind == kSpeed) PaintSpeed(p, x, y, w, h, *arts, v);
-		else if (kind == kScroll) PaintScroll(p, x, y, w, h, land, v);
-		else if (kind == kZoomSteps) PaintZoomSpeed(p, x, y, w, h, land, v);
-		else PaintTrap(p, x, y, w, h, land, v);
+		if (kind == kTalk) PaintTalk(p, x, y, w, h, v);
+		else if (kind == kWho) PaintWho(p, x, y, w, h, v);
+		else if (kind == kLoud) PaintLoud(p, x, y, w, h, v);
+		else if (kind == kSense) PaintSense(p, x, y, w, h, v);
+		else PaintMicro(p, x, y, w, h, v);
 	}
-	else if (arts) {
+	else if (!arts) PaintWaiting(p, x, y, w, h);
+	else if (kind >= kSpeed) {
+		g_movedAt = GetTickCount();
+		if (kind == kSpeed) PaintSpeed(p, x, y, w, h, *arts, v);
+		else if (kind == kScroll) PaintScroll(p, x, y, w, h, *arts, v);
+		else if (kind == kZoomSteps) PaintZoomSpeed(p, x, y, w, h, *arts, v);
+		else if (kind == kAway) PaintAway(p, x, y, w, h, *arts, v);
+		else if (kind == kCalled) PaintCalled(p, x, y, w, h, *arts, v);
+		else PaintTrap(p, x, y, w, h, *arts, v);
+	}
+	else if (kind == kScreens) PaintScreens(p, x, y, w, h, *arts, v);
+	else {
 		const RECT dots = p.R(x, y, w, h);
-		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), v);
+		const Picture &s = PictureOf(*arts, kind, std::max(1, static_cast<int>(dots.right - dots.left)), std::max(1, static_cast<int>(dots.bottom - dots.top)), p.s, v);
 		p.Image(x, y, w, h, s.px.data(), s.w, s.h);
 		if (kind == kBars) Names(p, box, kThree, v);
 		else if (kind == kColors) Names(p, box, kFour, v);
-		else if (kind == kBadges) Chat(p, box, On(v, kChatBadges));
 		else if (kind == kPanel) PerfPanel(p, box, v);
 		else if (kind == kTimers && On(v, kRespawnTimers)) {
 			p.Font(1);

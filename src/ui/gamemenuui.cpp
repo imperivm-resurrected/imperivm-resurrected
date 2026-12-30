@@ -3,6 +3,10 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/gamemenuui.h"
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,11 +16,16 @@
 #include "game/gamemenu.h"
 #include "game/gamestats.h"
 #include "game/options.h"
+#include "net/matchseats.h"
+#include "net/patrons.h"
+#include "net/steamnet.h"
 #include "ui/fullscreen.h"
 #include "ui/gamemenuui_view.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
+#include "ui/playername.h"
 #include "ui/savesui.h"
+#include "ui/tableview.h"
 #include "ui/widgets.h"
 
 using namespace ui;
@@ -32,6 +41,7 @@ struct RowSpec {
 	int id;
 	const char *label;
 	bool strong, startsGroup;
+	const char *shortLabel = nullptr;
 };
 
 const RowSpec kMenuRows[] = {
@@ -47,8 +57,8 @@ const RowSpec kMenuRows[] = {
 const RowSpec kEndRows[] = {
 	{kNativeBack, "Continue", true, false},
 	{0x1005, "Statistics", false, false},
-	{0x1001, "Load game", false, false},
-	{0x1002, "Save game", false, false},
+	{0x1001, "Load game", false, false, "Load"},
+	{0x1002, "Save game", false, false, "Save"},
 	{0x1003, "Options", false, false},
 	{0x1004, "Restart", false, true},
 	{kNativeQuit, "Quit", false, false},
@@ -65,6 +75,11 @@ struct State {
 	bool mouseDown = false;
 	bool statsShown = false;
 	DWORD lastRead = 0;
+	// Where the window was painted, for what is measured in its own units.
+	int left = 0;
+	float scale = 1;
+
+	int InWindow(int x) const { return static_cast<int>((x - left) / scale); }
 };
 
 std::mutex g_lock;
@@ -85,6 +100,7 @@ std::vector<Row> ReadRows(void *dlg, const RowSpec (&specs)[N], bool onlyVisible
 		Row row;
 		row.id = spec.id;
 		row.label = spec.label;
+		if (spec.shortLabel) row.shortLabel = spec.shortLabel;
 		row.enabled = state.enabled;
 		row.strong = spec.strong;
 		row.startsGroup = spec.startsGroup;
@@ -110,37 +126,32 @@ Screen CurrentScreen(void *&dlg)
 	return kScreenNone;
 }
 
+// Whose each seat is, noted as the game goes: at its end some have left the room.
+std::map<int, uint64_t> g_seats;
+void SeatsTick()
+{
+	constexpr DWORD kEveryMs = 2000;
+	static DWORD readAt = 0;
+	const DWORD now = GetTickCount();
+	if (now - readAt < kEveryMs) return;
+	readAt = now;
+	g_seats.clear();
+	std::vector<uint64_t> known;
+	const std::array<uint64_t, 8> ids = MatchSeatIdsSeen();
+	for (size_t i = 0; i < ids.size(); i++) {
+		if (!ids[i]) continue;
+		g_seats[static_cast<int>(i)] = ids[i];
+		known.push_back(ids[i]);
+	}
+	if (!known.empty()) PatronsWatch(known);
+}
+
 void ReadStatistics(void *dlg, View &v)
 {
 	const int count = std::max(0, std::min(8, StatisticsPlayerCount(dlg)));
 	for (int row = 0; row < count; row++) v.statsPlayers.push_back(StatisticsPlayerIndex(dlg, row));
 	v.statsData = GameStatsSnapshot();
-}
-
-StatsFilters OpeningFilters()
-{
-	GameStatsSampleNow();
-	return StatsFilters();
-}
-
-void ApplyStatsClick(StatsFilters &f, int action, int arg)
-{
-	switch (action) {
-	case kActCategory:
-		f.category = arg;
-		f.metric = 0;
-		f.sortAscending = false;
-		break;
-	case kActView: f.view = arg; break;
-	case kActMetric:
-		f.sortAscending = f.metric == arg && !f.sortAscending;
-		f.metric = arg;
-		break;
-	case kActZoomOut: f.zoom = StatsWindow(); break;
-	case kActGroup: f.group = arg; break;
-	case kActPlayer: f.hidden ^= 1u << arg; break;
-	default: break;
-	}
+	v.ids = g_seats;
 }
 
 void ReadEndMenu(void *dlg, View &v)
@@ -148,6 +159,8 @@ void ReadEndMenu(void *dlg, View &v)
 	v.title = NativeText(dlg, kTitleId);
 	if (v.title.empty()) v.title = "MENU";
 	v.titleSpacing = 1;
+	v.statsData = GameStatsSnapshot();
+	v.ids = g_seats;
 	v.rows = ReadRows(dlg, kEndRows, true);
 	if (GameHasSeveralHumans()) {
 		for (Row &row : v.rows) {
@@ -186,6 +199,7 @@ int EscapeButton(Screen screen, void *dlg)
 void GameMenuUiGameTick(bool rendererAvailable)
 {
 	GameStatsTick();
+	SeatsTick();
 	void *dlg = nullptr;
 	Screen screen = CurrentScreen(dlg);
 	if (!rendererAvailable && screen == kScreenStats) {
@@ -203,13 +217,13 @@ void GameMenuUiGameTick(bool rendererAvailable)
 			g_s.hits.clear();
 			g_s.mouseDown = false;
 			g_s.statsShown = false;
-			opened = screen == kScreenStats;
+			opened = screen == kScreenStats || screen == kScreenEnd;
 		}
 	}
 	SetCoveredStatistics(covered ? dlg : nullptr);
 	if (rendererAvailable && (screen == kScreenMenu || screen == kScreenConfirm || screen == kScreenEnd)) HideNativeDialog(dlg, screen == kScreenEnd);
 	if (!refresh) return;
-	const StatsFilters opening = opened ? OpeningFilters() : StatsFilters();
+	if (opened) GameStatsSampleNow();
 	View fresh;
 	if (screen == kScreenMenu) fresh.rows = ReadRows(dlg, kMenuRows, false);
 	else if (screen == kScreenEnd) ReadEndMenu(dlg, fresh);
@@ -218,7 +232,7 @@ void GameMenuUiGameTick(bool rendererAvailable)
 	std::lock_guard<std::mutex> lock(g_lock);
 	fresh.mouseX = g_s.view.mouseX;
 	fresh.mouseY = g_s.view.mouseY;
-	fresh.stats = opened ? opening : g_s.view.stats;
+	fresh.stats = opened ? StatsFilters() : g_s.view.stats;
 	g_s.screen = screen;
 	g_s.dlg = dlg;
 	g_s.view = std::move(fresh);
@@ -229,6 +243,12 @@ bool GameMenuUiNeedsDraw()
 {
 	std::lock_guard<std::mutex> lock(g_lock);
 	return g_s.screen != kScreenNone;
+}
+
+bool GameMenuUiShowsBoard()
+{
+	std::lock_guard<std::mutex> lock(g_lock);
+	return g_s.screen == kScreenStats || (g_s.screen == kScreenEnd && HasBoard(g_s.view));
 }
 
 void GameMenuUiSyncStatisticsControls()
@@ -245,7 +265,7 @@ void GameMenuUiSyncStatisticsControls()
 	SetCoveredStatistics(ready);
 }
 
-void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats)
+void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats, const RECT *cleared)
 {
 	Screen screen = kScreenNone;
 	void *dlg = nullptr;
@@ -261,10 +281,11 @@ void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats)
 		mouseDown = g_s.mouseDown;
 	}
 	if (screen == kScreenNone) return;
-	const int designW = screen == kScreenConfirm ? kConfirmW : screen == kScreenStats ? kStatsW : kMenuW;
-	const int designH = screen == kScreenConfirm ? kConfirmH : screen == kScreenStats ? kStatsH : MenuHeight(view);
+	const bool board = screen == kScreenEnd && HasBoard(view), whole = board || screen == kScreenStats;
+	const int designW = screen == kScreenConfirm ? kConfirmW : screen == kScreenStats ? kStatsW : board ? kBoardW : kMenuW;
+	const int designH = screen == kScreenConfirm ? kConfirmH : screen == kScreenStats ? kStatsH : board ? BoardHeight(view) : MenuHeight(view);
 	PanelRender r(g_canvas, buf, w, h);
-	const bool began = screen == kScreenStats ? BeginStatisticsWindow(r, view) : BeginWindow(r, designW, designH, 16);
+	const bool began = whole ? BeginWindow(r, designW, designH, 0, BoardScale(w, h, designW, designH), false) : BeginWindow(r, designW, designH, 16);
 	if (!began) {
 		std::lock_guard<std::mutex> lock(g_lock);
 		if (screen == kScreenStats && g_s.dlg == dlg && !g_s.hits.empty()) {
@@ -274,17 +295,29 @@ void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats)
 		}
 		return;
 	}
-	r.Press(previous, mouseDown, {view.mouseX, view.mouseY});
-	if (screen == kScreenConfirm) PaintConfirm(r.p, view);
-	else if (screen == kScreenStats) PaintStatistics(r.p, view);
-	else PaintMenu(r.p, view);
+	const auto paint = [&](PanelRender &to) {
+		to.Press(previous, mouseDown, {view.mouseX, view.mouseY});
+		if (screen == kScreenConfirm) PaintConfirm(to.p, view);
+		else if (screen == kScreenStats) PaintStatistics(to.p, view);
+		else if (board) PaintEndBoard(to.p, view);
+		else PaintMenu(to.p, view);
+		if (whole) PaintPlayerNameTips(to.p, designW, designH);
+	};
+	paint(r);
 	// Only blend over a game frame captured after the native statistics controls were hidden.
 	const bool present = screen != kScreenStats || coveredStats == dlg;
-	if (present) r.End();
+	const StatsFilters &f = view.stats;
+	const uint32_t shape = static_cast<uint32_t>(screen) | static_cast<uint32_t>(f.view) << 4 | static_cast<uint32_t>(f.metric) << 8 | (f.teams ? 1u << 12 : 0u) |
+		(f.sortAscending ? 1u << 13 : 0u) | (f.hidden << 16 ^ TableSerial() << 20);
+	if (present && whole && cleared) EndWindowThrough(r, *cleared, shape, paint);
+	else if (present) r.End();
+	if (whole) TablePainted(kTableBoard);
 	std::lock_guard<std::mutex> lock(g_lock);
 	if (g_s.screen == screen && g_s.dlg == dlg) {
 		if (screen == kScreenStats && g_s.hits.empty() && !r.hits.empty()) MpUiWakeGameThread();
 		g_s.hits = std::move(r.hits);
+		g_s.left = r.ox;
+		g_s.scale = r.s;
 		g_s.statsShown = screen == kScreenStats && present;
 	}
 }
@@ -296,7 +329,8 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		g_swallowUp = false;
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s.mouseDown = false;
-		FinishChartDrag(g_s.view, static_cast<short>(LOWORD(lp)));
+		if (TableHeld()) TableUp();
+		StatsViewRelease(g_s.view.stats, g_s.view.statsData.get(), g_s.view.statsPlayers, static_cast<short>(LOWORD(lp)));
 		return true;
 	}
 	// A release another screen took leaves the flag up: it must not eat the release of a later click.
@@ -323,6 +357,7 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_s.view.mouseX = at.x;
 		g_s.view.mouseY = at.y;
+		if (TableHeld()) TableMoved(g_s.InWindow(at.x));
 		consumed = false;
 		break;
 	}
@@ -335,20 +370,20 @@ bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp)
 		int arg = 0;
 		RECT rect = {};
 		const int action = HitAt(g_s, at, arg, &rect);
-		if (action == kActChartArea) {
-			g_s.view.stats.dragStartX = at.x;
-			g_s.view.stats.dragLeft = rect.left;
-			g_s.view.stats.dragRight = rect.right;
-		}
-		else if (action == kActButton) clickId = arg;
+		if (action == kActButton) clickId = arg;
 		else if (action == kActYes) clickId = kNativeYes;
 		else if (action == kActNo) clickId = kNativeNo;
-		else if (screen == kScreenStats) ApplyStatsClick(g_s.view.stats, action, arg);
+		else if (action == kActSteam) {
+			const auto id = g_s.view.ids.find(arg);
+			if (id != g_s.view.ids.end()) SteamOpenProfile(id->second);
+		}
+		else if (action == kActTable) TableDown(arg, g_s.InWindow(at.x), msg == WM_LBUTTONDBLCLK);
+		else if (action == kActStats) StatsViewPress(g_s.view.stats, arg, rect, at.x);
 		break;
 	}
 	case WM_RBUTTONDOWN: {
 		std::lock_guard<std::mutex> lock(g_lock);
-		if (screen == kScreenStats) g_s.view.stats.zoom = StatsWindow();
+		if (screen == kScreenStats) g_s.view.stats.chart.zoom = ChartSpan();
 		break;
 	}
 	case WM_KEYDOWN:

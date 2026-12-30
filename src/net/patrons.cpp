@@ -15,6 +15,7 @@
 #include "net/leagueclient.h"
 #include "net/steamnet.h"
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -27,14 +28,18 @@ const DWORD kRollKeepMs = 5 * 60 * 1000;
 const size_t kMaxPerLookup = 16;
 const DWORD kKeepMs = 15 * 60 * 1000;
 // After a failed lookup, so a server that is down is not asked every second.
-const DWORD kRetryMs = 2 * 60 * 1000;
-// After the league server's lookup fails, the honour roll's is asked alone for a while.
+const DWORD kRetryMs = 2 * 60 * 1000, kRetryCapMs = 10 * 60 * 1000;
+// A lookup that is sent anyway also takes those this old, so that the players on show are not asked one by one.
+const DWORD kAlongMs = kKeepMs / 2;
+// After the lookup of a league server other than the official one fails, the honour roll's is asked alone for a while.
 const DWORD kPlayersRouteRestMs = 15 * 60 * 1000;
 
 struct Entry {
 	PatronInfo info;
 	LeagueBadge badge;
 	LeagueFrame frame;
+	ClanMark clan;
+	LeagueQueuesGlory glory;
 	bool linked = false;
 	DWORD at = 0;
 	bool known = false;
@@ -50,7 +55,10 @@ std::map<uint64_t, Entry> g_cache;
 std::map<uint64_t, Pending> g_announce;
 bool g_busy = false;
 DWORD g_failedAt = 0;
+int g_fails = 0;
 DWORD g_playersRouteFailedAt = 0;
+// The player whose marks changed after the last lookup of theirs began, and the one who hides their clan; 0 for none.
+uint64_t g_forgotten = 0, g_clanHidden = 0, g_clanTagged = 0;
 
 std::vector<PatronRollEntry> g_roll;
 int g_rollState = 0;
@@ -109,17 +117,6 @@ void ReadRoll()
 	}
 }
 
-PatronTier TierFromName(const std::string &s)
-{
-	if (s == "gold") return PatronTier::Gold;
-	if (s == "silver") return PatronTier::Silver;
-	if (s == "bronze") return PatronTier::Bronze;
-	if (s == "top10") return PatronTier::Top10;
-	if (s == "patron") return PatronTier::Patron;
-	if (s == "dev") return PatronTier::Dev;
-	return PatronTier::None;
-}
-
 // The league server's lookup: patrons and badges. False when it can't be used.
 bool LookupPlayers(const std::string &list, std::map<uint64_t, LeagueLookupEntry> &out)
 {
@@ -131,7 +128,8 @@ bool LookupPlayers(const std::string &list, std::map<uint64_t, LeagueLookupEntry
 	std::string err = LeagueGetJson("/v1/players/lookup?ids=" + list, j);
 	if (err.empty() && !LeagueParsePlayersLookup(j, out)) err = "unexpected answer";
 	if (err.empty()) return true;
-	LogI("patrons", "the league's players lookup failed (%s); using the honour roll's for a while", err.c_str());
+	LogI("patrons", "the league's players lookup failed (%s)", err.c_str());
+	if (LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl))) return false;
 	std::lock_guard<std::mutex> lock(g_mx);
 	g_playersRouteFailedAt = GetTickCount();
 	return false;
@@ -157,15 +155,19 @@ bool LookupPatrons(const std::string &list, std::map<uint64_t, LeagueLookupEntry
 	return true;
 }
 
-void Lookup(std::vector<uint64_t> ids)
+void Lookup(std::vector<uint64_t> ids, bool fresh)
 {
 	std::string list;
 	for (size_t i = 0; i < ids.size(); i++) list += (i ? "," : "") + std::to_string(ids[i]);
+	// The server keeps each answer a minute by its address.
+	if (fresh) list += "&at=" + std::to_string(GetTickCount());
 	std::map<uint64_t, LeagueLookupEntry> found;
 	const bool badges = LookupPlayers(list, found);
-	bool ok = badges || LookupPatrons(list, found);
+	// The official league server is also the honour roll's: when it fails, asking it the other way only adds to its load.
+	const bool official = LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl));
+	const bool ok = badges || (!official && LookupPatrons(list, found));
 	// A league server other than the official one (the test server) has no honour roll: the laurels come from the official one.
-	if (badges && !LeagueUrlIsDefault(LeagueBaseUrl(GetConfig().leagueUrl))) {
+	if (badges && !official) {
 		std::map<uint64_t, LeagueLookupEntry> roll;
 		if (LookupPatrons(list, roll)) {
 			for (const auto &kv : roll) {
@@ -181,28 +183,36 @@ void Lookup(std::vector<uint64_t> ids)
 		g_busy = false;
 		if (!ok) {
 			g_failedAt = GetTickCount();
+			g_fails++;
 			for (uint64_t id : ids) g_announce.erase(id);
 			return;
 		}
+		g_fails = 0;
 		const DWORD now = GetTickCount();
 		for (uint64_t id : ids) {
 			Entry &e = g_cache[id];
 			const LeagueBadge badge = e.badge;
 			const LeagueFrame frame = e.frame;
+			const ClanMark clan = e.clan;
+			const LeagueQueuesGlory glory = e.glory;
 			const bool linked = e.linked;
 			e = Entry();
 			e.at = now;
-			e.known = true;
+			e.known = id != g_forgotten;
 			e.badge = badges ? LeagueBadge() : badge;
 			e.frame = badges ? LeagueFrame() : frame;
+			e.clan = badges ? ClanMark() : clan;
+			e.glory = badges ? LeagueQueuesGlory() : glory;
 			e.linked = !badges && linked;
 			auto p = found.find(id);
 			if (p != found.end()) {
 				e.info.place = p->second.patronPlace;
-				e.info.tier = TierFromName(p->second.patronTier);
+				e.info.tier = PatronTierFrom(p->second.patronTier);
 				if (badges) {
 					e.badge = p->second.badge;
 					e.frame = p->second.frame;
+					e.clan = p->second.clan;
+					e.glory = p->second.glory;
 					e.linked = p->second.linked;
 				}
 			}
@@ -217,6 +227,17 @@ void Lookup(std::vector<uint64_t> ids)
 	if (!notices.empty()) UiSoundPlay(3);
 }
 
+}
+
+PatronTier PatronTierFrom(const std::string &name)
+{
+	if (name == "gold") return PatronTier::Gold;
+	if (name == "silver") return PatronTier::Silver;
+	if (name == "bronze") return PatronTier::Bronze;
+	if (name == "top10") return PatronTier::Top10;
+	if (name == "patron") return PatronTier::Patron;
+	if (name == "dev") return PatronTier::Dev;
+	return PatronTier::None;
 }
 
 PatronInfo PatronOf(uint64_t id)
@@ -240,6 +261,40 @@ LeagueFrame PlayerFrameOf(uint64_t id)
 	return it == g_cache.end() ? LeagueFrame() : it->second.frame;
 }
 
+ClanMark PlayerClanOf(uint64_t id)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	const auto it = g_cache.find(id);
+	return it == g_cache.end() ? ClanMark() : it->second.clan;
+}
+
+LeagueQueuesGlory PlayerGloryOf(uint64_t id)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	const auto it = g_cache.find(id);
+	return it == g_cache.end() ? LeagueQueuesGlory() : it->second.glory;
+}
+
+void PlayerClanSet(uint64_t id, const ClanMark &clan)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	if (!id) return;
+	ClanMark &own = g_cache[id].clan;
+	own = id == g_clanHidden ? ClanMark() : clan;
+	own.showTag = id == g_clanTagged;
+}
+
+void PlayerClanLook(uint64_t id, bool hide, bool tag)
+{
+	std::lock_guard<std::mutex> lock(g_mx);
+	g_clanHidden = hide ? id : 0;
+	g_clanTagged = tag ? id : 0;
+	const auto it = g_cache.find(id);
+	if (it == g_cache.end()) return;
+	if (hide) it->second.clan = ClanMark();
+	it->second.clan.showTag = tag;
+}
+
 bool PlayerLinkedOf(uint64_t id)
 {
 	std::lock_guard<std::mutex> lock(g_mx);
@@ -250,26 +305,41 @@ bool PlayerLinkedOf(uint64_t id)
 void PatronsWatch(const std::vector<uint64_t> &ids)
 {
 	std::vector<uint64_t> wanted;
+	bool fresh = false;
 	{
 		std::lock_guard<std::mutex> lock(g_mx);
 		const DWORD now = GetTickCount();
-		if (g_busy || (g_failedAt && now - g_failedAt < kRetryMs)) return;
+		// Two minutes after a failure, then four, then eight: a server that is down is asked less and less.
+		const DWORD rest = std::min<DWORD>(kRetryCapMs, kRetryMs << std::min<int>(3, std::max<int>(1, g_fails) - 1));
+		if (g_busy || (g_failedAt && now - g_failedAt < rest)) return;
+		const auto take = [&](uint64_t id) {
+			if (wanted.size() < kMaxPerLookup && std::find(wanted.begin(), wanted.end(), id) == wanted.end()) wanted.push_back(id);
+		};
 		for (uint64_t id : ids) {
 			auto it = g_cache.find(id);
-			if (id && (it == g_cache.end() || !it->second.known || now - it->second.at > kKeepMs)) wanted.push_back(id);
-			if (wanted.size() == kMaxPerLookup) break;
+			if (id && (it == g_cache.end() || !it->second.known || now - it->second.at > kKeepMs)) take(id);
 		}
 		if (wanted.empty()) return;
+		for (uint64_t id : ids) {
+			const auto it = g_cache.find(id);
+			if (id && it != g_cache.end() && now - it->second.at > kAlongMs) take(id);
+		}
+		// In order, so that those who see the same players ask the same address, which the server keeps a minute.
+		std::sort(wanted.begin(), wanted.end());
 		g_busy = true;
 		g_failedAt = 0;
+		fresh = g_forgotten && std::find(wanted.begin(), wanted.end(), g_forgotten) != wanted.end();
+		if (fresh) g_forgotten = 0;
 	}
-	SafeThread(Lookup, wanted).detach();
+	SafeThread(Lookup, wanted, fresh).detach();
 }
 
 void PatronsForget(uint64_t id)
 {
 	std::lock_guard<std::mutex> lock(g_mx);
-	g_cache.erase(id);
+	const auto it = g_cache.find(id);
+	if (it != g_cache.end()) it->second.known = false;
+	g_forgotten = id;
 }
 
 void PatronsRollRefresh()

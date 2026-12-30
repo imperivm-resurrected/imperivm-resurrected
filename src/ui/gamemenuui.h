@@ -10,5 +10,8 @@
 void GameMenuUiGameTick(bool rendererAvailable);
 void GameMenuUiSyncStatisticsControls();
 bool GameMenuUiNeedsDraw();
-void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats);
+// Whether it is the board of the end of a game or its statistics, which take the whole screen: what the mod keeps over the map goes away.
+bool GameMenuUiShowsBoard();
+// `cleared`: where the frame has nothing because the map goes under it on the card; null when the frame has the map.
+void GameMenuUiDraw(uint32_t *buf, int w, int h, void *coveredStats, const RECT *cleared);
 bool GameMenuUiHandleMessage(UINT msg, WPARAM wp, LPARAM lp);

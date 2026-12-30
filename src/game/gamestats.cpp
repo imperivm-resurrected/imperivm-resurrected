@@ -5,14 +5,19 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <ctime>
+#include <iterator>
+#include <map>
 
 #include "addr/state.h"
 #include "addr/world.h"
 #include "core/log.h"
+#include "core/teamcolors.h"
 #include "game/allycolors.h"
+#include "game/civs.h"
 #include "game/gamelayout.h"
 #include "hooks/gameload.h"
 #include "core/winpath.h"
@@ -21,6 +26,8 @@
 namespace {
 const size_t kGameStats = 0x258, kStatsRecordSize = 0xd0;
 const char kFileSuffix[] = ".stats";
+// The game's state of a player, besides the one playing.
+const int kStateLost = 2, kStateWon = 3;
 
 // The totals function adds up into this: mask at 0, gold 1, food 2, units on the map 3, units in buildings 4, city points 5, mask again at 6.
 struct Totals {
@@ -45,6 +52,12 @@ std::string g_loadData;
 // playing, and whether it was taken already.
 int64_t g_startSec = 0;
 bool g_sawPlaying = false, g_noted = false;
+// The game noted, to be written again with all that came after the local player was done with it.
+KeptGame g_kept;
+// The settlements each player has taken, which the game does not count; the civilizations, and the team that has won.
+int g_captures[kStatMaxPlayers] = {};
+std::map<int, std::string> g_civs;
+int g_winner = -1;
 const size_t kNotesKept = 500;
 typedef int(__cdecl *IsDemo_t)();
 
@@ -114,6 +127,9 @@ bool ReadPlayer(const char *game, int index, RawPlayer &out)
 	}
 }
 
+// The natives and the neutral of the map play for nobody.
+bool Playable(const RawPlayer &raw) { return raw.control != 3 && raw.control != 4; }
+
 bool ReadAllied(const char *game, int a, int b)
 {
 	__try {
@@ -172,6 +188,7 @@ bool ReadFacts(const char *game, int index, GameRecordFacts &out, char *unit, si
 		out.armyMax = Field<uint32_t>(record, 0x4c);
 		out.bestLevel = Field<uint32_t>(record, 0x50);
 		out.produced = Field<uint32_t>(record, 0x40);
+		out.damage = Field<uint32_t>(record, 0xa4);
 		out.gold = Field<uint32_t>(record, 0xac) + Field<uint32_t>(record, 0xb0) + Field<uint32_t>(record, 0xb4);
 		const char *s = record + kRecordBestUnit;
 		const unsigned size = layout::StringSize(s);
@@ -192,12 +209,14 @@ bool ReadSample(const char *game, int index, uint32_t clock, RawPlayer &raw, Sta
 	if (!ReadPlayer(game, index, raw) || !raw.active) return false;
 	s = StatSample();
 	s.ms = clock;
-	s.values[kStatInGame] = raw.playing ? 1 : 0;
+	// 2 is a player who has lost; one who has won plays no more either, and is not out.
+	s.values[kStatInGame] = raw.state != kStateLost ? 1 : 0;
+	s.values[kStatCaptures] = g_captures[index];
 	int killRatio = 100, strength = 0;
 	if (!ReadRecord(game, index, s, killRatio, strength)) return false;
 	// A player out of the game keeps the strength the game stored when they lost; the totals would find nothing.
 	Totals totals;
-	if (raw.playing && ReadTotals(index, totals)) {
+	if (raw.state != kStateLost && ReadTotals(index, totals)) {
 		s.values[kStatGoldHeld] = totals.gold;
 		s.values[kStatFoodHeld] = totals.food;
 		strength = totals.cityPoints + static_cast<int>((static_cast<unsigned>(totals.food) >> 1) + totals.unitsInside + totals.unitsOutside + totals.gold) / 100;
@@ -208,13 +227,32 @@ bool ReadSample(const char *game, int index, uint32_t clock, RawPlayer &raw, Sta
 	return true;
 }
 
+int RaceOf(const char *game, int index)
+{
+	__try {
+		return Field<int>(layout::PlayerAt(game, index), layout::kPlayerRace);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return -1;
+	}
+}
+
+// As the league writes them: the id of a mod's, the game's own name of the others.
+std::string CivIdOf(int race)
+{
+	if (const Civ *c = CivByIndex(race)) return c->id;
+	const char *name = GameCivName(race);
+	return name ? name : "";
+}
+
 void Sample(const char *game, uint32_t clock)
 {
 	bool active[kStatMaxPlayers] = {};
+	int victor = -1;
 	for (int index = 0; index < kStatMaxPlayers; index++) {
 		RawPlayer raw;
 		StatSample s;
-		if (!ReadPlayer(game, index, raw) || !raw.active) continue;
+		if (!ReadPlayer(game, index, raw) || !raw.active || !Playable(raw)) continue;
 		active[index] = true;
 		if (!ReadSample(game, index, clock, raw, s)) continue;
 		g_history.Add(index, s);
@@ -226,6 +264,8 @@ void Sample(const char *game, uint32_t clock)
 		info.local = raw.local;
 		info.ally = raw.ally;
 		g_seen[index] = true;
+		if (raw.state == kStateWon && victor < 0) victor = index;
+		if (!g_civs.count(index)) g_civs[index] = CivIdOf(RaceOf(game, index));
 	}
 	bool allied[kStatMaxPlayers][kStatMaxPlayers] = {};
 	for (int a = 0; a < kStatMaxPlayers; a++) {
@@ -238,6 +278,7 @@ void Sample(const char *game, uint32_t clock)
 	for (int index = 0; index < kStatMaxPlayers; index++) {
 		if (active[index]) g_info[index].team = teams[index];
 	}
+	g_winner = victor < 0 ? -1 : g_info[victor].team;
 	g_lastSample = clock;
 	g_sampled = true;
 	g_dirty = true;
@@ -319,6 +360,41 @@ void WriteNote(const MatchNote &note)
 	fclose(f);
 }
 
+std::string KeptDir()
+{
+	return winpath::GameDir() + "\\imperivm-resurrected\\stats\\last\\";
+}
+
+std::vector<std::string> KeptFiles()
+{
+	std::vector<std::string> files;
+	WIN32_FIND_DATAA fd;
+	const HANDLE find = FindFirstFileA((KeptDir() + "*.game").c_str(), &fd);
+	if (find == INVALID_HANDLE_VALUE) return files;
+	do files.push_back(fd.cFileName);
+	while (FindNextFileA(find, &fd));
+	FindClose(find);
+	return files;
+}
+
+// The game so far among the last ones, with all its numbers. The older ones go.
+void WriteKept()
+{
+	if (!g_noted || !g_kept.startSec || g_history.Empty()) return;
+	g_kept.history = g_history;
+	g_kept.players = GameStatsSnapshot()->players;
+	CreateDirectoryA(KeptDir().c_str(), nullptr);
+	const std::string path = KeptDir() + KeptGameFile(g_kept.startSec), data = KeptGameEncode(g_kept);
+	FILE *f = nullptr;
+	if (fopen_s(&f, path.c_str(), "wb") != 0 || !f) {
+		LogW("profile", "could not keep the numbers of the game in %s", path.c_str());
+		return;
+	}
+	fwrite(data.data(), 1, data.size(), f);
+	fclose(f);
+	for (const std::string &old : KeptGamesToDrop(KeptFiles())) DeleteFileA((KeptDir() + old).c_str());
+}
+
 // The first time the local player has won or lost the game it played in: what the game will not keep in its record of it. The kills
 // and deaths a script counts are the mod variables EEE_kills<n> and EEE_deaths<n>, n being the player's number in the scripts.
 void NoteEnd(const char *game)
@@ -344,6 +420,15 @@ void NoteEnd(const char *game)
 		note.scriptDeaths = deaths > 0 ? deaths : 0;
 	}
 	WriteNote(note);
+	g_kept = KeptGame();
+	g_kept.startSec = note.startSec;
+	g_kept.endSec = note.endSec;
+	g_kept.won = state == 3;
+	GameStatsSampleNow();
+	for (int i = 0; i < kStatMaxPlayers; i++) {
+		if (g_seen[i]) g_kept.civs[i] = CivIdOf(RaceOf(game, i));
+	}
+	WriteKept();
 	LogI("profile", "game noted for the profile (%s)", state == 3 ? "won" : "lost");
 }
 
@@ -356,6 +441,8 @@ void AfterGameLoad(const char *path, int result)
 
 void Reset(char *game)
 {
+	WriteKept();
+	g_kept = KeptGame();
 	g_history.Clear();
 	for (bool &seen : g_seen) seen = false;
 	g_game = game;
@@ -366,7 +453,21 @@ void Reset(char *game)
 	g_startSec = 0;
 	g_sawPlaying = false;
 	g_noted = false;
+	std::fill(std::begin(g_captures), std::end(g_captures), 0);
+	g_civs.clear();
+	g_winner = -1;
 }
+}
+
+void GameStatsNoteCapture(int from, int to)
+{
+	const char *game = *reinterpret_cast<char **>(addr::kGame);
+	if (!game || to < 0 || to >= kStatMaxPlayers || from == to) return;
+	RawPlayer raw;
+	if (!ReadPlayer(game, to, raw) || !raw.playing) return;
+	// One an ally hands over is not taken.
+	if (from >= 0 && from < kStatMaxPlayers && ReadAllied(game, from, to)) return;
+	g_captures[to]++;
 }
 
 void GameStatsTick()
@@ -387,6 +488,8 @@ void GameStatsTick()
 			for (const StatsPlayerInfo &info : players) {
 				g_info[info.index] = info;
 				g_seen[info.index] = true;
+				const std::vector<StatSample> &samples = g_history.Samples(info.index);
+				if (!samples.empty()) g_captures[info.index] = samples.back().values[kStatCaptures];
 			}
 			g_sampled = !g_history.Empty();
 			g_lastSample = g_history.LastMs();
@@ -420,7 +523,8 @@ int GameStatsReadAll(StatSample out[kStatMaxPlayers], bool active[kStatMaxPlayer
 	if (!ReadClock(game, clock)) return 0;
 	for (int index = 0; index < kStatMaxPlayers; index++) {
 		RawPlayer raw;
-		if (!ReadSample(game, index, clock, raw, out[index])) continue;
+		// Each one's totals go over the whole map: not for the natives, whom no report has.
+		if (!ReadPlayer(game, index, raw) || !Playable(raw) || !ReadSample(game, index, clock, raw, out[index])) continue;
 		active[index] = true;
 		n++;
 	}
@@ -449,16 +553,37 @@ std::vector<MatchNote> GameStatsNotes()
 	return ReadNotes();
 }
 
+std::vector<std::shared_ptr<const KeptGame>> GameStatsKept()
+{
+	std::vector<std::shared_ptr<const KeptGame>> out;
+	for (const std::string &file : KeptFiles()) {
+		auto g = std::make_shared<KeptGame>();
+		if (KeptGameDecode(ReadWholeFile(KeptDir() + file), *g)) out.push_back(std::move(g));
+		else LogW("profile", "the numbers kept of a game cannot be read: %s", file.c_str());
+	}
+	return out;
+}
+
 void GameStatsWriteFile(const std::string &saveFile)
 {
-	const std::string file = saveFile + kFileSuffix;
+	GameStatsWriteBytes(saveFile, GameStatsBytes());
+}
+
+std::string GameStatsBytes()
+{
 	GameStatsSampleNow();
-	if (g_history.Empty()) {
+	if (g_history.Empty()) return {};
+	const std::shared_ptr<const StatsSnapshot> data = GameStatsSnapshot();
+	return StatsEncode(data->history, data->players);
+}
+
+void GameStatsWriteBytes(const std::string &saveFile, const std::string &bytes)
+{
+	const std::string file = saveFile + kFileSuffix;
+	if (bytes.empty()) {
 		DeleteFileA(file.c_str());
 		return;
 	}
-	const std::shared_ptr<const StatsSnapshot> data = GameStatsSnapshot();
-	const std::string bytes = StatsEncode(data->history, data->players);
 	FILE *f = nullptr;
 	if (fopen_s(&f, file.c_str(), "wb") != 0 || !f) {
 		LogW("saves", "could not write the history of the save");
@@ -473,13 +598,31 @@ std::shared_ptr<const StatsSnapshot> GameStatsSnapshot()
 	if (g_dirty || !g_snapshot) {
 		auto fresh = std::make_shared<StatsSnapshot>();
 		fresh->history = g_history;
-		for (int index = 0; index < kStatMaxPlayers; index++) {
+		// The saves of older versions have the natives of the map too.
+		for (int index = 0; index < kStatSeats; index++) {
 			if (g_seen[index]) fresh->players.push_back(g_info[index]);
 		}
+		fresh->civs = g_civs;
+		fresh->winner = g_winner;
 		g_snapshot = fresh;
 		g_dirty = false;
 	}
 	return g_snapshot;
+}
+
+namespace {
+int RoomTeamOf(int index)
+{
+	__try {
+		const char *settings = *reinterpret_cast<const char *const *>(addr::kGameSettings);
+		if (!settings || index < 0 || index >= layout::kSettingsEntryCount) return 0;
+		const int team = Field<unsigned char>(settings, layout::kSettingsTeams + index);
+		return team <= kTeamCount ? team : 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0;
+	}
+}
 }
 
 bool GameStatsLive(std::vector<StatsLivePlayer> &players, uint32_t &clockMs)
@@ -500,7 +643,8 @@ bool GameStatsLive(std::vector<StatsLivePlayer> &players, uint32_t &clockMs)
 		p.info.ally = raw.ally;
 		p.state = raw.state;
 		// 3 is the map's neutral player and 4 an unused slot: neither plays, nor joins two teams into one through its alliances.
-		p.playable = raw.control != 3 && raw.control != 4;
+		p.playable = Playable(raw);
+		p.roomTeam = RoomTeamOf(index);
 		active[index] = p.playable;
 		players.push_back(p);
 	}

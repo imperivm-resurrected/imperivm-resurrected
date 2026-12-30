@@ -13,14 +13,16 @@ using namespace ui;
 
 static bool Near(float a, float b) { return a > b - 0.001f && a < b + 0.001f; }
 
-static void StatisticsLeaveTheScoreboardVisible()
+static void BoardsStayWholeOnTheScreen()
 {
-	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 2), 533);
-	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 8), 419);
-	CHECK_EQ(StatisticsViewportHeight(800, 600, 792, 0), 419);
-	CHECK_EQ(StatisticsViewportHeight(1920, 1080, 1200, 8), 1080);
-	CHECK_EQ(StatisticsViewportHeight(1920, 1080, 1202, 8), 899);
-	CHECK_EQ(StatisticsViewportHeight(160, 90, 152, 8), 0);
+	const int screens[][2] = {{800, 600}, {1024, 768}, {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1080}, {3440, 1440}, {3840, 2160}};
+	for (const auto &at : screens) {
+		const float s = BoardScale(at[0], at[1], 1240, 800);
+		CHECK(1240 * s <= at[0] - 31);
+		CHECK(800 * s <= at[1] - 31);
+	}
+	CHECK(Near(BoardScale(1920, 1080, 1240, 800), 1.15f));
+	CHECK(Near(BoardScale(3840, 2160, 1240, 800), 2.3f));
 }
 
 static void ScreensFollowTheHeight()
@@ -189,7 +191,7 @@ int main()
 	ScreensFollowTheHeight();
 	SmallScreensKeepTheTextReadable();
 	WindowsGrowWithTheScreen();
-	StatisticsLeaveTheScoreboardVisible();
+	BoardsStayWholeOnTheScreen();
 	HeadersTighten();
 	RowsShortenBeforeScrolling();
 	TheWheelScrollsThePaneUnderIt();

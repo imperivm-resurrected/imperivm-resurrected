@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -69,11 +70,14 @@ struct LeagueMeView {
 LeagueMeView LeagueMeState();
 // The same view shared, never changed once given (an answer makes a new one): for what reads it every frame, without a copy.
 std::shared_ptr<const LeagueMeView> LeagueMeShared();
-// GET /v1/league/me in the background, at most once a minute unless forced.
+// What the player has just chosen, shown before the server answers: `change` is made on what is known of them.
+void LeagueMeChange(const std::function<void(LeagueMe &)> &change);
+// GET /v1/league/me in the background, at most once a minute unless forced. Forced while one is on its way, that one is asked again: it
+// may have been answered before what changed.
 void LeagueMeRefresh(bool force = false);
 
-// What the multiplayer screen knows of the online game being played. The kind of game comes from the room's "irm" tag, which ranked
-// and tournament rooms carry (ranked:<id>, tournament:<id>); any other room is a normal game.
+// What the multiplayer screen knows of the online game being played. The kind of game comes from the room's "irm" tag, which the league's
+// rooms carry (ranked:<id>, tournament:<id>, clan:<id>); any other room is a normal game.
 struct LeagueMatchInfo {
 	uint64_t lobby = 0;
 	// The host's start, the same for every player; 0 until the room's data says it.
@@ -93,17 +97,20 @@ void LeagueMatchPlaying(const LeagueMatchInfo &info);
 std::vector<MatchTag> LeagueGameTags();
 // The game is over for this computer (it is back in the menu). The report goes to the server in the background when the account is
 // linked; when it cannot be sent, it waits on disk and is tried again.
-void LeagueMatchEnded();
+// `left`: the player closed it. A game they were cut off from is reported only once they had time to go back to it.
+void LeagueMatchEnded(bool left);
 // After LeagueMatchEnded: the online game reached its end (a winner, a surrender, a decided drop), so it is not one to come back to.
 bool LeagueLastGameOver();
 void LeagueMatchSurrendered(int player);
 void LeagueMatchDesync();
+// Everybody loaded the same copy after their games differed: what this computer's own said of who won or lost is read again.
+void LeagueMatchRepaired();
 // The online game being played is a ranked one (its room's tag says so).
 bool LeagueMatchRanked();
 // A ranked game cannot be surrendered yet: its clock is under minute 5.
 bool LeagueSurrenderLocked();
 
-// A ranked or a cup game being played (its room's tag), the same on every computer from the game's start: the game goes on, whoever
+// A game of the league being played, ranked, of a cup or between clans (its room's tag), the same on every computer from the game's start: the game goes on, whoever
 // drops is played by the AI and may come back within 5 minutes of the game's clock; who does not has left it (2-clasificatoria-sistema.md
 // §8.3, 4-torneos.md §6).
 bool LeagueMatchDropRules();
@@ -116,6 +123,7 @@ bool LeagueTeamDropOpen(int player);
 // The players of the 2v2 who dropped and still have time to come back, and the team's vote to surrender, for the notices over the game.
 struct LeagueTeamDrop {
 	std::string name;
+	int seat = 0;
 	bool partner = false;
 	uint32_t leftMs = 0;
 };
@@ -127,6 +135,8 @@ struct LeagueTeamView {
 	LeagueTeamVote vote = LeagueTeamVote::None;
 	int64_t voteLeftMs = 0;
 	std::string partner;
+	// The side has more than two: its majority decides.
+	bool many = false;
 };
 LeagueTeamView LeagueTeamState();
 // The game menu's Surrender in a ranked 2v2: NotTeam and Alone let the game surrender as always (no 2v2, or the partner is not in the
@@ -173,7 +183,7 @@ struct LeagueRankedGame {
 	// What this player did, from the game's own record: units killed, lost and produced, the largest army, the gold gathered and the unit that
 	// reached the highest level (the game's name for it, for GameText). `stats` is false when the game could not be read.
 	bool stats = false;
-	uint32_t killed = 0, lost = 0, armyMax = 0, gold = 0, bestLevel = 0, produced = 0;
+	uint32_t killed = 0, lost = 0, armyMax = 0, gold = 0, bestLevel = 0, produced = 0, damage = 0;
 	std::string bestUnit;
 };
 
@@ -197,6 +207,13 @@ struct LeagueRankedOutcome {
 	LeagueRankedGame game;
 	LeagueReportAnswer answer;
 	unsigned serial = 0;
+};
+
+// The battle between two clans the view's match is, when it is one (core/clanfight.h): `province` is -1 for honour.
+struct LeagueClanBattle {
+	bool on = false, attacking = false;
+	ClanMark own, rival;
+	int size = 0, bestOf = 0, no = 0, wins = 0, losses = 0, province = -1;
 };
 
 struct LeagueRankedView {
@@ -230,6 +247,8 @@ struct LeagueRankedView {
 	LeagueSearchWindow window;
 	// The match found or being played. Until everyone accepted, who the others are is not in it (LeagueHideRivals).
 	int64_t matchId = 0;
+	// It is a battle of the player's clan, which goes through the same panel and room; its `matchId` is below zero.
+	LeagueClanBattle clan;
 	LeagueQueueAnswer found;
 	bool ticketLoaded = false;
 	LeagueMatchTicket ticket;
@@ -262,11 +281,6 @@ struct LeagueRankedView {
 	int64_t historyBefore = 0;
 	LeagueHistoryPage history;
 	std::string historyError;
-	// The page of one game of the history (GET /v1/league/matches/:id/detail): which game, and its answer.
-	bool detailLoading = false, detailLoaded = false;
-	int64_t detailId = 0;
-	LeagueMatchDetail detail;
-	std::string detailError;
 	// Who uses the queue now.
 	bool statsLoaded = false;
 	LeagueStats stats;
@@ -295,8 +309,20 @@ constexpr int kLeagueHubRows = 20;
 void LeagueRecentRefresh(bool force = false);
 // A page of the full history: the games played before `before` (0: the newest).
 void LeagueHistoryRequest(int64_t before);
-// The page of a finished ranked game, for anyone: who played and every player's numbers through it.
-void LeagueMatchDetailRequest(int64_t matchId);
+// The page of a finished game, for anyone: who played and every player's numbers through it. By the number of the ranked match, of the
+// battle between clans or of the game itself (a cup's).
+enum class LeagueGameKind { Match, Battle, Game };
+struct LeagueGameDetailView {
+	bool loading = false, loaded = false;
+	LeagueGameKind kind = LeagueGameKind::Match;
+	int64_t id = 0;
+	std::shared_ptr<const LeagueMatchDetail> detail;
+	std::string error;
+	// Goes up with every change.
+	unsigned serial = 0;
+};
+void LeagueGameDetailRequest(LeagueGameKind kind, int64_t id);
+LeagueGameDetailView LeagueGameDetailState();
 // The 1v1 record of `a` against `b` (GET /v1/league/players/:a/vs/:b): asked once a pair, kept until another pair is asked.
 struct LeagueHeadToHeadView {
 	bool loaded = false, loading = false;

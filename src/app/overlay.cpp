@@ -4,19 +4,24 @@
 #include "net/spectator.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
+#include "net/turnlag.h"
+#include "net/turnrender.h"
 #include "game/gamelayout.h"
 #include "game/healthbars.h"
 #include "game/loadcurtain.h"
+#include "game/mapfog.h"
 #include "game/quickicons.h"
 #include "game/unitpreload.h"
 #include "game/noteicons.h"
 #include "game/respawnsites.h"
 #include "game/worldzoom.h"
+#include "game/zoomview.h"
 #include "core/crashlog.h"
 #include "core/gpumeter.h"
 #include "core/guard.h"
 #include "core/logfiles.h"
 #include "core/perfstats.h"
+#include "core/sysinfo.h"
 #include "core/version.h"
 #include "mods/vfs.h"
 #include "app/overlay.h"
@@ -81,8 +86,6 @@ struct UpdateCall {
 std::mutex g_uiMx;
 RECT g_panel = {}, g_menu = {};
 std::vector<Hit> g_panelHits, g_menuHits;
-Hit g_pressedVote = {};
-bool g_voteCancelled = false, g_voteCapturedMouse = false;
 DWORD g_panelTick = 0;
 int g_frameW = 0, g_frameH = 0;
 float g_scale = 1;
@@ -398,13 +401,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	else if (state == perf::ScreenState::kStalled) v.screen = overlay::Screen::kStalled;
 	else v.screen = overlay::Screen::kMatch;
 	const std::vector<NetPeerStat> stats = v.set.net ? SteamNetStats() : std::vector<NetPeerStat>{};
-	v.showTurnDelays = !v.set.compact && game.match && game.multiplayer && !game.loading && !stats.empty() && !SpectatorWatching();
-	if (v.showTurnDelays) v.s = std::min(s, static_cast<float>(g_builtW) / (overlay::kNetworkPanelWidth + 16));
-	v.vote = MatchVoteCurrent();
-	if (v.vote.election) {
-		v.voteName = winpath::WidenLenient(v.vote.name, CP_UTF8);
-		v.voteProgress = winpath::WidenLenient(TrFmt("%s of %s required yes votes", {std::to_string(v.vote.yes), std::to_string(v.vote.needed)}), CP_UTF8);
-	}
+	v.showBehind = !v.set.compact && game.match && game.multiplayer && !game.loading && !stats.empty() && !SpectatorWatching();
+	if (v.showBehind) v.s = std::min(s, static_cast<float>(g_builtW) / (overlay::kNetworkPanelWidth + 16));
 	v.columns.resize(static_cast<size_t>(overlay::GraphColumns(v)));
 	perf::EventsSince(now - window, g_events);
 	perf::BuildColumns(g_window, g_events, now - window, now, static_cast<int>(v.columns.size()), v.columns.data());
@@ -423,10 +421,7 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	v.updateMaxMs = sec.updateMaxMs;
 	v.turnAvgMs = sec.turn.avgMs;
 	v.turnMaxMs = sec.turn.maxMs;
-	v.turnSizeMs = sec.turn.sizeAvgMs;
 	v.turnWaitMs = sec.turn.waitMs;
-	v.turnLateMs = sec.turn.lateMaxMs;
-	v.resends = sec.turn.resends;
 	v.lagMs = sec.lagMs;
 	v.delaySec = sec.delaySec;
 	v.cpuSpark.color = ui::pal::warn;
@@ -435,10 +430,14 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 	g_gpuHist.CopyTo(v.gpuSpark.values);
 	v.memSpark.color = ui::pal::ok;
 	g_memHist.CopyTo(v.memSpark.values);
+	v.behindMs = -1;
 	v.peers.clear();
 	v.pingSparks.clear();
 	if (v.set.net) {
-		const std::vector<NetPeerDelay> delays = v.showTurnDelays ? NetTunePeerDelays() : std::vector<NetPeerDelay>{};
+		const std::vector<rejoin_impl::TurnLag> lags = v.showBehind ? rejoin_impl::TurnLags() : std::vector<rejoin_impl::TurnLag>{};
+		for (const rejoin_impl::TurnLag &lag : lags) {
+			if (!lag.peer) v.behindMs = lag.ms;
+		}
 		for (size_t i = 0; i < stats.size(); i++) {
 			const NetPeerStat &n = stats[i];
 			overlay::PeerLine p;
@@ -448,10 +447,8 @@ void BuildView(View &v, double now, float s, bool hover, bool menuOpen, int menu
 			p.connected = n.connected;
 			p.relay = n.relay;
 			p.ping = n.ping;
-			const auto delay = std::find_if(delays.begin(), delays.end(), [&](const NetPeerDelay &sample) { return sample.number == n.number; });
-			if (delay != delays.end()) {
-				p.maxDelayMs = delay->maxMs;
-				p.over250 = delay->over250;
+			for (const rejoin_impl::TurnLag &lag : lags) {
+				if (lag.peer == n.id) p.behindMs = lag.ms;
 			}
 			p.lossPct = n.quality >= 0 ? static_cast<float>((1.0 - n.quality) * 100.0) : -1.0f;
 			p.inKBs = n.inKBs;
@@ -601,12 +598,15 @@ int __fastcall HookGameUpdate(void *game)
 {
 	if (CrashLogLoadingEnd()) VfsLayerDiagSummary("the game has loaded");
 	// A C++ exception must not unwind through the game's frames.
-	Guard("game update ticks", [] {
+	const bool recovering = rejoin_impl::TurnRecovering(game);
+	Guard("game update ticks", [recovering] {
 		perf::SpanTimer span(perf::kSpanModTicks);
 		UnitArtPreload();
+		if (!recovering) g_updateTicks += ZoomFogGameThreadTick();
 		QuickIconsGameThreadTick();
 		HealthBarsGameTick();
 		NoteIconsGameTick();
+		ZoomViewGameTick();
 		WorldZoomGameTick(g_updateDepth == 0);
 		RespawnSitesGameTick();
 		ControlsGameTick();
@@ -695,6 +695,7 @@ void NoteSlowFrame(double now, bool continuous)
 		for (int i = 0; i < perf::kSpanCount; i++) avg[i] = total[i] / frames;
 		LogI("perf", "in %.0f s, %d frames (%.1f ms on average), %d of 60 ms or more; a frame on average: %s", (now - sumAt) / 1000.0, frames,
 			totalMs / frames, slow, parts(avg, totalMs / frames).c_str());
+		LogI("perf", "memory: %s", DescribeMemoryNow().c_str());
 		frames = slow = 0;
 		totalMs = 0;
 		std::fill(total, total + perf::kSpanCount, 0.0);
@@ -751,15 +752,9 @@ bool OverlayNeedsRedraw()
 
 bool OverlayHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM &lp)
 {
-	if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == WM_KILLFOCUS) {
-		std::lock_guard<std::mutex> lock(g_uiMx);
-		if (msg == WM_CAPTURECHANGED) g_pressedVote = {};
-		else g_voteCancelled = true;
-		return false;
-	}
 	if (msg < WM_MOUSEFIRST || msg > WM_MOUSELAST) return false;
 	std::unique_lock<std::mutex> lock(g_uiMx);
-	if (!GetConfig().showPerf && !GetConfig().showNet && !g_pressedVote.kind && !MatchVoteVisible()) return false;
+	if (!GetConfig().showPerf && !GetConfig().showNet) return false;
 	const bool wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
 	const int x = wheel ? g_mouseX : static_cast<short>(LOWORD(lp)), y = wheel ? g_mouseY : static_cast<short>(HIWORD(lp));
 	if (!wheel) {
@@ -776,7 +771,6 @@ bool OverlayHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM &lp)
 			g_dirty = true;
 		}
 		if (inMenu) g_menuDirty = true;
-		if (g_pressedVote.kind) return true;
 		if (!g_dragging) return false;
 		if (std::abs(x - g_downX) + std::abs(y - g_downY) > static_cast<int>(4 * g_scale)) g_dragMoved = true;
 		g_dragX = x - g_dragDX;
@@ -786,24 +780,6 @@ bool OverlayHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM &lp)
 		const int cx = (std::max)(edge, (std::min)(g_frameW - 1 - edge, x)), cy = (std::max)(edge, (std::min)(g_frameH - 1 - edge, y));
 		lp = MAKELPARAM(cx, cy);
 		return false;
-	}
-	if (msg == WM_LBUTTONUP && g_pressedVote.kind) {
-		const Hit pressed = g_pressedVote;
-		g_pressedVote = {};
-		const POINT local = {x - g_panel.left, y - g_panel.top};
-		const bool chosen = !g_voteCancelled && GetCapture() == hwnd && inPanel && !inMenu && std::any_of(g_panelHits.begin(), g_panelHits.end(), [&](const Hit &hit) {
-			return hit.kind == pressed.kind && hit.lobby == pressed.lobby && hit.match == pressed.match &&
-				hit.subject == pressed.subject && PtInRect(&hit.r, local);
-		});
-		const bool release = g_voteCapturedMouse && GetCapture() == hwnd;
-		lock.unlock();
-		if (release) ReleaseCapture();
-		if (chosen) {
-			const bool accepted = pressed.kind == overlay::kHitProposeVote ? MatchVotePropose(pressed.lobby, pressed.match, pressed.subject)
-				: MatchVoteCast(pressed.lobby, pressed.match, pressed.subject, pressed.kind == overlay::kHitVoteYes);
-			if (!accepted) ModUiToast(Tr("This vote is no longer available."), true);
-		}
-		return true;
 	}
 	if (msg == WM_LBUTTONUP && g_dragging) {
 		g_dragging = false;
@@ -832,16 +808,6 @@ bool OverlayHandleMouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM &lp)
 		const POINT local = {x - g_panel.left, y - g_panel.top};
 		for (const Hit &hit : g_panelHits) {
 			if (!PtInRect(&hit.r, local)) continue;
-			if (!g_menuOpen && (hit.kind == overlay::kHitProposeVote || hit.kind == overlay::kHitVoteYes || hit.kind == overlay::kHitVoteNo)) {
-				if (g_dragging || (wp & (MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) return false;
-				g_pressedVote = hit;
-				g_voteCancelled = false;
-				g_voteCapturedMouse = GetCapture() != hwnd;
-				const bool capture = g_voteCapturedMouse;
-				lock.unlock();
-				if (capture) SetCapture(hwnd);
-				return true;
-			}
 			if (hit.kind != overlay::kHitGear) continue;
 			g_gearDown = true;
 			g_dragging = true;
@@ -888,11 +854,6 @@ bool OverlayHandleKey(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (keyDown && wp == VK_ESCAPE) {
 		std::lock_guard<std::mutex> lock(g_uiMx);
-		if (g_pressedVote.kind) {
-			g_voteCancelled = true;
-			eatChar = true;
-			return true;
-		}
 		if (g_menuOpen) {
 			g_menuOpen = false;
 			g_dirty = g_moved = true;
@@ -947,7 +908,7 @@ void PaintTick()
 		FinishCapture(now);
 		dirty = true;
 	}
-	if (!cfg.showPerf && !cfg.showNet && !MatchVoteVisible()) return;
+	if (!cfg.showPerf && !cfg.showNet) return;
 	if (now - g_lastSecond >= 1000) {
 		g_lastSecond = now;
 		TakeSecond(now, cfg.showNet);
@@ -962,7 +923,7 @@ void PaintTick()
 		BuildView(g_view, now, want.s, hover, menuOpen, menuX, menuY);
 		std::vector<Hit> hits;
 		overlay::PaintPanel(g_canvas, g_view, hits);
-		g_empty = !g_canvas.bits || (!g_view.vote.election && !g_view.set.perf && g_view.peers.empty() && g_view.lagMs < 0 && g_view.turnAvgMs < 0);
+		g_empty = !g_canvas.bits || (!g_view.set.perf && g_view.peers.empty() && g_view.lagMs < 0 && g_view.turnAvgMs < 0);
 		if (g_empty) g_baked.w = g_baked.h = 0;
 		else g_baked.Bake(g_canvas, cfg.panelOpacity);
 		{

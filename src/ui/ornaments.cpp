@@ -10,7 +10,6 @@
 
 namespace {
 const double kPi = 3.14159265358979;
-const int kLeafPairs = 7;
 // A first pass of kSamples x kSamples per pixel finds the edges: the pixels it covers in part, and the ones next to a pixel it saw
 // otherwise. Those are sampled again at kEdgeSamples points, each in its own column and two to a row, mirrored left to right so that
 // symmetric shapes stay so: an edge close to level (the top of the flag) or to upright gets a hundred shades or more, rather than the
@@ -20,56 +19,6 @@ const int kSamples = 4, kEdgeSamples = 256, kEdgeStride = 37;
 struct Point {
 	double x, y;
 };
-
-Point Stem(double t)
-{
-	const double u = 1 - t;
-	return {u * u * 0.96 + 2 * u * t * 0.46 + t * t * 0.08, u * u * 0.88 + 2 * u * t * 0.92 + t * t * 0.3};
-}
-
-Point StemDirection(double t)
-{
-	const double u = 1 - t;
-	return {2 * u * (0.46 - 0.96) + 2 * t * (0.08 - 0.46), 2 * u * (0.92 - 0.88) + 2 * t * (0.3 - 0.92)};
-}
-
-struct Leaf {
-	double x, y, angle, length, width;
-};
-
-std::vector<Leaf> Leaves(double aspect)
-{
-	std::vector<Leaf> leaves;
-	for (int i = 0; i < kLeafPairs; i++) {
-		const double t = 0.06 + i * 0.145, size = 1 - i * 0.05;
-		const Point at = Stem(t), along = StemDirection(t);
-		const double angle = std::atan2(along.y / aspect, along.x);
-		leaves.push_back({at.x, at.y, angle + 0.72, 0.17 * size, 0.042 * size});
-		leaves.push_back({at.x, at.y, angle - 0.72, 0.17 * size, 0.042 * size});
-	}
-	const Point tip = Stem(1), along = StemDirection(1);
-	leaves.push_back({tip.x, tip.y, std::atan2(along.y / aspect, along.x), 0.13, 0.034});
-	return leaves;
-}
-
-bool InsideLeaf(const Leaf &l, double x, double y, double aspect)
-{
-	const double dx = x - l.x, dy = (y - l.y) / aspect;
-	const double u = dx * std::cos(l.angle) + dy * std::sin(l.angle), v = -dx * std::sin(l.angle) + dy * std::cos(l.angle);
-	if (u < 0 || u > l.length) return false;
-	return std::fabs(v) <= l.width * std::sin(u / l.length * kPi);
-}
-
-bool InsideStem(double x, double y, double aspect)
-{
-	const int steps = 24;
-	for (int i = 0; i <= steps; i++) {
-		const Point at = Stem(static_cast<double>(i) / steps);
-		const double dx = x - at.x, dy = (y - at.y) / aspect;
-		if (dx * dx + dy * dy < 0.012 * 0.012) return true;
-	}
-	return false;
-}
 
 template <class Inside>
 std::vector<uint8_t> Coverage(int width, int height, Inside inside)
@@ -231,6 +180,8 @@ bool InBack(double x, double y)
 	const double pen = 0.06;
 	return SegmentDistance(x, y, tip, tail) <= pen || SegmentDistance(x, y, tip, upper) <= pen || SegmentDistance(x, y, tip, lower) <= pen;
 }
+
+bool InSend(double x, double y) { return InBack(1 - x, y); }
 
 bool InRecent(double x, double y)
 {
@@ -591,16 +542,6 @@ bool InMouse(double x, double y)
 	return true;
 }
 
-std::vector<uint8_t> LaurelMask(int width, int height)
-{
-	const double aspect = static_cast<double>(width) / height;
-	const std::vector<Leaf> leaves = Leaves(aspect);
-	return Coverage(width, height, [&](double x, double y) {
-		if (InsideStem(x, y, aspect)) return true;
-		return std::any_of(leaves.begin(), leaves.end(), [&](const Leaf &l) { return InsideLeaf(l, x, y, aspect); });
-	});
-}
-
 std::vector<uint8_t> RuleMask(int width, int height)
 {
 	const double half = height / 2.0, centerX = width / 2.0, centerY = height / 2 + 0.5;
@@ -635,7 +576,6 @@ std::vector<uint8_t> OrnamentMask(Ornament ornament, int width, int height)
 {
 	if (width <= 0 || height <= 0) return {};
 	switch (ornament) {
-	case kOrnamentLaurel: return LaurelMask(width, height);
 	case kOrnamentRule: return RuleMask(width, height);
 	case kOrnamentScreen: return Coverage(width, height, InScreen);
 	case kOrnamentSound: return Coverage(width, height, InSound);
@@ -648,6 +588,7 @@ std::vector<uint8_t> OrnamentMask(Ornament ornament, int width, int height)
 	case kOrnamentMouse: return Coverage(width, height, InMouse);
 	case kOrnamentSteam: return SteamMask(width, height);
 	case kOrnamentBack: return Coverage(width, height, InBack);
+	case kOrnamentSend: return Coverage(width, height, InSend);
 	case kOrnamentShields: return ShieldsMask(width, height);
 	case kOrnamentRecent: return Coverage(width, height, InRecent);
 	default: return {};

@@ -23,7 +23,7 @@ struct VOut {
 };
 VOut VS(VIn i) {
 	float2 k = float2(i.vid & 1, i.vid >> 1);
-	float grow = look.y > 0 || i.look.x >= 6 ? 0 : 0.5 / cam.x;
+	float2 grow = look.y > 0 || i.look.x >= 6 ? 0 : 0.5 / cam.xw;
 	float2 moved = i.back * look.z;
 	float2 corner = i.rect.xy + (look.y > 0 ? floor(moved + 0.5) : moved);
 	float2 p = corner + k * i.rect.zw + (k * 2 - 1) * grow;
@@ -34,10 +34,10 @@ VOut VS(VIn i) {
 	o.look = i.look;
 	o.color = i.color;
 	o.alpha = i.alpha;
-	float2 b = p * cam.x + cam.yz;
+	float2 b = p * cam.xw + cam.yz;
 	if (look.y > 0) b = floor(b + 0.5);
 	// A bar too small to be told apart is left out.
-	bool hide = (i.look.x == 6 || i.look.x == 8) && i.rect.w * cam.x < 0.75;
+	bool hide = (i.look.x == 6 || i.look.x == 8) && i.rect.w * cam.w < 0.75;
 	o.pos = hide ? float4(0, 0, 0, 1) : float4(b * ndc.xy + ndc.zw, 0, 1);
 	return o;
 }
@@ -104,14 +104,14 @@ float4 PS(VOut i) : SV_Target {
 		c = Texel((int2)floor(i.at), i);
 	}
 	else {
-		float span = 1 / cam.x;
-		int n = (int)clamp(ceil(span), 1, 6);
-		float step = span / n;
+		float2 span = 1 / cam.xw;
+		int2 n = (int2)clamp(ceil(span), 1, 6);
+		float2 step = span / n;
 		float2 from = i.at - span * 0.5 + step * 0.5;
-		[loop] for (int y = 0; y < n; y++) {
-			[loop] for (int x = 0; x < n; x++) c += Texel((int2)floor(from + float2(x, y) * step), i);
+		[loop] for (int y = 0; y < n.y; y++) {
+			[loop] for (int x = 0; x < n.x; x++) c += Texel((int2)floor(from + float2(x, y) * step), i);
 		}
-		c /= n * n;
+		c /= n.x * n.y;
 	}
 	if (army.x > 0) return float4(i.color.rgb, 1) * c.a * army.y;
 	c *= i.alpha;

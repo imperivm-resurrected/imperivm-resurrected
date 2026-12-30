@@ -26,6 +26,23 @@ inline uint16_t SeeThroughPixel(uint16_t black, uint16_t white, uint16_t under)
 	return static_cast<uint16_t>(out);
 }
 
+// An ARGB pixel, its colour multiplied by its opacity, over one of the picture.
+inline uint16_t ArgbOver555(uint16_t under, uint32_t argb)
+{
+	const unsigned a = argb >> 24;
+	if (!a) return under;
+	const auto over = [&](unsigned ground) {
+		unsigned out = 0;
+		for (int i = 0; i < 3; i++) {
+			const unsigned was = under & 0x8000 ? ground : under >> (10 - 5 * i) & 31u;
+			const unsigned now = ((argb >> (16 - 8 * i) & 255u) * 31u + was * (255u - a) + 127u) / 255u;
+			out |= (std::min)(31u, now) << (10 - 5 * i);
+		}
+		return static_cast<uint16_t>(out);
+	};
+	return under & 0x8000 ? SeeThroughPixel(over(0), over(31), under) : over(0);
+}
+
 // A pixel with the top bit other than the key as ARGB, its colour multiplied by its opacity.
 inline uint32_t KeyPixelArgb(uint16_t p)
 {
@@ -33,6 +50,18 @@ inline uint32_t KeyPixelArgb(uint16_t p)
 	if (!eighths) return 0x80000000u;
 	const auto part = [&](int shift) { return ((p >> shift & 15u) * 17u * eighths + 4u) / 8u; };
 	return (eighths * 255u + 4u) / 8u << 24 | part(8) << 16 | part(4) << 8 | part(0);
+}
+
+// The same from two pixels of 32 bits: what something see-through gives over black and over white, as ARGB with its colour multiplied by
+// its opacity.
+inline uint32_t SeeThroughArgb(uint32_t black, uint32_t white)
+{
+	int through = 0, most = 0;
+	for (int shift = 0; shift < 24; shift += 8) {
+		through += (std::max)(0, static_cast<int>(white >> shift & 255) - static_cast<int>(black >> shift & 255));
+		most = (std::max)(most, static_cast<int>(black >> shift & 255));
+	}
+	return static_cast<uint32_t>((std::max)(most, 255 - (through + 1) / 3)) << 24 | (black & 0xffffff);
 }
 
 // The opacity, in the top byte, of an ARGB pixel with its colour multiplied by it once something of opacity a (0 to 255) is blended over

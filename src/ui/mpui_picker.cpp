@@ -18,6 +18,7 @@
 #include "i18n/tr.h"
 #include "mods/mods.h"
 
+#include "ui/emptystate.h"
 #include "ui/mpui_internal.h"
 
 using namespace mpui_impl;
@@ -125,13 +126,12 @@ void PaintScenarioPicker(Painter &p, const State &st)
 		// The scenarios still being read: rows of the list's shape (picture, name, details), shimmering.
 		for (int r = 0; r < g_pickRows; r++) {
 			const int ry = listY + 2 + r * rowH, thumb = rowH - 12, tx = listX + 12 + thumb + 12, room = listW - 16 - (tx - listX) - 14;
-			PaintLoadingThumb(p, listX + 12, ry + 6, thumb);
+			PaintLoading(p, listX + 12, ry + 6, thumb, thumb);
 			PaintSkeleton(p, tx, ry + 11, room * (55 + (r * 7 % 4) * 10) / 100, 12);
 			PaintSkeleton(p, tx, ry + 34, room * (40 + (r * 5 % 3) * 10) / 100, 10);
 		}
 	}
-	else if (list.empty()) p.Text(listX + 16, listY + 12, listW - 32, 28, "There are no scenarios for multiplayer", pal::textDim);
-	else if (!count) p.Text(listX + 16, listY + 12, listW - 32, 28, "No map matches the search.", pal::textDim);
+	else if (!count) PaintEmptyState(p, listX, listY, listW, listH, Tr(list.empty() ? "There are no scenarios for multiplayer" : "No map matches the search."));
 	p.Clip(listX + 1, listY + 1, listW - 2, listH - 2);
 	for (int r = 0; r < g_pickRows && scroll + r < count; r++) {
 		const int i = view[scroll + r], ry = listY + 2 + r * rowH;

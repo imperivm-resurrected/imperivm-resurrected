@@ -10,6 +10,7 @@
 
 #include "game/gamemodes.h"
 #include "game/civs.h"
+#include "game/civroom.h"
 #include "game/gamelayout.h"
 #include "core/json.h"
 #include "core/log.h"
@@ -142,7 +143,7 @@ void GameModesRebuild()
 	for (auto &m : found) {
 		const auto same = std::find_if(unique.begin(), unique.end(), [&](const std::unique_ptr<GameMode> &u) { return _stricmp(u->key.c_str(), m->key.c_str()) == 0; });
 		if (same != unique.end()) {
-			AddError(m->modFolder, TrFmt("the mode \"%s\" is already set by content pack %s: ignored", {m->key, (*same)->modFolder}));
+			AddError(m->modFolder, TrFmt("The mode \"%s\" is already set by content pack %s: ignored", {m->key, (*same)->modFolder}));
 			continue;
 		}
 		std::string what;
@@ -207,7 +208,7 @@ const GameMode *GameModeOfSettings(const char *settings)
 
 bool GameModeAllows(const GameMode &mode, int race)
 {
-	if (mode.civs.empty() || race == kRandomRace) return true;
+	if (mode.civs.empty() || race == kRandomRace || race >= kRandomInGroupRace) return true;
 	if (std::find(mode.civs.begin(), mode.civs.end(), race) != mode.civs.end()) return true;
 	if (race >= 10) {
 		const Civ *c = CivByIndex(race);

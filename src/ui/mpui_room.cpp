@@ -237,7 +237,7 @@ ProfileSummary ProfileSummaryFor(const std::string &profile)
 		ModRow r;
 		if (!ModsFind(folder, m)) {
 			r.name = folder;
-			r.status = Tr("not installed");
+			r.status = Tr("Not installed");
 			r.color = pal::bad;
 		}
 		else {
@@ -624,7 +624,7 @@ bool RoomActionFrozen(const GameRoomSnapshot &g, int action, int arg)
 	case kGOptToggle: return g.host && LocalReady(g);
 	case kGDropOpen: {
 		const int kind = arg & kDropKindMask, slot = (arg >> kDropKindBits) & 7;
-		if (kind == kDropRace || kind == kDropBonus || kind == kDropColor || kind == kDropTeam) return SlotFrozen(g, g.slots[slot]);
+		if (kind == kDropRace || kind == kDropMod || kind == kDropBonus || kind == kDropColor || kind == kDropTeam) return SlotFrozen(g, g.slots[slot]);
 		if (kind == kDropOption || kind == kDropPreset || kind == kDropSites || kind == kDropModOption || kind == kDropSpectators || kind == kDropSlot) {
 			return g.host && LocalReady(g);
 		}

@@ -57,7 +57,8 @@
 	X(SteamAPI_ISteamUtils_GetImageSize) X(SteamAPI_ISteamUtils_GetImageRGBA)
 
 // Used when steam_api.dll has them; without them only that feature falls back, and online play still starts.
-#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime)
+#define STEAM_OPTIONAL_FUNCS(X) X(SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage) X(SteamAPI_ISteamFriends_GetLargeFriendAvatar) X(SteamAPI_ISteamUtils_GetServerRealTime) \
+	X(SteamAPI_ISteamUser_BLoggedOn) X(SteamAPI_ISteamFriends_SetInGameVoiceSpeaking)
 
 namespace steamnet_impl {
 
@@ -84,6 +85,7 @@ struct SteamHandles {
 extern SteamHandles g_steam;
 extern std::mutex g_lock;
 extern std::atomic<bool> g_ready;
+extern std::atomic<bool> g_loggedOn;
 extern std::string g_status;
 extern std::string g_myName;
 struct SteamSignals {
@@ -137,9 +139,6 @@ std::string EncodeMods(const std::string &scenModId, int &optional);
 std::string OwnKey();
 std::string OwnHashKey();
 bool IsBanned(uint64 lobby, uint64 id);
-bool VoteRemoved(uint64 lobby, uint64 id);
-void RefreshVoteMatch();
-void VoteMatchStart(uint64 lobby, uint64 match);
 bool StaleLobby(uint64 id);
 unsigned SteamServerSeconds();
 OnlineLobby ReadLobby(uint64 id);
@@ -177,7 +176,7 @@ extern std::map<uint64, DWORD> g_sentDoneAt;
 extern std::map<uint64, std::pair<std::string, DWORD>> g_restarting;
 void UpdateRoom();
 void ReadReadyUltimatum(OnlineRoom &room, uint64 owner);
-void AddChatLine(uint64_t id, const std::string &who, const std::string &text);
+void AddChatLine(uint64_t id, const std::string &who, const std::string &text, int scope = 0, const std::string &to = std::string());
 struct LeaveState {
 	DWORD at = 0;
 	std::atomic<bool> active{false};
@@ -212,6 +211,9 @@ void PublishMods(const std::string &scenModId);
 void RepublishContent();
 void DispatchCallbacks();
 const int kShareChannel = 2;
+const int kVoiceChannel = 3;
+// The voice chat (net/voice.h), on each turn of the Steam thread.
+void VoicePump();
 
 const int kShareChunk = 64 * 1024;
 
@@ -220,8 +222,11 @@ constexpr uint8_t kShPov = 16;
 static_assert(kContentMessages.Has(kShReq) && kContentMessages.Has(kShPov), "content messages out of their range");
 
 // The start countdown of the game room, from the host to the other players: "<seq> <ms>" and "<seq>".
-enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel };
-static_assert(kRoomMessages.Has(kRmCountdownCancel), "room messages out of their range");
+// Any player to the others: "1" while writing in the chat, "0" when done.
+// Any player to some of the others: a line of the chat for their allies, or for one player.
+enum : uint8_t { kRmCountdown = kRoomMessages.first, kRmCountdownCancel, kRmTyping, kRmChatAllies, kRmChatPrivate };
+static_assert(kRoomMessages.Has(kRmChatPrivate), "room messages out of their range");
+const size_t kRoomChatMax = 1000;
 void RoomOnMessage(uint64 peer, uint8_t type, const std::string &text);
 
 struct RejoinOut {
@@ -287,6 +292,8 @@ struct ShareState {
 	std::string scenarioValue;
 	std::map<uint64_t, std::string> mapHave;
 	std::map<uint64_t, ExtProgress> extProgress;
+	// When each one was last heard to be writing.
+	std::map<uint64_t, DWORD> typing;
 	InTransfer in;
 	OnlineModDownload download;
 	OnlineMapStatus mapStatus;

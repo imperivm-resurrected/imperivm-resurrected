@@ -17,7 +17,6 @@ namespace rejoin_impl {
 namespace {
 typedef unsigned(__fastcall *Time_t)(void *os);
 
-typedef void *(__cdecl *VfsOpen_t)(const char *path, int mode, int *error);
 }
 }
 
@@ -28,7 +27,6 @@ std::mutex g_mx;
 std::deque<Msg> g_queue;
 
 RejoinSession g_session;
-RejoinBlobs g_blobs;
 }
 
 namespace rejoin_impl {
@@ -150,12 +148,11 @@ void ResetRole()
 	g_session.role = kNoRole;
 	g_session.phase = 0;
 	g_session.peer = 0;
+	g_session.host = 0;
 	g_session.slot = -1;
 	g_session.deadline = 0;
 	g_session.savePath.clear();
-	g_blobs.wireRaw.clear();
-	g_blobs.save.clear();
-	g_session.saveDone = false;
+	g_session.over = false;
 	SteamRejoinJoinEnd();
 }
 
@@ -166,6 +163,20 @@ std::vector<uint64_t> OtherMembers()
 		if (!m.me) out.push_back(m.id);
 	}
 	return out;
+}
+
+uint64_t RoomOwner()
+{
+	for (const OnlineMember &m : SteamCurrentRoom().members) {
+		if (m.owner) return m.id;
+	}
+	return 0;
+}
+
+bool FromRoomHost(uint64_t peer)
+{
+	const uint64_t owner = RoomOwner();
+	return peer == g_session.host || peer == owner || (!g_session.host && !owner);
 }
 
 bool InOnlineGame()
@@ -193,23 +204,4 @@ void EnsureLogDir()
 	CreateDirectoryA(DiskPath(kLogDir).c_str(), nullptr);
 }
 
-bool DumpGameState(const char *vfsPath)
-{
-	EnsureLogDir();
-	void *game = Game();
-	if (!game) return false;
-	__try {
-		int err = 0;
-		void *f = (*reinterpret_cast<VfsOpen_t *>(addr::kVfsOpenFilePtr))(vfsPath, 0x1e, &err);
-		if (!f) return false;
-		reinterpret_cast<ThisPtr_t>(Vt(game)[0x94 / 4])(game, nullptr, f);
-		reinterpret_cast<ThisInt_t>(Vt(f)[0x8 / 4])(f, nullptr, 1);
-		return true;
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER) {
-		return false;
-	}
-}
-
-NativeState g_natives;
 }

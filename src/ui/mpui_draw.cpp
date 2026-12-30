@@ -12,6 +12,8 @@
 #include "mods/civsets.h"
 #include "net/rejoin.h"
 #include "net/spectator.h"
+#include "net/steamnet.h"
+#include "net/typing.h"
 #include "net/leagueclient_tourney.h"
 #include "addr/state.h"
 
@@ -127,6 +129,10 @@ void ReadCurrentRoom()
 	const uint64_t lastRoom = g_s.room.id;
 	const uint32_t lastSerial = g_s.room.chatSerial;
 	g_s.room = SteamCurrentRoom();
+	if (g_s.room.id != lastRoom) g_s.chatScope = kChatAll;
+	static TypingNotice typing;
+	const TypingNotice::Say say = typing.Step(g_s.room.id, g_s.chatInput, GetTickCount());
+	if (say != TypingNotice::Say::Nothing) SteamSendTyping(say == TypingNotice::Say::Started);
 	if (!RoomAway(g_s) || g_s.room.id != lastRoom || g_s.room.chatSerial <= lastSerial) return;
 	const size_t fresh = std::min<size_t>(g_s.room.chat.size(), g_s.room.chatSerial - lastSerial);
 	for (size_t i = g_s.room.chat.size() - fresh; i < g_s.room.chat.size(); i++) {
@@ -305,7 +311,7 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		ApplySaveLook(g_s.game);
 		RedirectReplacedRaces(g_s.game);
 		ResetDisallowedRaces(g_s.game);
-		if (!g_s.game.active && (g_s.dropKind <= kDropPreset || g_s.dropKind == kDropBonus || g_s.dropKind == kDropTeam)) g_s.dropOpen = false;
+		if (!g_s.game.active && (g_s.dropKind <= kDropPreset || g_s.dropKind == kDropBonus || g_s.dropKind == kDropTeam || g_s.dropKind == kDropMod)) g_s.dropOpen = false;
 		if (!EmojiPanelShown(g_s)) g_s.emojis.open = false;
 		if (g_s.dropOpen && g_s.dropKind == kDropSlot && (g_flow.arrivingIds[g_s.dropIndex & 7] || g_s.game.slots[g_s.dropIndex & 7].joining)) {
 			g_s.dropOpen = false;
@@ -334,6 +340,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 		const std::string notice = SteamTakeNotice();
 		if (!notice.empty()) ModUiToast(notice);
 		RankedFrame();
+		ClansFrame();
+		QuickFrame();
 		st = g_s;
 		st.reconnectingHost = !st.game.active && HostRoomReconnecting(st);
 	}
@@ -358,15 +366,18 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	// another view would catch them where it used to be.
 	g_detail.geomOut = ListGeom();
 	g_chat.geomOut = ListGeom();
-	g_lobbyScrollOut = -1;
+	g_roomsPageOut = -1;
 	// A player's badge opens their row on the ranked screens, and their profile on the others and in a room.
 	if (!st.game.active || RoomAway(st)) {
 		if (st.view == kViewRanked && !st.room.id) LeagueBadgeClicksBegin(kRankedAct, kRkBadge, kRkBadgeEnd - kRkBadge);
 		else LeagueBadgeClicksBegin(kRankedAct, kRkBadgeProfile, kRkProfileArgEnd - kRkBadgeProfile, "Click: see their profile");
 	}
+	st.mapTypeHover = HoveredMapType(r.p, st);
 	PaintScreen(r.p, st);
+	PaintContextMenu(r.p, st.menu, st.viewW, st.viewH, kMenuPick, kMenuClose, st.mouseX, st.mouseY);
 	LeagueBadgeClicksEnd();
-	if (OverlayActive(st) || st.dropOpen || st.speedDrag) ClearHoverTip();
+	// The clan's card has its own.
+	if ((OverlayActive(st) && st.setupDialog != kSetupOpenClan) || st.dropOpen || st.speedDrag || st.menu.open) ClearHoverTip();
 	PaintHoverTip(r.p, st.viewW, st.viewH);
 	PaintPatronTip(r.p, st.viewW, st.viewH);
 	PaintLeagueBadgeTip(r.p, st.viewW, st.viewH);
@@ -382,8 +393,8 @@ void MpUiDraw(uint32_t *buf, int w, int h)
 	if (EmojiPanelShown(st)) {
 		g_s.paneAreas.erase(std::remove_if(g_s.paneAreas.begin(), g_s.paneAreas.end(), [](const PaneArea &a) { return a.id != kPaneEmojis; }), g_s.paneAreas.end());
 	}
-	if (g_s.lobbyReveal && g_lobbyScrollOut >= 0) {
-		g_s.scrolls.pos[kPaneLobbyRooms] = g_lobbyScrollOut;
+	if (g_s.lobbyReveal && g_roomsPageOut >= 0) {
+		g_s.pages[kPagesRooms] = g_roomsPageOut;
 		g_s.lobbyReveal = false;
 	}
 	g_s.syncGeom = g_syncGeomOut;

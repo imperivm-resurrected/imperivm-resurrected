@@ -13,17 +13,19 @@
 #include "game/loadcurtain.h"
 #include "i18n/tr.h"
 #include "net/leagueclient.h"
+#include "net/leagueclient_clans.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/mpui.h"
 #include "ui/screenscale.h"
+#include "ui/voiceui.h"
 #include "ui/widgets.h"
 
 using namespace ui;
 
 namespace {
 
-constexpr int kActOpen = 1, kActCancel = 2, kActAccept = 3, kActDecline = 4, kActHide = 5, kActRoom = 6;
+constexpr int kActOpen = 1, kActCancel = 2, kActAccept = 3, kActDecline = 4, kActHide = 5, kActRoom = 6, kActClan = 7, kActUnready = 8;
 constexpr int kPillMaxW = 520, kPillH = 44, kPillEnd = 44, kBoxW = 620, kBoxH = 330;
 
 struct State {
@@ -40,6 +42,11 @@ struct State {
 	// Out of the player's room: how many are in it and how many fit.
 	bool roomAway = false;
 	int roomPlayers = 0, roomMax = 0;
+	// The player is ready for a challenge of their clan: how many are, of the players the battle needs.
+	int64_t challenge = 0;
+	int clanReady = 0, clanNeeds = 0;
+	// The match found is a battle of their clan.
+	bool clan = false;
 };
 
 std::mutex g_lock;
@@ -63,7 +70,7 @@ bool Matched(const State &s)
 
 bool Shown(const State &s)
 {
-	return Searching(s) || (Matched(s) && s.matchId != s.hiddenMatch);
+	return Searching(s) || s.challenge || (Matched(s) && s.matchId != s.hiddenMatch);
 }
 
 bool BoxShown(const State &s)
@@ -84,6 +91,8 @@ struct Pill {
 	bool spinner = false;
 	std::string label, figure;
 	int action = 0, crossAction = 0;
+	// Who is talking in the room.
+	std::vector<VoiceSpeaker> speakers;
 };
 
 // The pill's width as last painted: the canvas is made that wide before the pill can measure itself.
@@ -116,6 +125,8 @@ int PaintPill(Painter &p, const Pill &pill, int mx, int my)
 	p.raw = true;
 	p.Text(textX + labelW, 0, figureW, h, pill.figure, pill.spinner ? pal::text : pal::textDim, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	p.raw = false;
+	const int bare = textX + labelW + figureW + endW, voiceW = VoiceLineWidth(p, pill.speakers, kPillMaxW - bare - 12);
+	PaintVoiceLine(p, textX + labelW + figureW, 0, std::min(voiceW, w - bare), h, pill.speakers);
 	if (!pill.crossAction) {
 		PaintOrnament(p, kOrnamentChevron, w - 28, h / 2 - 6, 12, 12, hot ? pal::text : pal::textDim);
 		p.AddHit(0, 0, w, h, pill.action, 0);
@@ -127,7 +138,7 @@ int PaintPill(Painter &p, const Pill &pill, int mx, int my)
 		p.AddHit(w - kPillEnd, 0, kPillEnd, h, pill.crossAction, 0);
 		p.AddHit(0, 0, w - kPillEnd, h, pill.action, 0);
 	}
-	return textX + labelW + figureW + endW;
+	return bare + (voiceW ? voiceW + 12 : 0);
 }
 
 // The cross ends the search for both of a duo.
@@ -135,6 +146,13 @@ Pill SearchPill(const State &st)
 {
 	Pill pill;
 	pill.spinner = true;
+	if (st.challenge) {
+		pill.label = "Clan battle";
+		pill.figure = std::to_string(st.clanReady) + "/" + std::to_string(st.clanNeeds);
+		pill.action = kActClan;
+		pill.crossAction = kActUnready;
+		return pill;
+	}
 	pill.label = st.partnerSearch ? "Your partner is searching" : LeagueQueueIsTeam(st.queue) ? "Searching 2 vs 2" : "Searching 1 vs 1";
 	pill.figure = LeagueClockText(LeagueServerNowMs() - st.since);
 	pill.action = kActOpen;
@@ -148,6 +166,7 @@ Pill RoomPill(const State &st)
 	pill.label = "Your room";
 	pill.figure = std::to_string(st.roomPlayers) + "/" + std::to_string(st.roomMax);
 	pill.action = kActRoom;
+	pill.speakers = VoiceRoomSpeakers();
 	return pill;
 }
 
@@ -158,7 +177,7 @@ void PaintBox(Painter &p, const State &st)
 	PaintWindowFrame(p, kBoxW, kBoxH);
 	p.Fill(0, 0, kBoxW, 3, pal::red);
 	SelectObject(p.dc, BrandFont(BrandFace::Display, 46, p.s));
-	p.TextCaps(0, 26, kBoxW, 52, st.phase == LeagueRankedPhase::Ready ? "Match ready" : "Match found", pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
+	p.TextCaps(0, 26, kBoxW, 52, st.clan ? st.phase == LeagueRankedPhase::Ready ? "Battle ready" : "Battle found" : st.phase == LeagueRankedPhase::Ready ? "Match ready" : "Match found", pal::text, DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1);
 	const int64_t now = LeagueServerNowMs();
 	if (st.phase == LeagueRankedPhase::Ready) {
 		p.Font(1);
@@ -198,6 +217,7 @@ void LeagueSearchUiGameTick()
 		g_s.readAt = now;
 	}
 	const LeagueRankedView v = LeagueRankedState();
+	const ClanNow gathering = ClanNowState();
 	int roomPlayers = 0, roomMax = 0;
 	const bool roomAway = MpUiRoomAway(roomPlayers, roomMax);
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -217,7 +237,12 @@ void LeagueSearchUiGameTick()
 	g_s.acceptBy = v.found.acceptBy;
 	g_s.accepted = v.found.accepted;
 	g_s.answering = v.answering;
-	if (was != g_s.phase && !Shown(g_s)) {
+	g_s.clan = v.clan.on;
+	const bool waits = v.phase == LeagueRankedPhase::Idle && gathering.meReady && !gathering.fight;
+	g_s.challenge = waits ? gathering.challenge : 0;
+	g_s.clanNeeds = 2 * gathering.size;
+	g_s.clanReady = std::min(gathering.size, gathering.Count(true)) + std::min(gathering.size, gathering.Count(false));
+	if ((was != g_s.phase || !g_s.challenge) && !Shown(g_s)) {
 		g_s.hits.clear();
 		g_s.mouseDown = false;
 	}
@@ -251,7 +276,7 @@ void LeagueSearchUiDraw(uint32_t *buf, int w, int h)
 		if (!r.Begin(std::min(kPillMaxW, g_pillW), kPillH, 0, false, s)) return;
 		r.oy = r.p.oy = static_cast<int>(18 * s);
 		r.Press(st.hits, st.mouseDown, {st.mouseX, st.mouseY});
-		g_pillW = PaintPill(r.p, Searching(st) ? SearchPill(st) : RoomPill(st), st.mouseX, st.mouseY);
+		g_pillW = PaintPill(r.p, Searching(st) || st.challenge ? SearchPill(st) : RoomPill(st), st.mouseX, st.mouseY);
 	}
 	r.End();
 	std::lock_guard<std::mutex> lock(g_lock);
@@ -296,6 +321,16 @@ bool LeagueSearchUiHandleMessage(UINT msg, WPARAM, LPARAM lp)
 	else if (action == kActAccept) LeagueMatchAnswer(true);
 	else if (action == kActDecline) LeagueMatchAnswer(false);
 	else if (action == kActOpen) MpUiOpenRanked();
+	else if (action == kActClan) MpUiOpenClan();
+	else if (action == kActUnready) {
+		ClanAsk a;
+		a.op = ClanOp::Unready;
+		{
+			std::lock_guard<std::mutex> lock(g_lock);
+			a.id = g_s.challenge;
+		}
+		if (a.id) ClanDo(a);
+	}
 	else if (action == kActRoom) MpUiBackToRoom();
 	// The window of a match found keeps the mouse and keys of the screen under it; the pill only its own clicks.
 	if (modal) return msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEMOVE ? true : msg == WM_KEYDOWN || msg == WM_CHAR;

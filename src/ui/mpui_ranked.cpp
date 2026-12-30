@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "addr/state.h"
+#include "core/clanwar.h"
 #include "core/league.h"
 #include "core/leagueseasons.h"
 #include "core/leaguemaps.h"
@@ -31,16 +32,22 @@
 #include "mods/modoptions.h"
 #include "mods/mods.h"
 #include "net/leagueclient.h"
+#include "net/leagueclient_clans.h"
+#include "net/leagueclient_seasons.h"
 #include "net/rejoin.h"
 #include "net/patrons.h"
 #include "net/steamnet.h"
+#include "ui/gamepage.h"
 #include "ui/leaguemapthumb.h"
+#include "ui/leaguemastery.h"
 #include "ui/leaguemodsprep.h"
 #include "ui/leaguerewards.h"
 #include "ui/leagueui.h"
 #include "ui/modui.h"
 #include "ui/profileui.h"
 
+#include "ui/mpui_clans.h"
+#include "ui/hovertip.h"
 #include "ui/mpui_internal.h"
 #include "ui/mpui_league_room.h"
 #include "ui/mpui_ranked_kit.h"
@@ -54,7 +61,7 @@ namespace mpui_impl {
 // When a ranked game ended with its result still to be shown; 0 once it is open.
 std::atomic<DWORD> g_rankedReturnAt{0};
 // MpUiOpenRanked, for the next tick of the game thread.
-std::atomic<bool> g_openRankedAsked{false};
+std::atomic<bool> g_openRankedAsked{false}, g_openClanAsked{false};
 
 bool RankedReturnPending()
 {
@@ -190,12 +197,16 @@ bool SetMapItem(const GameRoomSnapshot &g, int id, const std::string &want)
 // The host keeps the room as the server's ticket says: map and size, and every other option from the season's settings and the
 // league's defaults (core/leagueroomoptions.h), whatever the host's last room had. Put back every second, until the game starts. True
 // once the room has all of it.
-bool ApplySettings(const LeagueMatchTicket &t)
+bool ApplySettings(const LeagueRankedView &v)
 {
+	const LeagueMatchTicket &t = v.ticket;
 	GameRoomSnapshot g = GameRoomGet();
 	if (!g.active || !g.host || !g.online || g.busy) return false;
 	// The game type is the season's (gameType in its settings): elimination when it names none, or one the room's content lacks.
-	bool held = LeagueRoomApply(LeagueRoomOptionsFor(LeagueRoomRequestOf(t.settings)), g, g_s.room.id, "ranked");
+	LeagueRoomRequest want = LeagueRoomRequestOf(t.settings);
+	// A battle for a province is fought in its time of year.
+	if (v.clan.on && v.clan.province >= 0) want.climate = WarProvinces()[static_cast<size_t>(v.clan.province)].season;
+	bool held = LeagueRoomApply(LeagueRoomOptionsFor(want), g, g_s.room.id, v.clan.on ? "clan battle" : "ranked");
 	// The type first: the sizes the game offers depend on it.
 	if (!t.map.name.empty()) held = SetMapItem(g, kOptMapType, t.map.name) && held;
 	if (!t.map.size.empty()) held = SetMapItem(g, kOptMapSize, t.map.size) && held;
@@ -228,8 +239,10 @@ void CreateRoom(const LeagueRankedView &v)
 	OnlineCreateSettings s;
 	const std::string me = !v.me.name.empty() ? v.me.name : SteamOnlinePlayerName();
 	const bool team = TeamTicket(v.ticket);
-	if (team) {
-		const LeaguePlayerCard *partner = LeagueTeamPartner(LeagueTicketTeams(v.ticket), std::to_string(SteamOwnId()));
+	if (v.clan.on) s.name = TrFmt("%s vs %s", v.clan.attacking ? std::vector<std::string>{v.clan.own.name, v.clan.rival.name} : std::vector<std::string>{v.clan.rival.name, v.clan.own.name});
+	else if (team) {
+		const std::vector<LeagueMatchTeam> teams = LeagueTicketTeams(v.ticket);
+		const LeaguePlayerCard *partner = LeagueTeamPartner(teams, std::to_string(SteamOwnId()));
 		s.name = TrFmt("Ranked 2 vs 2: %s and %s", {me, partner && !partner->name.empty() ? partner->name : Tr("your partner")});
 	}
 	else {
@@ -237,8 +250,8 @@ void CreateRoom(const LeagueRankedView &v)
 		s.name = TrFmt("Ranked: %s vs %s", {me, other});
 	}
 	s.map = !v.ticket.map.name.empty() ? v.ticket.map.name : std::string("Chosen in the room");
-	s.mode = team ? kLeagueTeamRoomMode : "Ranked 1v1";
-	s.maxPlayers = team ? 4 : 2;
+	s.mode = v.clan.on ? kClanWarRoomMode : team ? kLeagueTeamRoomMode : "Ranked 1v1";
+	s.maxPlayers = v.clan.on ? 2 * v.clan.size : team ? 4 : 2;
 	s.visibility = 2;
 	const int delay = v.ticket.settings.specDelay;
 	s.spectators = delay != 0;
@@ -417,7 +430,7 @@ void RoomStep(const LeagueRankedView &v, DWORD now)
 		if (v.calledOff && v.calledOff != g_auto.leftCalledOff && g_s.open && !InGame() && g_s.room.id && g_s.room.info.leagueTag == LeagueRankedRoomTag(v.calledOff)) {
 			g_auto.leftCalledOff = v.calledOff;
 			LogI("league", "ranked: match %lld was called off; leaving its room", static_cast<long long>(v.calledOff));
-			ModUiToast("The ranked match was called off, so you left its room.");
+			if (v.calledOff > 0) ModUiToast("The ranked match was called off, so you left its room.");
 			DoAction(kLeave, 0);
 		}
 		return;
@@ -459,7 +472,7 @@ void RoomStep(const LeagueRankedView &v, DWORD now)
 		}
 		if (now - g_auto.settingsAt > 1000) {
 			g_auto.settingsAt = now;
-			g_auto.roomHeld = ApplySettings(v.ticket);
+			g_auto.roomHeld = ApplySettings(v);
 			// Against the staging server's practice bots the game's AI takes their seats, once the room has the league's options; in a 2v2
 			// each one in its bot's team.
 			const std::vector<int> bots = BotSides(v);
@@ -487,7 +500,7 @@ void RoomStep(const LeagueRankedView &v, DWORD now)
 	if (g_s.room.id || GameRoomActive()) {
 		if (!g_auto.warned) {
 			g_auto.warned = true;
-			ModUiToast("Your ranked match is ready: leave this room to play it.");
+			ModUiToast(v.clan.on ? "Your clan's battle is ready: leave this room to play it." : "Your ranked match is ready: leave this room to play it.");
 		}
 		return;
 	}
@@ -501,7 +514,7 @@ void RoomStep(const LeagueRankedView &v, DWORD now)
 		if (g_auto.createTries >= kCreateTries) {
 			if (GiveUpRoom(v)) {
 				LogW("league", "ranked: Steam could not create the room after %d tries; calling the match off", g_auto.createTries);
-				ModUiToast("The room of your ranked match could not be made: the match is called off.", true);
+				ModUiToast(v.clan.on ? "The battle's room could not be made. Press Try again." : "The room of your ranked match could not be made: the match is called off.", true);
 			}
 			return;
 		}
@@ -514,7 +527,7 @@ void RoomStep(const LeagueRankedView &v, DWORD now)
 	if (lobby && g_auto.joinTries >= kJoinTries && now - g_auto.joinAt >= kJoinWaitMs) {
 		if (GiveUpRoom(v)) {
 			LogW("league", "ranked: could not enter the host's room after %d tries; calling the match off", g_auto.joinTries);
-			ModUiToast("Could not enter the host's room: the ranked match is called off.", true);
+			ModUiToast(v.clan.on ? "Could not enter the battle's room. Press Try again." : "Could not enter the host's room: the ranked match is called off.", true);
 		}
 		return;
 	}
@@ -553,9 +566,10 @@ void TakeStanding(LeaguePlayerCard &into, const LeaguePlayerCard &from)
 // One side of the match found: avatar, name, record, emblem, rank, Glory and place, and whether they accepted.
 // A player's side of the panel: their picture in their season's frame, the patron's laurel, the name (their Steam profile on a click)
 // with the vexillum or phalera they wear after it, the record, and the rank.
-void PaintSide(Painter &p, int x, int y, int w, int h, uint64_t id, const std::string &name, const LeaguePlayerCard &card, bool you, const char *chip, bool ok,
-	int mx, int my)
+void PaintSide(Painter &p, const State &st, int x, int y, int w, int h, uint64_t id, const std::string &name, const LeaguePlayerCard &card, bool you, const char *chip,
+	bool ok)
 {
+	const int mx = st.mouseX, my = st.mouseY;
 	const LeagueTier tier = card.tier;
 	p.Fill(x, y, w, h, pal::raised);
 	p.Frame(x, y, w, h, pal::hairline);
@@ -581,20 +595,26 @@ void PaintSide(Painter &p, int x, int y, int w, int h, uint64_t id, const std::s
 	}
 	const PatronInfo patron = id ? PatronOf(id) : PatronInfo();
 	const LeagueBadge badge = id ? PlayerBadgeOf(id) : LeagueBadge();
-	const int laurel = patron.tier != PatronTier::None ? PatronLaurelSize(patron.tier) : 0;
-	const int nx = tx + (laurel ? laurel + 6 : 0), ny = y + 54, nh = 32;
+	const int ny = y + 54, nh = 32;
+	const int laurel = patron.tier != PatronTier::None ? NameLaurelSize(nh) : 0, laurelRoom = laurel ? laurel + kNameLaurelGap : 0;
+	int nx = tx;
 	const UINT fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 	SelectObject(p.dc, BrandFont(BrandFace::Body, 24, p.s));
 	p.raw = true;
-	const int nameW = std::max(40, std::min(x + w - 20 - nx - LeagueBadgeRoom(badge), p.TextWidth(name) + 4));
+	const int voice = VoiceMarkRoom(st, id, p.Hover(x, y, w, h, mx, my));
+	if (id) nx += DrawClanTag(p, nx, ny, x + w - 20 - nx, nh, PlayerClanOf(id), p.TextWidth(name) + 4 + laurelRoom + LeagueBadgeRoom(badge) + voice, mx, my);
+	const int laurelX = nx;
+	nx += laurelRoom;
+	const int nameW = std::max(40, std::min(x + w - 20 - nx - LeagueBadgeRoom(badge) - voice, p.TextWidth(name) + 4));
 	if (laurel) {
 		const int ly = ny + (nh - laurel) / 2;
-		DrawPatron(p, tx, ly, laurel, nx, ny, nameW, nh, name, patron.tier, fmt);
-		PatronHotspot(p, tx, ly, laurel, patron, mx, my, kPatronLink);
+		DrawPatron(p, laurelX, ly, laurel, nx, ny, nameW, nh, name, patron.tier, fmt);
+		PatronHotspot(p, laurelX, ly, laurel, patron, mx, my, kPatronLink);
 	}
 	else p.Text(nx, ny, nameW, nh, name, pal::text, fmt);
 	DrawBadgeAfterName(p, nx, ny, nameW, nh, name, badge, mx, my, id);
 	SteamProfileHotspot(p, nx, ny, nameW, nh, name, id, mx, my);
+	if (voice) PaintVoiceMark(p, st, nx + nameW + LeagueBadgeRoom(badge) + 6, ny + nh / 2 + 1, id);
 	p.raw = false;
 	p.Font(3);
 	if (card.standing) {
@@ -658,7 +678,7 @@ bool RankedRoomHidden(const State &st)
 
 bool RankedRoomLeaving(const State &st)
 {
-	if (!st.room.id || st.room.info.spectate || st.room.info.leagueTag.compare(0, 7, "ranked:") != 0) return false;
+	if (st.room.info.spectate || !RankedRoomLocked(st)) return false;
 	const LeagueRankedView &v = st.ranked.view;
 	const bool live = (v.phase == LeagueRankedPhase::Ready || v.phase == LeagueRankedPhase::Playing) && v.matchId &&
 		st.room.info.leagueTag == LeagueRankedRoomTag(v.matchId);
@@ -701,9 +721,11 @@ void PaintRankedPanelFoot(Painter &p, const State &st, int dx, int dw, int by)
 	// Calling the match off, with the server's rules; and the room's own screen, for a player who wants it.
 	const int rw = 260, rx = dx + dw - 32 - rw;
 	const bool canCallOff = v.ticketLoaded && LeagueTicketAbandonable(v.ticket) && !v.abandoning;
-	Ghost(p, rx, by, rw, 44, v.abandoning ? "Cancelling..." : "Cancel match", kRkAbandon, canCallOff && !starting, mx, my);
+	// A clan's battle is not called off: who is not in it loses it.
+	if (!v.clan.on) Ghost(p, rx, by, rw, 44, v.abandoning ? "Cancelling..." : "Cancel match", kRkAbandon, canCallOff && !starting, mx, my);
+	if (!v.clan.on && canCallOff && !starting) HoverTip(p, rx, by, rw, 44, mx, my, Tr("Cancel match"), Tr("In the first minute you lose 30 Glory, and you can't search for a few minutes."));
 	// Before the room is in, the room made or looked for again.
-	if (!inRoom) Ghost(p, rx, by + 52, rw, 28, "Try again", kRkRoom, !st.connecting && !v.abandoning, mx, my);
+	if (!inRoom) Ghost(p, rx, v.clan.on ? by + 8 : by + 52, rw, v.clan.on ? 40 : 28, "Try again", kRkRoom, !st.connecting && !v.abandoning, mx, my);
 }
 
 void RankedRoomLeftByUser()
@@ -712,14 +734,28 @@ void RankedRoomLeftByUser()
 	g_auto.userLeft = g_auto.match;
 	g_s.ranked.panelOff = g_auto.match;
 	LogI("league", "ranked: the player left the room of match %lld; it is not made again until they ask", static_cast<long long>(g_auto.match));
-	ModUiToast("You left your ranked match's room. Go back to it, or cancel the match, from Ranked.");
+	ModUiToast(g_auto.match < 0 ? "You left the battle's room. Go back to it, or your clan loses the battle." : "You left your ranked match's room. Go back to it, or cancel the match, from Ranked.");
 }
 
 bool RankedRoomLocked(const State &st)
 {
 	LeagueMatchKind kind = LeagueMatchKind::Normal;
 	int64_t id = 0;
-	return st.room.id && LeagueParseRoomTag(st.room.info.leagueTag, kind, id) && kind == LeagueMatchKind::Ranked;
+	return st.room.id && LeagueParseRoomTag(st.room.info.leagueTag, kind, id) && (kind == LeagueMatchKind::Ranked || kind == LeagueMatchKind::Clan);
+}
+
+bool RankedLobby(const OnlineLobby &g)
+{
+	LeagueMatchKind kind = LeagueMatchKind::Normal;
+	int64_t id = 0;
+	return LeagueParseRoomTag(g.listTag, kind, id) && kind == LeagueMatchKind::Ranked;
+}
+
+bool ClanWarLobby(const OnlineLobby &g)
+{
+	LeagueMatchKind kind = LeagueMatchKind::Normal;
+	int64_t id = 0;
+	return g.mode == kClanWarRoomMode || (LeagueParseRoomTag(g.listTag, kind, id) && kind == LeagueMatchKind::Clan);
 }
 
 bool RankedRoomAction(int action, int arg)
@@ -775,7 +811,7 @@ void RankedFieldEnter()
 {
 	RankedScreen &r = g_s.ranked;
 	if (r.inviteOpen) {
-		r.invitePage = 0;
+		g_s.pages[kPagesFriends] = 0;
 		g_s.focus = kNoField;
 		return;
 	}
@@ -864,6 +900,22 @@ void RankedProfileAction(int arg)
 
 }
 
+void RankedHistoryTurn(int page)
+{
+	RankedScreen &r = g_s.ranked;
+	const int at = static_cast<int>(r.historyBack.size());
+	if (r.view.historyLoading || page < 0 || page == at) return;
+	if (page > at) {
+		if (!r.view.historyLoaded || !r.view.history.more) return;
+		r.historyBack.push_back(r.view.historyBefore);
+		LeagueHistoryRequest(LeagueHistoryNextBefore(r.view.history));
+		return;
+	}
+	const int64_t before = r.historyBack[static_cast<size_t>(page)];
+	r.historyBack.resize(static_cast<size_t>(page));
+	LeagueHistoryRequest(before);
+}
+
 void RankedAction(int arg)
 {
 	RankedScreen &r = g_s.ranked;
@@ -871,17 +923,16 @@ void RankedAction(int arg)
 		RankedProfileAction(arg);
 		return;
 	}
-	if (arg >= kRkDetailOpen && arg < kRkDetailArgEnd) {
-		if (arg == kRkDetailClose) r.detailMatch = 0;
-		else if (arg >= kRkDetailMetric) r.detailMetric = arg - kRkDetailMetric;
-		else {
-			const size_t i = static_cast<size_t>(arg - kRkDetailOpen);
-			if (i < r.view.history.games.size()) {
-				r.detailMatch = r.view.history.games[i].id;
-				r.detailMetric = 0;
-				LeagueMatchDetailRequest(r.detailMatch);
-			}
+	if (arg >= kRkGameHistory && arg < kRkGameArgEnd) {
+		const auto open = [](const std::vector<LeagueHistoryGame> &games, int i) {
+			if (i < static_cast<int>(games.size()) && games[static_cast<size_t>(i)].id) GamePageOpenMatch(games[static_cast<size_t>(i)].id);
+		};
+		if (arg >= kRkGameCard) {
+			const std::string pick = r.boardPick.empty() ? std::to_string(SteamOwnId()) : r.boardPick;
+			open(LeaguePlayerState(pick, r.boardSeason, r.view.queue).card.recent, arg - kRkGameCard);
 		}
+		else if (arg >= kRkGameRecent) open(r.view.recent, arg - kRkGameRecent);
+		else open(r.view.history.games, arg - kRkGameHistory);
 		return;
 	}
 	if (arg >= kRkBadgeEnd && arg < kRkTeamArgEnd) {
@@ -897,6 +948,12 @@ void RankedAction(int arg)
 		if (i < r.view.history.games.size()) OpenDispute(r.view.history.games[i].id);
 		return;
 	}
+	if (arg >= kRkMastery && arg < kRkRow) {
+		const std::vector<LeagueCivMastery> shown = LeagueMasteryShown(LeagueMeShared()->me);
+		const size_t i = static_cast<size_t>(arg - kRkMastery);
+		if (i < shown.size()) r.masteryCiv = shown[i].civ;
+		return;
+	}
 	if (arg >= kRkRow && arg < kRkDisputeHistory) {
 		const size_t row = static_cast<size_t>(arg - kRkRow);
 		if (row < r.view.page.rows.size()) r.boardPick = r.view.page.rows[row].steamId;
@@ -905,26 +962,8 @@ void RankedAction(int arg)
 	switch (arg) {
 	case kRkHistory:
 		r.sub = kRankedHistory;
-		r.detailMatch = 0;
 		r.historyBack.clear();
 		LeagueHistoryRequest(0);
-		break;
-	case kRkHistoryNewest:
-		r.historyBack.clear();
-		LeagueHistoryRequest(0);
-		break;
-	case kRkHistoryNext:
-		if (r.view.historyLoaded && r.view.history.more) {
-			r.historyBack.push_back(r.view.historyBefore);
-			LeagueHistoryRequest(LeagueHistoryNextBefore(r.view.history));
-		}
-		break;
-	case kRkHistoryPrev:
-		if (!r.historyBack.empty()) {
-			const int64_t before = r.historyBack.back();
-			r.historyBack.pop_back();
-			LeagueHistoryRequest(before);
-		}
 		break;
 	case kRkDisputeResult: OpenDispute(r.view.result.game.matchId); break;
 	case kRkDisputeSend: RankedFieldEnter(); break;
@@ -963,14 +1002,6 @@ void RankedAction(int arg)
 	case kRkGuideRules: r.guideTab = 1; break;
 	case kRkHubRecent: r.hubMastery = false; break;
 	case kRkHubMastery: r.hubMastery = true; break;
-	case kRkBoardPrev:
-	case kRkBoardNext: {
-		const int total = r.view.page.total;
-		const int rows = RankedBoardRows();
-		const int offset = r.view.page.offset + (arg == kRkBoardNext ? rows : -rows);
-		RankedBoardAsk(std::max(0, std::min(offset, std::max(0, total - 1) / rows * rows)), false);
-		break;
-	}
 	case kRkBoardMe: {
 		const int me = r.view.around.me;
 		if (me > 0) {
@@ -1008,6 +1039,11 @@ void RankedAction(int arg)
 	case kRkHidePanel:
 		r.panelOff = r.view.matchId;
 		LeagueSideMenuClose();
+		// Its clan's page is where a battle comes from.
+		if (r.view.clan.on) {
+			g_s.view = kViewClans;
+			ClansOpen(0);
+		}
 		LogI("league", "ranked: the player goes back to the hub from the panel of match %lld", static_cast<long long>(r.view.matchId));
 		break;
 	case kRkShowRoom:
@@ -1041,6 +1077,7 @@ void RankedAction(int arg)
 		// In the Steam overlay's browser, as the account's link opens; in the browser when the overlay is off.
 		if (_strtoui64(r.boardPick.c_str(), nullptr, 10)) SteamOpenWebPage("https://steamcommunity.com/profiles/" + r.boardPick);
 		break;
+	case kRkMasteryClose: r.masteryCiv.clear(); break;
 	case kRkContentClose: r.contentOpen = false; break;
 	case kRkPrepareMods: {
 		const LeagueModsRule &rule = r.view.season.mods;
@@ -1093,6 +1130,7 @@ void RankedFrame()
 		}
 	}
 	if (r.contentOpen && g_s.view != kViewRanked) r.contentOpen = false;
+	if (g_s.view != kViewRanked || r.sub != kRankedHub || r.resultOpen) r.masteryCiv.clear();
 	if (r.inviteOpen && (g_s.view != kViewRanked || LeagueDuoOwnRole() != LeagueDuoRole::Solo)) {
 		r.inviteOpen = false;
 		if (g_s.focus == kRankedField) g_s.focus = kNoField;
@@ -1199,8 +1237,12 @@ void RankedGameThreadTick()
 	// The league asked for from another screen (its search pill), and the match ready shown as soon as the player is back in the main menu.
 	static int64_t panelShownFor = 0;
 	const bool home = !g_s.open && !InGame() && MainMenuOnTop();
-	if (g_openRankedAsked.exchange(false)) {
-		if (home) OpenRankedTab();
+	const bool clanAsked = g_openClanAsked.exchange(false);
+	if (g_openRankedAsked.exchange(false) || clanAsked) {
+		if (home) {
+			OpenRankedTab();
+			if (clanAsked) ClansOpen(0);
+		}
 		else if (!g_s.open) ModUiToast("Go back to the main menu to open Multiplayer.");
 	}
 	if (v.phase == LeagueRankedPhase::Ready && v.matchId && v.matchId != panelShownFor && home && !(v.ticketLoaded && v.ticket.startedAt)) {
@@ -1261,12 +1303,17 @@ void PaintRankedPill(Painter &p, const State &st, int right, int left)
 	const LeagueRankedView &v = st.ranked.view;
 	const bool searching = v.phase == LeagueRankedPhase::Joining || v.phase == LeagueRankedPhase::Searching;
 	const bool ready = (v.phase == LeagueRankedPhase::Ready || v.phase == LeagueRankedPhase::Playing) && !st.room.id && !st.connecting;
-	if (!searching && !ready) return;
+	// The player is ready for a challenge of their clan, which gathers its players.
+	const ClanNow gathering = v.phase == LeagueRankedPhase::Idle ? ClanNowState() : ClanNow();
+	const bool waits = gathering.meReady && !gathering.fight;
+	if ((!searching && !ready && !waits) || (ready && RecoverOffered(st))) return;
 	const ScreenLayout l = ScreenLayoutFor(st.viewW, st.viewH);
 	const int h = kHeaderButtonH, y = l.margin, room = right - 12 - left;
 	p.Font(4);
-	if (searching) {
-		const std::string clock = LeagueClockText(LeagueServerNowMs() - v.since);
+	if (searching || waits) {
+		const std::string clock = waits ? std::to_string(std::min(gathering.size, gathering.Count(true)) + std::min(gathering.size, gathering.Count(false))) + "/" + std::to_string(2 * gathering.size)
+										: LeagueClockText(LeagueServerNowMs() - v.since);
+		const int bodyAct = waits ? kClanAct : kRanked, bodyArg = waits ? static_cast<int>(kClMine) : 0;
 		SelectObject(p.dc, BrandFont(BrandFace::Display, 26, p.s));
 		p.raw = true;
 		int clockW = std::max(p.TextWidth("00:00"), p.TextWidth(clock)) + 8;
@@ -1279,10 +1326,10 @@ void PaintRankedPill(Painter &p, const State &st, int right, int left)
 		if (46 + clockW + (cross ? 44 : 16) > room) clockW = 0;
 		if (46 + clockW + (cross ? 44 : 16) > room) cross = false;
 		const int fixed = 46 + clockW + (cross ? 44 : clockW ? 16 : 0);
-		const char *label = team ? "Searching 2 vs 2" : "Searching 1 vs 1";
+		const char *label = waits ? "Clan battle" : team ? "Searching 2 vs 2" : "Searching 1 vs 1";
 		int labelW = p.CapsWidth(label, 2) + 14;
 		if (fixed + labelW > room) {
-			label = team ? "2 vs 2" : "1 vs 1";
+			label = waits ? "Clan" : team ? "2 vs 2" : "1 vs 1";
 			labelW = p.CapsWidth(label, 2) + 14;
 		}
 		if (fixed + labelW > room) labelW = 0;
@@ -1298,18 +1345,20 @@ void PaintRankedPill(Painter &p, const State &st, int right, int left)
 			p.raw = false;
 		}
 		if (!cross) {
-			p.AddHit(x, y, w, h, kRanked, 0);
+			p.AddHit(x, y, w, h, bodyAct, bodyArg);
 			return;
 		}
 		const bool hot = p.Hover(x + w - 44, y, 44, h, mx, my);
 		p.Line(x + w - 28, y + 15, x + w - 16, y + 27, hot ? pal::text : pal::textDim, 2);
 		p.Line(x + w - 28, y + 27, x + w - 16, y + 15, hot ? pal::text : pal::textDim, 2);
-		p.AddHit(x + w - 44, y, 44, h, kRankedAct, kRkCancel);
-		p.AddHit(x, y, w - 44, h, kRanked, 0);
+		if (waits) p.AddHit(x + w - 44, y, 44, h, kClanAct, kClUnready);
+		else p.AddHit(x + w - 44, y, 44, h, kRankedAct, kRkCancel);
+		p.AddHit(x, y, w - 44, h, bodyAct, bodyArg);
 		return;
 	}
-	const char *label = "Ranked match ready  \xC2\xB7  go to the room";
-	if (p.CapsWidth(label, 2) + 40 > room) label = "Go to the room";
+	const bool started = v.ticketLoaded && v.ticket.startedAt;
+	const char *label = started ? "Back to the game" : v.clan.on ? "Clan battle ready  \xC2\xB7  go to the room" : "Ranked match ready  \xC2\xB7  go to the room";
+	if (!started && p.CapsWidth(label, 2) + 40 > room) label = "Go to the room";
 	// Without room for even the short label, the pill keeps only its arrow rather than cover the tabs.
 	const bool arrowOnly = p.CapsWidth(label, 2) + 40 > room;
 	const int w = arrowOnly ? std::max(44, room) : p.CapsWidth(label, 2) + 40, x = right - 12 - w;
@@ -1368,12 +1417,12 @@ void PaintSearch(Painter &p, const State &st)
 	const uint64_t otherId = _strtoui64(o.steamId.c_str(), nullptr, 10);
 	if (live) {
 		const int meIn = RankedRoomStateOf(st, SteamOwnId()), otherIn = RankedRoomStateOf(st, otherId);
-		PaintSide(p, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, RoomChip(meIn), meIn > 0, st.mouseX, st.mouseY);
-		PaintSide(p, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, RoomChip(otherIn), otherIn > 0, st.mouseX, st.mouseY);
+		PaintSide(p, st, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, RoomChip(meIn), meIn > 0);
+		PaintSide(p, st, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, RoomChip(otherIn), otherIn > 0);
 	}
 	else {
-		PaintSide(p, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, accepted ? "Accepted" : "Pending", accepted, st.mouseX, st.mouseY);
-		PaintSide(p, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, otherAccepted ? "Accepted" : "Pending", otherAccepted, st.mouseX, st.mouseY);
+		PaintSide(p, st, dx + 32, cy, cardW, cardH, SteamOwnId(), st.player, mine, true, accepted ? "Accepted" : "Pending", accepted);
+		PaintSide(p, st, dx + dw - 32 - cardW, cy, cardW, cardH, otherId, otherName, o, false, otherAccepted ? "Accepted" : "Pending", otherAccepted);
 	}
 
 	const int mid = dx + dw / 2;
@@ -1424,7 +1473,7 @@ void PaintSearch(Painter &p, const State &st)
 
 int PaintRankedMark(Painter &p, const State &st, int x, int y, int h)
 {
-	const char *label = st.room.info.mode == kLeagueTeamRoomMode ? "Ranked 2 vs 2" : "Ranked 1 vs 1";
+	const char *label = st.room.info.mode == kClanWarRoomMode ? "Clan battle" : st.room.info.mode == kLeagueTeamRoomMode ? "Ranked 2 vs 2" : "Ranked 1 vs 1";
 	p.Font(4);
 	const int w = p.CapsWidth(label, 2) + 24;
 	p.Fill(x, y, w, h, RGB(0x3a, 0x12, 0x14));
@@ -1437,14 +1486,15 @@ StartBlock RankedStartBlocker(const State &st, const GameRoomSnapshot &g)
 {
 	if (!RankedRoomLocked(st)) return {};
 	if (!LeagueRoomHeld(g, st.room.id)) return {Tr("Preparing the room..."), Tr("The league's options are being set in the room.")};
-	const bool team = st.room.info.mode == kLeagueTeamRoomMode;
+	const bool clan = st.room.info.mode == kClanWarRoomMode, team = clan || st.room.info.mode == kLeagueTeamRoomMode;
 	const LeagueRankedView &v = st.ranked.view;
 	int humans = 0;
 	for (const GameRoomSlot &s : g.slots) humans += s.used && (s.type == 3 || (s.type == 1 && BotTicket(v))) ? 1 : 0;
 	// Its players get ready by themselves under the panel: the host alone must not start the game.
 	if (!team && humans < 2) return {Tr("Waiting for your opponent..."), Tr("The game starts when your opponent is in the room.")};
 	if (!team) return {};
-	if (humans < 4) return {"Waiting for the four players...", Tr("The game starts when the four players of the match are in the room.")};
+	if (clan && humans < (v.clan.on ? 2 * v.clan.size : st.room.info.maxPlayers)) return {"Waiting for the players...", Tr("The game starts when everybody of the battle is in the room.")};
+	if (!clan && humans < 4) return {"Waiting for the four players...", Tr("The game starts when the four players of the match are in the room.")};
 	if (!v.ticketLoaded) return {};
 	// Each player's slot in the side the league gave them.
 	const std::vector<LeagueMatchTeam> teams = LeagueTicketTeams(v.ticket);
@@ -1470,4 +1520,9 @@ StartBlock RankedStartBlocker(const State &st, const GameRoomSnapshot &g)
 void MpUiOpenRanked()
 {
 	mpui_impl::g_openRankedAsked = true;
+}
+
+void MpUiOpenClan()
+{
+	mpui_impl::g_openClanAsked = true;
 }

@@ -3,6 +3,7 @@
 // Part of Imperivm Resurrected. GPL-3.0-or-later license with an exception for Steamworks: see LICENSE and ADDITIONAL-PERMISSION.md.
 #include "ui/fullscreen.h"
 
+#include <emmintrin.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/keypixel.h"
 #include "core/log.h"
 #include "ui/backdropsource.h"
 #include "ui/brandart.h"
@@ -103,6 +105,52 @@ void ScaleBackdrop(const Picture &m, int w, int h, std::vector<uint32_t> &scaled
 			out[x] = px;
 		}
 	}
+}
+
+// The canvas, and what of `r` the painting may touch there: nothing of it leaves it empty. False where it is kept to more than a rectangle.
+bool OpenClipped(HDC dc, RECT &r, Surface &s)
+{
+	RECT clip = {};
+	const int kind = GetClipBox(dc, &clip);
+	if (kind == ERROR || kind == COMPLEXREGION || !s.Open(dc)) return false;
+	LPtoDP(dc, reinterpret_cast<POINT *>(&r), 2);
+	LPtoDP(dc, reinterpret_cast<POINT *>(&clip), 2);
+	r = {std::max<LONG>({0, r.left, clip.left}), std::max<LONG>({0, r.top, clip.top}), std::min<LONG>({s.w, r.right, clip.right}), std::min<LONG>({s.h, r.bottom, clip.bottom})};
+	return true;
+}
+
+// The channels of two pixels, 16 bits each, divided by 255 and rounded; they come with the half that rounds already added.
+inline __m128i Per255(__m128i v) { return _mm_srli_epi16(_mm_add_epi16(v, _mm_srli_epi16(v, 8)), 8); }
+
+// `n` pixels of `px` replaced, four at a time, by what `mix` makes of them. The last ones go through a copy.
+template <class Mix> void Fours(uint32_t *px, int n, Mix mix)
+{
+	int x = 0;
+	for (; x + 4 <= n; x += 4) {
+		__m128i *at = reinterpret_cast<__m128i *>(px + x);
+		_mm_storeu_si128(at, mix(_mm_loadu_si128(at), x, 4));
+	}
+	if (x == n) return;
+	uint32_t rest[4] = {};
+	std::copy(px + x, px + n, rest);
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(rest), mix(_mm_loadu_si128(reinterpret_cast<const __m128i *>(rest)), x, n - x));
+	std::copy(rest, rest + (n - x), px + x);
+}
+
+// GdiAlphaBlend of one colour, written on the canvas: many times as fast, and the cards take up most of a screen.
+bool Glaze(HDC dc, RECT r, uint32_t c, uint32_t alpha)
+{
+	Surface s;
+	if (!OpenClipped(dc, r, s)) return false;
+	const __m128i zero = _mm_setzero_si128(), rest = _mm_set1_epi16(static_cast<short>(255 - alpha));
+	const __m128i add = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(c)), zero), _mm_set1_epi16(static_cast<short>(alpha))), _mm_set1_epi16(128));
+	for (int y = r.top; y < r.bottom && r.left < r.right; y++) {
+		Fours(s.bits + static_cast<ptrdiff_t>(y) * s.stride + r.left, r.right - r.left, [&](__m128i px, int, int) {
+			const __m128i low = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(px, zero), rest), add), high = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(px, zero), rest), add);
+			return _mm_packus_epi16(Per255(low), Per255(high));
+		});
+	}
+	return true;
 }
 
 HBITMAP NewDot(uint32_t *&bits)
@@ -284,6 +332,15 @@ bool PaintBackdrop(Canvas &canvas, const char *screen)
 	return true;
 }
 
+// The brand's engraved map as it is on disk, whatever the theme; nullptr when it is missing. The full screens paint on one thread, which is the one for this.
+const Picture *BackdropPicture()
+{
+	static int state = 0;
+	static Picture brand;
+	if (!state) state = LoadPicture(BrandFile(L"backdrop-map.jpg"), brand) ? 1 : -1;
+	return state > 0 ? &brand : nullptr;
+}
+
 const std::vector<uint32_t> *ThemeBackdropPixels(int w, int h)
 {
 	// A theme with no backdrop leaves the game's picture: the brand's is not read for it.
@@ -339,15 +396,44 @@ bool BeginFullScreen(PanelRender &r, const ScreenView &view, const char *screen)
 	return true;
 }
 
+bool BlendPixels(HDC dc, int x, int y, const uint32_t *from, int w, int h)
+{
+	RECT r = {x, y, x + w, y + h}, all = r;
+	Surface s;
+	if (!OpenClipped(dc, r, s)) return false;
+	LPtoDP(dc, reinterpret_cast<POINT *>(&all), 2);
+	const __m128i zero = _mm_setzero_si128(), full = _mm_set1_epi16(255), half = _mm_set1_epi16(128);
+	for (int py = r.top; py < r.bottom && r.left < r.right; py++) {
+		const uint32_t *line = from + static_cast<ptrdiff_t>(py - all.top) * w + (r.left - all.left);
+		Fours(s.bits + static_cast<ptrdiff_t>(py) * s.stride + r.left, r.right - r.left, [&](__m128i px, int at, int n) {
+			uint32_t few[4] = {};
+			if (n < 4) std::copy(line + at, line + at + n, few);
+			const __m128i over = _mm_loadu_si128(reinterpret_cast<const __m128i *>(n < 4 ? few : line + at));
+			// Each pixel's own alpha in its four channels.
+			const __m128i a = _mm_srli_epi32(over, 24), a2 = _mm_or_si128(a, _mm_slli_epi32(a, 16));
+			const __m128i low = _mm_mullo_epi16(_mm_unpacklo_epi8(px, zero), _mm_sub_epi16(full, _mm_unpacklo_epi32(a2, a2)));
+			const __m128i high = _mm_mullo_epi16(_mm_unpackhi_epi8(px, zero), _mm_sub_epi16(full, _mm_unpackhi_epi32(a2, a2)));
+			return _mm_add_epi8(over, _mm_packus_epi16(Per255(_mm_add_epi16(low, half)), Per255(_mm_add_epi16(high, half))));
+		});
+	}
+	return true;
+}
+
+void PaintVeil(Painter &p, int x, int y, int w, int h, COLORREF c, BYTE opacity) { Glaze(p.dc, p.R(x, y, w, h), PixelOf(c), opacity); }
+
 void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 {
+	const RECT r = p.R(x, y, w, h);
+	if (Glaze(p.dc, r, PixelOf(pal::panel), opacity)) {
+		p.Frame(x, y, w, h, pal::hairline);
+		return;
+	}
 	static uint32_t *bits = nullptr;
 	static HBITMAP dot = NewDot(bits);
 	if (!dot) {
 		PaintCard(p, x, y, w, h);
 		return;
 	}
-	const RECT r = p.R(x, y, w, h);
 	GdiFlush();
 	*bits = PixelOf(pal::panel);
 	HDC mem = CreateCompatibleDC(p.dc);
@@ -357,21 +443,6 @@ void PaintGlassCard(Painter &p, int x, int y, int w, int h, BYTE opacity)
 	SelectObject(mem, old);
 	DeleteDC(mem);
 	p.Frame(x, y, w, h, pal::hairline);
-}
-
-void PaintSkeleton(Painter &p, int x, int y, int w, int h)
-{
-	p.Fill(x, y, w, h, pal::raised);
-	const int bandW = 420, period = 1500, span = 1920 + bandW;
-	const int center = -bandW / 2 + static_cast<int>(static_cast<int64_t>(GetTickCount() % period) * span / period);
-	const struct {
-		int half;
-		COLORREF c;
-	} layers[] = {{bandW / 2, RGB(0x21, 0x1d, 0x1a)}, {bandW / 3, RGB(0x26, 0x22, 0x1f)}, {bandW / 6, RGB(0x2b, 0x27, 0x23)}};
-	for (const auto &layer : layers) {
-		const int x0 = std::max(x, center - layer.half), x1 = std::min(x + w, center + layer.half);
-		if (x1 > x0) p.Fill(x0, y, x1 - x0, h, layer.c);
-	}
 }
 
 void PaintSkeletonRows(Painter &p, int x, int y, int w, int rowH, int rows, const std::vector<std::pair<int, int>> &columns)
@@ -441,7 +512,8 @@ int PaintHeaderActions(Painter &p, const ScreenLayout &l, const std::vector<Ghos
 	for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
 		const int w = GhostButtonWidth(p, it->label, it->arrow);
 		left -= 12 + w;
-		PaintGhostButton(p, left, l.margin, w, kHeaderButtonH, it->label, it->action, it->arrow, it->enabled, mx, my);
+		if (it->strong) p.Button(left, l.margin, w, kHeaderButtonH, it->label, it->action, 0, mx, my, it->enabled, true);
+		else PaintGhostButton(p, left, l.margin, w, kHeaderButtonH, it->label, it->action, it->arrow, it->enabled, mx, my);
 	}
 	return std::min(left, l.w - l.margin);
 }
@@ -509,6 +581,65 @@ bool BeginWindow(PanelRender &r, int designW, int designH, int margin, float for
 		}
 	}
 	return true;
+}
+
+void EndWindowThrough(PanelRender &r, const RECT &cleared, uint32_t shape, const std::function<void(PanelRender &)> &paint)
+{
+	// How much of each pixel is the window's, kept a moment: what moves over it (a light, a picture) hardly changes it, and painting the
+	// window twice for each frame would.
+	static std::vector<uint32_t> dark, opacity;
+	static RECT keptRect = {}, keptMap = {};
+	static uint32_t keptShape = 0;
+	static DWORD keptAt = 0, keepMs = 0;
+	const Canvas &c = r.canvas;
+	GdiFlush();
+	const uint32_t *from = c.bits;
+	const RECT rect = {r.ox, r.oy, r.ox + c.w, r.oy + c.h};
+	const size_t size = static_cast<size_t>(c.w) * c.h;
+	const DWORD now = GetTickCount();
+	const int x0 = std::max<int>(0, cleared.left - r.ox), x1 = std::max<int>(x0, std::min<int>(c.w, cleared.right - r.ox));
+	const int y0 = std::max<int>(0, cleared.top - r.oy), y1 = std::min<int>(c.h, cleared.bottom - r.oy);
+	if (opacity.size() != size || !EqualRect(&rect, &keptRect) || !EqualRect(&cleared, &keptMap) || shape != keptShape || now - keptAt >= keepMs) {
+		dark.assign(c.bits, c.bits + size);
+		from = dark.data();
+		PanelRender again(r.canvas, r.buf, r.w, r.h);
+		if (!BeginWindow(again, r.designW, r.designH, 0, r.s, false)) return;
+		for (int y = y0; y < y1; y++) {
+			uint32_t *row = c.bits + static_cast<size_t>(y) * c.w;
+			std::fill(row + x0, row + x1, 0xffffffu);
+		}
+		paint(again);
+		GdiFlush();
+		opacity.assign(size, 0xff000000u);
+		for (int y = y0; y < y1; y++) {
+			const size_t row = static_cast<size_t>(y) * c.w;
+			for (size_t i = row + x0; i < row + x1; i++) opacity[i] = SeeThroughArgb(dark[i], c.bits[i]) & 0xff000000u;
+		}
+		keptRect = rect;
+		keptMap = cleared;
+		keptShape = shape;
+		keptAt = GetTickCount();
+		// The larger the screen, the longer it takes and the less often it is done.
+		keepMs = std::max<DWORD>(120, (keptAt - now) * 6);
+	}
+	const int left = std::max(0, -r.ox), right = std::min(c.w, r.w - r.ox);
+	for (int y = std::max(0, -r.oy); y < std::min(c.h, r.h - r.oy); y++) {
+		const size_t row = static_cast<size_t>(y) * c.w;
+		uint32_t *to = r.buf + static_cast<ptrdiff_t>(r.oy + y) * r.w + r.ox;
+		int x = left;
+		const __m128i colour = _mm_set1_epi32(0xffffff);
+		// Never less opaque than its brightest channel: the colour is multiplied by the opacity.
+		for (; x + 4 <= right; x += 4) {
+			const __m128i px = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(from + row + x)), colour);
+			const __m128i kept = _mm_loadu_si128(reinterpret_cast<const __m128i *>(opacity.data() + row + x));
+			const __m128i most = _mm_max_epu8(_mm_max_epu8(_mm_slli_epi32(px, 8), _mm_slli_epi32(px, 16)), _mm_max_epu8(_mm_slli_epi32(px, 24), kept));
+			_mm_storeu_si128(reinterpret_cast<__m128i *>(to + x), _mm_or_si128(_mm_andnot_si128(colour, most), px));
+		}
+		for (; x < right; x++) {
+			const uint32_t px = from[row + x] & 0xffffff;
+			to[x] = std::max({px << 24, px << 8 & 0xff000000u, px << 16 & 0xff000000u, opacity[row + x]}) | px;
+		}
+	}
 }
 
 void PaintWindowCard(Painter &p, int w, int h)

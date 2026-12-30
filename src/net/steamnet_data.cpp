@@ -134,7 +134,7 @@ std::string OwnHashKey()
 
 bool IsBanned(uint64 lobby, uint64 id)
 {
-	return lobby && id && (Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos || VoteRemoved(lobby, id));
+	return lobby && id && Data(lobby, "kick").find(";" + std::to_string(id) + ";") != std::string::npos;
 }
 
 bool StaleLobby(uint64 id)
@@ -238,6 +238,7 @@ OnlineLobby ReadLobby(uint64 id)
 	l.started = ParseLobbyTimestamp(Data(id, "t0"));
 	l.startedMs = ParseLobbyTimestamp(Data(id, "t0ms"));
 	l.leagueTag = Data(id, "irm");
+	l.listTag = l.spectate ? Data(id, "irs") : l.leagueTag;
 	l.dropAi = Data(id, "drop") == "ai";
 	l.players = S.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_steam.mm, id);
 	l.maxPlayers = S.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(g_steam.mm, id);
@@ -252,9 +253,21 @@ OnlineLobby ReadLobby(uint64 id)
 			const size_t bar = line.find('|');
 			if (bar == std::string::npos) continue;
 			OnlineSlot s;
-			s.type = atoi(line.substr(0, bar).c_str());
+			// "type|name" or "type.team|name": a version that knows no teams reads the type all the same.
+			const std::string kind = line.substr(0, bar);
+			const size_t dot = kind.find('.');
+			s.type = atoi(kind.c_str());
+			if (dot != std::string::npos) s.team = atoi(kind.c_str() + dot + 1);
 			s.name = line.substr(bar + 1);
 			l.slots.push_back(s);
+		}
+		const std::string out = l.playing ? Data(id, "out") : std::string();
+		for (size_t p = 0; p < out.size();) {
+			size_t q = out.find(',', p);
+			if (q == std::string::npos) q = out.size();
+			const int line = atoi(out.substr(p, q - p).c_str());
+			if (line >= 0 && line < static_cast<int>(l.slots.size())) l.slots[line].out = true;
+			p = q + 1;
 		}
 	}
 	if (l.spectate) l.spectators = (std::max)(0, l.players - 1);

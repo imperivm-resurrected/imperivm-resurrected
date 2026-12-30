@@ -72,6 +72,26 @@ struct CivSet {
 };
 // The sets the host can pick for a room: the game's, and one per content pack that has civilizations.
 std::vector<CivSet> CivsSets();
+// The room's Mod dropdown: the mods whose civilizations the room lists (the game's first), and the mod of each dropdown item (-1 for
+// Random and the rest), for a dropdown of `items` items. Both empty when there is nothing to choose between, or the dropdown has no
+// "Random within a mod" items.
+struct CivMod {
+	int group;
+	std::string name;
+};
+struct CivPicks {
+	std::vector<CivMod> mods;
+	std::vector<int> itemMod;
+};
+CivPicks CivsRoomPicks(int items);
+// The item of "Random within the mod": what a slot holds when it has a mod and no civilization yet.
+int CivsModRandomItem(int group);
+// The Civilization dropdown under a mod: its Random first, then its civilizations without their " (Mod)". Empty as CivsRoomPicks.
+struct CivModItem {
+	int item;
+	std::string name;
+};
+std::vector<CivModItem> CivsModItems(int group, const std::vector<std::string> &raceNames);
 int CivsRoomReplacement(int item, int items);
 int CivsRaceOfRoomItem(int item);
 int CivsRoomItemOfRace(int race);

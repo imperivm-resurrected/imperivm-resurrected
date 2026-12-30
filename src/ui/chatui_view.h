@@ -19,6 +19,10 @@
 
 namespace chatui {
 
+// How a line's recipients are called and their colour, in the match and in the room.
+const char *ScopeLabel(int scope);
+COLORREF ScopeInk(int scope);
+
 struct Line {
 	std::string clock;
 	int scope = kChatAll;
@@ -39,6 +43,8 @@ struct Line {
 	int alpha = 255;
 	// The league badge after the sender's name; none when the options hide it.
 	LeagueBadge badge;
+	// The sender's clan before it, hidden by the same option.
+	ClanMark clan;
 	// The patron's laurel before the name, as the room's chat shows it.
 	PatronTier patron = PatronTier::None;
 };
@@ -67,6 +73,8 @@ struct View {
 	bool withLocation = false;
 	// Bottom-left corner of the input bar and the width there is for it, in game pixels.
 	int left = 0, bottom = 0, maxWidth = 0;
+	// Its scale, or 0 for the one the screen's height asks for.
+	float scale = 0;
 	int mouseX = -10000, mouseY = -10000;
 	bool dragging = false;
 	ui::ScrollDrag bar;
@@ -78,7 +86,7 @@ struct View {
 };
 
 // kActGoTo carries the place of a line's mark: x << 16 | y, in the map's pixels.
-enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo, kActEmojiOpen, kActEmojiBlank, kActEmojiTab, kActEmojiPick, kActEmojiForget };
+enum Action { kActNone = 0, kActChip, kActPin, kActField, kActHistory, kActGrip, kActGoTo, kActEmojiOpen, kActEmojiBlank, kActEmojiTab, kActEmojiPick, kActEmojiForget, kActSend };
 
 constexpr int kBarHistory = 0;
 
@@ -95,6 +103,8 @@ struct Painted {
 };
 
 float Scale(int w, int h);
+// What an idle chat leaves free under its lines, where the bar goes, at scale 1.
+int IdleRoom();
 void PaintChat(uint32_t *buf, int w, int h, const View &v, Painted &out);
 // The width the chat takes at this screen size, in game pixels, to keep it inside the screen.
 int ChatWidth(int w, int h, int maxWidth);

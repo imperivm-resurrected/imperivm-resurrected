@@ -20,7 +20,7 @@ struct LeagueSeasonsView {
 	std::string hallQueue;
 	bool hallLoading = false, hallLoaded = false, hallFailed = false;
 	LeagueHall hall;
-	// The frame or the title is being changed; the last thing that went wrong, as an English text to translate.
+	// The frame, the title or what goes beside the name is being changed; the last thing that went wrong, as an English text to translate.
 	bool cosmeticsBusy = false;
 	std::string cosmeticsError;
 	// The ceremony's answer is on its way.
@@ -46,6 +46,9 @@ void LeaguePlayerRequest(const std::string &steamId, int season, bool force = fa
 
 // PUT /v1/league/me/cosmetics: the season whose frame, or title, the player wears (-1: none); only what `setFrame` and `setTitle` say.
 void LeagueCosmeticsSet(bool setFrame, int frame, bool setTitle, int title);
+// The same request for what goes beside the name: the player hides, or shows again, their laurel (or their clan).
+enum class LeagueNameMark { Laurel, Clan, Tag };
+void LeagueMarkHide(LeagueNameMark mark, bool hide);
 // The ceremony's "Equip and continue": the season's vexillum next to the name (`badgeId`, its id among the player's badges) and, when
 // the season gave them, its frame and title; then the ceremony is seen. Each queue has its own ceremony.
 void LeagueCeremonyEquip(int season, bool frameAndTitle, const std::string &badgeId, const std::string &queue = "1v1");

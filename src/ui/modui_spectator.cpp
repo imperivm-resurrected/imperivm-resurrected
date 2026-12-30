@@ -10,6 +10,7 @@
 #include "net/spectator.h"
 #include "net/steamnet.h"
 
+#include "ui/gamemenuui.h"
 #include "ui/modui_internal.h"
 
 using namespace modui_impl;
@@ -81,7 +82,8 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 {
 	if (SpectatorCovering()) return;
 	SpectatorState st;
-	if (!SpectatorControls(st)) {
+	// Nor over the board of the end and the statistics, which take the whole screen.
+	if (GameMenuUiShowsBoard() || !SpectatorControls(st)) {
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_spec.barShown = false;
 		g_spec.drag = false;
@@ -107,8 +109,9 @@ void DrawSpectatorBar(uint32_t *buf, int W, int H, float s, int topY)
 	const float pad = 12 * s, gap = 8 * s;
 	const float pillH = 32 * s;
 	const bool collapsed = st.collapsed;
-	const bool pinned = st.broadcast && st.atLive;
-	const unsigned shownCur = pinned ? st.total : st.cur;
+	// During a jump, where the bar was left.
+	const bool pinned = st.broadcast && st.atLive && !st.busy;
+	const unsigned shownCur = pinned ? st.total : st.busy ? st.target : st.cur;
 	const bool following = st.canFollow && st.follow >= 0;
 	const float barH = collapsed ? 34 * s : 58 * s;
 	const float barW = collapsed ? (following ? 188 : 172) * s : std::min(static_cast<float>(W) - 24, (st.broadcast ? 1150.0f : 880.0f) * s);
