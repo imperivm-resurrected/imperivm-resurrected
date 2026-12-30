@@ -16,6 +16,7 @@
 #include "net/lanbeacon.h"
 #include "net/nettune.h"
 #include "net/rejoin.h"
+#include "game/autoruleset.h"
 #include "game/gamelayout.h"
 #include "game/gamestats.h"
 #include "game/playerpov_capture.h"
@@ -113,6 +114,7 @@ void MpUiGameThreadTick()
 	struct Leave {
 		~Leave() { inside = false; }
 	} leave;
+	AutoRulesetTick();
 	VoiceGameTick(Typing());
 	if (g_mainMenu && g_menuRefresh.exchange(false)) RunMenuRefresh(g_mainMenu);
 	if (g_flow.nameSwapPending) {

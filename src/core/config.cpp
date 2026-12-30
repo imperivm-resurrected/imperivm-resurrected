@@ -256,6 +256,7 @@ void LoadConfig()
 	g_config.modOverrides = ini.Flag("Mods", "Override", true);
 	g_config.layerIndex = ini.Flag("Mods", "LayerIndex", true);
 	g_config.loadNeeded = ini.Flag("Mods", "LoadNeeded", true);
+	g_config.autoRuleset = ini.Flag("Mods", "AutoRuleset", true);
 	g_config.multiTail = ini.Flag("Mods", "MultiTail", false);
 	g_config.hotReloadKeysFound = ini.Number("Mods", "ConstHotReload", -1) != -1 || ini.Number("Mods", "FullHotReload", -1) != -1;
 	if (!ParseLogLevel(ini.Text("Debug", "LogLevel", "info", kShortText), g_config.logLevel)) g_config.logLevel = kLogInfo;

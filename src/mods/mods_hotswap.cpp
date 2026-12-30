@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "addr/state.h"
 #include "hooks/media.h"
+#include "mods/rulesetauto.h"
 #include "mods/hotswap.h"
 #include "mods/mods_internal.h"
 #include "mods/vfs.h"
@@ -29,6 +30,23 @@ std::atomic<bool> g_ready{false};
 ModRuleset g_pending;
 bool g_hasPending = false;
 unsigned g_pendingTick = 0;
+// What the DLL switched for a game and has to give back (mods/rulesetauto.h). g_autoSwapping: ModsSwapMountedRuleset is being called by it; any other call is the
+// player's (or a room's) own choice, which ends what was waiting to be given back.
+std::mutex g_autoLock;
+AutoState g_auto;
+std::atomic<bool> g_autoSwapping{false};
+
+void AutoForget()
+{
+	std::lock_guard<std::mutex> lock(g_autoLock);
+	if (g_auto.active) LogI("content", "auto ruleset: the rules were chosen again, so the ones the player had before the last game are not given back");
+	g_auto = AutoState();
+}
+
+AutoEntry EntryOf(const ModRuleset &r)
+{
+	return AutoEntry{r.pack, r.id};
+}
 
 // The game object that exists, or null in the menus and the rooms.
 void *RunningGame()
@@ -384,6 +402,7 @@ void ModsDropPendingSwitch(const char *why)
 
 bool ModsSwapMountedRuleset(const ModRuleset &wanted)
 {
+	if (!g_autoSwapping) AutoForget();
 	ModProfile p;
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
@@ -579,4 +598,141 @@ bool ModsFindRoomRuleset(const std::vector<RoomPackFact> &packs, const std::stri
 		return true;
 	}
 	return false;
+}
+
+namespace {
+// Whether the game, holding the rules `from`, can be made to read `to` when a game starts: the test ModsReloadPlan makes, with no game alive.
+bool ReloadFeasible(const ModRuleset &from, const ModRuleset &to, std::string &why)
+{
+	if (!g_ready) {
+		why = "the hot reload is not installed";
+		return false;
+	}
+	if (ModsSameMount(from, to)) return true;
+	std::vector<std::string> fromFiles, toFiles;
+	if (!LayerFiles(from, to, fromFiles) || !LayerFiles(to, from, toFiles)) {
+		why = "the files of the ruleset cannot be read";
+		return false;
+	}
+	ModsRestartInfo info;
+	if (Decide(false, fromFiles, toFiles, false, &info)) return true;
+	why = info.kind == ModsRestartKind::kReadOnce ? "it has files the game reads once, when it starts"
+		: info.kind == ModsRestartKind::kGraphicsTail ? "its graphics tail cannot be served"
+		: info.kind == ModsRestartKind::kHeldImages ? "images of the rules held are still in use by the game"
+		: "it has files of a kind the reload does not cover";
+	if (!info.files.empty()) why += " (" + JoinFirst(info.files, kRestartReasonFiles) + ")";
+	return false;
+}
+}
+
+namespace {
+AutoOutcome ApplyDecision(const AutoDecision &decision, std::string &detail)
+{
+	ModProfile p;
+	ModRuleset held;
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (!g_mount.known) {
+			detail = "the mounted content is not known yet";
+			return AutoOutcome::kCannot;
+		}
+		p = g_mount.profile;
+		held = g_engineKnown ? g_engineRules : p.ruleset;
+	}
+	AutoStep step;
+	{
+		std::lock_guard<std::mutex> lock(g_autoLock);
+		step = AutoPlanStep(g_auto, EntryOf(p.ruleset), decision);
+		if (!step.change) {
+			g_auto = step.next;
+			detail = "mounted: " + AutoEntryLabel(EntryOf(p.ruleset));
+			return AutoOutcome::kUnchanged;
+		}
+	}
+	const bool giveBack = !decision.apply;
+	ModRuleset target;
+	target.pack = step.target.pack;
+	target.id = step.target.id;
+	ModProfile asked = p;
+	asked.ruleset = target;
+	if (!ModsSameChoice(ModsEffectiveRuleset(asked), target)) {
+		detail = "its package is not enabled in the mounted content, or it has no such ruleset";
+		if (giveBack) {
+			std::lock_guard<std::mutex> lock(g_autoLock);
+			g_auto = AutoState();
+		}
+		return AutoOutcome::kCannot;
+	}
+	std::string restartNote;
+	if (giveBack) {
+		// Given back even so: the player's own rules are not left unmounted. The way back was checked when the switch was made, so this is rare; if it happens, the next
+		// game reads the data as for any ruleset that needs a restart.
+		std::string why;
+		if (!ReloadFeasible(held, target, why)) restartNote = "; the game cannot read them again without a restart (" + why + ")";
+	}
+	else {
+		// The game reads the rules once per process: if it cannot read these now, or the way back later, it would restart in the middle of starting a game. It does not switch.
+		std::string why;
+		ModRuleset back;
+		back.pack = step.next.baseline.pack;
+		back.id = step.next.baseline.id;
+		if (!ReloadFeasible(held, target, why)) {
+			detail = "it cannot be switched without a restart: " + why;
+			return AutoOutcome::kCannot;
+		}
+		if (!ReloadFeasible(target, back, why)) {
+			detail = "the way back to " + AutoEntryLabel(step.next.baseline) + " would need a restart: " + why;
+			return AutoOutcome::kCannot;
+		}
+	}
+	g_autoSwapping = true;
+	const bool ok = ModsSwapMountedRuleset(target);
+	g_autoSwapping = false;
+	if (!ok) {
+		detail = "the ruleset could not be mounted, nothing was changed";
+		return AutoOutcome::kFailed;
+	}
+	{
+		std::lock_guard<std::mutex> lock(g_autoLock);
+		g_auto = step.next;
+	}
+	detail = AutoEntryLabel(EntryOf(p.ruleset)) + " -> " + AutoEntryLabel(step.target) + restartNote;
+	return AutoOutcome::kSwitched;
+}
+
+}
+
+AutoOutcome ModsAutoRulesetStart(AutoGame game, AutoDecision &decision, std::string &detail)
+{
+	{
+		std::lock_guard<std::mutex> lock(g_lock);
+		if (g_mount.known) game.current = EntryOf(g_mount.profile.ruleset);
+	}
+	{
+		// What the player has mounted is what an earlier switch of the DLL will give back, not what it left.
+		std::lock_guard<std::mutex> lock(g_autoLock);
+		if (g_auto.active) game.current = g_auto.baseline;
+	}
+	decision = AutoDecide(game);
+	return ApplyDecision(decision, detail);
+}
+
+AutoOutcome ModsAutoRulesetGiveBack(std::string &detail)
+{
+	return ApplyDecision(AutoDecision(), detail);
+}
+
+bool ModsAutoRulesetActive()
+{
+	std::lock_guard<std::mutex> lock(g_autoLock);
+	return g_auto.active;
+}
+
+std::vector<AutoEntry> ModsAutoPackEntries(const std::string &packFolder)
+{
+	std::vector<AutoEntry> out;
+	ModInfo m;
+	if (packFolder.empty() || !ModsFind(packFolder, m)) return out;
+	for (const ModLayer &layer : m.layers) out.push_back(AutoEntry{m.folder, layer.id});
+	return out;
 }

@@ -24,6 +24,7 @@
 #include "core/winpath.h"
 #include "i18n/tr.h"
 #include "game/artcache.h"
+#include "game/autoruleset.h"
 #include "game/cmdcheck.h"
 #include "game/entitycache.h"
 #include "game/hotreload.h"
@@ -642,6 +643,9 @@ void *__fastcall HookLoadGameData(void *self, void *edx)
 	MemTraceNewGame();
 	// A switch chosen from inside a game that was running is mounted now: the old game is gone and the new one is still empty.
 	if (ModsApplyPendingSwitch() == ModsPending::kFailed) RestartNow("the ruleset chosen could not be mounted");
+	// The ruleset this game is played with (game/autoruleset.cpp): an adventure, a conquest, a saved game or a replay may need another than the room's. Mounted here, so the
+	// choice to reload below reads it like any other switch.
+	AutoRulesetAtStart(self);
 	// Which classes this match needs (game/loadneeded.cpp), before the choice to reload: the game reads its classes once per process, so a match that needs other
 	// classes than the registry holds has the data read again, with the same rules, exactly as a ruleset switch does. Every kind of game asks, one that reads
 	// every pack too (so that it never inherits the partial set of the match before).
@@ -701,6 +705,7 @@ void *__fastcall HookUnloadGameData(void *self, void *edx)
 	if (GetConfig().memoryTrace) LogProcessState("before UnloadGameData");
 	MemoryCensus(CensusPoint::kBeforeUnload, "before UnloadGameData", CensusPoint::kAfterLoad);
 	void *result = g_origUnloadGameData(self, edx);
+	AutoRulesetGameEnded();
 	LogProcessState("after UnloadGameData");
 	// Against the end of the previous game too: that is the number the test of the switches reads.
 	MemoryCensus(CensusPoint::kAfterUnload, "after UnloadGameData", CensusPoint::kBeforeUnload, CensusPoint::kAfterUnload);
