@@ -17,7 +17,9 @@
 
 #include "app/shaders.h"
 #include "app/worldlabels.h"
+#include "core/addrbudget.h"
 #include "core/log.h"
+#include "core/sysinfo.h"
 #include "game/routedots.h"
 #include "game/worldcam.h"
 #include "game/worldfog.h"
@@ -720,12 +722,24 @@ void UploadStrip(ID3D11DeviceContext *ctx, const WorldTerrainTile &t)
 	g.waterDirty = true;
 }
 
+// Whether the game's addresses have room for `bytes` of the card's memory (a driver in a 32-bit process may map what it holds): the game keeps
+// kAddressKeepForGame of them and this takes at most half of the rest (core/addrbudget.h).
+bool AddressesFor(size_t bytes, const char *what)
+{
+	const AddressRoom room = AddressRoomNow();
+	if (AddressRoomFor(room) >= bytes) return true;
+	LogW("render", "world: %s (%zu MB) is not made: %u MB of the game's addresses are free (largest block %u MB) and the game keeps %u MB", what, bytes >> 20,
+		static_cast<unsigned>(room.free >> 20), static_cast<unsigned>(room.largest >> 20), static_cast<unsigned>(kAddressKeepForGame >> 20));
+	return false;
+}
+
 // The array of the land's strips near the camera, made the first time it is needed.
 bool MakeNear()
 {
 	if (g.nearLand) return true;
 	if (g.nearTried || g.landFormat == DXGI_FORMAT_UNKNOWN) return false;
 	g.nearTried = true;
+	if (!AddressesFor(static_cast<size_t>(kWorldNearW) * kWorldNearH * kWorldNearSlots * (g.landFormat == DXGI_FORMAT_B5G5R5A1_UNORM ? 2 : 4), "the land near the camera")) return false;
 	D3D11_TEXTURE2D_DESC td = {};
 	td.Width = kWorldNearW;
 	td.Height = kWorldNearH;
@@ -777,6 +791,8 @@ void NoteTiming(int64_t ticks)
 bool MakePages(int array)
 {
 	if (g.atlas[array]) return true;
+	// The first array is what the world is drawn with; the others come only while the game keeps its addresses.
+	if (array > 0 && !AddressesFor(kAtlasArrayBytes, "an array of the objects' pictures")) return false;
 	D3D11_TEXTURE2D_DESC td = {};
 	td.Width = td.Height = kWorldAtlasSide;
 	td.MipLevels = 1;
@@ -790,7 +806,8 @@ bool MakePages(int array)
 		SafeRelease(g.atlas[array]);
 		return false;
 	}
-	LogD("render", "world: pictures of the objects: array %d made, %d pages of %d x %d", array, kWorldAtlasArrayPages, kWorldAtlasSide, kWorldAtlasSide);
+	LogI("render", "world: pictures of the objects: array %d made, %d pages of %d x %d (%zu MB)", array, kWorldAtlasArrayPages, kWorldAtlasSide, kWorldAtlasSide,
+		kAtlasArrayBytes >> 20);
 	return true;
 }
 
@@ -811,7 +828,7 @@ void UploadPicture(ID3D11DeviceContext *ctx, WorldSpriteBlob &b)
 			g.atlasRoom = array * kWorldAtlasArrayPages;
 			g.atlasFailed = array == 0;
 			WorldSpritesSetRoom(g.atlasRoom);
-			LogE("render", "world: the card has no memory for array %d of the objects' pictures%s", array, array ? "" : "; the world is not drawn");
+			LogE("render", "world: no room for array %d of the objects' pictures, the card's or the game's addresses%s", array, array ? "" : "; the world is not drawn");
 		}
 		return;
 	}
@@ -1857,7 +1874,12 @@ void WorldGpuPump(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 			g.landLayout = layout;
 			g.waterTried = false;
 			if (!MakeLand(ctx, layout)) NoLand(layout);
-			else LogD("render", "world: land texture %d x %d at 1:%d", layout.w, layout.h, layout.scale);
+			else {
+				const AddressRoom room = AddressRoomNow();
+				LogI("render", "world: land texture %d x %d at 1:%d, %zu MB with its mips; the game's addresses free: %u MB (largest block %u MB)", layout.w, layout.h,
+					layout.scale, static_cast<size_t>(layout.w) * layout.h * g.landTexelBytes / 3 * 4 >> 20, static_cast<unsigned>(room.free >> 20),
+					static_cast<unsigned>(room.largest >> 20));
+			}
 		}
 	}
 	if (!g.land) return;
