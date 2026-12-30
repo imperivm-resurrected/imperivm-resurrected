@@ -309,7 +309,8 @@ std::vector<std::string> ComboItems(void *combo)
 	if (!list) return out;
 	const unsigned count = *reinterpret_cast<unsigned *>(list + 0x58);
 	char *items = *reinterpret_cast<char **>(list + 0x94);
-	for (unsigned i = 0; items && i < count && i < 128; i++) {
+	// A guard against a broken count. The civilization list is the longest: the game's 9, a separator, up to 118 mod civilizations and a "Random" per mod.
+	for (unsigned i = 0; items && i < count && i < 512; i++) {
 		const char *text = *reinterpret_cast<const char **>(items + i * 0x14);
 		out.push_back(text ? text : "");
 	}
