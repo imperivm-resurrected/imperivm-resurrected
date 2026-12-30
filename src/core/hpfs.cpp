@@ -35,21 +35,61 @@ bool SameName(const std::string &a, const std::string &b)
 
 bool HpfsFile::Open(const unsigned char *data, size_t size)
 {
+	data_ = data;
+	reader_ = nullptr;
+	return Start(size);
+}
+
+bool HpfsFile::OpenReader(const HpfsReader &reader, uint64_t size)
+{
+	data_ = nullptr;
+	reader_ = reader;
+	return Start(size);
+}
+
+bool HpfsFile::Fetch(uint64_t at, void *dst, size_t n) const
+{
+	if (at > size_ || n > size_ - at) return false;
+	if (data_) {
+		memcpy(dst, data_ + at, n);
+		return true;
+	}
+	return reader_ && reader_(at, dst, n);
+}
+
+bool HpfsFile::Word(uint64_t at, uint32_t &value) const
+{
+	unsigned char b[4];
+	if (!Fetch(at, b, 4)) return false;
+	value = Le32(b);
+	return true;
+}
+
+bool HpfsFile::Start(uint64_t size)
+{
 	entries_.clear();
 	visited_.clear();
-	data_ = nullptr;
 	size_ = 0;
-	if (!data || size < 0x20 || memcmp(data, kMagic, sizeof(kMagic)) != 0) return false;
-	const uint32_t pageSize = Le32(data + 4);
-	if (pageSize < 64 || pageSize > (1u << 20) || (pageSize & (pageSize - 1)) != 0) return false;
-	const uint32_t root = Le32(data + kRootOffset);
-	if (static_cast<uint64_t>(root) * pageSize + pageSize > size) return false;
-	data_ = data;
+	unsigned char head[0x20];
 	size_ = size;
+	if (size < sizeof(head) || (!data_ && !reader_) || !Fetch(0, head, sizeof(head)) || memcmp(head, kMagic, sizeof(kMagic)) != 0) {
+		size_ = 0;
+		return false;
+	}
+	const uint32_t pageSize = Le32(head + 4);
+	if (pageSize < 64 || pageSize > (1u << 20) || (pageSize & (pageSize - 1)) != 0) {
+		size_ = 0;
+		return false;
+	}
+	const uint32_t root = Le32(head + kRootOffset);
+	if (static_cast<uint64_t>(root) * pageSize + pageSize > size) {
+		size_ = 0;
+		return false;
+	}
 	pageSize_ = pageSize;
 	if (!List(root, "", 0)) {
 		entries_.clear();
-		data_ = nullptr;
+		size_ = 0;
 		return false;
 	}
 	return true;
@@ -59,8 +99,8 @@ bool HpfsFile::ReadHandle(uint32_t handle, std::vector<unsigned char> &out, uint
 {
 	out.clear();
 	const uint64_t rootAt = static_cast<uint64_t>(handle) * pageSize_;
-	if (!data_ || rootAt + 8 > size_) return false;
-	const unsigned char *root = data_ + rootAt;
+	unsigned char root[8];
+	if (!size_ || !Fetch(rootAt, root, sizeof(root))) return false;
 	const uint32_t length = Le32(root);
 	const int depth = Le16(root + 4);
 	if (length > limit || depth > kMaxDepth) return false;
@@ -68,10 +108,7 @@ bool HpfsFile::ReadHandle(uint32_t handle, std::vector<unsigned char> &out, uint
 	const uint32_t perPage = pageSize_ / 4;
 	const uint64_t pages = (static_cast<uint64_t>(length) + pageSize_ - 1) / pageSize_;
 	const auto word = [&](uint32_t page, uint32_t index, uint32_t &value) {
-		const uint64_t at = static_cast<uint64_t>(page) * pageSize_ + static_cast<uint64_t>(index) * 4;
-		if (at + 4 > size_) return false;
-		value = Le32(data_ + at);
-		return true;
+		return Word(static_cast<uint64_t>(page) * pageSize_ + static_cast<uint64_t>(index) * 4, value);
 	};
 	for (uint64_t p = 0; p < pages; p++) {
 		uint32_t idx[kMaxDepth + 1] = {};
@@ -91,7 +128,7 @@ bool HpfsFile::ReadHandle(uint32_t handle, std::vector<unsigned char> &out, uint
 		const uint64_t from = static_cast<uint64_t>(dataPage) * pageSize_;
 		if (from >= size_) return false;
 		const size_t n = static_cast<size_t>(std::min<uint64_t>({pageSize_, length - p * pageSize_, size_ - from}));
-		memcpy(out.data() + p * pageSize_, data_ + from, n);
+		if (!Fetch(from, out.data() + p * pageSize_, n)) return false;
 	}
 	return true;
 }
@@ -115,9 +152,7 @@ bool HpfsFile::List(uint32_t handle, const std::string &prefix, int depth)
 		e.handle = entryHandle;
 		e.directory = (attributes & 1) != 0;
 		at += 8 + nameLength;
-		const uint64_t entryAt = static_cast<uint64_t>(entryHandle) * pageSize_;
-		if (entryAt + 4 > size_) return false;
-		e.size = Le32(data_ + entryAt);
+		if (!Word(static_cast<uint64_t>(entryHandle) * pageSize_, e.size)) return false;
 		entries_.push_back(e);
 		if (e.directory && !List(entryHandle, e.path + "/", depth + 1)) return false;
 	}

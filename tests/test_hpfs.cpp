@@ -75,6 +75,39 @@ void RealPageSize()
 	}
 }
 
+void AReaderGivesTheSameAsMemory()
+{
+	HpfsBuilder b;
+	b.pageSize = 128;
+	std::string payload(30000, 'a');
+	for (size_t i = 0; i < payload.size(); i++) payload[i] = static_cast<char>('a' + i % 19);
+	const std::vector<unsigned char> bytes = b.Build({HpfsBuilder::File("a.xml", "<a/>"), HpfsBuilder::Dir("Maps", {HpfsBuilder::File("big.bin", payload)})});
+	// A reader that hands out what is asked of it and counts the bytes it was asked for: a package is not read whole to list it.
+	uint64_t asked = 0;
+	const HpfsReader reader = [&](uint64_t at, void *dst, size_t n) {
+		if (at > bytes.size() || n > bytes.size() - at) return false;
+		asked += n;
+		memcpy(dst, bytes.data() + at, n);
+		return true;
+	};
+	HpfsFile f;
+	CHECK(f.OpenReader(reader, bytes.size()));
+	CHECK(asked < bytes.size() / 4);
+	std::vector<unsigned char> out;
+	const HpfsEntry *e = f.Find("maps/big.bin");
+	CHECK(e != nullptr);
+	if (e) {
+		CHECK(f.Read(*e, out));
+		CHECK_EQ(Text(out), payload);
+	}
+	// A reader that fails part way, or a size the package does not have, is not a package.
+	HpfsFile g;
+	CHECK(!g.OpenReader([&](uint64_t at, void *dst, size_t n) { return at < 0x20 && reader(at, dst, n); }, bytes.size()));
+	CHECK(!g.OpenReader(reader, 0x10));
+	CHECK(!g.OpenReader(nullptr, bytes.size()));
+	CHECK(f.Entries().size() == 3);
+}
+
 void RejectsDamage()
 {
 	HpfsBuilder b;
@@ -119,6 +152,7 @@ int main()
 	ListsAndReads();
 	BigStreams();
 	RealPageSize();
+	AReaderGivesTheSameAsMemory();
 	RejectsDamage();
 	RejectsLoops();
 	return test::Summary("hpfs");
