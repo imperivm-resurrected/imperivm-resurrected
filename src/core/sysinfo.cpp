@@ -6,6 +6,7 @@
 
 #include "core/sysinfo.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 
@@ -113,6 +114,16 @@ std::string DescribeMemory()
 	return text;
 }
 
+unsigned LargestFreeBlockMb()
+{
+	SIZE_T biggest = 0;
+	MEMORY_BASIC_INFORMATION mbi;
+	for (uintptr_t p = 0x10000; p < 0xFFFF0000 && VirtualQuery(reinterpret_cast<const void *>(p), &mbi, sizeof(mbi)) && mbi.RegionSize; p += mbi.RegionSize) {
+		if (mbi.State == MEM_FREE && mbi.RegionSize > biggest) biggest = mbi.RegionSize;
+	}
+	return static_cast<unsigned>(biggest >> 20);
+}
+
 std::string DescribeMemoryNow()
 {
 	MEMORYSTATUSEX m = {};
@@ -120,10 +131,10 @@ std::string DescribeMemoryNow()
 	if (!GlobalMemoryStatusEx(&m)) return "unknown memory";
 	PROCESS_MEMORY_COUNTERS_EX p = {};
 	K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&p), sizeof(p));
-	char text[160];
-	sprintf_s(text, "the game takes %u MB; free: %u MB of memory, %u MB with the page file, %u MB of the game's addresses",
+	char text[192];
+	sprintf_s(text, "the game takes %u MB; free: %u MB of memory, %u MB with the page file, %u MB of the game's addresses (largest block %u MB)",
 		static_cast<unsigned>(p.PrivateUsage >> 20), static_cast<unsigned>(m.ullAvailPhys >> 20), static_cast<unsigned>(m.ullAvailPageFile >> 20),
-		static_cast<unsigned>(m.ullAvailVirtual >> 20));
+		static_cast<unsigned>(m.ullAvailVirtual >> 20), LargestFreeBlockMb());
 	return text;
 }
 
