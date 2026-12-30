@@ -21,7 +21,7 @@ std::string Lowered(std::string s)
 }
 }
 
-bool ModsNeedBegin(const std::map<std::string, std::vector<int>> &civsOfPack, const std::vector<int> &played, const std::string &mapPack, NeedReport &out)
+std::set<std::string> ModsNeedPlan(const std::map<std::string, std::vector<int>> &civsOfPack, const std::vector<int> &played, const std::string &mapPack, NeedReport &out)
 {
 	out = NeedReport();
 	const ModProfile profile = ModsMountedProfile();
@@ -55,12 +55,16 @@ bool ModsNeedBegin(const std::map<std::string, std::vector<int>> &civsOfPack, co
 		(verdicts[i].load ? kept : left).push_back(&files[i]);
 		(verdicts[i].load ? out.loaded : out.left).push_back(name + " (" + (verdicts[i].load ? verdicts[i].why : "no seat plays its civilizations") + ")");
 	}
-	if (left.empty()) return false;
+	if (left.empty()) return {};
 	const mods_impl::GameFileSet &game = mods_impl::GameFiles();
-	const std::set<std::string> hidden = NeedHidden(left, kept, [&](const std::string &path) { return game.count(path) != 0; });
+	std::set<std::string> hidden = NeedHidden(left, kept, [&](const std::string &path) { return game.count(path) != 0; });
 	out.hiddenClasses = static_cast<unsigned>(hidden.size());
+	return hidden;
+}
+
+void ModsNeedHide(const std::set<std::string> &hidden)
+{
 	VfsSetHiddenExtra(hidden);
-	return !hidden.empty();
 }
 
 unsigned ModsNeedEnd()

@@ -642,12 +642,26 @@ void *__fastcall HookLoadGameData(void *self, void *edx)
 	MemTraceNewGame();
 	// A switch chosen from inside a game that was running is mounted now: the old game is gone and the new one is still empty.
 	if (ModsApplyPendingSwitch() == ModsPending::kFailed) RestartNow("the ruleset chosen could not be mounted");
-	const ModsReload plan = ModsReloadPlan();
+	// Which classes this match needs (game/loadneeded.cpp), before the choice to reload: the game reads its classes once per process, so a match that needs other
+	// classes than the registry holds has the data read again, with the same rules, exactly as a ruleset switch does. Every kind of game asks, one that reads
+	// every pack too (so that it never inherits the partial set of the match before).
+	LoadNeededPlan(self);
+	ModsReload plan = ModsReloadPlan();
+	bool forced = false;
+	if (plan == ModsReload::kNone) {
+		unsigned missing = 0, extra = 0;
+		if (LoadNeededHeldDiffers(&missing, &extra)) {
+			plan = ModsReload::kReload;
+			forced = true;
+			LogI("game", "hot reload: the classes the game holds are not those this game needs (%u class files it lacks, %u it holds and does not need): the data is read again", missing, extra);
+		}
+	}
 	// One line per game that starts, for every kind: what it is and what is done about the rules.
 	{
 		const uintptr_t vtable = self ? *reinterpret_cast<const uintptr_t *>(self) : 0;
 		LogI("game", "hot reload: LoadGameData of a %s game (vtable %08x): %s", GameKindName(GameKindOfVtable(vtable)), static_cast<unsigned>(vtable),
-			plan == ModsReload::kReload ? "the rules mounted are not the ones the game holds, they are loaded now"
+			forced ? "the rules are the same, the classes are read again"
+			: plan == ModsReload::kReload ? "the rules mounted are not the ones the game holds, they are loaded now"
 				: plan == ModsReload::kRestart ? "the rules mounted cannot be loaded in place, the game restarts" : "the rules the game holds are the mounted ones");
 	}
 	// A game that runs out of memory while loading its data dies with a crash report that names a missing map file: this is the number before it.
@@ -668,10 +682,10 @@ void *__fastcall HookLoadGameData(void *self, void *edx)
 	default:
 		break;
 	}
-	// Which packs this match reads (game/loadneeded.cpp): after the reload above, which read the data of every pack, and until the classes are in.
-	LoadNeededBegin(self);
+	// The classes this match leaves out are hidden until they are read (after the reload above, which makes the registry empty).
+	LoadNeededBegin();
 	void *result = g_origLoadGameData(self, edx);
-	LoadNeededEnd();
+	LoadNeededEnd(result == nullptr);
 	if (reloaded) CheckAfterLoad(result);
 	else if (GetConfig().memoryTrace) {
 		LogProcessState("after LoadGameData, nothing reloaded");

@@ -81,6 +81,102 @@ void TheSameSeedDrawsTheSame()
 	NeedRandom a(777), b(777);
 	for (int i = 0; i < 50; i++) CHECK_EQ(a.Range(0, 111), b.Range(0, 111));
 }
+
+// A process that plays the games in order, as HookLoadGameData does: ask, reload if the registry holds other classes, read. Returns the games that reloaded.
+struct Process {
+	NeedHeld held;
+	std::vector<bool> reloads;
+	NeedChange Play(const std::set<std::string> &wanted, bool ok = true)
+	{
+		const NeedChange change = NeedReloadFor(held, wanted);
+		reloads.push_back(change.reload);
+		// The reload empties the registry; the read then fills it with what the match wants.
+		held = NeedHeldAfter(wanted, ok);
+		return change;
+	}
+};
+
+const std::set<std::string> kAll, kHideB = {"b1", "b2", "b3"}, kHideA = {"a1", "a2"}, kHideAB = {"a1", "a2", "b1", "b2", "b3"};
+
+void TheFirstGameOfTheProcessReadsWithoutReload()
+{
+	Process p;
+	CHECK(!p.Play(kHideB).reload);
+	Process q;
+	CHECK(!q.Play(kAll).reload);
+}
+
+void TheSameSetDoesNotReload()
+{
+	Process p;
+	p.Play(kHideB);
+	p.Play(kHideB);
+	p.Play(kHideB);
+	CHECK(p.reloads == std::vector<bool>({false, false, false}));
+	Process q;
+	q.Play(kAll);
+	q.Play(kAll);
+	CHECK(q.reloads == std::vector<bool>({false, false}));
+}
+
+void ANeededPackThatIsAbsentReloads()
+{
+	// The second match of the report: the first left out B's classes, the second plays B.
+	Process p;
+	p.Play(kHideB);
+	const NeedChange c = p.Play(kHideA);
+	CHECK(c.reload);
+	CHECK_EQ(c.missing, 3u); // b1..b3 are held back and needed now
+	CHECK_EQ(c.extra, 2u);   // a1, a2 are held and not needed
+}
+
+void AClassNoLongerNeededReloads()
+{
+	// Fewer packs than the match before: nothing is missing, but the classes held and not played are freed.
+	Process p;
+	p.Play(kHideA);
+	const NeedChange c = p.Play(kHideAB);
+	CHECK(c.reload);
+	CHECK_EQ(c.missing, 0u);
+	CHECK_EQ(c.extra, 3u);
+}
+
+void AGameThatReadsEverythingNeverInheritsAPartialSet()
+{
+	// Saved game, replay, campaign, conquest, editor, scenario, spectator, rejoin: they want nothing hidden.
+	Process p;
+	p.Play(kHideB);
+	const NeedChange full = p.Play(kAll);
+	CHECK(full.reload);
+	CHECK_EQ(full.missing, 3u);
+	// And the match after a full game, which plays a partial set, frees what it does not play.
+	const NeedChange partial = p.Play(kHideB);
+	CHECK(partial.reload);
+	CHECK_EQ(partial.extra, 3u);
+	CHECK(p.reloads == std::vector<bool>({false, true, true}));
+}
+
+void ASequenceOfGames()
+{
+	Process p;
+	p.Play(kHideB);   // skirmish: A
+	p.Play(kHideB);   // another skirmish: A, same set
+	p.Play(kHideA);   // skirmish: B
+	p.Play(kAll);     // editor
+	p.Play(kAll);     // campaign
+	p.Play(kHideAB);  // skirmish: neither
+	p.Play(kAll);     // saved game
+	CHECK(p.reloads == std::vector<bool>({false, false, true, true, false, true, true}));
+}
+
+void AReadThatFailedReloadsTheNextGame()
+{
+	Process p;
+	p.Play(kHideB, false);
+	CHECK(p.held.state == NeedHeld::kUnknown);
+	CHECK(p.Play(kHideB).reload);
+	CHECK(!p.Play(kHideB).reload);
+}
 }
 
 int main()
@@ -91,5 +187,12 @@ int main()
 	OnlyWhatNobodyElseHasIsHidden();
 	TheGeneratorIsTheGames();
 	TheSameSeedDrawsTheSame();
+	TheFirstGameOfTheProcessReadsWithoutReload();
+	TheSameSetDoesNotReload();
+	ANeededPackThatIsAbsentReloads();
+	AClassNoLongerNeededReloads();
+	AGameThatReadsEverythingNeverInheritsAPartialSet();
+	ASequenceOfGames();
+	AReadThatFailedReloadsTheNextGame();
 	return test::Summary("needplan");
 }
