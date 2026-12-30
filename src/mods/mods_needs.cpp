@@ -14,6 +14,7 @@
 #include "mods/civindices.h"
 #include "addr/engine.h"
 
+#include "mods/rulesetauto.h"
 #include "mods/mods_internal.h"
 
 using namespace mods_impl;
@@ -99,6 +100,35 @@ ModNeeds ModsNeededFor(const std::string &gamePath, const std::string &profile)
 		out.mods.push_back(n);
 	}
 	return out;
+}
+
+bool ModsSavedRuleset(const std::string &gamePath, AutoEntry &out)
+{
+	out = AutoEntry();
+	Json j;
+	const bool absolute = gamePath.size() > 1 && (gamePath[1] == ':' || gamePath[0] == '\\' || gamePath[0] == '/');
+	if (!ReadJsonFile((absolute ? gamePath : GameDir() + "\\" + gamePath) + ".mods.json", j)) return false;
+	// Another schema is a note written by a version that did not record the ruleset the way this one reads it.
+	const Json *mods = j.Get("mods");
+	if (static_cast<int>(j.GetNumber("schema", 1)) != kRulesSchema || !mods || mods->type != Json::Array) return false;
+	for (const Json &e : mods->arr) {
+		const std::string id = e.GetString("ruleset");
+		if (id.empty() && !e.GetBool(kSaveRulesetPackageField, false)) continue;
+		out.pack = e.GetString("folder");
+		out.id = id;
+		// The folder it is installed in now, if it was renamed.
+		const std::string packId = e.GetString("id");
+		for (const ModInfo &m : ModsList()) {
+			if ((!packId.empty() && _stricmp(m.id.c_str(), packId.c_str()) == 0) || _stricmp(m.folder.c_str(), out.pack.c_str()) == 0) {
+				out.pack = m.folder;
+				break;
+			}
+		}
+		break;
+	}
+	// shortcut: the note is trusted without comparing its gameplay hash (other packs enabled now than at the save are told by ModsCheckSaveOnLoad); a ruleset that is
+	// not installed or not enabled is refused by ModsAutoRulesetStart and the game plays as today.
+	return true;
 }
 
 bool ModsCanSwitchForNeeds(const ModNeeds &needs)
