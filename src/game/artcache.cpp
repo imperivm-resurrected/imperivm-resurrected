@@ -25,6 +25,8 @@ typedef void *(__fastcall *FindEntry_t)(void *self, void *edx, int type, const c
 typedef void(__fastcall *Trim_t)(void *self, void *edx, unsigned size);
 typedef void *(__cdecl *Acquire_t)(const char *name, int *error);
 typedef void(__cdecl *Release_t)(void *entry);
+typedef void *(__cdecl *LoadBitmapFile_t)(const char *name, int *error);
+typedef void(__fastcall *DeleteObject_t)(void *self, void *edx, int flags);
 
 // The resource type of a bitmap in the cache of the interface (CResourceManager::Load, case 9).
 const int kBitmapResource = 9;
@@ -145,6 +147,80 @@ int EmptyCaches(unsigned *resourceBefore, unsigned *resourceAfter)
 	return taken;
 }
 
+// Puts the new bitmap of a file in the cache entry {bitmap, references} that holds the old one. Only plain data in here. The old bitmap is never freed: a holder
+// may still point to it. Not swapped: the new one is freed again. The sizes are in CBitmap +8 (width) and +0xc (height).
+ArtSwapVerdict SwapEntry(uint32_t entryAddress, const char *name, int *width, int *height)
+{
+	ArtSwapVerdict verdict = kArtNotBitmap;
+	g_crashLogQuiet++;
+	__try {
+		void **slot = reinterpret_cast<void **>(static_cast<uintptr_t>(entryAddress));
+		const char *old = static_cast<const char *>(*slot);
+		if (old) {
+			int error = 0;
+			char *fresh = static_cast<char *>(reinterpret_cast<LoadBitmapFile_t>(addr::kLoadBitmapFile)(name, &error));
+			if (!fresh || error) {
+				verdict = kArtLoadFailed;
+			}
+			else {
+				// Both come from the game's loader: the same class (same vtable) is what tells a bitmap of a file.
+				const bool same = *reinterpret_cast<void *const *>(old) == *reinterpret_cast<void *const *>(fresh);
+				*width = *reinterpret_cast<const int *>(old + 8);
+				*height = *reinterpret_cast<const int *>(old + 0xc);
+				verdict = ArtSwapDecide(same, true, *width, *height, *reinterpret_cast<const int *>(fresh + 8), *reinterpret_cast<const int *>(fresh + 0xc));
+				if (verdict == kArtSwap) *slot = fresh;
+			}
+			if (fresh && verdict != kArtSwap) {
+				// The deleting destructor (vtable +8).
+				reinterpret_cast<DeleteObject_t>((*reinterpret_cast<void *const *const *>(fresh))[2])(fresh, nullptr, 1);
+			}
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		verdict = kArtLoadFailed;
+	}
+	g_crashLogQuiet--;
+	return verdict;
+}
+
+// Of the survivors, swaps the bitmaps of those that only the file cache holds (see SwapEntry) and returns the ones that are not swapped. An image that the
+// interface cache holds too, or whose entry could not be swapped, stays a survivor: the game restarts for it.
+std::vector<std::string> SwapSurvivors(const std::vector<std::string> &survivors, std::set<std::string> &swapped)
+{
+	std::vector<std::string> left;
+	std::vector<ArtRawEntry> raw(kEntryCapacity);
+	const int n = WalkFileCache(raw.data(), kEntryCapacity);
+	if (n < 0 || static_cast<unsigned>(n) >= kEntryCapacity) {
+		LogW("game", "hot reload: images in use cannot be replaced in place: the file cache could not be read");
+		return survivors;
+	}
+	for (const std::string &f : survivors) {
+		std::string why;
+		unsigned entries = 0;
+		for (const std::string &name : ResourceNames(f)) {
+			bool found = false;
+			int refs = 0;
+			if (!FindResource(name.c_str(), &found, &refs) || found) why = "the interface cache holds it too";
+		}
+		for (int i = 0; i < n && why.empty(); i++) {
+			if (Normal(raw[i].name) != f) continue;
+			entries++;
+			int width = 0, height = 0;
+			const ArtSwapVerdict verdict = SwapEntry(raw[i].entry, raw[i].name, &width, &height);
+			if (verdict == kArtSwap) LogI("game", "hot reload: %s (%dx%d) is in use: its new picture is in the cache, the old one stays in memory for its holder", raw[i].name, width, height);
+			else why = ArtSwapReason(verdict);
+		}
+		if (why.empty() && entries == 0) why = "it is not in the file cache";
+		if (why.empty()) {
+			swapped.insert(f);
+			continue;
+		}
+		LogW("game", "hot reload: %s is in use and cannot be replaced in place: %s", f.c_str(), why.c_str());
+		left.push_back(f);
+	}
+	return left;
+}
+
 std::string Join(const std::vector<std::string> &names, size_t count)
 {
 	std::string out;
@@ -228,7 +304,8 @@ void ArtCacheFlush(const std::vector<std::string> &changed)
 		}
 	}
 	// A cache that could not be read, or a purge that did not run, is not knowing: every image that changes counts as held.
-	if (!readBefore || !readAfter || purge <= 0) {
+	const bool trusted = readBefore && readAfter && purge > 0;
+	if (!trusted) {
 		stale = changed;
 		LogE("game", "hot reload: the image caches could not be emptied or read (read before: %s, after: %s, purge: %d); the %u images that change count as in use",
 			readBefore ? "yes" : "no", readAfter ? "yes" : "no", purge, static_cast<unsigned>(changed.size()));
@@ -239,11 +316,18 @@ void ArtCacheFlush(const std::vector<std::string> &changed)
 	}
 	std::sort(stale.begin(), stale.end());
 	stale.erase(std::unique(stale.begin(), stale.end()), stale.end());
-	g_survivors = stale;
+	std::set<std::string> swapped;
+	const unsigned changing = static_cast<unsigned>(stale.size());
+	g_survivors = stale.empty() || !trusted ? stale : SwapSurvivors(stale, swapped);
+	if (!swapped.empty()) {
+		// What was swapped is not held for the next probe: the next flush swaps it again.
+		std::lock_guard<std::mutex> lock(g_learnedLock);
+		for (const std::string &f : swapped) g_learned.erase(f);
+	}
 	LogI("game", "hot reload: image caches emptied in %lu ms: files %u entries (%u in use) -> %u (%u in use), interface %u -> %u bytes unreferenced, command-bar frame set to load again, "
-		"purge file %d; %u images change, %u of them still cached%s%s",
+		"purge file %d; %u images change, %u of them still cached, %u replaced in place%s%s",
 		static_cast<unsigned long>(GetTickCount() - start), static_cast<unsigned>(before.size()), heldBefore, static_cast<unsigned>(after.size()),
-		heldAfter, resourceBefore, resourceAfter, purge, static_cast<unsigned>(changed.size()), static_cast<unsigned>(g_survivors.size()),
+		heldAfter, resourceBefore, resourceAfter, purge, static_cast<unsigned>(changed.size()), changing, static_cast<unsigned>(swapped.size()),
 		g_survivors.empty() ? "" : ": ", Join(g_survivors, 8).c_str());
 }
 

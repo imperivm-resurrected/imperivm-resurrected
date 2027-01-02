@@ -47,7 +47,27 @@ unsigned ArtWalkFileCache(const uint32_t *head, ArtRawEntry *out, unsigned capac
 		memcpy(out[n].name, text, length);
 		out[n].name[length] = 0;
 		out[n].refs = static_cast<int>(entry[1]);
+		out[n].entry = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
 		n++;
 	}
 	return n;
+}
+
+ArtSwapVerdict ArtSwapDecide(bool isBitmap, bool loaded, int oldWidth, int oldHeight, int newWidth, int newHeight)
+{
+	if (!isBitmap) return kArtNotBitmap;
+	if (!loaded) return kArtLoadFailed;
+	// A holder draws the old bitmap with the size it had: a different size would be cut or stretched.
+	if (oldWidth <= 0 || oldHeight <= 0 || oldWidth != newWidth || oldHeight != newHeight) return kArtSizeDiffers;
+	return kArtSwap;
+}
+
+const char *ArtSwapReason(ArtSwapVerdict verdict)
+{
+	switch (verdict) {
+	case kArtSwap: return "same size";
+	case kArtNotBitmap: return "the entry is not a bitmap of a .bmp file";
+	case kArtLoadFailed: return "the new file could not be loaded";
+	default: return "the new image has another size";
+	}
 }

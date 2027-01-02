@@ -103,6 +103,8 @@ void ReadsEveryEntryOfTheTree()
 	CHECK(a);
 	CHECK(b);
 	CHECK(c);
+	// The address of the entry is the one the node holds (the swap writes the new bitmap there).
+	CHECK_EQ(out[0].entry != 0, true);
 	// The capacity is respected, an empty cache has no entries, and a missing head is nothing.
 	CHECK_EQ(ArtWalkFileCache(head, out, 2), 2u);
 	uint32_t *emptyHead = Node(nullptr, nullptr, nullptr, nullptr, true);
@@ -110,10 +112,23 @@ void ReadsEveryEntryOfTheTree()
 	CHECK_EQ(ArtWalkFileCache(emptyHead, out, 8), 0u);
 	CHECK_EQ(ArtWalkFileCache(nullptr, out, 8), 0u);
 }
+
+void DecidesTheSwap()
+{
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(true, true, 32, 24, 32, 24)), static_cast<int>(kArtSwap));
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(false, true, 32, 24, 32, 24)), static_cast<int>(kArtNotBitmap));
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(true, false, 32, 24, 0, 0)), static_cast<int>(kArtLoadFailed));
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(true, true, 32, 24, 48, 24)), static_cast<int>(kArtSizeDiffers));
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(true, true, 32, 24, 32, 25)), static_cast<int>(kArtSizeDiffers));
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(true, true, 0, 0, 0, 0)), static_cast<int>(kArtSizeDiffers));
+	// Not a bitmap wins over a failed load: there was nothing to load.
+	CHECK_EQ(static_cast<int>(ArtSwapDecide(false, false, 1, 1, 1, 1)), static_cast<int>(kArtNotBitmap));
+}
 }
 
 int main()
 {
 	ReadsEveryEntryOfTheTree();
+	DecidesTheSwap();
 	return test::Summary("artwalk");
 }
