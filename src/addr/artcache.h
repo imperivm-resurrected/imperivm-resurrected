@@ -7,6 +7,8 @@
 // The caches the game keeps its interface images in (see game/artcache.h).
 namespace addr {
 
+// LoadBitmapFile(name, int *error) (__cdecl): a new CBitmap from a .bmp of the game's files (width 8 bytes into it, height 12), or null; *error is 0 when it worked.
+inline constexpr uintptr_t kLoadBitmapFile = 0x0062f400;
 // CCachingRLCache::Trim(this = g_pResourceManager, uint size): frees the unreferenced entries, least recently used first, until the cache holds no more than size bytes.
 inline constexpr uintptr_t kResourceCacheTrim = 0x006591a0;
 // CCachingRLCache::FindEntry(this, type, name): the entry of the cache for a resource (type 9 is a bitmap), or null. The name is compared without case.

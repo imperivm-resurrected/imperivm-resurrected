@@ -13,7 +13,8 @@
 //   - the frame of the command-bar buttons (gameini/cmdbar/frames.ini), loaded once per race.
 // None of them is a surface: the game draws from bitmaps in memory.
 // ArtCacheFlush makes the game's own code free what nothing uses. What something still uses is not touched (the game would be left with a picture it
-// is drawing from freed memory): if the name of an image that changes is among those, the game restarts instead of showing the old picture.
+// is drawing from freed memory): if the name of an image that changes is among those, the new bitmap is put in the cache entry when it has the size of the
+// old one (the old bitmap is left in memory for its holder), and the game restarts instead of showing the old picture when it cannot.
 
 // For ModsSetArtProbe: which of the images a switch replaces (game paths ui/..., lowercase) are held now, as far as it can be known before the caches
 // are emptied. Held by the resource cache: asked live (when no game is running, what its windows hold is what stays). Held by the file cache: what
